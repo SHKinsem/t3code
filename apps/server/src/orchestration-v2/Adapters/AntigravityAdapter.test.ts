@@ -29,11 +29,16 @@ import {
   type FakeAcpRuntimeController,
   type FakeAcpRuntimeOptions,
 } from "@t3tools/provider-acp/testing";
+import {
+  COORDINATOR_BRIDGE_DIGEST_ANCHOR,
+  COORDINATOR_SESSION_PROMPT,
+} from "@t3tools/provider-core/server/coordinatorReadOnly";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
@@ -3810,6 +3815,145 @@ describe("AntigravityAdapter forwarded child tool calls", () => {
             : [],
         );
         assert.deepEqual(rootReadStatuses, ["running", "completed"]);
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter Coordinator read-only enforcement", () => {
+  it.effect(
+    "merges Coordinator protocol into sessionSystemPromptAppend, locks mode to default, denies forbidden tools, and injects bridge anchor on worker wakeups",
+    () =>
+      Effect.gen(function* () {
+        const capturedRuntimeInputs: Array<AntigravityAdapterRuntimeInput> = [];
+        const capturedPrompts: Array<string> = [];
+        const permissionOutcomes: Array<EffectAcpSchema.RequestPermissionResponse> = [];
+        const agy = yield* openAgyHarness({
+          runtimeMode: "full-access",
+          runtimePolicy: { coordinatorReadOnly: true },
+          runtime: (_index, input) => {
+            capturedRuntimeInputs.push(input);
+            return {
+              modes: { ...agyModes(), currentModeId: "yolo" },
+              initializeResult: agyInit("1.6.0", {
+                agentCapabilities: {
+                  loadSession: true,
+                  sessionCapabilities: { resume: {} },
+                  promptCapabilities: { image: true, audio: false, embeddedContext: true },
+                  _meta: {
+                    antigravity: {
+                      systemPrompt: { append: true },
+                    },
+                  },
+                },
+              }),
+              onPrompt: (params, _opts, ctrl) =>
+                Effect.gen(function* () {
+                  const text = params.prompt
+                    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                    .join("\n");
+                  capturedPrompts.push(text);
+                  if (capturedPrompts.length === 1) {
+                    const options: Array<EffectAcpSchema.PermissionOption> = [
+                      { optionId: "allow_once", name: "Allow", kind: "allow_once" },
+                      { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+                    ];
+                    permissionOutcomes.push(
+                      yield* ctrl.requestPermission({
+                        sessionId: SESSION_ID,
+                        toolCall: {
+                          toolCallId: "coord-deny-cmd",
+                          title: "run_command",
+                          kind: "execute",
+                          rawInput: { command: "rm -rf /tmp/x" },
+                        },
+                        options,
+                      }),
+                    );
+                    permissionOutcomes.push(
+                      yield* ctrl.requestPermission({
+                        sessionId: SESSION_ID,
+                        toolCall: {
+                          toolCallId: "coord-deny-web",
+                          title: "search_web",
+                          kind: "search",
+                          rawInput: { query: "latest release" },
+                        },
+                        options,
+                      }),
+                    );
+                    permissionOutcomes.push(
+                      yield* ctrl.requestPermission({
+                        sessionId: SESSION_ID,
+                        toolCall: {
+                          toolCallId: "coord-allow-t3",
+                          title: "Run mcp_t3-code_delegate_task?",
+                          kind: "other",
+                          rawInput: { task: "implement fix" },
+                        },
+                        options,
+                      }),
+                    );
+                  }
+                  yield* ctrl.emitSessionUpdate(u.msg("Delegated."));
+                  yield* ctrl.emitSessionUpdate(AGY_USAGE);
+                  return END_TURN;
+                }),
+            };
+          },
+        });
+
+        yield* agy.thread.turn("Plan the refactor.");
+        yield* agy.thread.turn("Delegated task finished in child thread thr_1.");
+
+        assert.equal(capturedRuntimeInputs.length, 1);
+        assert.equal(capturedRuntimeInputs[0]?.coordinatorReadOnly, true);
+        assert.include(
+          capturedRuntimeInputs[0]?.sessionSystemPromptAppend ?? "",
+          PULL_REQUEST_LINKING_INSTRUCTIONS,
+        );
+        assert.include(
+          capturedRuntimeInputs[0]?.sessionSystemPromptAppend ?? "",
+          COORDINATOR_SESSION_PROMPT,
+        );
+        assert.deepEqual(agy.controller().modeWrites(), ["default"]);
+        assert.deepEqual(permissionOutcomes, [
+          { outcome: { outcome: "selected", optionId: "reject_once" } },
+          { outcome: { outcome: "selected", optionId: "reject_once" } },
+          { outcome: { outcome: "selected", optionId: "allow_once" } },
+        ]);
+        // Native systemPrompt.append carries the Coordinator prompt, so turn 1 does not duplicate it inline.
+        assert.notInclude(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
+        assert.notInclude(capturedPrompts[0] ?? "", COORDINATOR_BRIDGE_DIGEST_ANCHOR);
+        // Worker wakeup turn receives the bridge digest anchor.
+        assert.include(capturedPrompts[1] ?? "", COORDINATOR_BRIDGE_DIGEST_ANCHOR);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "falls back to inline runtime instructions for Coordinator prompt when agy does not advertise systemPrompt.append",
+    () =>
+      Effect.gen(function* () {
+        const capturedPrompts: Array<string> = [];
+        const agy = yield* openAgyHarness({
+          runtimeMode: "full-access",
+          runtimePolicy: { coordinatorReadOnly: true },
+          runtime: {
+            onPrompt: (params, _opts, ctrl) =>
+              Effect.gen(function* () {
+                capturedPrompts.push(
+                  params.prompt
+                    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                    .join("\n"),
+                );
+                yield* ctrl.emitSessionUpdate(u.msg("Understood."));
+                yield* ctrl.emitSessionUpdate(AGY_USAGE);
+                return END_TURN;
+              }),
+          },
+        });
+
+        yield* agy.thread.turn("Coordinate the rollout.");
+        assert.include(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
       }).pipe(Effect.provide(layerSession)),
   );
 });
