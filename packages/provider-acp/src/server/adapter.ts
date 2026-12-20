@@ -10634,7 +10634,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           openAgentRequests = new Set();
-          runtimeCoordinatorReadOnly = latestRuntimePolicy.coordinatorReadOnly === true;
+          const nextCoordinatorReadOnly = latestRuntimePolicy.coordinatorReadOnly === true;
           runtime = yield* flavor
             .makeRuntime(
               makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
@@ -10646,6 +10646,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               Effect.provideService(AgentScope, agentScope),
               Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
             );
+          runtimeCoordinatorReadOnly = nextCoordinatorReadOnly;
         });
 
         const startAcpRuntime = Effect.fnUntraced(function* (
@@ -10714,7 +10715,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const startup = Effect.gen(function* () {
             const mcpContext = yield* readSessionMcpContext(threadId);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
-            runtimeCoordinatorReadOnly = latestRuntimePolicy.coordinatorReadOnly === true;
+            const replacementCoordinatorReadOnly = latestRuntimePolicy.coordinatorReadOnly === true;
             const replacementRuntime = yield* flavor
               .makeRuntime(
                 makeRuntimeInput(
@@ -10737,7 +10738,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             yield* wireAcpRuntimeMcpHandlers(replacementRuntime, replacementMcpBridge);
             const started = yield* replacementRuntime.start();
-            return { replacementRuntime, started };
+            return { replacementRuntime, started, replacementCoordinatorReadOnly };
           });
           const replacementExit = yield* Effect.exit(
             (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
@@ -10785,6 +10786,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   runtimeStartedAt = replacementStartedAt;
                   runtimeThreadId = threadId;
                   runtimeMcpBridge = replacementMcpBridge;
+                  runtimeCoordinatorReadOnly = replacementExit.value.replacementCoordinatorReadOnly;
                   openAgentRequests = replacementAgentRequests;
                   yield* Ref.set(runtimeCallbackGeneration, replacementGeneration);
                   prepareTerminalEnvironment(
@@ -12583,6 +12585,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           };
         });
 
+        const syncIncomingRuntimePolicy = Effect.fnUntraced(function* (
+          nextPolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+        ) {
+          latestRuntimePolicy = nextPolicy;
+          if ((nextPolicy.coordinatorReadOnly === true) !== runtimeCoordinatorReadOnly) {
+            yield* Ref.set(runtimeRestartRequired, true);
+            return true;
+          }
+          return false;
+        });
+
         const restartRuntimeAfterTeardownIfRequired = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
         ) {
@@ -13024,13 +13037,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
             useProviderThreadIdentity(turnInput.providerThread);
             // load/resume can invoke client methods; install the incoming policy before activation.
-            latestRuntimePolicy = turnInput.runtimePolicy;
-            if (
-              (turnInput.runtimePolicy.coordinatorReadOnly === true) !==
-              runtimeCoordinatorReadOnly
-            ) {
-              yield* Ref.set(runtimeRestartRequired, true);
-            }
+            yield* syncIncomingRuntimePolicy(turnInput.runtimePolicy);
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
               turnInput.threadId,
@@ -14014,7 +14021,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             function* (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput) {
               return yield* runtimeTransitionPermit.withPermit(
                 Effect.gen(function* () {
-                  if (threadInput.forceNewNativeThread) {
+                  const coordinatorReadOnlyChanged = yield* syncIncomingRuntimePolicy(
+                    threadInput.runtimePolicy,
+                  );
+                  if (threadInput.forceNewNativeThread || coordinatorReadOnlyChanged) {
                     const currentTurn = yield* Ref.get(activeTurn);
                     const pendingWork = yield* (
                       sessionRuntime.hasPendingBackgroundWork ?? Effect.succeed(false)
@@ -14106,6 +14116,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               return yield* runtimeTransitionPermit.withPermit(
                 Effect.gen(function* () {
                   yield* awaitRuntimeTeardown();
+                  if (threadInput.runtimePolicy !== undefined) {
+                    yield* syncIncomingRuntimePolicy(threadInput.runtimePolicy);
+                  }
                   const sessionId = yield* nativeThreadId(driver, threadInput.providerThread);
                   const previousItemIdentityVersion = itemIdentityVersion;
                   useProviderThreadIdentity(threadInput.providerThread);
@@ -14125,7 +14138,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     yield* Ref.set(loadingSessionId, null);
                     yield* setActiveSessionSetup(activated);
                     const nextSelection = threadInput.modelSelection ?? input.modelSelection;
-                    const nextRuntimePolicy = threadInput.runtimePolicy ?? input.runtimePolicy;
+                    const nextRuntimePolicy = threadInput.runtimePolicy ?? latestRuntimePolicy;
                     yield* configureSession(activated, nextSelection, nextRuntimePolicy).pipe(
                       Effect.onError(() => Ref.set(activeSessionId, null)),
                     );

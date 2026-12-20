@@ -14,24 +14,37 @@ import {
 } from "./antigravityCoordinatorProfile.ts";
 
 describe("antigravityCoordinatorProfile", () => {
-  it("formats hook commands safely for Windows cmd /c and POSIX sh -c", () => {
-    expect(
-      formatAntigravityCoordinatorHookCommand({
-        nodeExecutable: "C:/Program Files/nodejs/node.exe",
-        scriptPath:
-          "C:/Users/Alice Smith/.t3/providers/antigravity/abc/coordinator-readonly/config/hook.cjs",
-        platform: "win32",
-      }),
-    ).toBe(
-      '""C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Alice Smith\\.t3\\providers\\antigravity\\abc\\coordinator-readonly\\config\\hook.cjs""',
+  it("formats hook commands with explicit ELECTRON_RUN_AS_NODE=1 for Windows cmd /c and POSIX sh -c", () => {
+    const winNodeCommand = formatAntigravityCoordinatorHookCommand({
+      nodeExecutable: "C:/Program Files/nodejs/node.exe",
+      scriptPath:
+        "C:/Users/Alice Smith/.t3/providers/antigravity/abc/coordinator-readonly/config/hook.cjs",
+      platform: "win32",
+    });
+    expect(winNodeCommand).toBe(
+      'set "ELECTRON_RUN_AS_NODE=1" && "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Alice Smith\\.t3\\providers\\antigravity\\abc\\coordinator-readonly\\config\\hook.cjs"',
     );
+    expect(winNodeCommand.startsWith('"')).toBe(false);
+
+    const winPackagedElectronCommand = formatAntigravityCoordinatorHookCommand({
+      nodeExecutable: "C:/Program Files/T3 Code/T3 Code.exe",
+      scriptPath:
+        "C:/Users/Alice Smith/.t3/providers/antigravity/abc/coordinator-readonly/config/hook.cjs",
+      platform: "win32",
+    });
+    expect(winPackagedElectronCommand).toBe(
+      'set "ELECTRON_RUN_AS_NODE=1" && "C:\\Program Files\\T3 Code\\T3 Code.exe" "C:\\Users\\Alice Smith\\.t3\\providers\\antigravity\\abc\\coordinator-readonly\\config\\hook.cjs"',
+    );
+
     expect(
       formatAntigravityCoordinatorHookCommand({
         nodeExecutable: "/opt/my node/bin/node",
         scriptPath: "/home/alice's/.t3/coordinator-readonly/config/hook.cjs",
         platform: "linux",
       }),
-    ).toBe(`'/opt/my node/bin/node' '/home/alice'"'"'s/.t3/coordinator-readonly/config/hook.cjs'`);
+    ).toBe(
+      `ELECTRON_RUN_AS_NODE=1 '/opt/my node/bin/node' '/home/alice'"'"'s/.t3/coordinator-readonly/config/hook.cjs'`,
+    );
   });
 
   it.live(
@@ -90,9 +103,19 @@ describe("antigravityCoordinatorProfile", () => {
 
         const hooks = JSON.parse(
           yield* fs.readFileString(path.join(expectedCoordDir, "config", "hooks.json")),
-        ) as Record<string, { readonly enabled?: boolean; readonly PreToolUse?: unknown }>;
+        ) as Record<
+          string,
+          {
+            readonly enabled?: boolean;
+            readonly PreToolUse?: ReadonlyArray<{
+              readonly hooks?: ReadonlyArray<{ readonly command?: string }>;
+            }>;
+          }
+        >;
         expect(hooks["t3-coordinator-readonly"]?.enabled).toBe(true);
-        expect(hooks["t3-coordinator-readonly"]?.PreToolUse).toBeDefined();
+        const hookCommand =
+          hooks["t3-coordinator-readonly"]?.PreToolUse?.[0]?.hooks?.[0]?.command ?? "";
+        expect(hookCommand).toContain("ELECTRON_RUN_AS_NODE=1");
 
         // Preserves a fresher access-token rotation in Coordinator for the same account.
         const coordTokenPath = path.join(

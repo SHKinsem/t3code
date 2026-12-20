@@ -429,6 +429,76 @@ describe("CodexAdapter runtime policy", () => {
         ]);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
+
+  it.effect(
+    "disables built-in web_search in thread config for Codex Coordinator threads and reloads when coordinatorReadOnly changes",
+    () =>
+      Effect.gen(function* () {
+        const coordinatorHarness = yield* openCodexHarness({
+          scenario: "coordinator-web-search-disabled",
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            coordinatorReadOnly: true,
+          },
+        });
+        const coordStart = coordinatorHarness.controller
+          .requests()
+          .find((r) => r.method === "thread/start")?.params as {
+          readonly config?: Record<string, unknown>;
+        };
+        assert.equal(coordStart.config?.["web_search"], "disabled");
+
+        // Regular thread starts without web_search disabled; switching it to Coordinator
+        // must unsubscribe and reload via thread/resume with web_search: "disabled".
+        const regular = yield* openCodexHarness({
+          scenario: "regular-to-coordinator-reload",
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          },
+        });
+        const regularStart = regular.controller.requests().find((r) => r.method === "thread/start")
+          ?.params as {
+          readonly config?: Record<string, unknown>;
+        };
+        assert.isUndefined(regularStart.config?.["web_search"]);
+
+        // Transition via turn start (prepareNativeTurn reload check).
+        yield* regular.thread.turn("Switch to coordinator mode.", {
+          runtimePolicy: { coordinatorReadOnly: true },
+        });
+        const unsubscribesAfterTurn = regular.controller
+          .requests()
+          .filter((r) => r.method === "thread/unsubscribe");
+        const resumesAfterTurn = regular.controller
+          .requests()
+          .filter((r) => r.method === "thread/resume");
+        assert.equal(unsubscribesAfterTurn.length, 1);
+        assert.equal(resumesAfterTurn.length, 1);
+        const turnReloadParams = resumesAfterTurn[0]?.params as {
+          readonly config?: Record<string, unknown>;
+        };
+        assert.equal(turnReloadParams.config?.["web_search"], "disabled");
+
+        // Transition back to regular via resumeThread must also unload & reload without web_search disabled.
+        yield* regular.thread.resume({
+          runtimePolicy: { coordinatorReadOnly: false },
+        });
+        const unsubscribesAfterResume = regular.controller
+          .requests()
+          .filter((r) => r.method === "thread/unsubscribe");
+        const resumesAfterResume = regular.controller
+          .requests()
+          .filter((r) => r.method === "thread/resume");
+        assert.equal(unsubscribesAfterResume.length, 2);
+        assert.equal(resumesAfterResume.length, 2);
+        const resumeBackParams = resumesAfterResume[1]?.params as {
+          readonly config?: Record<string, unknown>;
+        };
+        assert.isUndefined(resumeBackParams.config?.["web_search"]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });
 
 describe("CodexAdapter native protocol logging", () => {

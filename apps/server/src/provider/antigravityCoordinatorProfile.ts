@@ -69,8 +69,9 @@ export function resolveAntigravityCoordinatorProfileDirectory(
 }
 
 /**
- * Formats the hooks.json command for `cmd /c` on Windows (outer quotes force rule 2 stripping
- * so inner quotes around paths with spaces stay intact) and `sh -c` on POSIX.
+ * Formats the hooks.json command with explicit `ELECTRON_RUN_AS_NODE=1` injection so packaged
+ * Electron runtimes execute as Node even when `agy` does not forward parent env vars.
+ * On Windows, leading `set` also avoids `cmd /c` stripping an opening quote around paths with spaces.
  */
 export function formatAntigravityCoordinatorHookCommand(input: {
   readonly nodeExecutable: string;
@@ -80,9 +81,9 @@ export function formatAntigravityCoordinatorHookCommand(input: {
   if (input.platform === "win32") {
     const node = input.nodeExecutable.replaceAll("/", "\\");
     const script = input.scriptPath.replaceAll("/", "\\");
-    return `""${node}" "${script}""`;
+    return `set "ELECTRON_RUN_AS_NODE=1" && "${node}" "${script}"`;
   }
-  return `${quotePosixShellArg(input.nodeExecutable)} ${quotePosixShellArg(input.scriptPath)}`;
+  return `ELECTRON_RUN_AS_NODE=1 ${quotePosixShellArg(input.nodeExecutable)} ${quotePosixShellArg(input.scriptPath)}`;
 }
 
 const isSymlink = (fs: FileSystem.FileSystem, filePath: string) =>

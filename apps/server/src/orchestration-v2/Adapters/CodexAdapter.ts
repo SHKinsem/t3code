@@ -1871,6 +1871,7 @@ function codexThreadRuntimeParams(input: {
   readonly mcpServerNames?: CodexMcpServerNames;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
+  readonly coordinatorReadOnly?: boolean;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
   readonly lateBackgroundCompaction: boolean;
@@ -1880,6 +1881,8 @@ function codexThreadRuntimeParams(input: {
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession } = input;
+  const coordinatorReadOnly =
+    input.coordinatorReadOnly ?? input.runtimePolicy?.coordinatorReadOnly === true;
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1917,6 +1920,8 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      // Built-in web_search bypasses Codex approval callbacks, so Coordinator threads disable it in thread config.
+      ...(coordinatorReadOnly ? { web_search: "disabled" } : {}),
       ...(!input.backgroundCompaction
         ? {}
         : input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
@@ -2749,8 +2754,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const loadedConfig = new Map<
           string,
-          { servers: ReadonlySet<string>; backgroundCompaction: boolean; hasT3Mcp: boolean }
+          {
+            servers: ReadonlySet<string>;
+            backgroundCompaction: boolean;
+            hasT3Mcp: boolean;
+            coordinatorReadOnly: boolean;
+          }
         >();
+        // Preserves a thread's latest known Coordinator read-only flag across idle unloads so
+        // internal helper resumes (mcpApps / rollback) keep web_search disabled until the next turn.
+        const threadCoordinatorReadOnly = new Map<string, boolean>();
         // Codex answers thread/archive for an archived thread with "no rollout found".
         const archivedThreads = new Set<string>();
         const recordLoad = (
@@ -2758,14 +2771,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           names: CodexMcpServerNames,
           backgroundCompaction: boolean,
           hasT3Mcp: boolean,
+          coordinatorReadOnly: boolean,
         ) => {
           const previous = loadedConfig.get(id);
+          const effectiveCoordinatorReadOnly = previous?.coordinatorReadOnly ?? coordinatorReadOnly;
           loadedConfig.set(id, {
             servers: new Set([...(previous?.servers ?? []), ...names.all]),
-            // An in-place resume cannot change async compaction.
+            // An in-place resume cannot change async compaction or Coordinator config overrides.
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
+            coordinatorReadOnly: effectiveCoordinatorReadOnly,
           });
+          threadCoordinatorReadOnly.set(id, effectiveCoordinatorReadOnly);
         };
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
         const sessionApprovals = new Map<
@@ -9014,6 +9031,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   mcpServerNames,
                   Object.hasOwn(params.config, "features.async_compaction"),
                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
+                  params.config["web_search"] === "disabled",
                 );
               }),
             ),
@@ -9104,25 +9122,34 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
             const pinned = loadedConfig.get(threadId);
             const asyncCompaction = yield* backgroundCompactionEnabled;
-            // Reloading without the server list would lose the user's disabled MCP overrides.
-            if (
-              pinned !== undefined &&
+            const coordinatorReadOnly = turnInput.runtimePolicy.coordinatorReadOnly === true;
+            const needsReloadForMcpOrCompaction =
               mcpServerNames !== undefined &&
+              pinned !== undefined &&
               (pinned.backgroundCompaction !== asyncCompaction ||
-                [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))
-            ) {
-              // Only a fresh load drops the removed server's override or changes async compaction.
-              // Like withLoadedThread, resume with the thread's saved model and cwd.
+                [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)));
+            const needsReloadForCoordinator =
+              pinned !== undefined && pinned.coordinatorReadOnly !== coordinatorReadOnly;
+            // Reloading without the server list would lose the user's disabled MCP overrides,
+            // except when Coordinator read-only config must change (e.g. disabling web_search).
+            if (needsReloadForMcpOrCompaction || needsReloadForCoordinator) {
+              const reloadServerNames = mcpServerNames ?? {
+                stdio: [],
+                all: [],
+                defaultCompactLimit: false,
+              };
+              // Only a fresh load drops the removed server's override or changes async compaction / Coordinator config.
               yield* unsubscribeNativeThread(threadId);
               loadedConfig.delete(threadId);
-              yield* resumeNativeThread(threadId, mcpServerNames, {
+              yield* resumeNativeThread(threadId, reloadServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
                   lateBackgroundCompaction: supportsCompactionThreshold,
                   threadId: turnInput.threadId,
                   mcpSession,
-                  mcpServerNames,
+                  mcpServerNames: reloadServerNames,
+                  runtimePolicy: turnInput.runtimePolicy,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
@@ -9587,6 +9614,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       threadId: providerThread.appThreadId,
                       mcpSession,
                       mcpServerNames,
+                      ...(threadCoordinatorReadOnly.get(threadId) === true
+                        ? { coordinatorReadOnly: true }
+                        : {}),
                     }),
                   }),
                 ),
@@ -9802,6 +9832,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           mcpServerNames,
                           backgroundCompaction,
                           mcpSession !== undefined,
+                          threadInput.runtimePolicy.coordinatorReadOnly === true,
                         );
                       }),
                     ),
@@ -9841,7 +9872,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const asyncCompaction = yield* backgroundCompactionEnabled;
-              const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
+              const pinned = loadedConfig.get(nativeThreadId);
+              const reloadForCoordinatorPolicy =
+                pinned !== undefined &&
+                threadInput.runtimePolicy !== undefined &&
+                pinned.coordinatorReadOnly !==
+                  (threadInput.runtimePolicy.coordinatorReadOnly === true);
+              const resumeRequest = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
@@ -9868,6 +9905,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ? {}
                   : yield* codexLoadPermissions(threadInput.runtimePolicy)),
               });
+              const resume = reloadForCoordinatorPolicy
+                ? unsubscribeNativeThread(nativeThreadId).pipe(
+                    Effect.tap(() => Effect.sync(() => loadedConfig.delete(nativeThreadId))),
+                    Effect.andThen(resumeRequest),
+                  )
+                : resumeRequest;
               // Codex resumes an active goal's turns right after the response; own them before it.
               const previousRoot = rootProviderThreads.get(nativeThreadId);
               rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
@@ -11186,6 +11229,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     mcpServerNames,
+                    ...(threadCoordinatorReadOnly.get(threadId) === true
+                      ? { coordinatorReadOnly: true }
+                      : {}),
                   }),
                 });
               }
@@ -11285,6 +11331,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 mcpServerNames,
                 forkBackgroundCompaction,
                 mcpSession !== undefined,
+                threadInput.runtimePolicy?.coordinatorReadOnly === true,
               );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {

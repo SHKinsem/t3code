@@ -183,13 +183,18 @@ export function makeAntigravityAcpAdapterFlavor(
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
-      const coordinatorReadOnly = input.runtimePolicy.coordinatorReadOnly === true;
+      const coordinatorReadOnly = input.runtimePolicy?.coordinatorReadOnly === true;
       const effectiveProfileDirectory =
         coordinatorReadOnly && coordinatorProfileDirectory !== undefined
           ? coordinatorProfileDirectory
           : profileDirectory;
-      if (input.resumeSessionId !== undefined && effectiveProfileDirectory !== undefined) {
-        sessionProfileDirectories.set(input.resumeSessionId, effectiveProfileDirectory);
+      const recordSessionProfileDirectory = (sessionId: string) => {
+        if (effectiveProfileDirectory !== undefined) {
+          sessionProfileDirectories.set(sessionId, effectiveProfileDirectory);
+        }
+      };
+      if (input.resumeSessionId !== undefined) {
+        recordSessionProfileDirectory(input.resumeSessionId);
       }
       const profileMcpLogFile =
         effectiveProfileDirectory === undefined
@@ -380,9 +385,7 @@ export function makeAntigravityAcpAdapterFlavor(
             return yield* runtime.start();
           },
           Effect.tap((started) => {
-            if (effectiveProfileDirectory !== undefined) {
-              sessionProfileDirectories.set(started.sessionId, effectiveProfileDirectory);
-            }
+            recordSessionProfileDirectory(started.sessionId);
             return (
               options.onSessionStarted?.(started, input.cwd, {
                 resumed:
@@ -392,6 +395,38 @@ export function makeAntigravityAcpAdapterFlavor(
             );
           }),
         ),
+        newSession: (...args) =>
+          runtime
+            .newSession(...args)
+            .pipe(
+              Effect.tap((started) =>
+                Effect.sync(() => recordSessionProfileDirectory(started.sessionId)),
+              ),
+            ),
+        loadSession: (...args) =>
+          runtime
+            .loadSession(...args)
+            .pipe(
+              Effect.tap((started) =>
+                Effect.sync(() => recordSessionProfileDirectory(started.sessionId)),
+              ),
+            ),
+        resumeSession: (...args) =>
+          runtime
+            .resumeSession(...args)
+            .pipe(
+              Effect.tap((started) =>
+                Effect.sync(() => recordSessionProfileDirectory(started.sessionId)),
+              ),
+            ),
+        forkSession: (...args) =>
+          runtime
+            .forkSession(...args)
+            .pipe(
+              Effect.tap((started) =>
+                Effect.sync(() => recordSessionProfileDirectory(started.sessionId)),
+              ),
+            ),
       } satisfies typeof runtime;
     },
     Effect.provideService(SecureRandom.SecureRandom, options.random),
