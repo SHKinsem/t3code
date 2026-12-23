@@ -12515,12 +12515,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
         ),
       );
-    // A follow-up to a finished task there binds as one to a child here does.
+    // A follow-up to a finished task there, or a new run queued behind an in-flight
+    // run-scoped task on the same remote thread, binds as one to a child here does.
     const followsUp = parentProjection.subagents.some(
       (task) =>
-        task.result !== null &&
         task.remoteChild?.environmentId === command.remoteChild.environmentId &&
-        task.remoteChild.threadId === command.remoteChild.threadId,
+        task.remoteChild.threadId === command.remoteChild.threadId &&
+        (task.result !== null ||
+          (task.remoteChild.runId !== undefined &&
+            command.remoteChild.runId !== undefined &&
+            task.remoteChild.runId !== command.remoteChild.runId)),
     );
     // Finding the last run scans the parent's history, so only an idle parent's follow-up does it.
     const parentRuns =
@@ -12584,6 +12588,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
     const status = command.queued === true ? "pending" : "running";
     const emitEvent = emit(events, command);
+    // Stop disposed the results owed at the time; a follow-up started after it is owed a wake again.
+    if (followsUp && parentRun.delegatedCompletion?.disposition === "stopped") {
+      yield* emitEvent({
+        type: "run.updated",
+        threadId: command.parentThreadId,
+        runId: parentRun.id,
+        nodeId: parentRun.rootNodeId,
+        providerInstanceId: parentRun.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...parentRun,
+          delegatedCompletion: {
+            ...parentRun.delegatedCompletion,
+            disposition: "open",
+            reopenedAfterStop: true,
+          },
+        },
+      });
+    }
     yield* emitEvent({
       ...common,
       type: "node.updated",

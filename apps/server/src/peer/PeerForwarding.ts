@@ -14,6 +14,7 @@ import {
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
@@ -88,6 +89,9 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
   message:
     "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
 });
+
+/** Extra client-side budget beyond the peer's `timeoutMs` before treating a silent wait as dropped. */
+const WAIT_RESPONSE_GRACE_MS = 30_000;
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 
@@ -240,8 +244,12 @@ const make = Effect.gen(function* () {
     environmentId,
     input,
     questionCursor,
-  ) =>
-    forward<OrchestratorMcpThreadWaitResult>(
+  ) => {
+    const timeoutMs = Math.min(
+      MAX_WAIT_TIMEOUT_MS,
+      Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
+    );
+    return forward<OrchestratorMcpThreadWaitResult>(
       scope,
       "t3_thread_wait",
       OrchestratorMcpThreadWaitInput,
@@ -249,13 +257,17 @@ const make = Effect.gen(function* () {
       environmentId,
       {
         ...input,
-        timeoutMs: Math.min(
-          MAX_WAIT_TIMEOUT_MS,
-          Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
-        ),
+        timeoutMs,
       },
       questionCursor,
+    ).pipe(
+      // Bound the client side too so a silently dropped or half-open HTTP stream cannot stall forever.
+      Effect.timeoutOrElse({
+        duration: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
+        orElse: () => Effect.fail(PeerMcpClient.transportFailure.replyLost),
+      }),
     );
+  };
 
   // While a policy turns links off, agents start nothing over them. Tasks already running there
   // keep following through readThread, waitForThread and interruptThread, so they still finish.
