@@ -374,6 +374,34 @@ describe("CodexAdapter runtime policy", () => {
   );
 
   it.effect(
+    "trims Codex additionalContext for delegated workers without touching Coordinator threads",
+    () =>
+      Effect.gen(function* () {
+        const workerParams = yield* CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: "native-delegated-worker",
+          codexInput: [{ type: "text", text: "Fix the bug." }],
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: "/work/app",
+          },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: true,
+          browserToolsAvailable: true,
+          isDelegatedWorker: true,
+        });
+        const workerContext = workerParams.additionalContext ?? {};
+        assert.include(
+          workerContext["t3_code_orchestration_01"]?.value,
+          "## T3 Code delegated worker",
+        );
+        assert.isUndefined(workerContext["t3_code_orchestration_02"]);
+        assert.isUndefined(workerContext["t3_code_tools"]);
+        assert.isDefined(workerContext["t3_code_runtime"]);
+      }),
+  );
+
+  it.effect(
     "auto-declines command, file-change, and permission approval requests on Codex Coordinator threads",
     () =>
       Effect.gen(function* () {

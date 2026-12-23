@@ -1,5 +1,6 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  type AntigravityAuthMethod,
   ProviderDriverKind,
   ProviderInstanceId,
   type ModelSelection,
@@ -30,6 +31,7 @@ import {
   antigravityPermissionMode,
   antigravityRuntimeModeForSessionMode,
   antigravitySteersWithPrompt,
+  antigravitySupportsEagerMcp,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
   legacyAntigravityFamily,
@@ -152,6 +154,8 @@ export interface AntigravityAdapterOptions {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapter>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
   readonly profileDirectory?: string;
+  /** Sign-in method: Gemini Enterprise (`oauth-business`) can strip native MCP servers. */
+  readonly authMethod?: AntigravityAuthMethod;
 }
 
 /**
@@ -475,6 +479,10 @@ export function makeAntigravityAcpAdapterFlavor(
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     sessionCarriesCoordinatorPrompt: (initializeResult, policy) =>
       policy.coordinatorReadOnly === true && antigravityAppendsSystemPrompt(initializeResult),
+    // agy >= 1.5.26 loads `t3-code` eagerly via `_meta.antigravity.eagerMcpServers`; Gemini
+    // Enterprise (`oauth-business`) can strip native MCP servers and relies on runtime observation.
+    sessionHasDirectMcp: (initializeResult) =>
+      options.authMethod !== "oauth-business" && antigravitySupportsEagerMcp(initializeResult),
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
       buildAntigravityPrompt({

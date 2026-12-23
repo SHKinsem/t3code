@@ -2121,3 +2121,117 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("records direct MCP tool listing only on tools/list, not on tools/call alone", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const registryContext = yield* Layer.build(layerSessionRegistry);
+      const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+      const mcpSessionsContext = yield* Layer.build(McpProviderSessions.layer);
+      const mcpSessions = Context.get(mcpSessionsContext, McpProviderSessions.McpProviderSessions);
+
+      const directCred = yield* registry.issue({
+        threadId: ThreadId.make("thread-direct-list"),
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        capabilities: new Set(["orchestration"]),
+      });
+      const cliFallbackCred = yield* registry.issue({
+        threadId: ThreadId.make("thread-cli-call-only"),
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        capabilities: new Set(["orchestration"]),
+      });
+      yield* mcpSessions.set(directCred.config);
+      yield* mcpSessions.set(cliFallbackCred.config);
+
+      const PingTool = Tool.make("delegate_task", {
+        description: "Test tool.",
+        parameters: Schema.Struct({ url: Schema.optional(Schema.String) }),
+        success: Schema.Struct({ ok: Schema.Boolean }),
+        failure: Schema.Never,
+      });
+      const PingToolkit = Toolkit.make(PingTool);
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(
+            PingToolkit,
+            McpToolAccess.toLayer(PingToolkit, {
+              delegate_task: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+            }),
+          ),
+          McpHttpServer.layerToolSearch,
+        ),
+      ).pipe(
+        Layer.provide(Layer.succeedContext(mcpSessionsContext)),
+        Layer.provide(layerLiveThreadShell),
+        Layer.provide(makeLayerMcpSupport("t3-mcp-direct-listed-test-")),
+        Layer.provide(Layer.succeedContext(registryContext)),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const openSession = (authorization: string) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization,
+          };
+          const init = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "initialize",
+                params: {
+                  protocolVersion: "2025-06-18",
+                  capabilities: {},
+                  clientInfo: { name: "test-client", version: "1.0.0" },
+                },
+              }),
+              "application/json",
+            ),
+          });
+          const sessionId = init.headers["mcp-session-id"] ?? "";
+          yield* init.text;
+          return (method: string, params: object) =>
+            httpClient
+              .post("/mcp", {
+                headers: { ...headers, "mcp-session-id": sessionId },
+                body: HttpBody.text(
+                  JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                  "application/json",
+                ),
+              })
+              .pipe(Effect.flatMap((response) => response.text));
+        });
+
+      const directRpc = yield* openSession(directCred.config.authorizationHeader);
+      const cliRpc = yield* openSession(cliFallbackCred.config.authorizationHeader);
+
+      // Calling a tool without tools/list (the acp-mcp-call terminal fallback path) does not mark direct MCP.
+      yield* cliRpc("tools/call", { name: "delegate_task", arguments: {} });
+      expect(
+        yield* mcpSessions.hasDirectMcpToolsListed(
+          cliFallbackCred.config.threadId,
+          cliFallbackCred.config.providerSessionId,
+        ),
+      ).toBe(false);
+
+      // Listing tools (the native HTTP / stdio / ACP-over-ACP path) confirms direct MCP.
+      expect(
+        yield* mcpSessions.hasDirectMcpToolsListed(
+          directCred.config.threadId,
+          directCred.config.providerSessionId,
+        ),
+      ).toBe(false);
+      yield* directRpc("tools/list", {});
+      expect(
+        yield* mcpSessions.hasDirectMcpToolsListed(
+          directCred.config.threadId,
+          directCred.config.providerSessionId,
+        ),
+      ).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

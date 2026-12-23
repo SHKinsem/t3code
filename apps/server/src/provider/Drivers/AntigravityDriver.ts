@@ -1275,6 +1275,7 @@ export const AntigravityDriver: ProviderDriver<
           models: Effect.map(provider.snapshot.getSnapshot, (snapshot) => snapshot.models),
           supportsNativeGoals,
           profileDirectory,
+          authMethod: auth.authMethod,
           onSessionStarted: (started, cwd, session) =>
             provider
               .onSessionStarted(started, cwd, session)

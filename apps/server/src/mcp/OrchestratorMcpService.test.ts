@@ -711,8 +711,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const pending = yield* service.taskStatus(scope, taskId);
         assert.equal(pending.status, "running");
         assert.equal(pending.workState, "waiting_for_children");
-        assert.isNull(pending.summary);
-        assert.isNull(pending.resultContextTransferId);
+        assert.isUndefined(pending.summary);
+        assert.isUndefined(pending.resultContextTransferId);
+        assert.notProperty(pending, "childNodeId");
+        assert.notProperty(pending, "latestTerminalSummary");
+        assert.notProperty(pending, "latestTerminalResultContextTransferId");
+        assert.notProperty(pending, "pendingApproval");
         assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
         hasNestedWork = false;
         const error = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
@@ -859,9 +863,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const held = yield* service.taskStatus(scope, taskId);
         assert.equal(held.status, "running");
         assert.equal(held.workState, "working");
-        assert.isNull(held.summary);
-        assert.isNull(held.latestTerminalRunId);
-        assert.isNull(held.latestTerminalStatus);
+        assert.notProperty(held, "childNodeId");
+        assert.notProperty(held, "summary");
+        assert.notProperty(held, "latestTerminalRunId");
+        assert.notProperty(held, "latestTerminalStatus");
         assert.equal(yield* Ref.get(dispatched), 0);
 
         const continuationRun = makeRun({
@@ -876,8 +881,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         childRuns = [...baseChildRuns, continuationRun];
         const continuing = yield* service.taskStatus(scope, taskId);
         assert.equal(continuing.status, "running");
-        assert.isNull(continuing.latestTerminalRunId);
-        assert.isNull(continuing.latestTerminalStatus);
+        assert.isUndefined(continuing.latestTerminalRunId);
+        assert.isUndefined(continuing.latestTerminalStatus);
 
         // A second restart cut the continuation, and its own continuation declined.
         childRuns = [
@@ -916,8 +921,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           },
         ];
         const chained = yield* service.taskStatus(scope, taskId);
-        assert.isNull(chained.latestTerminalRunId);
-        assert.isNull(chained.latestTerminalStatus);
+        assert.isUndefined(chained.latestTerminalRunId);
+        assert.isUndefined(chained.latestTerminalStatus);
       }).pipe(
         Effect.provide(
           layerOrchestratorMcp({

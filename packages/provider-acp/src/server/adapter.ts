@@ -35,6 +35,7 @@ import {
   type RuntimeRequestId,
   type ThreadTokenUsageSnapshot,
   type ThreadId,
+  isDelegatedAppThread,
   isRuntimeModeAbove,
   parseGoalCommand,
   type TurnTokenUsage,
@@ -900,6 +901,11 @@ export interface AcpAdapterFlavor {
     initializeResult: EffectAcpSchema.InitializeResponse,
     runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
   ) => boolean;
+  /**
+   * True when this ACP session negotiates eager direct MCP tools (e.g. `eagerMcpServers`), so the
+   * terminal `acp-mcp-call` fallback instructions can be omitted.
+   */
+  readonly sessionHasDirectMcp?: (initializeResult: EffectAcpSchema.InitializeResponse) => boolean;
 }
 
 /**
@@ -3200,6 +3206,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     ...(instructionState.toolExposure === undefined
                       ? {}
                       : { toolExposure: instructionState.toolExposure }),
+                    ...(instructionState.isDelegatedWorker === true
+                      ? { isDelegatedWorker: true }
+                      : {}),
+                    ...(instructionState.directMcpConnected === true
+                      ? { directMcpConnected: true }
+                      : {}),
                     templateDigest: acpInstructionTemplateDigest(instructionState),
                   },
                 }),
@@ -3230,6 +3242,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ...(recorded.toolExposure === undefined
                 ? {}
                 : { toolExposure: recorded.toolExposure }),
+              ...(recorded.isDelegatedWorker === undefined
+                ? {}
+                : { isDelegatedWorker: recorded.isDelegatedWorker }),
+              ...(recorded.directMcpConnected === undefined
+                ? {}
+                : { directMcpConnected: recorded.directMcpConnected }),
             };
             if (recorded.templateDigest === acpInstructionTemplateDigest(candidateState)) {
               yield* Ref.update(promptInstructionStates, (current) =>
@@ -9085,7 +9103,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }),
           );
           yield* targetRuntime.handleMcpConnect((request) =>
-            mcpBridge.connect(request).pipe(mapMcpBridgeError),
+            mcpBridge.connect(request).pipe(
+              Effect.tap(() => {
+                if (runtimeThreadId === null || request.serverId !== "t3-code") return Effect.void;
+                const threadId = runtimeThreadId;
+                return mcpSessions
+                  .read(threadId)
+                  .pipe(
+                    Effect.flatMap((session) =>
+                      session === undefined
+                        ? Effect.void
+                        : mcpSessions.recordDirectMcpToolsListed(
+                            threadId,
+                            session.providerSessionId,
+                          ),
+                    ),
+                  );
+              }),
+              mapMcpBridgeError,
+            ),
           );
           yield* targetRuntime.handleMcpMessage((request) =>
             mcpBridge.message(request).pipe(mapMcpBridgeError),
@@ -11386,13 +11422,30 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           sessionId: string,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const sessionSetup = yield* Ref.get(activeSessionSetup);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
+          const isDelegatedWorker =
+            turnInput.runtimePolicy.coordinatorReadOnly !== true &&
+            isDelegatedAppThread(turnInput.appThread);
+          const directMcpObserved =
+            mcpSession !== undefined &&
+            (yield* mcpSessions.hasDirectMcpToolsListed(
+              turnInput.threadId,
+              mcpSession.providerSessionId,
+            ));
+          const directMcpConnected =
+            mcpSession !== undefined &&
+            (directMcpObserved ||
+              (sessionSetup !== null &&
+                flavor.sessionHasDirectMcp?.(sessionSetup.initializeResult) === true));
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(isDelegatedWorker ? { isDelegatedWorker: true } : {}),
+            ...(directMcpConnected ? { directMcpConnected: true } : {}),
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
@@ -11436,7 +11489,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ? {}
                   : { previousState: previousInstructionState }),
               });
-          const sessionSetup = yield* Ref.get(activeSessionSetup);
           // The live value includes the agent's default; only the spec's category is named as effort.
           const thoughtLevel = (yield* runtime.getConfigOptions).find(
             (option) => option.type === "select" && option.category === "thought_level",

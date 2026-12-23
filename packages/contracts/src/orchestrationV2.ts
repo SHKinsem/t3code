@@ -1466,6 +1466,8 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
       hasDeviceTools: Schema.Boolean,
       hasBrowserTools: Schema.Boolean,
       toolExposure: Schema.optional(Schema.Literals(["deferred", "deferred-proxy"])),
+      isDelegatedWorker: Schema.optional(Schema.Boolean),
+      directMcpConnected: Schema.optional(Schema.Boolean),
       templateDigest: Schema.optional(TrimmedNonEmptyString),
     }),
   ),

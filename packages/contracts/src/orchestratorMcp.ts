@@ -327,39 +327,40 @@ export type OrchestratorMcpIsolationFallback = typeof OrchestratorMcpIsolationFa
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
-  /** Null for a task that runs in a linked environment; see `remoteChild`. */
-  childThreadId: Schema.NullOr(ThreadId),
+  /** Present for local tasks; omitted for tasks running in a linked environment (see `remoteChild`). */
+  childThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   /** The linked environment and thread a remote task runs as. */
   remoteChild: Schema.optional(
     Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId, label: Schema.String }),
   ),
   link: Schema.optional(Schema.String),
-  childRunId: Schema.NullOr(RunId),
-  childNodeId: NodeId,
+  childRunId: Schema.optional(Schema.NullOr(RunId)),
   status: OrchestratorMcpDelegatedTaskStatus.annotate({
     description:
       "starting means the child's provider has not started its turn yet, so no work has begun.",
   }),
   workState: Schema.Literals(["working", "waiting_for_children", "result_available"]),
   hasPendingChildRuns: Schema.Boolean,
-  latestTerminalRunId: Schema.NullOr(RunId),
-  latestTerminalStatus: Schema.NullOr(OrchestratorMcpTerminalDelegatedTaskStatus),
-  latestTerminalSummary: Schema.NullOr(Schema.String),
-  latestTerminalResultContextTransferId: Schema.NullOr(ContextTransferId),
+  latestTerminalRunId: Schema.optional(Schema.NullOr(RunId)),
+  latestTerminalStatus: Schema.optional(Schema.NullOr(OrchestratorMcpTerminalDelegatedTaskStatus)),
+  latestTerminalSummary: Schema.optional(Schema.NullOr(Schema.String)),
+  latestTerminalResultContextTransferId: Schema.optional(Schema.NullOr(ContextTransferId)),
   providerInstanceId: ProviderInstanceId,
-  model: Schema.NullOr(Schema.String),
+  model: Schema.optional(Schema.NullOr(Schema.String)),
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
-  summary: Schema.NullOr(Schema.String),
-  resultContextTransferId: Schema.NullOr(ContextTransferId),
+  summary: Schema.optional(Schema.NullOr(Schema.String)),
+  resultContextTransferId: Schema.optional(Schema.NullOr(ContextTransferId)),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
       "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does.",
   }),
-  pendingApproval: Schema.NullOr(
-    Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
+  pendingApproval: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
+    ),
   ).annotate({
-    description: "Oldest pending approval, or null. Ends a wait. Grants no approval rights.",
+    description: "Oldest pending approval, when present. Ends a wait. Grants no approval rights.",
   }),
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",

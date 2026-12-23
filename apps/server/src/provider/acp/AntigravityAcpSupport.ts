@@ -108,19 +108,25 @@ export const antigravityAppendsSystemPrompt = (
   );
 };
 
+export const antigravitySupportsEagerMcp = (
+  initializeResult: EffectAcpSchema.InitializeResponse,
+) => {
+  const version = parseAntigravityVersion(initializeResult.agentInfo?.version);
+  return (
+    version !== undefined && compareAntigravityVersions(version, EAGER_MCP_SERVERS_RELEASE) >= 0
+  );
+};
+
 export function antigravitySessionMeta(
   initializeResult: EffectAcpSchema.InitializeResponse,
   systemPromptAppend?: string,
   eagerMcpServers: ReadonlyArray<string> = [],
 ): EffectAcpSchema.NewSessionRequest["_meta"] | undefined {
-  const version = parseAntigravityVersion(initializeResult.agentInfo?.version);
   const antigravity = {
     ...(systemPromptAppend !== undefined && antigravityAppendsSystemPrompt(initializeResult)
       ? { systemPrompt: { append: systemPromptAppend } }
       : {}),
-    ...(eagerMcpServers.length > 0 &&
-    version !== undefined &&
-    compareAntigravityVersions(version, EAGER_MCP_SERVERS_RELEASE) >= 0
+    ...(eagerMcpServers.length > 0 && antigravitySupportsEagerMcp(initializeResult)
       ? { eagerMcpServers: [...eagerMcpServers] }
       : {}),
   };

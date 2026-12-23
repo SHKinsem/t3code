@@ -262,6 +262,35 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
 const CUT_TURN_SETTLED = "cut-turn-settled";
 const RETRY_ADMISSION = "retry-admission";
 
+const EXPANDED_PROJECT_CONTEXT_IDS_ATTR = /<project_context_expanded\s+ids="([^"]+)">/;
+const LEGACY_EXPANDED_PROJECT_CONTEXT_BLOCK =
+  /<project_context_expanded>\n([\s\S]*?)\n<\/project_context_expanded>/;
+const EXPANDED_PROJECT_CONTEXT_ITEM_ID =
+  /^-\s+\[[^\]]+\]\s+.*?\(id=([^,)\s]+)(?:,\s*rev=\d+\):|\)(?:: |…|$))/gm;
+
+/**
+ * Extracts memory/library IDs pre-expanded into a delegated task prompt from either local
+ * `<project_context_selected ids="...">` or remote `<project_context_expanded [ids="..."]>` blocks.
+ */
+export function extractDelegatedPreExpandedProjectContextIds(text: string): ReadonlyArray<string> {
+  const ids = new Set<string>(extractPreExpandedProjectContextIds(text));
+  const attrMatch = EXPANDED_PROJECT_CONTEXT_IDS_ATTR.exec(text);
+  if (attrMatch?.[1] !== undefined) {
+    for (const raw of attrMatch[1].split(",")) {
+      const trimmed = raw.trim();
+      if (trimmed.length > 0) ids.add(trimmed);
+    }
+  }
+  const legacyMatch = LEGACY_EXPANDED_PROJECT_CONTEXT_BLOCK.exec(text);
+  if (legacyMatch?.[1] !== undefined) {
+    for (const match of legacyMatch[1].matchAll(EXPANDED_PROJECT_CONTEXT_ITEM_ID)) {
+      const trimmed = match[1]?.trim();
+      if (trimmed !== undefined && trimmed.length > 0) ids.add(trimmed);
+    }
+  }
+  return [...ids];
+}
+
 /**
  * The latest cancelled or interrupted turn when no adapter said whether it kept the request. Later
  * runs whose request the provider never got are passed over, since a session carries a stopped
@@ -3563,10 +3592,39 @@ export const layer: Layer.Layer<
                 pushPriorKey(targetThread.id);
               }
             }
-            const preExpandedIds =
-              isDelegatedAppThread(projection.thread) && survivingDeliveredTurns.length === 0
-                ? extractPreExpandedProjectContextIds(userText)
-                : [];
+            const preExpandedIds: ReadonlyArray<string> = isDelegatedAppThread(projection.thread)
+              ? survivingDeliveredTurns.length === 0
+                ? extractDelegatedPreExpandedProjectContextIds(userText)
+                : projection.thread.delegatedFrom != null
+                  ? yield* (() => {
+                      const initialRun = projection.runs
+                        .filter((candidate) => candidate.ordinal < run.ordinal)
+                        .toSorted((left, right) => left.ordinal - right.ordinal)[0];
+                      if (initialRun === undefined) {
+                        return Effect.succeed([] as ReadonlyArray<string>);
+                      }
+                      const inMemory = projection.messages.find(
+                        (candidate) => candidate.id === initialRun.userMessageId,
+                      );
+                      if (inMemory !== undefined) {
+                        return Effect.succeed(
+                          extractDelegatedPreExpandedProjectContextIds(inMemory.text),
+                        );
+                      }
+                      return projectionStore
+                        .getMessagesById(projection.thread.id, [initialRun.userMessageId])
+                        .pipe(
+                          Effect.map((messagesById) => {
+                            const initialMessage = messagesById.get(initialRun.userMessageId);
+                            return initialMessage === undefined
+                              ? []
+                              : extractDelegatedPreExpandedProjectContextIds(initialMessage.text);
+                          }),
+                          Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+                        );
+                    })()
+                  : []
+              : [];
             const runById = new Map(projection.runs.map((candidate) => [candidate.id, candidate]));
             const attemptStartedAtById = new Map(
               projection.attempts.map((runAttempt) => [runAttempt.id, runAttempt.startedAt]),

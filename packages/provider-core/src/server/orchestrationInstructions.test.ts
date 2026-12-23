@@ -193,4 +193,129 @@ describe("T3 device instructions", () => {
     const prose = "Why does <t3_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
   });
+
+  it("trims delegated worker ACP instructions by >= 70% (< 1,500 chars) while preserving parent instructions", () => {
+    const parentEnvelope = t3AcpPromptWithInstructions({
+      prompt: "Coordinate the release.",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: true,
+        toolExposure: "deferred-proxy",
+      },
+    });
+    const workerEnvelope = t3AcpPromptWithInstructions({
+      prompt: "Implement the fix.",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: true,
+        toolExposure: "deferred-proxy",
+        isDelegatedWorker: true,
+        directMcpConnected: true,
+      },
+    });
+    const extractBlock = (envelope: string) =>
+      /<t3_code_instructions>[\s\S]*?<\/t3_code_instructions>/.exec(envelope)?.[0] ?? "";
+    const parentBlock = extractBlock(parentEnvelope);
+    const workerBlock = extractBlock(workerEnvelope);
+
+    assert.isAbove(parentBlock.length, 6_000);
+    assert.isBelow(workerBlock.length, 1_500);
+    assert.isAtLeast((parentBlock.length - workerBlock.length) / parentBlock.length, 0.7);
+    assert.include(parentBlock, "t3_thread_launch");
+    assert.include(parentBlock, "t3_environment_link");
+    assert.include(parentBlock, "t3_theme_set");
+    assert.include(parentBlock, "t3_mcp_server_update");
+    assert.include(parentBlock, "## T3 Code browser");
+
+    assert.include(workerBlock, "## T3 Code interaction mode: Default");
+    assert.include(workerBlock, "## T3 Code delegated worker");
+    assert.include(workerBlock, "tool_search");
+    assert.notInclude(workerBlock, "t3_thread_launch");
+    assert.notInclude(workerBlock, "t3_environment_link");
+    assert.notInclude(workerBlock, "t3_theme_set");
+    assert.notInclude(workerBlock, "t3_mcp_server_update");
+    assert.notInclude(workerBlock, "request_secret");
+    assert.notInclude(workerBlock, "## T3 Code browser");
+    assert.notInclude(workerBlock, "ACP fallback:");
+
+    // Even when direct MCP is unconfirmed, a delegated worker stays below 1,500 chars.
+    const workerFallbackEnvelope = t3AcpPromptWithInstructions({
+      prompt: "Implement the fix.",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: true,
+        toolExposure: "deferred-proxy",
+        isDelegatedWorker: true,
+        directMcpConnected: false,
+      },
+    });
+    const workerFallbackBlock = extractBlock(workerFallbackEnvelope);
+    assert.include(workerFallbackBlock, "ACP fallback:");
+    assert.isBelow(workerFallbackBlock.length, 1_500);
+  });
+
+  it("omits ACP fallback when direct MCP is connected and avoids turn-2 resends when confirmed later", () => {
+    const baseState = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+    } as const;
+    const withFallback = t3AcpPromptWithInstructions({
+      prompt: "Turn 1",
+      state: { ...baseState, directMcpConnected: false },
+    });
+    const direct = t3AcpPromptWithInstructions({
+      prompt: "Turn 1",
+      state: { ...baseState, directMcpConnected: true },
+    });
+    assert.include(withFallback, "ACP fallback:");
+    assert.notInclude(direct, "ACP fallback:");
+    assert.isAtLeast(withFallback.length - direct.length, 650);
+
+    // Confirming direct MCP after Turn 1 already delivered fallback does not resend instructions.
+    assert.equal(
+      t3AcpPromptWithInstructions({
+        prompt: "Turn 2",
+        state: { ...baseState, directMcpConnected: true },
+        previousState: { ...baseState, directMcpConnected: false },
+      }),
+      "Turn 2",
+    );
+    // Losing direct MCP after Turn 1 omitted fallback resends with fallback instructions.
+    const degraded = t3AcpPromptWithInstructions({
+      prompt: "Turn 2",
+      state: { ...baseState, directMcpConnected: false },
+      previousState: { ...baseState, directMcpConnected: true },
+    });
+    assert.include(degraded, "ACP fallback:");
+  });
+
+  it("trims prompt and system orchestration instructions for delegated workers", () => {
+    const workerPrompt = t3OrchestrationPrompt({
+      prompt: "Run tests.",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: true,
+      orchestrationDelivered: false,
+      deviceInstructionsDelivered: false,
+      browserInstructionsDelivered: false,
+      isDelegatedWorker: true,
+    });
+    assert.include(workerPrompt, "## T3 Code delegated worker");
+    assert.notInclude(workerPrompt, "## T3 Code browser");
+    assert.notInclude(workerPrompt, "t3_thread_launch");
+
+    const workerSystem = t3OrchestrationSystemPrompt(true, false, true, true);
+    assert.isDefined(workerSystem);
+    assert.include(workerSystem, "## T3 Code delegated worker");
+    assert.notInclude(workerSystem, "## T3 Code browser");
+    assert.notInclude(workerSystem, "t3_thread_launch");
+  });
 });

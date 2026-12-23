@@ -110,6 +110,15 @@ export class McpProviderSessions extends Context.Service<
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
     readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
+    /** Records that an MCP client connected directly and listed T3 tools for this provider session. */
+    readonly recordDirectMcpToolsListed: (
+      threadId: ThreadId,
+      providerSessionId: string,
+    ) => Effect.Effect<void>;
+    readonly hasDirectMcpToolsListed: (
+      threadId: ThreadId,
+      providerSessionId: string,
+    ) => Effect.Effect<boolean>;
     readonly recordHtmlRender: (
       threadId: ThreadId,
       input: {
@@ -294,6 +303,7 @@ const clearThreadToolResults = (state: ToolResultState, threadId: ThreadId): Too
 
 interface ThreadStoreState {
   readonly sessions: ReadonlyMap<ThreadId, McpProviderSessionConfig>;
+  readonly directMcpToolsListed: ReadonlyMap<ThreadId, string>;
   readonly htmlRenders: ReadonlyMap<ThreadId, ReadonlyArray<KeptHtmlRender>>;
   readonly toolResultState: ToolResultState;
   readonly approvalRequests: ReadonlyMap<ThreadId, ReadonlyArray<KeptApprovalRequest>>;
@@ -334,6 +344,7 @@ const make = Effect.gen(function* () {
   };
   const store = yield* Ref.make<ThreadStoreState>({
     sessions: new Map(),
+    directMcpToolsListed: new Map(),
     htmlRenders: new Map(),
     toolResultState: { entries: new Map(), epochs: new Map() },
     approvalRequests: new Map(),
@@ -447,6 +458,7 @@ const make = Effect.gen(function* () {
         }
         return {
           sessions,
+          directMcpToolsListed: withoutThread(current.directMcpToolsListed, config.threadId),
           htmlRenders: withoutThread(current.htmlRenders, config.threadId),
           toolResultState: clearThreadToolResults(current.toolResultState, config.threadId),
           approvalRequests: withoutThread(current.approvalRequests, config.threadId),
@@ -459,11 +471,42 @@ const make = Effect.gen(function* () {
     clear: Effect.fn("McpProviderSessions.clear")(function (threadId) {
       return Ref.update(store, (current) => ({
         sessions: withoutThread(current.sessions, threadId),
+        directMcpToolsListed: withoutThread(current.directMcpToolsListed, threadId),
         htmlRenders: withoutThread(current.htmlRenders, threadId),
         toolResultState: clearThreadToolResults(current.toolResultState, threadId),
         approvalRequests: withoutThread(current.approvalRequests, threadId),
       }));
     }),
+    recordDirectMcpToolsListed: Effect.fn("McpProviderSessions.recordDirectMcpToolsListed")(
+      function (threadId, providerSessionId) {
+        return Ref.update(store, (current) => {
+          if (current.directMcpToolsListed.get(threadId) === providerSessionId) {
+            return current;
+          }
+          const activeSession = current.sessions.get(threadId);
+          if (
+            activeSession !== undefined &&
+            activeSession.providerSessionId !== providerSessionId
+          ) {
+            return current;
+          }
+          return {
+            ...current,
+            directMcpToolsListed: new Map(current.directMcpToolsListed).set(
+              threadId,
+              providerSessionId,
+            ),
+          };
+        });
+      },
+    ),
+    hasDirectMcpToolsListed: Effect.fn("McpProviderSessions.hasDirectMcpToolsListed")(
+      function (threadId, providerSessionId) {
+        return Ref.get(store).pipe(
+          Effect.map((current) => current.directMcpToolsListed.get(threadId) === providerSessionId),
+        );
+      },
+    ),
     recordHtmlRender: Effect.fn("McpProviderSessions.recordHtmlRender")(
       function (threadId, input, reference) {
         return Ref.update(store, (current) => ({
