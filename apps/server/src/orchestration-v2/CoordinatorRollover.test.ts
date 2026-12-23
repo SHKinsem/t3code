@@ -2109,7 +2109,7 @@ describe("CoordinatorRollover", () => {
       expect(startedTurns[2]?.nativeThreadId).toBe(startedTurns[0]?.nativeThreadId);
       expect(startedTurns[2]?.text).toContain("<project_context_delta>");
       expect(startedTurns[2]?.text).toContain("<project_context_index>");
-      expect(startedTurns[2]?.text).toContain(`Build target (id=${addedMemory.id}, rev=1)`);
+      expect(startedTurns[2]?.text).toContain(`- ${addedMemory.id} [decision] Build target`);
       expect(startedTurns[2]?.text).not.toContain("Target Windows x64 Electron installer.");
       expect(startedTurns[2]?.text).not.toContain("<project_instructions>");
 

@@ -4004,7 +4004,9 @@ describe("AcpAdapter", () => {
           });
         const declineAsk = Effect.fn("declineAsk")(function* (id: string, target?: string) {
           const fiber = yield* requestEdit(id, target).pipe(Effect.forkScoped);
-          const req = yield* t1.awaitRequest((r) => r.status === "pending" && r.id.includes(id));
+          const req = yield* t1.awaitRequest(
+            (r) => r.status === "pending" && r.nativeRequestRef?.nativeId === id,
+          );
           yield* t1.respond({ requestId: req.id, decision: "decline" });
           assert.deepEqual((yield* Fiber.join(fiber)).outcome, {
             outcome: "selected",
