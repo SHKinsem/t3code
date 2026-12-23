@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -51,6 +52,8 @@ export class PeerMcpClient extends Context.Service<
       readonly questionCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      /** Optional client-side timeout for the `tools/call` HTTP request + body read (excludes link resolution and session handshake). */
+      readonly requestTimeout?: Duration.Duration | undefined;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -121,6 +124,9 @@ class PeerGatewayError extends Schema.TaggedError<PeerGatewayError>()("PeerGatew
   status: Schema.Number,
   toolRequestSent: Schema.Boolean,
 }) {}
+
+/** The tool request left and its client-side `requestTimeout` elapsed before a reply arrived. */
+class PeerReplyTimedOut extends Schema.TaggedError<PeerReplyTimedOut>()("PeerReplyTimedOut", {}) {}
 
 /** A peer link problem, as the agent that asked hears it. */
 const fromLinkError = (error: PeerLinkError) =>
@@ -303,11 +309,27 @@ const make = Effect.gen(function* () {
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
-      let response = yield* callOnce(sessionId);
+      const invokeOnce = (activeSessionId: string) => {
+        const request = Effect.gen(function* () {
+          const response = yield* callOnce(activeSessionId);
+          // 404 is renewed with a fresh session; only read the body when the request answered 200.
+          const text = response.status === 200 ? yield* response.text : undefined;
+          return { response, text };
+        });
+        return input.requestTimeout === undefined
+          ? request
+          : request.pipe(
+              Effect.timeoutOrElse({
+                duration: input.requestTimeout,
+                orElse: () => Effect.fail(new PeerReplyTimedOut()),
+              }),
+            );
+      };
+      let { response, text: responseText } = yield* invokeOnce(sessionId);
       if (response.status === 404) {
         const renewed = yield* openSession(resolved, limitHeader);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
-        response = yield* callOnce(renewed);
+        ({ response, text: responseText } = yield* invokeOnce(renewed));
       }
       if (response.status === 401) {
         return yield* new OrchestratorMcpFailure({
@@ -328,7 +350,7 @@ const make = Effect.gen(function* () {
       }
       yield* recordLinkExpiry(resolved.link, response.headers);
       const body = yield* decodeToolCallResponse(
-        responseJson(response.headers["content-type"], yield* response.text),
+        responseJson(response.headers["content-type"], responseText ?? ""),
       ).pipe(
         Effect.mapError(
           () =>
@@ -388,6 +410,7 @@ const make = Effect.gen(function* () {
           error._tag === "HttpClientError" ||
           error._tag === "PeerSessionNotStarted" ||
           error._tag === "PeerGatewayError" ||
+          error._tag === "PeerReplyTimedOut" ||
           (error._tag === "PeerLinkError" && error.reason === "unreachable")
             ? Effect.void
             : links.recordOutcome(input.environmentId, { error: error.message }),
@@ -399,8 +422,9 @@ const make = Effect.gen(function* () {
           PeerSessionNotStarted: () => Effect.fail(transportFailure.sessionNotStarted),
           PeerGatewayError: (error) =>
             Effect.fail(transportFailure.gateway(error.status, error.toolRequestSent)),
-          // Past the handshake, so the tool request left before the transport dropped.
+          // Past the handshake, so the tool request left before the transport dropped or stalled.
           HttpClientError: () => Effect.fail(transportFailure.replyLost),
+          PeerReplyTimedOut: () => Effect.fail(transportFailure.replyLost),
         }),
         Effect.flatMap(Effect.fromResult),
       ),

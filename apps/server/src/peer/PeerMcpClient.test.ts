@@ -87,6 +87,7 @@ const layerFixedPeerLink = (
 const probeThrough = Effect.fn(function* (
   http: HttpClient.HttpClient,
   links: Partial<PeerLinks.PeerLinks["Service"]> = {},
+  requestTimeout?: Duration.Duration,
 ) {
   const box = descriptorOf("environment-box", "Box");
   const context = yield* Layer.build(
@@ -105,6 +106,7 @@ const probeThrough = Effect.fn(function* (
     tool: "probe",
     arguments: {},
     limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+    ...(requestTimeout === undefined ? {} : { requestTimeout }),
     success: Result,
   });
 });
@@ -384,4 +386,124 @@ it.effect.each([
     // A lost transport says nothing lasting about the link, so the listing stays clean.
     expect(outcomes).toEqual([]);
   }),
+);
+
+it.effect(
+  "requestTimeout bounds only the tool call and body read, excluding resolve and session handshake",
+  () =>
+    Effect.gen(function* () {
+      const outcomes: Array<string | null> = [];
+      const resolveArrived = yield* Deferred.make<void>();
+      const resolveDone = yield* Deferred.make<void>();
+      const initArrived = yield* Deferred.make<void>();
+      const initDone = yield* Deferred.make<void>();
+      const callArrived = yield* Queue.unbounded<number>();
+      const call1Done = yield* Deferred.make<void>();
+      const box = descriptorOf("environment-box", "Box");
+      let requests = 0;
+
+      const http = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          const index = requests++;
+          if (index === 0) {
+            // Initialize handshake sleeps longer than requestTimeout (5s) but under probeTimeout (10s).
+            yield* Deferred.succeed(initArrived, undefined);
+            yield* Deferred.await(initDone);
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response("", { status: 200, headers: { "mcp-session-id": "session" } }),
+            );
+          }
+          if (index === 1) {
+            return HttpClientResponse.fromWeb(request, new Response("", { status: 202 }));
+          }
+          yield* Queue.offer(callArrived, index);
+          if (index === 2) {
+            // First tool call answers within requestTimeout (2s < 5s) even after slow resolve + handshake.
+            yield* Deferred.await(call1Done);
+            return HttpClientResponse.fromWeb(request, new Response(probeResult, { status: 200 }));
+          }
+          if (index === 3) {
+            // Second tool call stalls before answering headers.
+            return yield* Effect.never;
+          }
+          // Third tool call flushes 200 headers immediately, then stalls mid-body stream.
+          const stream = new ReadableStream<Uint8Array>({
+            start() {
+              // Never enqueues or closes.
+            },
+          });
+          return HttpClientResponse.fromWeb(request, new Response(stream, { status: 200 }));
+        }),
+      );
+
+      let firstResolve = true;
+      const probe = yield* probeThrough(
+        http,
+        {
+          resolve: () =>
+            Effect.gen(function* () {
+              if (firstResolve) {
+                firstResolve = false;
+                yield* Deferred.succeed(resolveArrived, undefined);
+                yield* Deferred.await(resolveDone);
+              }
+              return {
+                link: {
+                  environmentId: box.environmentId,
+                  label: box.label,
+                  urls: ["https://peer.example"],
+                  access: "auto" as const,
+                  linkedAt: DateTime.makeUnsafe(0),
+                  expiresAt: DateTime.makeUnsafe(1),
+                  lastReachedAt: null,
+                  lastError: null,
+                },
+                url: "https://peer.example",
+                token: "fixture",
+                capabilities: box.capabilities,
+              };
+            }),
+          recordOutcome: (_environmentId, outcome) =>
+            Effect.sync(() => {
+              outcomes.push(outcome.error);
+            }),
+        },
+        Duration.seconds(5),
+      );
+
+      // 1) Slow link resolution (8s) + slow handshake (8s) must NOT consume the 5s requestTimeout.
+      const call1 = yield* Effect.forkScoped(probe);
+      yield* Deferred.await(resolveArrived);
+      yield* TestClock.adjust(Duration.seconds(8));
+      yield* Deferred.succeed(resolveDone, undefined);
+      yield* Deferred.await(initArrived);
+      yield* TestClock.adjust(Duration.seconds(8));
+      yield* Deferred.succeed(initDone, undefined);
+      expect(yield* Queue.take(callArrived)).toBe(2);
+      yield* TestClock.adjust(Duration.seconds(2));
+      yield* Deferred.succeed(call1Done, undefined);
+      expect(yield* Fiber.join(call1)).toEqual({ modes: "approval-required/plan" });
+
+      // 2) A stalled tool call (no headers) fails with replyLost after 5s without polluting link outcome.
+      const call2 = yield* probe.pipe(Effect.flip, Effect.forkScoped);
+      expect(yield* Queue.take(callArrived)).toBe(3);
+      yield* TestClock.adjust(Duration.seconds(5));
+      expect(yield* Fiber.join(call2)).toMatchObject({
+        code: PeerMcpClient.transportFailure.replyLost.code,
+        message: PeerMcpClient.transportFailure.replyLost.message,
+      });
+
+      // 3) A tool call that answers 200 headers then stalls mid-body also fails with replyLost after 5s.
+      const call3 = yield* probe.pipe(Effect.flip, Effect.forkScoped);
+      expect(yield* Queue.take(callArrived)).toBe(4);
+      yield* TestClock.adjust(Duration.seconds(5));
+      expect(yield* Fiber.join(call3)).toMatchObject({
+        code: PeerMcpClient.transportFailure.replyLost.code,
+        message: PeerMcpClient.transportFailure.replyLost.message,
+      });
+
+      // Only the successful call recorded a null outcome; neither timeout poisoned the link.
+      expect(outcomes).toEqual([null]);
+    }),
 );

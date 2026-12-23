@@ -14,6 +14,7 @@ import {
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
@@ -88,6 +89,11 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
   message:
     "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
 });
+
+/** Extra client-side budget beyond the peer's `timeoutMs` before treating a silent wait as dropped. */
+const WAIT_RESPONSE_GRACE_MS = 30_000;
+/** Client-side budget for short follower/control calls (`readThread`, `interruptThread`) so a half-open TCP stream cannot stall forever. */
+const SHORT_CALL_TIMEOUT_MS = 60_000;
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 
@@ -173,7 +179,10 @@ const make = Effect.gen(function* () {
     success: Schema.Top,
     environmentId: EnvironmentId,
     params: unknown,
-    questionCursor?: string,
+    options?: {
+      readonly questionCursor?: string | undefined;
+      readonly requestTimeout?: Duration.Duration | undefined;
+    },
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
@@ -203,7 +212,8 @@ const make = Effect.gen(function* () {
     return yield* peers.call({
       environmentId,
       tool: toolName,
-      questionCursor,
+      questionCursor: options?.questionCursor,
+      requestTimeout: options?.requestTimeout,
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
@@ -219,6 +229,7 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadReadResult,
       environmentId,
       input,
+      { requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS) },
     );
 
   const interruptThread: PeerForwarding["Service"]["interruptThread"] = (
@@ -233,6 +244,7 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadInterruptResult,
       environmentId,
       input,
+      { requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS) },
     );
 
   const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
@@ -240,8 +252,12 @@ const make = Effect.gen(function* () {
     environmentId,
     input,
     questionCursor,
-  ) =>
-    forward<OrchestratorMcpThreadWaitResult>(
+  ) => {
+    const timeoutMs = Math.min(
+      MAX_WAIT_TIMEOUT_MS,
+      Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
+    );
+    return forward<OrchestratorMcpThreadWaitResult>(
       scope,
       "t3_thread_wait",
       OrchestratorMcpThreadWaitInput,
@@ -249,13 +265,14 @@ const make = Effect.gen(function* () {
       environmentId,
       {
         ...input,
-        timeoutMs: Math.min(
-          MAX_WAIT_TIMEOUT_MS,
-          Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
-        ),
+        timeoutMs,
       },
-      questionCursor,
+      {
+        questionCursor,
+        requestTimeout: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
+      },
     );
+  };
 
   // While a policy turns links off, agents start nothing over them. Tasks already running there
   // keep following through readThread, waitForThread and interruptThread, so they still finish.
@@ -272,10 +289,16 @@ const make = Effect.gen(function* () {
   };
 
   const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+    const requestTimeout =
+      tool.name === "t3_thread_read" || tool.name === "t3_thread_interrupt"
+        ? Duration.millis(SHORT_CALL_TIMEOUT_MS)
+        : undefined;
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
-      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args);
+      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args, {
+        requestTimeout,
+      });
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,

@@ -150,6 +150,7 @@ import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
   REMOTE_DELEGATED_TASK_CONDITION,
+  REMOTE_DELEGATED_TASK_NEEDS_STOP,
 } from "./remoteDelegatedTask.ts";
 import {
   isFoldableTurnItemCandidate,
@@ -1088,7 +1089,11 @@ export interface ProjectionStoreV2Shape {
    * including a Stop after the task had its result.
    */
   readonly getOpenRemoteDelegatedTasks: Effect.Effect<
-    ReadonlyArray<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }>,
+    ReadonlyArray<{
+      readonly parentThreadId: ThreadId;
+      readonly taskId: NodeId;
+      readonly needsStop?: true;
+    }>,
     ProjectionStoreV2Error
   >;
   readonly getTurnStartContext: (
@@ -13508,8 +13513,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const getOpenRemoteDelegatedTasks: ProjectionStoreV2Shape["getOpenRemoteDelegatedTasks"] = sql<{
       readonly thread_id: string;
       readonly subagent_id: string;
+      readonly needs_stop: number;
     }>`
-      SELECT thread_id, subagent_id FROM orchestration_v2_projection_subagents
+      SELECT
+        thread_id,
+        subagent_id,
+        CASE WHEN ${sql.literal(REMOTE_DELEGATED_TASK_NEEDS_STOP)} THEN 1 ELSE 0 END AS needs_stop
+      FROM orchestration_v2_projection_subagents
         INDEXED BY orchestration_v2_projection_subagents_remote_idx
       WHERE ${sql.literal(REMOTE_DELEGATED_TASK_CONDITION)}
         AND ${sql.literal(OPEN_REMOTE_DELEGATED_TASK)} = 1
@@ -13518,6 +13528,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         rows.map((row) => ({
           parentThreadId: ThreadId.make(row.thread_id),
           taskId: NodeId.make(row.subagent_id),
+          ...(row.needs_stop === 1 ? { needsStop: true as const } : {}),
         })),
       ),
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),

@@ -6,6 +6,18 @@ export const REMOTE_DELEGATED_TASK_CONDITION = `origin = 'app_owned' AND child_t
   AND json_valid(payload_json) AND json_type(payload_json, '$.remoteChild') = 'object'`;
 
 /**
+ * A remote delegated task that owes a stop on the peer (cancelled/interrupted locally without
+ * reaching there yet, or stopped after already recording a result).
+ */
+export const REMOTE_DELEGATED_TASK_NEEDS_STOP = `(
+  (
+    json_extract(payload_json, '$.status') IN ('cancelled', 'interrupted')
+    AND json_type(payload_json, '$.remoteChild.stoppedThere') IS NOT 'true'
+  )
+  OR json_type(payload_json, '$.remoteChild.stoppedThere') = 'false'
+)`;
+
+/**
  * A remote delegated task that startup recovery must follow again: still running there, or owing
  * a stop. It leads the index, so recovery seeks it; reads compare it with `= 1`.
  */

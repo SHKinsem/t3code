@@ -78,6 +78,8 @@ const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
 const PENDING_WAIT_MS = 15 * 1_000;
 /** A linked environment that stops answering is retried, backing off to this. */
 const FOLLOW_MAX_BACKOFF = Duration.minutes(5);
+/** How often the open remote task index is reconciled to catch any task missing a follower. */
+const FOLLOW_RECONCILE_INTERVAL = Duration.minutes(1);
 /** A follower that hits this many defects in a row fails its task instead of retrying. */
 const FOLLOW_MAX_DEFECTS = 3;
 /** How a follower retries; tests step it by hand. */
@@ -90,6 +92,13 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
           Effect.succeed(Duration.min(duration, FOLLOW_MAX_BACKOFF)),
         ),
       ),
+  },
+);
+/** How often open remote tasks are reconciled after startup; tests step it by hand. */
+export const FollowReconcileSchedule = Context.Reference<Schedule.Schedule<unknown>>(
+  "t3/peer/RemoteDelegation/FollowReconcileSchedule",
+  {
+    defaultValue: () => Schedule.spaced(FOLLOW_RECONCILE_INTERVAL),
   },
 );
 
@@ -138,9 +147,9 @@ export class RemoteDelegation extends Context.Service<
     >;
     /**
      * A `t3_thread_send` there that started or queued a run on the thread of
-     * one of this thread's tasks that has its result: like a follow-up to a
-     * finished child here, that run is a new task, whose id the send returns.
-     * Any other send is returned as it came.
+     * one of this thread's remote tasks (finished, or still running a different
+     * run id): that run is a new task, whose id the send returns. Any other send
+     * is returned as it came.
      */
     readonly followUp: (
       scope: McpInvocationContext.McpInvocationScope,
@@ -260,6 +269,7 @@ export function annotateRemoteExpandedProjectContextIds(projectContextBlock: str
 
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
+  const followReconcile = yield* FollowReconcileSchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -758,7 +768,7 @@ const make = Effect.gen(function* () {
           message: "The delegated task was not recorded.",
         });
       }
-      yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
+      yield* ensureFollowing(scope.thread.threadId, taskId);
       return { taskId, ...(modelWarning === undefined ? {} : { warning: modelWarning }) };
     },
   );
@@ -778,12 +788,24 @@ const make = Effect.gen(function* () {
       const isThere = (task: OrchestrationV2Subagent) =>
         task.remoteChild?.environmentId === environmentId &&
         task.remoteChild.threadId === sent.threadId;
-      const finished = parent?.subagents.find((task) => isThere(task) && task.result !== null);
+      // Remote tasks are run-scoped when launched with a runId: Run 1's follower settles when
+      // Run 1 ends and does not wait for a later run queued while Run 1 is still active.
+      const existing =
+        parent?.subagents.find(
+          (task) => isThere(task) && task.model !== null && task.result !== null,
+        ) ??
+        parent?.subagents.find(
+          (task) =>
+            isThere(task) &&
+            task.model !== null &&
+            task.remoteChild?.runId !== undefined &&
+            task.remoteChild.runId !== sent.runId,
+        );
       // Bound as a follow-up here is: a background caller's foreground run may have ended.
       const parentRun = parent === undefined ? null : followUpOwnerRun(parent.runs);
       if (
-        finished?.remoteChild === undefined ||
-        finished.model === null ||
+        existing?.remoteChild === undefined ||
+        existing.model === null ||
         parentRun === null ||
         parentRun.rootNodeId === null
       )
@@ -800,13 +822,13 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task: request.message,
-          ...(finished.title === null ? {} : { title: finished.title }),
-          driver: finished.driver,
-          modelSelection: { instanceId: finished.providerInstanceId, model: finished.model },
+          ...(existing.title === null ? {} : { title: existing.title }),
+          driver: existing.driver,
+          modelSelection: { instanceId: existing.providerInstanceId, model: existing.model },
           remoteChild: {
             environmentId,
             threadId: sent.threadId,
-            label: finished.remoteChild.label,
+            label: existing.remoteChild.label,
             runId: sent.runId,
           },
           completionWake: "always",
@@ -846,7 +868,7 @@ const make = Effect.gen(function* () {
               Effect.orElseSucceed(() => undefined),
             );
       if (taskId === undefined) return sent;
-      yield* followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers));
+      yield* ensureFollowing(parentThreadId, taskId);
       return { ...sent, taskId };
     },
   );
@@ -1264,33 +1286,37 @@ const make = Effect.gen(function* () {
     questions: Set<RuntimeRequestId>,
   ): Effect.Effect<void> =>
     Effect.suspend(() => {
-      let defects = 0;
       const alertedWatchdogSilentSince = new Set<string>();
-      const noDefect = Effect.sync(() => {
-        defects = 0;
+      const followStep = Effect.suspend(() => {
+        let defects = 0;
+        const noDefect = Effect.sync(() => {
+          defects = 0;
+        });
+        return followOnce(parentThreadId, taskId, questions, alertedWatchdogSilentSince).pipe(
+          Effect.catchTags({
+            OrchestratorMcpFailure: Effect.fn("RemoteDelegation.followFailed")(function* (error) {
+              const reason = yield* finalReason(parentThreadId, taskId, error);
+              if (reason === undefined) return yield* error;
+              // Gone there, or no link to reach it by: nothing left to stop there.
+              const { task } = yield* readTask(parentThreadId, taskId);
+              const stopCount = task?.remoteChild?.stopCount;
+              yield* complete(parentThreadId, taskId, "failed", reason, "stopped", stopCount);
+              return true;
+            }),
+          }),
+          Effect.tapError(() => noDefect),
+          Effect.tapDefect(() =>
+            Effect.sync(() => {
+              defects += 1;
+            }),
+          ),
+          failOnDefect,
+          Effect.retry({ schedule: followRetry, while: () => defects < FOLLOW_MAX_DEFECTS }),
+        );
       });
-      return followOnce(parentThreadId, taskId, questions, alertedWatchdogSilentSince).pipe(
-        Effect.tap(noDefect),
-        // `false` means it is still running there: follow again straight away.
+      return followStep.pipe(
+        // `false` means it is still running there: follow again straight away with a fresh retry schedule.
         Effect.repeat({ while: (done) => !done }),
-        Effect.catchTags({
-          OrchestratorMcpFailure: Effect.fn("RemoteDelegation.followFailed")(function* (error) {
-            const reason = yield* finalReason(parentThreadId, taskId, error);
-            if (reason === undefined) return yield* error;
-            // Gone there, or no link to reach it by: nothing left to stop there.
-            const { task } = yield* readTask(parentThreadId, taskId);
-            const stopCount = task?.remoteChild?.stopCount;
-            yield* complete(parentThreadId, taskId, "failed", reason, "stopped", stopCount);
-          }),
-        }),
-        Effect.tapError(() => noDefect),
-        Effect.tapDefect(() =>
-          Effect.sync(() => {
-            defects += 1;
-          }),
-        ),
-        failOnDefect,
-        Effect.retry({ schedule: followRetry, while: () => defects < FOLLOW_MAX_DEFECTS }),
         Effect.catch(
           Effect.fn("RemoteDelegation.followGaveUp")(
             function* () {
@@ -1537,12 +1563,13 @@ const make = Effect.gen(function* () {
     parentThreadId: ThreadId,
     taskId: NodeId,
     questions = new Set<RuntimeRequestId>(),
+    rerunIfActive = true,
   ) =>
     Effect.suspend(() => {
       const running = following.get(taskId);
       if (running !== undefined) {
         for (const id of questions) running.questions.add(id);
-        running.again = true;
+        if (rerunIfActive) running.again = true;
         return Effect.void;
       }
       const state = { again: false, questions: new Set(questions) };
@@ -1566,6 +1593,21 @@ const make = Effect.gen(function* () {
         ),
       );
     });
+
+  /**
+   * Starts a follower if none is running for `taskId`, without bumping an active follower's
+   * `again` flag. `startImmediately: true` claims `following` synchronously so concurrent callers
+   * (e.g. `delegate`/`followUp` racing the lifecycle stream) never double-start or trigger extra polls.
+   */
+  const ensureFollowing = (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    questions?: Set<RuntimeRequestId>,
+  ) =>
+    followOne(parentThreadId, taskId, questions, false).pipe(
+      Effect.forkIn(followers, { startImmediately: true }),
+      Effect.asVoid,
+    );
 
   const cancel: RemoteDelegation["Service"]["cancel"] = Effect.fn("RemoteDelegation.cancel")(
     function* (scope, task, input) {
@@ -1654,54 +1696,94 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => null),
   );
 
+  const reconcileOpenTasks = Effect.fn("RemoteDelegation.reconcileOpenTasks")(function* (
+    includeQueuedQuestions: boolean,
+  ) {
+    const open = yield* projections.getOpenRemoteDelegatedTasks;
+    yield* Effect.forEach(
+      Map.groupBy(open, (task) => task.parentThreadId),
+      Effect.fn("RemoteDelegation.recoverParent")(function* ([parentThreadId, tasks]) {
+        const queued = new Map<string, Set<RuntimeRequestId>>();
+        if (includeQueuedQuestions) {
+          // An answer while this server was down must also withdraw the queued wake.
+          const { runs } = yield* threads
+            .getThreadRecords(parentThreadId, ["runs"], {
+              runStatuses: ["queued"],
+            })
+            .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+          const prefix = REMOTE_QUESTION_MESSAGE_PREFIX;
+          for (const { userMessageId } of runs) {
+            if (!userMessageId?.startsWith(prefix)) continue;
+            const separator = userMessageId.indexOf(":", prefix.length);
+            if (separator < 0) continue;
+            const key = userMessageId.slice(prefix.length, separator);
+            const id = userMessageId.slice(separator + 1);
+            if (!id.trim()) continue;
+            const ids = queued.get(key) ?? new Set<RuntimeRequestId>();
+            ids.add(RuntimeRequestId.make(id));
+            queued.set(key, ids);
+          }
+        }
+        yield* Effect.forEach(
+          tasks,
+          ({ taskId, needsStop }) => {
+            const taskQuestions = includeQueuedQuestions
+              ? queued.get(encodeURIComponent(taskId))
+              : undefined;
+            return needsStop === true
+              ? followOne(parentThreadId, taskId, taskQuestions, true).pipe(
+                  Effect.forkIn(followers, { startImmediately: true }),
+                  Effect.asVoid,
+                )
+              : ensureFollowing(parentThreadId, taskId, taskQuestions);
+          },
+          { concurrency: "unbounded", discard: true },
+        );
+      }),
+      {
+        concurrency: "unbounded",
+        discard: true,
+      },
+    );
+  });
+
   const start: RemoteDelegation["Service"]["start"] = () =>
     forkParked(
       Effect.gen(function* () {
         // A finished task's follower has ended, so a Stop here that owes its
         // thread there a stop starts it again. Started before the scan below;
-        // a Stop that slips between the two stays owed for the next start.
-        yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) =>
-          event.type === "subagent.updated" && event.payload.remoteChild?.stoppedThere === false
-            ? followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers))
-            : Effect.void,
-        ).pipe(
+        // a Stop or open task that slips between the two is picked up by reconcile.
+        yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) => {
+          if (event.type !== "subagent.updated" || event.payload.remoteChild === undefined) {
+            return Effect.void;
+          }
+          if (event.payload.remoteChild.stoppedThere === false) {
+            return followOne(event.threadId, event.payload.id).pipe(
+              Effect.forkIn(followers, { startImmediately: true }),
+              Effect.asVoid,
+            );
+          }
+          if (event.payload.result === null) {
+            return ensureFollowing(event.threadId, event.payload.id);
+          }
+          return Effect.void;
+        }).pipe(
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),
         );
-        const open = yield* projections.getOpenRemoteDelegatedTasks;
-        yield* Effect.forEach(
-          Map.groupBy(open, (task) => task.parentThreadId),
-          Effect.fn("RemoteDelegation.recoverParent")(function* ([parentThreadId, tasks]) {
-            // An answer while this server was down must also withdraw the queued wake.
-            const { runs } = yield* threads
-              .getThreadRecords(parentThreadId, ["runs"], {
-                runStatuses: ["queued"],
-              })
-              .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-            const prefix = REMOTE_QUESTION_MESSAGE_PREFIX;
-            const queued = new Map<string, Set<RuntimeRequestId>>();
-            for (const { userMessageId } of runs) {
-              if (!userMessageId?.startsWith(prefix)) continue;
-              const separator = userMessageId.indexOf(":", prefix.length);
-              if (separator < 0) continue;
-              const key = userMessageId.slice(prefix.length, separator);
-              const id = userMessageId.slice(separator + 1);
-              if (!id.trim()) continue;
-              const ids = queued.get(key) ?? new Set<RuntimeRequestId>();
-              ids.add(RuntimeRequestId.make(id));
-              queued.set(key, ids);
-            }
-            yield* Effect.forEach(
-              tasks,
-              ({ taskId }) =>
-                followOne(parentThreadId, taskId, queued.get(encodeURIComponent(taskId))),
-              { concurrency: "unbounded", discard: true },
-            );
-          }),
-          {
-            concurrency: "unbounded",
-            discard: true,
-          },
+        let first = true;
+        yield* Effect.suspend(() =>
+          reconcileOpenTasks(first).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                first = false;
+              }),
+            ),
+          ),
+        ).pipe(
+          Effect.ignoreCause({ log: true }),
+          Effect.repeat(followReconcile),
+          Effect.forkIn(followers, { startImmediately: true }),
         );
       }).pipe(Effect.ignoreCause({ log: true })),
     );
