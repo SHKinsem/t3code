@@ -2,12 +2,19 @@
 import * as NodeCrypto from "node:crypto";
 import {
   EnvironmentId,
+  findLegacyShortIdCollisions,
   formatPinnedProjectMemoriesForPrompt,
   formatProgressiveProjectContextForPrompt,
   formatProjectContextDeltaResultForPrompt,
   formatProjectContextReanchorResultForPrompt,
   formatSelectedProjectContextForPrompt,
+  isProjectLibraryItemIdPrefix,
+  isProjectMemoryIdPrefix,
+  isShortenedLegacyProjectLibraryId,
+  isShortenedLegacyProjectMemoryId,
   IsoDateTime,
+  makeShortProjectLibraryItemId,
+  makeShortProjectMemoryId,
   NonNegativeInt,
   PositiveInt,
   PROJECT_CONTEXT_REANCHOR_CONTEXT_RATIO,
@@ -28,6 +35,7 @@ import {
   ProjectMemoryStatus,
   ProviderThreadId,
   resolveCoordinatorRolloverSettings,
+  shortenLegacyProjectContextId,
   ThreadId,
   type ProjectContextApplyMemoryAuditResult,
   type ProjectContextInstructions,
@@ -674,6 +682,82 @@ const make = Effect.gen(function* () {
     `,
   });
 
+  const findLegacyMemoryRowsByPrefix = SqlSchema.findAll({
+    Request: Schema.Struct({
+      projectId: ProjectId,
+      prefixLower: Schema.String,
+    }),
+    Result: MemoryRow,
+    execute: ({ projectId, prefixLower }) => sql`
+      SELECT
+        id AS "id",
+        project_id AS "projectId",
+        category AS "category",
+        title AS "title",
+        content AS "content",
+        status AS "status",
+        pinned AS "pinned",
+        revision AS "revision",
+        source_json AS "source",
+        updated_by_json AS "updatedBy",
+        archived_at AS "archivedAt",
+        last_used_at AS "lastUsedAt",
+        hit_count AS "hitCount",
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
+      FROM project_memories
+      WHERE project_id = ${projectId}
+        AND substr(lower(id), 1, ${prefixLower.length}) = ${prefixLower}
+      LIMIT 2
+    `,
+  });
+
+  const resolveMemoryRow = Effect.fn("ProjectContextService.resolveMemoryRow")(function* (input: {
+    readonly projectId: ProjectId;
+    readonly memoryId: ProjectMemoryId;
+  }) {
+    const exact = yield* findMemoryRow(input);
+    if (Option.isSome(exact)) return exact;
+    if (!isShortenedLegacyProjectMemoryId(input.memoryId)) {
+      return Option.none<typeof MemoryRow.Type>();
+    }
+    const matches = yield* findLegacyMemoryRowsByPrefix({
+      projectId: input.projectId,
+      prefixLower: `${input.memoryId.toLowerCase()}-`,
+    });
+    return matches.length === 1 ? Option.some(matches[0]!) : Option.none<typeof MemoryRow.Type>();
+  });
+
+  const resolveMemoryRowsByIds = Effect.fn("ProjectContextService.resolveMemoryRowsByIds")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly memoryIds: ReadonlyArray<ProjectMemoryId>;
+    }) {
+      const uniqueIds = [...new Set(input.memoryIds)];
+      if (uniqueIds.length === 0) return new Map<ProjectMemoryId, typeof MemoryRow.Type>();
+      const exactRows = yield* findMemoryRowsByIds({
+        projectId: input.projectId,
+        memoryIds: uniqueIds,
+      });
+      const byRequestedId = new Map<ProjectMemoryId, typeof MemoryRow.Type>(
+        exactRows.map((row) => [row.id, row] as const),
+      );
+      for (const requestedId of uniqueIds) {
+        if (byRequestedId.has(requestedId) || !isShortenedLegacyProjectMemoryId(requestedId)) {
+          continue;
+        }
+        const matches = yield* findLegacyMemoryRowsByPrefix({
+          projectId: input.projectId,
+          prefixLower: `${requestedId.toLowerCase()}-`,
+        });
+        if (matches.length === 1) {
+          byRequestedId.set(requestedId, matches[0]!);
+        }
+      }
+      return byRequestedId;
+    },
+  );
+
   const listAllLibraryRows = SqlSchema.findAll({
     Request: ProjectId,
     Result: LibraryItemRow,
@@ -746,6 +830,83 @@ const make = Effect.gen(function* () {
       WHERE project_id = ${projectId} AND id IN ${sql.in(itemIds)}
     `,
   });
+
+  const findLegacyLibraryRowsByPrefix = SqlSchema.findAll({
+    Request: Schema.Struct({
+      projectId: ProjectId,
+      prefixLower: Schema.String,
+    }),
+    Result: LibraryItemRow,
+    execute: ({ projectId, prefixLower }) => sql`
+      SELECT
+        id AS "id",
+        project_id AS "projectId",
+        kind AS "kind",
+        origin AS "origin",
+        title AS "title",
+        summary AS "summary",
+        file_path AS "filePath",
+        url AS "url",
+        environment_id AS "environmentId",
+        thread_id AS "threadId",
+        archived_at AS "archivedAt",
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
+      FROM project_library_items
+      WHERE project_id = ${projectId}
+        AND substr(lower(id), 1, ${prefixLower.length}) = ${prefixLower}
+      LIMIT 2
+    `,
+  });
+
+  const resolveLibraryRow = Effect.fn("ProjectContextService.resolveLibraryRow")(function* (input: {
+    readonly projectId: ProjectId;
+    readonly itemId: ProjectLibraryItemId;
+  }) {
+    const exact = yield* findLibraryRow(input);
+    if (Option.isSome(exact)) return exact;
+    if (!isShortenedLegacyProjectLibraryId(input.itemId)) {
+      return Option.none<typeof LibraryItemRow.Type>();
+    }
+    const matches = yield* findLegacyLibraryRowsByPrefix({
+      projectId: input.projectId,
+      prefixLower: `${input.itemId.toLowerCase()}-`,
+    });
+    return matches.length === 1
+      ? Option.some(matches[0]!)
+      : Option.none<typeof LibraryItemRow.Type>();
+  });
+
+  const resolveLibraryRowsByIds = Effect.fn("ProjectContextService.resolveLibraryRowsByIds")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly itemIds: ReadonlyArray<ProjectLibraryItemId>;
+    }) {
+      const uniqueIds = [...new Set(input.itemIds)];
+      if (uniqueIds.length === 0)
+        return new Map<ProjectLibraryItemId, typeof LibraryItemRow.Type>();
+      const exactRows = yield* findLibraryRowsByIds({
+        projectId: input.projectId,
+        itemIds: uniqueIds,
+      });
+      const byRequestedId = new Map<ProjectLibraryItemId, typeof LibraryItemRow.Type>(
+        exactRows.map((row) => [row.id, row] as const),
+      );
+      for (const requestedId of uniqueIds) {
+        if (byRequestedId.has(requestedId) || !isShortenedLegacyProjectLibraryId(requestedId)) {
+          continue;
+        }
+        const matches = yield* findLegacyLibraryRowsByPrefix({
+          projectId: input.projectId,
+          prefixLower: `${requestedId.toLowerCase()}-`,
+        });
+        if (matches.length === 1) {
+          byRequestedId.set(requestedId, matches[0]!);
+        }
+      }
+      return byRequestedId;
+    },
+  );
 
   const toEntry = (row: typeof MemoryRow.Type): ProjectMemoryEntry => ({
     id: row.id,
@@ -901,7 +1062,7 @@ const make = Effect.gen(function* () {
     );
 
     if (input.memoryId === undefined) {
-      const id = ProjectMemoryId.make(`pmem_${yield* random.uuidV4()}`);
+      const id = makeShortProjectMemoryId(yield* random.uuidV4());
       const revision = PositiveInt.make(1);
       const pinned = input.pinned === true;
       yield* sql`
@@ -943,7 +1104,7 @@ const make = Effect.gen(function* () {
       };
     }
 
-    const existing = yield* findMemoryRow({
+    const existing = yield* resolveMemoryRow({
       projectId: input.projectId,
       memoryId: input.memoryId,
     }).pipe(
@@ -963,6 +1124,7 @@ const make = Effect.gen(function* () {
         id: input.memoryId,
       });
     }
+    const targetMemoryId = existing.value.id;
     const nextRevision = PositiveInt.make(existing.value.revision + 1);
     const nextPinned =
       existing.value.status === "archived"
@@ -980,7 +1142,7 @@ const make = Effect.gen(function* () {
         revision = ${nextRevision},
         updated_by_json = ${actorJson},
         updated_at = ${now}
-      WHERE project_id = ${input.projectId} AND id = ${input.memoryId}
+      WHERE project_id = ${input.projectId} AND id = ${targetMemoryId}
     `.pipe(
       Effect.mapError(
         (cause) =>
@@ -1008,7 +1170,7 @@ const make = Effect.gen(function* () {
     "ProjectContextService.setMemoryStatus",
   )(function* (input) {
     const now = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-    const existing = yield* findMemoryRow({
+    const existing = yield* resolveMemoryRow({
       projectId: input.projectId,
       memoryId: input.memoryId,
     }).pipe(
@@ -1028,6 +1190,7 @@ const make = Effect.gen(function* () {
         id: input.memoryId,
       });
     }
+    const targetMemoryId = existing.value.id;
     const actorJson = yield* encodeMemorySourceJson(input.actor).pipe(
       Effect.mapError(
         (cause) =>
@@ -1050,7 +1213,7 @@ const make = Effect.gen(function* () {
         revision = ${nextRevision},
         updated_by_json = ${actorJson},
         updated_at = ${now}
-      WHERE project_id = ${input.projectId} AND id = ${input.memoryId}
+      WHERE project_id = ${input.projectId} AND id = ${targetMemoryId}
     `.pipe(
       Effect.mapError(
         (cause) =>
@@ -1062,7 +1225,7 @@ const make = Effect.gen(function* () {
       ),
     );
     if (input.status === "archived") {
-      forgetMemoryHitKeys(input.projectId, [input.memoryId]);
+      forgetMemoryHitKeys(input.projectId, [targetMemoryId]);
     }
     yield* notifyChanged(input.projectId);
     return {
@@ -1080,7 +1243,7 @@ const make = Effect.gen(function* () {
     "ProjectContextService.setMemoryPinned",
   )(function* (input) {
     const now = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-    const existing = yield* findMemoryRow({
+    const existing = yield* resolveMemoryRow({
       projectId: input.projectId,
       memoryId: input.memoryId,
     }).pipe(
@@ -1100,6 +1263,7 @@ const make = Effect.gen(function* () {
         id: input.memoryId,
       });
     }
+    const targetMemoryId = existing.value.id;
     if (existing.value.status === "archived" && input.pinned) {
       return yield* new ProjectContextValidationError({
         operation: "update memory pinned state",
@@ -1125,7 +1289,7 @@ const make = Effect.gen(function* () {
         revision = ${nextRevision},
         updated_by_json = ${actorJson},
         updated_at = ${now}
-      WHERE project_id = ${input.projectId} AND id = ${input.memoryId}
+      WHERE project_id = ${input.projectId} AND id = ${targetMemoryId}
     `.pipe(
       Effect.mapError(
         (cause) =>
@@ -1149,7 +1313,7 @@ const make = Effect.gen(function* () {
   const removeMemory: ProjectContextService["Service"]["removeMemory"] = Effect.fn(
     "ProjectContextService.removeMemory",
   )(function* (input) {
-    const existing = yield* findMemoryRow({
+    const existing = yield* resolveMemoryRow({
       projectId: input.projectId,
       memoryId: input.memoryId,
     }).pipe(
@@ -1165,9 +1329,10 @@ const make = Effect.gen(function* () {
     if (Option.isNone(existing)) {
       return { removed: false, title: null };
     }
+    const targetMemoryId = existing.value.id;
     yield* sql`
       DELETE FROM project_memories
-      WHERE project_id = ${input.projectId} AND id = ${input.memoryId}
+      WHERE project_id = ${input.projectId} AND id = ${targetMemoryId}
     `.pipe(
       Effect.mapError(
         (cause) =>
@@ -1178,7 +1343,7 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    forgetMemoryHitKeys(input.projectId, [input.memoryId]);
+    forgetMemoryHitKeys(input.projectId, [targetMemoryId]);
     yield* notifyChanged(input.projectId);
     return { removed: true, title: existing.value.title };
   });
@@ -1379,13 +1544,14 @@ const make = Effect.gen(function* () {
       ),
     );
 
+    const resolvedTargetIds: Array<ProjectMemoryId> = [];
     const result = yield* sql
       .withTransaction(
         Effect.gen(function* () {
           const allTargetIds = [...seenTargetIds];
-          const existingRows =
+          const existingByRequestedId =
             allTargetIds.length > 0
-              ? yield* findMemoryRowsByIds({
+              ? yield* resolveMemoryRowsByIds({
                   projectId: input.projectId,
                   memoryIds: allTargetIds,
                 }).pipe(
@@ -1398,11 +1564,10 @@ const make = Effect.gen(function* () {
                       }),
                   ),
                 )
-              : [];
-          const existingById = new Map(existingRows.map((row) => [row.id, row]));
+              : new Map<ProjectMemoryId, typeof MemoryRow.Type>();
 
           for (const targetId of allTargetIds) {
-            if (!existingById.has(targetId)) {
+            if (!existingByRequestedId.has(targetId)) {
               return yield* new ProjectContextNotFoundError({
                 entity: "memory",
                 projectId: input.projectId,
@@ -1411,7 +1576,58 @@ const make = Effect.gen(function* () {
             }
           }
 
+          const seenCanonicalIds = new Set<ProjectMemoryId>();
+          const existingById = new Map<ProjectMemoryId, typeof MemoryRow.Type>();
+          const canonicalActions: typeof normalizedActions = [];
           for (const action of normalizedActions) {
+            if (action.kind === "archive" || action.kind === "delete") {
+              const row = existingByRequestedId.get(action.memoryId)!;
+              if (seenCanonicalIds.has(row.id)) {
+                return yield* new ProjectContextValidationError({
+                  operation: "apply memory audit",
+                  projectId: input.projectId,
+                  reason: `Conflicting audit actions target the same memory '${row.id}'.`,
+                });
+              }
+              seenCanonicalIds.add(row.id);
+              existingById.set(row.id, row);
+              canonicalActions.push({ kind: action.kind, memoryId: row.id });
+              continue;
+            }
+            const canonicalSources: Array<ProjectMemoryId> = [];
+            const mergeSourceSet = new Set<ProjectMemoryId>();
+            for (const sourceId of action.sourceMemoryIds) {
+              const row = existingByRequestedId.get(sourceId)!;
+              if (mergeSourceSet.has(row.id)) continue;
+              if (seenCanonicalIds.has(row.id)) {
+                return yield* new ProjectContextValidationError({
+                  operation: "apply memory audit",
+                  projectId: input.projectId,
+                  reason: `Conflicting audit actions target the same memory '${row.id}'.`,
+                });
+              }
+              mergeSourceSet.add(row.id);
+              canonicalSources.push(row.id);
+              existingById.set(row.id, row);
+            }
+            if (canonicalSources.length < 2) {
+              return yield* new ProjectContextValidationError({
+                operation: "apply memory audit",
+                projectId: input.projectId,
+                reason: "A merge action requires at least two distinct source memories.",
+              });
+            }
+            for (const canonicalId of canonicalSources) {
+              seenCanonicalIds.add(canonicalId);
+            }
+            canonicalActions.push({
+              ...action,
+              sourceMemoryIds: canonicalSources,
+            });
+          }
+          resolvedTargetIds.push(...seenCanonicalIds);
+
+          for (const action of canonicalActions) {
             if (action.kind === "merge") {
               for (const sourceId of action.sourceMemoryIds) {
                 const sourceRow = existingById.get(sourceId);
@@ -1431,7 +1647,7 @@ const make = Effect.gen(function* () {
           let deletedCount = 0;
           const createdMemoryIds: Array<ProjectMemoryId> = [];
 
-          for (const action of normalizedActions) {
+          for (const action of canonicalActions) {
             if (action.kind === "archive") {
               const row = existingById.get(action.memoryId)!;
               if (row.status === "active") {
@@ -1487,7 +1703,7 @@ const make = Effect.gen(function* () {
                 .filter((value): value is IsoDateTime => value !== null)
                 .toSorted()
                 .at(-1) ?? null;
-            const newId = ProjectMemoryId.make(`pmem_${yield* random.uuidV4()}`);
+            const newId = makeShortProjectMemoryId(yield* random.uuidV4());
             yield* sql`
               INSERT INTO project_memories (
                 id, project_id, category, title, content, status, pinned, revision,
@@ -1575,7 +1791,7 @@ const make = Effect.gen(function* () {
         ),
       );
 
-    forgetMemoryHitKeys(input.projectId, [...seenTargetIds]);
+    forgetMemoryHitKeys(input.projectId, resolvedTargetIds);
     yield* notifyChanged(input.projectId);
     return result;
   });
@@ -1607,7 +1823,7 @@ const make = Effect.gen(function* () {
     "ProjectContextService.addLibraryItem",
   )(function* (input) {
     const now = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-    const id = ProjectLibraryItemId.make(`plib_${yield* random.uuidV4()}`);
+    const id = makeShortProjectLibraryItemId(yield* random.uuidV4());
     const title = input.title.trim();
     const summary = normalizeOptionalText(input.summary);
     const filePath = normalizeOptionalText(input.filePath);
@@ -1654,7 +1870,7 @@ const make = Effect.gen(function* () {
   const setLibraryItemArchived: ProjectContextService["Service"]["setLibraryItemArchived"] =
     Effect.fn("ProjectContextService.setLibraryItemArchived")(function* (input) {
       const now = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-      const existing = yield* findLibraryRow({
+      const existing = yield* resolveLibraryRow({
         projectId: input.projectId,
         itemId: input.itemId,
       }).pipe(
@@ -1674,11 +1890,12 @@ const make = Effect.gen(function* () {
           id: input.itemId,
         });
       }
+      const targetItemId = existing.value.id;
       const archivedAt = input.archived ? now : null;
       yield* sql`
         UPDATE project_library_items
         SET archived_at = ${archivedAt}, updated_at = ${now}
-        WHERE project_id = ${input.projectId} AND id = ${input.itemId}
+        WHERE project_id = ${input.projectId} AND id = ${targetItemId}
       `.pipe(
         Effect.mapError(
           (cause) =>
@@ -1700,7 +1917,7 @@ const make = Effect.gen(function* () {
   const removeLibraryItem: ProjectContextService["Service"]["removeLibraryItem"] = Effect.fn(
     "ProjectContextService.removeLibraryItem",
   )(function* (input) {
-    const existing = yield* findLibraryRow({
+    const existing = yield* resolveLibraryRow({
       projectId: input.projectId,
       itemId: input.itemId,
     }).pipe(
@@ -1714,9 +1931,10 @@ const make = Effect.gen(function* () {
       ),
     );
     if (Option.isNone(existing)) return false;
+    const targetItemId = existing.value.id;
     yield* sql`
       DELETE FROM project_library_items
-      WHERE project_id = ${input.projectId} AND id = ${input.itemId}
+      WHERE project_id = ${input.projectId} AND id = ${targetItemId}
     `.pipe(
       Effect.mapError(
         (cause) =>
@@ -1736,16 +1954,16 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const uniqueMemoryIds = [...new Set(input.memoryIds ?? [])];
     const uniqueLibraryIds = [...new Set(input.libraryItemIds ?? [])];
-    const [instructionsRow, memoryRows, libraryRows] = yield* Effect.all([
+    const [instructionsRow, memoryRowMap, libraryRowMap] = yield* Effect.all([
       input.includeInstructions === true
         ? findInstructionsRow(input.projectId)
         : Effect.succeed(Option.none<typeof InstructionsRow.Type>()),
       uniqueMemoryIds.length > 0
-        ? findMemoryRowsByIds({ projectId: input.projectId, memoryIds: uniqueMemoryIds })
-        : Effect.succeed([] as ReadonlyArray<typeof MemoryRow.Type>),
+        ? resolveMemoryRowsByIds({ projectId: input.projectId, memoryIds: uniqueMemoryIds })
+        : Effect.succeed(new Map<ProjectMemoryId, typeof MemoryRow.Type>()),
       uniqueLibraryIds.length > 0
-        ? findLibraryRowsByIds({ projectId: input.projectId, itemIds: uniqueLibraryIds })
-        : Effect.succeed([] as ReadonlyArray<typeof LibraryItemRow.Type>),
+        ? resolveLibraryRowsByIds({ projectId: input.projectId, itemIds: uniqueLibraryIds })
+        : Effect.succeed(new Map<ProjectLibraryItemId, typeof LibraryItemRow.Type>()),
     ]).pipe(
       Effect.mapError(
         (cause) =>
@@ -1757,30 +1975,28 @@ const make = Effect.gen(function* () {
       ),
     );
 
-    const memoryById = new Map(
-      memoryRows
-        .filter((row) => row.status === "active")
-        .map((row) => [row.id, toEntry(row)] as const),
-    );
-    const libraryById = new Map(libraryRows.map((row) => [row.id, toLibraryItem(row)]));
     const memories: Array<ProjectMemoryEntry> = [];
+    const seenMemoryIds = new Set<ProjectMemoryId>();
     const libraryItems: Array<ProjectLibraryItem> = [];
+    const seenLibraryIds = new Set<ProjectLibraryItemId>();
     const missingIds: Array<string> = [];
 
     for (const id of uniqueMemoryIds) {
-      const match = memoryById.get(id);
-      if (match === undefined) {
+      const match = memoryRowMap.get(id);
+      if (match === undefined || match.status !== "active") {
         missingIds.push(id);
-      } else {
-        memories.push(match);
+      } else if (!seenMemoryIds.has(match.id)) {
+        seenMemoryIds.add(match.id);
+        memories.push(toEntry(match));
       }
     }
     for (const id of uniqueLibraryIds) {
-      const match = libraryById.get(id);
+      const match = libraryRowMap.get(id);
       if (match === undefined) {
         missingIds.push(id);
-      } else {
-        libraryItems.push(match);
+      } else if (!seenLibraryIds.has(match.id)) {
+        seenLibraryIds.add(match.id);
+        libraryItems.push(toLibraryItem(match));
       }
     }
 
@@ -1848,6 +2064,21 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const buildLegacyShortLookup = <Id extends string>(
+    ids: ReadonlyArray<Id>,
+  ): ReadonlyMap<string, Id> => {
+    const collisions = findLegacyShortIdCollisions(ids);
+    const map = new Map<string, Id>();
+    for (const id of ids) {
+      if (collisions.has(id)) continue;
+      const short = shortenLegacyProjectContextId(id);
+      if (short !== id) {
+        map.set(short, id);
+      }
+    }
+    return map;
+  };
+
   const formatSelectedContextForPrompt: ProjectContextService["Service"]["formatSelectedContextForPrompt"] =
     Effect.fn("ProjectContextService.formatSelectedContextForPrompt")(function* (input) {
       const uniqueIds = [
@@ -1858,12 +2089,22 @@ const make = Effect.gen(function* () {
       const pinnedL0Ids = new Set<string>(
         formatPinnedProjectMemoriesForPrompt(activeMemories).includedIds,
       );
-      const memoryIds = uniqueIds
-        .filter((id) => !id.startsWith("plib_") && !pinnedL0Ids.has(id))
-        .map((id) => ProjectMemoryId.make(id));
-      const libraryItemIds = uniqueIds
-        .filter((id) => !id.startsWith("pmem_"))
-        .map((id) => ProjectLibraryItemId.make(id));
+      const legacyShortMemories = buildLegacyShortLookup(activeMemories.map((entry) => entry.id));
+      const memoryIds: Array<ProjectMemoryId> = [];
+      const libraryItemIds: Array<ProjectLibraryItemId> = [];
+      for (const rawId of uniqueIds) {
+        if (!isProjectLibraryItemIdPrefix(rawId)) {
+          const resolvedMemoryId = isShortenedLegacyProjectMemoryId(rawId)
+            ? (legacyShortMemories.get(rawId.toLowerCase()) ?? ProjectMemoryId.make(rawId))
+            : ProjectMemoryId.make(rawId);
+          if (!pinnedL0Ids.has(resolvedMemoryId)) {
+            memoryIds.push(resolvedMemoryId);
+          }
+        }
+        if (!isProjectMemoryIdPrefix(rawId)) {
+          libraryItemIds.push(ProjectLibraryItemId.make(rawId));
+        }
+      }
       if (memoryIds.length === 0 && libraryItemIds.length === 0) return "";
       const items = yield* readContextItems({
         projectId: input.projectId,
@@ -1895,11 +2136,22 @@ const make = Effect.gen(function* () {
       activeLibrary.length > 0 &&
       (input.sinceIso == null || activeLibrary.some((item) => item.updatedAt > input.sinceIso!));
     if (!hasFreshInstructions && !hasFreshMemories && !hasFreshLibrary) return "";
+    const legacyShortMemories = buildLegacyShortLookup(activeMemories.map((entry) => entry.id));
+    const legacyShortLibrary = buildLegacyShortLookup(activeLibrary.map((item) => item.id));
+    const resolvedPreExpandIds = input.preExpandIds?.map(
+      (id) =>
+        legacyShortMemories.get(id.toLowerCase()) ?? legacyShortLibrary.get(id.toLowerCase()) ?? id,
+    );
+    const fullDisplayIds = findLegacyShortIdCollisions([
+      ...activeMemories.map((entry) => entry.id),
+      ...activeLibrary.map((item) => item.id),
+    ]);
     return formatProgressiveProjectContextForPrompt({
       instructions: hasFreshInstructions ? snapshot.instructions : "",
       memories: hasFreshMemories ? activeMemories : [],
       libraryItems: hasFreshLibrary ? activeLibrary : [],
-      preExpandIds: input.preExpandIds,
+      preExpandIds: resolvedPreExpandIds,
+      fullDisplayIds,
       remoteHome: input.remoteHome,
     }).text;
   });
@@ -1972,9 +2224,21 @@ const make = Effect.gen(function* () {
       const activeLibrary = snapshot.libraryItems.filter((item) => item.archivedAt === null);
       const activeMemoryById = new Map(activeMemories.map((entry) => [entry.id, entry]));
       const activeLibraryById = new Map(activeLibrary.map((item) => [item.id, item]));
+      const legacyShortMemories = buildLegacyShortLookup(activeMemories.map((entry) => entry.id));
+      const legacyShortLibrary = buildLegacyShortLookup(activeLibrary.map((item) => item.id));
+      const fullDisplayIds = findLegacyShortIdCollisions([
+        ...activeMemories.map((entry) => entry.id),
+        ...activeLibrary.map((item) => item.id),
+      ]);
       const instructionsFingerprint = fingerprintInstructions(snapshot.instructions);
       const memoriesFingerprint = fingerprintMemories(activeMemories);
-      const preExpandedSet = new Set(input.preExpandedIds ?? []);
+      const resolvedPreExpandedIds = input.preExpandedIds?.map(
+        (id) =>
+          legacyShortMemories.get(id.toLowerCase()) ??
+          legacyShortLibrary.get(id.toLowerCase()) ??
+          id,
+      );
+      const preExpandedSet = new Set(resolvedPreExpandedIds ?? []);
       const usedTokens = normalizeTokenCount(input.sessionMetrics?.usedTokens);
       const compactionOrdinal = Math.max(
         0,
@@ -2012,7 +2276,8 @@ const make = Effect.gen(function* () {
           instructions: snapshot.instructions,
           memories: activeMemories,
           libraryItems: activeLibrary,
-          alreadyExpandedIds: input.preExpandedIds,
+          alreadyExpandedIds: resolvedPreExpandedIds,
+          fullDisplayIds,
           remoteHome: input.remoteHome,
         });
         const nextMemoryWatermarks: Record<string, typeof DeliveredMemoryWatermark.Type> = {};
@@ -2246,6 +2511,7 @@ const make = Effect.gen(function* () {
           allMemoriesCleared,
           manifestLibraryItems: deltaManifestLibrary,
           removedLibraryIds,
+          fullDisplayIds,
           remoteHome: input.remoteHome,
         });
         applyDeltaWatermarks(residualDelta);
@@ -2262,6 +2528,7 @@ const make = Effect.gen(function* () {
           allMemoriesCleared,
           manifestLibraryItems: deltaManifestLibrary,
           removedLibraryIds,
+          fullDisplayIds,
           remoteHome: input.remoteHome,
         });
         applyDeltaWatermarks(deltaResult);

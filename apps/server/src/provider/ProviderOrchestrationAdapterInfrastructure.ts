@@ -20,21 +20,60 @@ export type ProviderOrchestrationAdapterInfrastructure =
   | CursorSdk.CursorSdk
   | IdAllocator.IdAllocatorV2;
 
-// Subagent threads created before short ids keep their stored id when an adapter resumes them.
+// Subagent threads, runs, and in-flight provider items created before short ids keep their stored id when re-derived.
 export const layerIdAllocator = Layer.unwrap(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly threadId: string }>`
-      SELECT thread_id AS "threadId" FROM orchestration_v2_projection_threads
-      WHERE thread_id LIKE 'thread:provider:%'
-    `.pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("orchestration-v2.legacy-subagent-thread-ids-unavailable", {
-          cause,
-        }).pipe(Effect.as([])),
+    const [threadRows, runRows, turnItemRows, nodeRows] = yield* Effect.all([
+      sql<{ readonly id: string }>`
+        SELECT thread_id AS "id" FROM orchestration_v2_projection_threads
+        WHERE thread_id LIKE 'thread:provider:%'
+      `.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("orchestration-v2.legacy-subagent-thread-ids-unavailable", {
+            cause,
+          }).pipe(Effect.as([])),
+        ),
       ),
-    );
-    return IdAllocator.layerWithLegacySubagentThreads(new Set(rows.map((row) => row.threadId)));
+      sql<{ readonly id: string }>`
+        SELECT run_id AS "id" FROM orchestration_v2_projection_runs
+        WHERE run_id LIKE 'run:thread:%'
+      `.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("orchestration-v2.legacy-run-ids-unavailable", {
+            cause,
+          }).pipe(Effect.as([])),
+        ),
+      ),
+      sql<{ readonly id: string }>`
+        SELECT turn_item_id AS "id" FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id LIKE 'turn-item:provider:%'
+          AND status IN ('pending', 'running', 'waiting')
+      `.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("orchestration-v2.legacy-turn-item-ids-unavailable", {
+            cause,
+          }).pipe(Effect.as([])),
+        ),
+      ),
+      sql<{ readonly id: string }>`
+        SELECT node_id AS "id" FROM orchestration_v2_projection_nodes
+        WHERE node_id LIKE 'node:provider:%'
+          AND status IN ('pending', 'running', 'waiting')
+      `.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("orchestration-v2.legacy-node-ids-unavailable", {
+            cause,
+          }).pipe(Effect.as([])),
+        ),
+      ),
+    ]);
+    return IdAllocator.layerWithLegacyIds({
+      subagentThreadIds: new Set(threadRows.map((row) => row.id)),
+      runIds: new Set(runRows.map((row) => row.id)),
+      turnItemIds: new Set(turnItemRows.map((row) => row.id)),
+      nodeIds: new Set(nodeRows.map((row) => row.id)),
+    });
   }),
 );
 

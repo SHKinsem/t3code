@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
+  compactHandoffItemRef,
   contextUsageForHandoff,
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffBudget,
@@ -25,7 +26,9 @@ import {
   handoffCoverage,
   historyCost,
   historyResponseItems,
+  isHandoffItemRef,
   limitCommandOutput,
+  renderHistory,
   selectHistory,
   historicalMessage,
 } from "@t3tools/provider-core/server/handoffBudget";
@@ -886,9 +889,9 @@ describe("handoff delivery", () => {
       assert.notInclude(serialized, "Preserve every line");
       assert.equal(serialized.split("Partial work").length - 1, 1);
       assert.include(serialized, "Latest result");
-      assert.equal(serialized.split("run=run:source").length - 1, 1);
-      assert.include(serialized, "item=item:three");
-      assert.include(serialized, "run=run:next");
+      assert.equal(serialized.split("; r1;").length - 1, 1);
+      assert.include(serialized, "id=item:three");
+      assert.include(serialized, "; r2;");
     }),
   );
 
@@ -964,4 +967,148 @@ describe("handoff delivery", () => {
       assert.notMatch(result.context, /(?:^|\s)\/(?:goal|swarm|teamwork)\b/u);
     }),
   );
+
+  it("shrinks handoff headers and omitted item ID lists by >= 60% and preserves multi-thread budgets", () => {
+    const legacyThread = ThreadId.make(
+      `thread:delegated-task:command%3Amcp%3A${"a".repeat(36)}%3Adelegate-task%3A019f1000-0000-7000-8000-000000000001`,
+    );
+    const legacyProviderThread = ProviderThreadId.make(
+      `provider-thread:provider:codex:native-thread:019f1000-0000-7000-8000-${"b".repeat(48)}`,
+    );
+    const makeLegacyMessage = (
+      runOrdinal: number,
+      index: number,
+      role: "user" | "assistant",
+      kind: OrchestrationV2HistoricalMessage["kind"],
+      text: string,
+    ): OrchestrationV2HistoricalMessage => ({
+      role,
+      kind,
+      text,
+      threadId: legacyThread,
+      runId: RunId.make(`run:thread:${encodeURIComponent(legacyThread)}:ordinal:${runOrdinal}`),
+      providerThreadId: legacyProviderThread,
+      itemId: TurnItemId.make(
+        `turn-item:provider:codex:native-item:${encodeURIComponent(legacyProviderThread)}%3Acall_${runOrdinal}_${index}_${"c".repeat(60)}`,
+      ),
+      status: "completed",
+      runStatus: "completed",
+    });
+
+    const sampleMessages: Array<OrchestrationV2HistoricalMessage> = [];
+    for (let run = 1; run <= 6; run += 1) {
+      sampleMessages.push(makeLegacyMessage(run, 1, "user", "user_message", `User turn ${run}`));
+      sampleMessages.push(
+        makeLegacyMessage(
+          run,
+          2,
+          "assistant",
+          "dynamic_tool",
+          "Tool call: Read (arguments and result not included)",
+        ),
+      );
+      sampleMessages.push(
+        makeLegacyMessage(run, 3, "assistant", "assistant_message", `Assistant reply ${run}`),
+      );
+    }
+
+    const legacyHeader = (
+      msg: OrchestrationV2HistoricalMessage,
+      prev?: OrchestrationV2HistoricalMessage,
+    ) => {
+      const sameRun =
+        msg.runId !== null &&
+        prev?.runId === msg.runId &&
+        prev.threadId === msg.threadId &&
+        prev.providerThreadId === msg.providerThreadId;
+      const source = sameRun
+        ? "same thread and run"
+        : `thread=${msg.threadId}; run=${msg.runId ?? "imported"}; provider-thread=${msg.providerThreadId ?? "none"}`;
+      return `[Historical ${msg.role}; ${msg.kind}; ${source}; item=${msg.itemId}; status=${msg.status}${msg.runStatus === undefined ? "" : `; run-status=${msg.runStatus}`}]`;
+    };
+    const oldHeaderChars = sampleMessages.reduce(
+      (sum, msg, idx) => sum + legacyHeader(msg, sampleMessages[idx - 1]).length,
+      0,
+    );
+    const coverage = handoffCoverage({
+      threadId: legacyThread,
+      coveredRunOrdinals: { from: 1, to: 6 },
+      items: sampleMessages.map((msg) => ({ id: msg.itemId })),
+    });
+    const rendered = renderHistory(sampleMessages, coverage);
+    const newHeaderLines = rendered
+      .split("\n")
+      .filter((line) => line.startsWith("[Hist ") && line.endsWith("]"));
+    assert.lengthOf(newHeaderLines, sampleMessages.length);
+    const newHeaderChars = newHeaderLines.reduce((sum, line) => sum + line.length, 0);
+    const headerReduction = 1 - newHeaderChars / oldHeaderChars;
+    assert.isAtLeast(
+      headerReduction,
+      0.6,
+      `Expected >= 60% handoff header reduction, got ${(headerReduction * 100).toFixed(1)}% (${oldHeaderChars} -> ${newHeaderChars})`,
+    );
+    assert.notInclude(newHeaderLines.join("\n"), "provider-thread=");
+    assert.notInclude(newHeaderLines.join("\n"), "same thread and run");
+
+    // 20 omitted legacy 200+ char IDs shrink >= 60% in Omitted IDs while remaining valid iref: refs.
+    const omittedLegacyIds = Array.from({ length: 25 }, (_, index) =>
+      TurnItemId.make(
+        `turn-item:provider:codex:native-item:${encodeURIComponent(legacyProviderThread)}%3Aomitted_${index}_${"d".repeat(80)}`,
+      ),
+    );
+    const oldOmittedText = ` Omitted item IDs, newest last: ${omittedLegacyIds.slice(-20).join(", ")}. 5 older omitted items are not listed.`;
+    const selected = selectHistory({
+      messages: sampleMessages.slice(0, 2),
+      coverage,
+      omittedItems: omittedLegacyIds.length,
+      omittedItemIds: omittedLegacyIds,
+      budget: 64_000,
+    });
+    const omittedMatch = /Omitted IDs \(newest last\): [^.]+\./.exec(selected.context);
+    assert.isDefined(omittedMatch?.[0]);
+    const omittedReduction = 1 - omittedMatch![0].length / oldOmittedText.length;
+    assert.isAtLeast(
+      omittedReduction,
+      0.6,
+      `Expected >= 60% omitted IDs reduction, got ${(omittedReduction * 100).toFixed(1)}% (${oldOmittedText.length} -> ${omittedMatch![0].length})`,
+    );
+    for (const id of omittedLegacyIds.slice(-20)) {
+      const ref = compactHandoffItemRef(id);
+      assert.isTrue(isHandoffItemRef(ref));
+      assert.include(omittedMatch![0], ref);
+    }
+
+    // Multi-thread handoff declares Threads legend once and stays within strict byte budget.
+    const otherThread = ThreadId.make("thread:fork-ancestor");
+    const multiThreadMessages: Array<OrchestrationV2HistoricalMessage> = [
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        ...message(
+          `item:a-${idx}`,
+          idx % 2 === 0 ? "user" : "assistant",
+          `Ancestor ${idx} ` + "x".repeat(120),
+        ),
+        threadId: otherThread,
+        runId: RunId.make(`run:ancestor-${Math.floor(idx / 2) + 1}`),
+      })),
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        ...message(
+          `item:b-${idx}`,
+          idx % 2 === 0 ? "user" : "assistant",
+          `Child ${idx} ` + "y".repeat(120),
+        ),
+        threadId,
+        runId: RunId.make(`run:child-${Math.floor(idx / 2) + 1}`),
+      })),
+    ];
+    for (const budget of [2_000, 4_000, 16_000]) {
+      const multiSelected = selectHistory({
+        messages: multiThreadMessages,
+        coverage: "Multi-thread history",
+        budget,
+      });
+      assert.isAtMost(historyCost(multiSelected.messages, multiSelected.context), budget);
+    }
+    const multiRendered = renderHistory(multiThreadMessages.slice(0, 12), "Multi-thread history");
+    assert.include(multiRendered, `Threads: t1=${otherThread}, t2=${threadId}`);
+  });
 });

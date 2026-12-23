@@ -149,11 +149,14 @@ it.effect(
       );
       expect(Exit.isFailure(missingExit)).toBe(true);
 
-      // Unpinned memories render as a compact L1 manifest (title + id + rev), not full prose.
+      // Unpinned memories render as a compact L1 manifest (short id + category + title, no rev=N), not full prose.
       const promptWithUnpinned = yield* service.formatPromptContext({ projectId });
+      expect(created.id).toMatch(/^m_[0-9a-z]{8}$/);
       expect(promptWithUnpinned).toContain("<project_context_index>");
-      expect(promptWithUnpinned).toContain("SQLite storage convention");
-      expect(promptWithUnpinned).toContain(`id=${created.id}, rev=2`);
+      expect(promptWithUnpinned).toContain(
+        `- ${created.id} [convention] SQLite storage convention`,
+      );
+      expect(promptWithUnpinned).not.toContain("rev=2");
       expect(promptWithUnpinned).not.toContain("Keep project context tables in statev2.sqlite");
 
       // Pinning promotes the memory to L0 with full body.
@@ -464,9 +467,11 @@ it.effect(
       expect(turn1.text).toContain("<project_memory_pinned>");
       expect(turn1.text).toContain("Always keep PRs focused on one problem.");
       expect(turn1.text).toContain("<project_context_index>");
-      expect(turn1.text).toContain(`id=${unpinnedA.id}, rev=1`);
-      expect(turn1.text).toContain(`id=${unpinnedB.id}, rev=1`);
-      expect(turn1.text).toContain(`id=${libDoc.id}`);
+      expect(turn1.text).toContain(`- ${unpinnedA.id} [decision] Architecture A`);
+      expect(turn1.text).toContain(`- ${unpinnedB.id} [context] Background B`);
+      expect(turn1.text).toContain(`- ${libDoc.id} [report] Perf audit report`);
+      expect(turn1.text).not.toContain(`${unpinnedA.id}, rev=`);
+      expect(libDoc.id).toMatch(/^lib_[0-9a-z]{8}$/);
       expect(turn1.text).not.toContain("Long unpinned body A");
       expect(turn1.text).not.toContain("Long unpinned body B");
       expect(turn1.text).not.toContain("Full latency breakdown.");
@@ -488,7 +493,8 @@ it.effect(
       });
       const turn3 = yield* service.preparePromptContextDelivery({ projectId, deliveryKey });
       expect(turn3.text).toContain("<project_context_delta>");
-      expect(turn3.text).toContain(`Architecture A v2 (id=${unpinnedA.id}, rev=2, updated)`);
+      expect(turn3.text).toContain(`- ${unpinnedA.id} [decision] Architecture A v2 (updated)`);
+      expect(turn3.text).not.toContain("rev=2");
       expect(turn3.text).not.toContain("Updated long body A");
       expect(turn3.text).not.toContain(unpinnedB.id);
       expect(turn3.text).not.toContain(pinnedMem.id);
@@ -521,7 +527,8 @@ it.effect(
       const turn5 = yield* service.preparePromptContextDelivery({ projectId, deliveryKey });
       expect(turn5.text).toContain("<project_context_delta>");
       expect(turn5.text).toContain("<project_context_index>");
-      expect(turn5.text).toContain(`id=${unpinnedB.id}, rev=3, unpinned, updated`);
+      expect(turn5.text).toContain(`- ${unpinnedB.id} [context] Background B (unpinned, updated)`);
+      expect(turn5.text).not.toContain("rev=3");
       expect(turn5.text).not.toContain("<project_memory_pinned>");
       yield* service.recordPromptContextDelivery(turn5.watermark);
 
@@ -724,7 +731,7 @@ it.effect(
       expect(remotePrompt).toContain("Use progressive disclosure for workers.");
       expect(remotePrompt).toContain("Detailed worker protocol notes.");
       expect(remotePrompt).toContain("<project_context_index>");
-      expect(remotePrompt).toContain(`id=${memA2.id}`);
+      expect(remotePrompt).toContain(`- ${memA2.id} [`);
       expect(remotePrompt).not.toContain("UNRELATED_BODY_SHOULD_STAY_L1");
       expect(remotePrompt).not.toContain("CROSS_PROJECT_SECRET");
 
@@ -746,7 +753,7 @@ it.effect(
       });
       // memA1 and libA were already pre-expanded inline -> omitted from L1 index on Turn 1!
       expect(workerTurn1.text).toContain("Rule A");
-      expect(workerTurn1.text).toContain(`id=${memA2.id}`);
+      expect(workerTurn1.text).toContain(`- ${memA2.id} [`);
       expect(workerTurn1.text).not.toContain(memA1.id);
       expect(workerTurn1.text).not.toContain(libA.id);
       yield* service.recordPromptContextDelivery(workerTurn1.watermark);
@@ -840,7 +847,8 @@ it.effect(
       });
       const turn3 = yield* service.preparePromptContextDelivery({ projectId, deliveryKey });
       expect(turn3.text).toContain("<project_context_delta>");
-      expect(turn3.text).toContain(`Edited previously omitted memory (id=${omittedId!}, rev=2)`);
+      expect(turn3.text).toContain(`- ${omittedId!} [decision] Edited previously omitted memory`);
+      expect(turn3.text).not.toContain("rev=2");
       expect(turn3.text.length).toBeLessThan(400);
       yield* service.recordPromptContextDelivery(turn3.watermark);
 
@@ -1112,7 +1120,7 @@ it.effect(
       });
       expect(turn1.text).toContain("Rule A");
       expect(turn1.text).toContain("SQLite stays primary.");
-      expect(turn1.text).toContain(`id=${mem2.id}`);
+      expect(turn1.text).toContain(`- ${mem2.id} [`);
       yield* service.recordPromptContextDelivery(turn1.watermark);
 
       // Seed a legacy non-attempt row on the same provider thread and a row on another thread.
@@ -1681,4 +1689,181 @@ it.effect(
         expect(prompt.text).not.toContain(mJunk.id);
       }).pipe(Effect.provide(makeLlmLayer()));
     }),
+);
+
+it.effect(
+  "shrinks 26-memory <project_context_index> by >= 40% while keeping legacy pmem_<uuid> and plib_<uuid> 100% compatible",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const service = yield* ProjectContextService.ProjectContextService;
+      const newProject = ProjectId.make("project-short-ids-26");
+      const legacyProject = ProjectId.make("project-legacy-ids-26");
+
+      const sampleTitles = [
+        "个人网站设计规范统一归入深林烫金",
+        "设计技能用空白 Agent 验收",
+        "浏览器自动化优先复用日常登录态",
+        "统一 Edge 原生桥接架构",
+        "淘宝采购技能边界",
+        "改动完成后开 PR 触发 Codex 自动审查",
+        "PR 机器人审查止损规则",
+        "云端 1:1 多仓库持久化项目环境模型（机器无关）",
+        "Coordinator UI 子线程入口去重（待做）",
+        "待开工需求用 GitHub Issues 追踪",
+        "Coordinator 派单附带用户原话（防传话失真）",
+        "抽离静态 Worker 协议到底层 Harness（去模板化省 token）",
+        "图形化手动管理与 Coordinator 静默同步",
+        "Fork 工作流仅保留 Windows 打包",
+        "Coordinator 通知直达项目视图",
+        "Windows 安装包交付与跨设备下载",
+        "后台命令无损唤醒原则",
+        "Worker 上下文按需注入",
+        "Codex 审查额度耗尽时改用独立云端审查兜底",
+        "Coordinator 禁止自行联网搜索与大范围调研",
+        "Coordinator 模型分流、热线程复用与空白总监评审铁律",
+        "项目协作规则先试用再推广",
+        "聊天框多草稿由用户手动续发",
+        "需求讨论先交流，交互方案先预览",
+        "开发与校验严格全云端执行",
+        "共享记忆定期体检与人工确认",
+      ] as const;
+
+      const legacyIds: Array<ProjectMemoryId> = [];
+      for (let index = 0; index < sampleTitles.length; index += 1) {
+        const category = index % 2 === 0 ? "decision" : "convention";
+        const title = sampleTitles[index]!;
+        const created = yield* service.upsertMemory({
+          projectId: newProject,
+          category,
+          title,
+          content: `Body for memory ${index}`,
+          actor: { kind: "user" },
+        });
+        expect(created.id).toMatch(/^m_[0-9a-z]{8}$/);
+
+        const hexPrefix = (0x7cc50592 + index * 0x10101).toString(16).padStart(8, "0");
+        const legacyId = ProjectMemoryId.make(
+          `pmem_${hexPrefix}-a308-468f-9c64-${String(index).padStart(12, "0")}`,
+        );
+        legacyIds.push(legacyId);
+        const ts = `2026-12-01T00:${String(index).padStart(2, "0")}:00.000Z`;
+        yield* sql`
+          INSERT INTO project_memories (
+            id, project_id, category, title, content, status, pinned, revision,
+            source_json, updated_by_json, archived_at, last_used_at, hit_count, created_at, updated_at
+          ) VALUES (
+            ${legacyId}, ${legacyProject}, ${category}, ${title}, ${`Legacy body ${index}`},
+            'active', 0, 1, '{"kind":"user"}', '{"kind":"user"}', NULL, NULL, 0, ${ts}, ${ts}
+          )
+        `;
+      }
+
+      // Compute baseline size with the pre-change `(id=pmem_<uuid>, rev=N)` index format.
+      const legacyBaselineLines = sampleTitles.map((title, index) => {
+        const category = index % 2 === 0 ? "decision" : "convention";
+        return `- [${category}] ${title} (id=${legacyIds[index]!}, rev=1)`;
+      });
+      const legacyBaselineIndex = `<project_context_index>\nOn-demand index (call t3_project_context_read with specific IDs only when relevant):\nMemories:\n${legacyBaselineLines.join("\n")}\n</project_context_index>`;
+
+      const extractIndex = (prompt: string) => {
+        const match = /<project_context_index>[\s\S]*?<\/project_context_index>/.exec(prompt);
+        expect(match?.[0]).toBeDefined();
+        return match![0];
+      };
+
+      const newPrompt = yield* service.formatPromptContext({ projectId: newProject });
+      const newIndex = extractIndex(newPrompt);
+      const newReduction = 1 - newIndex.length / legacyBaselineIndex.length;
+      expect(newIndex).not.toContain("rev=");
+      expect(newReduction).toBeGreaterThanOrEqual(0.4);
+
+      const legacyPrompt = yield* service.formatPromptContext({ projectId: legacyProject });
+      const legacyIndex = extractIndex(legacyPrompt);
+      const legacyReduction = 1 - legacyIndex.length / legacyBaselineIndex.length;
+      expect(legacyIndex).not.toContain("rev=");
+      expect(legacyReduction).toBeGreaterThanOrEqual(0.4);
+
+      // Legacy pmem_<uuid> rows are readable, updatable, pinnable, pre-expandable, and removable
+      // via BOTH their full legacy UUID and their shortened L1 display prefix `pmem_<8hex>`.
+      const firstLegacyFull = legacyIds[0]!;
+      const firstLegacyShort = ProjectMemoryId.make(firstLegacyFull.slice(0, 13));
+      expect(legacyIndex).toContain(`- ${firstLegacyShort} [decision] ${sampleTitles[0]!}`);
+
+      const readByBoth = yield* service.readContextItems({
+        projectId: legacyProject,
+        memoryIds: [firstLegacyShort, firstLegacyFull],
+      });
+      expect(readByBoth.missingIds).toEqual([]);
+      expect(readByBoth.memories).toHaveLength(1);
+      expect(readByBoth.memories[0]?.id).toBe(firstLegacyFull);
+
+      const selectedByShort = yield* service.formatSelectedContextForPrompt({
+        projectId: legacyProject,
+        ids: [firstLegacyShort],
+      });
+      expect(selectedByShort).toContain(firstLegacyFull);
+      expect(selectedByShort).toContain("Legacy body 0");
+
+      const updatedByShort = yield* service.upsertMemory({
+        projectId: legacyProject,
+        memoryId: firstLegacyShort,
+        category: "decision",
+        title: `${sampleTitles[0]!} v2`,
+        content: "Updated via short legacy prefix",
+        actor: { kind: "coordinator" },
+      });
+      expect(updatedByShort.id).toBe(firstLegacyFull);
+      expect(updatedByShort.revision).toBe(2);
+
+      const pinnedByFull = yield* service.setMemoryPinned({
+        projectId: legacyProject,
+        memoryId: firstLegacyFull,
+        pinned: true,
+        actor: { kind: "user" },
+      });
+      expect(pinnedByFull.pinned).toBe(true);
+
+      // Legacy plib_<uuid> library item works via both full UUID and shortened prefix `plib_<8hex>`.
+      const legacyLibFull = "plib_deadbeef-1111-4222-8333-444444444444" as never;
+      const legacyLibShort = "plib_deadbeef" as never;
+      yield* sql`
+        INSERT INTO project_library_items (
+          id, project_id, kind, origin, title, summary, file_path, url,
+          environment_id, thread_id, archived_at, created_at, updated_at
+        ) VALUES (
+          ${legacyLibFull}, ${legacyProject}, 'report', 'agent_registered', 'Legacy Report',
+          'Summary', 'reports/legacy.md', NULL, NULL, NULL, NULL,
+          '2026-12-01T01:00:00.000Z', '2026-12-01T01:00:00.000Z'
+        )
+      `;
+      const libRead = yield* service.readContextItems({
+        projectId: legacyProject,
+        libraryItemIds: [legacyLibShort],
+      });
+      expect(libRead.missingIds).toEqual([]);
+      expect(libRead.libraryItems.map((item) => item.id)).toEqual([legacyLibFull]);
+
+      // Ambiguous 8-hex legacy prefixes fall back to full UUIDs in L1 and never match ambiguously.
+      const collideProject = ProjectId.make("project-legacy-collision");
+      const collideA = ProjectMemoryId.make("pmem_abcdef01-0000-4000-8000-000000000001");
+      const collideB = ProjectMemoryId.make("pmem_abcdef01-0000-4000-8000-000000000002");
+      yield* sql`
+        INSERT INTO project_memories (
+          id, project_id, category, title, content, status, pinned, revision,
+          source_json, updated_by_json, archived_at, last_used_at, hit_count, created_at, updated_at
+        ) VALUES
+          (${collideA}, ${collideProject}, 'decision', 'Collide A', 'Body A', 'active', 0, 1, '{"kind":"user"}', '{"kind":"user"}', NULL, NULL, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'),
+          (${collideB}, ${collideProject}, 'decision', 'Collide B', 'Body B', 'active', 0, 1, '{"kind":"user"}', '{"kind":"user"}', NULL, NULL, 0, '2026-12-01T00:01:00.000Z', '2026-12-01T00:01:00.000Z')
+      `;
+      const collidePrompt = yield* service.formatPromptContext({ projectId: collideProject });
+      expect(collidePrompt).toContain(collideA);
+      expect(collidePrompt).toContain(collideB);
+      const ambiguousRead = yield* service.readContextItems({
+        projectId: collideProject,
+        memoryIds: [ProjectMemoryId.make("pmem_abcdef01")],
+      });
+      expect(ambiguousRead.memories).toEqual([]);
+      expect(ambiguousRead.missingIds).toEqual(["pmem_abcdef01"]);
+    }).pipe(Effect.provide(makeTestLayer())),
 );
