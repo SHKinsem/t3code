@@ -1563,12 +1563,13 @@ const make = Effect.gen(function* () {
     parentThreadId: ThreadId,
     taskId: NodeId,
     questions = new Set<RuntimeRequestId>(),
+    rerunIfActive = true,
   ) =>
     Effect.suspend(() => {
       const running = following.get(taskId);
       if (running !== undefined) {
         for (const id of questions) running.questions.add(id);
-        running.again = true;
+        if (rerunIfActive) running.again = true;
         return Effect.void;
       }
       const state = { again: false, questions: new Set(questions) };
@@ -1593,25 +1594,20 @@ const make = Effect.gen(function* () {
       );
     });
 
-  /** Starts a follower if none is running for `taskId`, without bumping an active follower's `again` flag. */
+  /**
+   * Starts a follower if none is running for `taskId`, without bumping an active follower's
+   * `again` flag. `startImmediately: true` claims `following` synchronously so concurrent callers
+   * (e.g. `delegate`/`followUp` racing the lifecycle stream) never double-start or trigger extra polls.
+   */
   const ensureFollowing = (
     parentThreadId: ThreadId,
     taskId: NodeId,
     questions?: Set<RuntimeRequestId>,
   ) =>
-    Effect.suspend(() => {
-      const running = following.get(taskId);
-      if (running !== undefined) {
-        if (questions !== undefined) {
-          for (const id of questions) running.questions.add(id);
-        }
-        return Effect.void;
-      }
-      return followOne(parentThreadId, taskId, questions).pipe(
-        Effect.forkIn(followers),
-        Effect.asVoid,
-      );
-    });
+    followOne(parentThreadId, taskId, questions, false).pipe(
+      Effect.forkIn(followers, { startImmediately: true }),
+      Effect.asVoid,
+    );
 
   const cancel: RemoteDelegation["Service"]["cancel"] = Effect.fn("RemoteDelegation.cancel")(
     function* (scope, task, input) {
@@ -1730,12 +1726,17 @@ const make = Effect.gen(function* () {
         }
         yield* Effect.forEach(
           tasks,
-          ({ taskId }) =>
-            ensureFollowing(
-              parentThreadId,
-              taskId,
-              includeQueuedQuestions ? queued.get(encodeURIComponent(taskId)) : undefined,
-            ),
+          ({ taskId, needsStop }) => {
+            const taskQuestions = includeQueuedQuestions
+              ? queued.get(encodeURIComponent(taskId))
+              : undefined;
+            return needsStop === true
+              ? followOne(parentThreadId, taskId, taskQuestions, true).pipe(
+                  Effect.forkIn(followers, { startImmediately: true }),
+                  Effect.asVoid,
+                )
+              : ensureFollowing(parentThreadId, taskId, taskQuestions);
+          },
           { concurrency: "unbounded", discard: true },
         );
       }),
@@ -1757,7 +1758,10 @@ const make = Effect.gen(function* () {
             return Effect.void;
           }
           if (event.payload.remoteChild.stoppedThere === false) {
-            return followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers));
+            return followOne(event.threadId, event.payload.id).pipe(
+              Effect.forkIn(followers, { startImmediately: true }),
+              Effect.asVoid,
+            );
           }
           if (event.payload.result === null) {
             return ensureFollowing(event.threadId, event.payload.id);
@@ -1768,11 +1772,15 @@ const make = Effect.gen(function* () {
           Effect.forkIn(followers, { startImmediately: true }),
         );
         let first = true;
-        yield* Effect.suspend(() => {
-          const includeQueuedQuestions = first;
-          first = false;
-          return reconcileOpenTasks(includeQueuedQuestions);
-        }).pipe(
+        yield* Effect.suspend(() =>
+          reconcileOpenTasks(first).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                first = false;
+              }),
+            ),
+          ),
+        ).pipe(
           Effect.ignoreCause({ log: true }),
           Effect.repeat(followReconcile),
           Effect.forkIn(followers, { startImmediately: true }),

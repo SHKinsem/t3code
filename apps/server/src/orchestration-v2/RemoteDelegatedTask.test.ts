@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   CommandId,
   EnvironmentId,
@@ -6,7 +7,6 @@ import {
   MessageId,
   NodeId,
   type OrchestrationV2DelegatedFrom,
-  PositiveInt,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -375,7 +375,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
   );
 
   it.effect(
-    "accepts a queued remote follow-up while Run 1 is still open and reopens a stopped parent cohort",
+    "accepts a queued remote follow-up while Run 1 is open on an idle parent and refuses after thread.stop",
     () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -383,6 +383,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
         const parent = yield* seedLiveThread("queued-while-open");
         const run1 = RunId.make("run:remote:1");
         const run2 = RunId.make("run:remote:2");
+        const run3 = RunId.make("run:remote:3");
 
         // Run 1 is still open (result === null) and run-scoped.
         yield* orchestrator.dispatch({
@@ -398,14 +399,14 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
           completionWake: "always",
         });
 
-        // Parent foreground run ends and is stopped while idle, setting disposition = "stopped".
+        // Parent foreground run completes normally (idle) while Run 1 is still in flight.
         const now = yield* DateTime.now;
         const parentRun = (yield* orchestrator.getThreadProjection(parent.threadId)).runs[0]!;
         yield* sink.write({
-          commandId: CommandId.make("command:seed:parent-idle-stopped"),
+          commandId: CommandId.make("command:seed:parent-idle-completed"),
           events: [
             {
-              id: EventId.make("event:seed-parent-idle-stopped"),
+              id: EventId.make("event:seed-parent-idle-completed"),
               type: "run.updated",
               threadId: parent.threadId,
               runId: parent.runId,
@@ -416,17 +417,12 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
                 ...parentRun,
                 status: "completed",
                 completedAt: now,
-                delegatedCompletion: {
-                  disposition: "stopped",
-                  nextGeneration: PositiveInt.make(1),
-                  delivery: null,
-                },
               },
             },
           ],
         });
 
-        // A queued follow-up on a distinct runId binds to the ended owner run and reopens the cohort.
+        // A queued follow-up on a distinct runId binds to the ended owner run and wakes on completion.
         const followUp = yield* orchestrator.dispatch({
           type: "delegated_task.remote.request",
           commandId: CommandId.make("command:remote-followup:run-2"),
@@ -447,19 +443,6 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
           taskEvent?.event.type === "subagent.updated" ? taskEvent.event.payload.id : undefined;
         assert.isDefined(followUpTaskId);
 
-        const afterRequest = yield* orchestrator.getThreadProjection(parent.threadId);
-        assert.equal(
-          afterRequest.runs.find((run) => run.id === parent.runId)?.delegatedCompletion
-            ?.disposition,
-          "open",
-        );
-        assert.equal(
-          afterRequest.runs.find((run) => run.id === parent.runId)?.delegatedCompletion
-            ?.reopenedAfterStop,
-          true,
-        );
-
-        // Completing Run 2 wakes the parent instead of being disposed.
         const offers = yield* Offers;
         yield* Ref.set(offers, []);
         yield* orchestrator.dispatch({
@@ -479,6 +462,123 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
         assert.notEqual(task2?.completionDelivery?.state, "disposed");
         const offered = yield* Ref.get(offers);
         assert.isTrue(offered.some((offer) => offer.threadId === parent.threadId));
+
+        // After a real thread.stop on the parent, a late remote follow-up on that run is refused.
+        const stoppedParent = yield* seedLiveThread("stopped-parent");
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:remote-delegate:stopped-run-1"),
+          parentThreadId: stoppedParent.threadId,
+          parentRunId: stoppedParent.runId,
+          parentNodeId: stoppedParent.rootNodeId,
+          task: "Run 1 before stop.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild: { ...remoteChild, runId: run1 },
+          completionWake: "always",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("command:thread-stop:stopped-parent"),
+          threadId: stoppedParent.threadId,
+          reason: "User stopped",
+        });
+        const refused = yield* orchestrator
+          .dispatch({
+            type: "delegated_task.remote.request",
+            commandId: CommandId.make("command:remote-followup:after-stop"),
+            parentThreadId: stoppedParent.threadId,
+            parentRunId: stoppedParent.runId,
+            parentNodeId: stoppedParent.rootNodeId,
+            task: "Late follow-up after stop.",
+            driver: ProviderDriverKind.make("remote"),
+            modelSelection,
+            remoteChild: { ...remoteChild, runId: run3 },
+            completionWake: "always",
+            queued: true,
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "OrchestratorDispatchError");
+      }),
+  );
+
+  it.effect(
+    "preserves a concurrent parent run completion when committing delegated_task.remote.complete",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const parent = yield* seedLiveThread("concurrent-remote-complete");
+        const recorded = yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:remote-delegate:concurrent"),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "Run the suite there.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild,
+          completionWake: "always",
+        });
+        const taskEvent = recorded.storedEvents.find(
+          (stored) => stored.event.type === "subagent.updated",
+        );
+        const taskId =
+          taskEvent?.event.type === "subagent.updated" ? taskEvent.event.payload.id : undefined;
+        assert.isDefined(taskId);
+
+        const realCommitCommand = sink.commitCommand.bind(sink);
+        let observedRunOnlyId: RunId | undefined;
+        const spy = vi.spyOn(sink, "commitCommand").mockImplementation((input) => {
+          if (input.commandType !== "delegated_task.remote.complete") {
+            return realCommitCommand(input);
+          }
+          observedRunOnlyId = input.updateDelegatedCompletionOnlyRunId;
+          return Effect.gen(function* () {
+            // Simulate RunExecutionService completing the parent run between dispatch read and commit.
+            const now = yield* DateTime.now;
+            const currentRun = (yield* orchestrator
+              .getThreadProjection(parent.threadId)
+              .pipe(Effect.orDie)).runs.find((candidate) => candidate.id === parent.runId)!;
+            yield* sink.write({
+              commandId: CommandId.make("command:concurrent-parent-finish"),
+              events: [
+                {
+                  id: EventId.make("event:concurrent-parent-finish"),
+                  type: "run.updated",
+                  threadId: parent.threadId,
+                  runId: parent.runId,
+                  nodeId: parent.rootNodeId,
+                  providerInstanceId: instanceId,
+                  occurredAt: now,
+                  payload: { ...currentRun, status: "completed", completedAt: now },
+                },
+              ],
+            });
+            return yield* realCommitCommand(input);
+          });
+        });
+
+        yield* orchestrator
+          .dispatch({
+            type: "delegated_task.remote.complete",
+            commandId: CommandId.make("command:remote-complete:concurrent"),
+            parentThreadId: parent.threadId,
+            taskId: taskId!,
+            status: "completed",
+            result: "Remote finished while parent ended.",
+            stoppedThere: "ran-out",
+          })
+          .pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+
+        assert.equal(observedRunOnlyId, parent.runId);
+        const projection = yield* orchestrator.getThreadProjection(parent.threadId);
+        const parentRun = projection.runs.find((candidate) => candidate.id === parent.runId);
+        // The parent's completed status must survive instead of being clobbered back to "running".
+        assert.equal(parentRun?.status, "completed");
+        assert.isNotNull(parentRun?.completedAt);
+        assert.deepEqual(parentRun?.delegatedCompletion?.delivery?.taskIds, [taskId]);
       }),
   );
 });

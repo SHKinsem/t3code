@@ -92,6 +92,8 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
 
 /** Extra client-side budget beyond the peer's `timeoutMs` before treating a silent wait as dropped. */
 const WAIT_RESPONSE_GRACE_MS = 30_000;
+/** Client-side budget for short follower/control calls (`readThread`, `interruptThread`) so a half-open TCP stream cannot stall forever. */
+const SHORT_CALL_TIMEOUT_MS = 60_000;
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 
@@ -177,7 +179,10 @@ const make = Effect.gen(function* () {
     success: Schema.Top,
     environmentId: EnvironmentId,
     params: unknown,
-    questionCursor?: string,
+    options?: {
+      readonly questionCursor?: string | undefined;
+      readonly requestTimeout?: Duration.Duration | undefined;
+    },
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
@@ -207,7 +212,8 @@ const make = Effect.gen(function* () {
     return yield* peers.call({
       environmentId,
       tool: toolName,
-      questionCursor,
+      questionCursor: options?.questionCursor,
+      requestTimeout: options?.requestTimeout,
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
@@ -223,6 +229,7 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadReadResult,
       environmentId,
       input,
+      { requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS) },
     );
 
   const interruptThread: PeerForwarding["Service"]["interruptThread"] = (
@@ -237,6 +244,7 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadInterruptResult,
       environmentId,
       input,
+      { requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS) },
     );
 
   const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
@@ -259,13 +267,10 @@ const make = Effect.gen(function* () {
         ...input,
         timeoutMs,
       },
-      questionCursor,
-    ).pipe(
-      // Bound the client side too so a silently dropped or half-open HTTP stream cannot stall forever.
-      Effect.timeoutOrElse({
-        duration: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
-        orElse: () => Effect.fail(PeerMcpClient.transportFailure.replyLost),
-      }),
+      {
+        questionCursor,
+        requestTimeout: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
+      },
     );
   };
 
@@ -284,10 +289,16 @@ const make = Effect.gen(function* () {
   };
 
   const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+    const requestTimeout =
+      tool.name === "t3_thread_read" || tool.name === "t3_thread_interrupt"
+        ? Duration.millis(SHORT_CALL_TIMEOUT_MS)
+        : undefined;
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
-      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args);
+      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args, {
+        requestTimeout,
+      });
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,

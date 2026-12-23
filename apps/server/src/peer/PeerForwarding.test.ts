@@ -137,14 +137,17 @@ const layerOrchestrationCore = (name: string) => {
  * B's threads on real ThreadManagement + SQLite: one `auto` thread in `boxProject` that the
  * laptop's link started, and the box user's own. Every send, wait, read, and stop is recorded.
  */
-const wrapBoxThreads = (
-  seen: Ref.Ref<Seen>,
-  linkSession: Ref.Ref<string>,
-  stallWait?: {
-    readonly started: Deferred.Deferred<void>;
-    readonly release: Deferred.Deferred<void>;
-  },
-) =>
+interface StallGate {
+  readonly started: Deferred.Deferred<void>;
+  readonly release: Deferred.Deferred<void>;
+}
+
+interface BoxStalls {
+  readonly wait?: StallGate;
+  readonly read?: StallGate;
+}
+
+const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>, stalls?: BoxStalls) =>
   Layer.effect(
     ThreadManagement.ThreadManagementService,
     Effect.gen(function* () {
@@ -204,6 +207,13 @@ const wrapBoxThreads = (
             ),
         getTimelinePage: (threadId, options) =>
           Ref.update(seen, (current) => ({ ...current, reads: [...current.reads, options] })).pipe(
+            Effect.andThen(
+              stalls?.read === undefined
+                ? Effect.void
+                : Deferred.succeed(stalls.read.started, undefined).pipe(
+                    Effect.andThen(Deferred.await(stalls.read.release)),
+                  ),
+            ),
             Effect.andThen(real.getTimelinePage(threadId, options)),
           ),
         sendToThread: (input) =>
@@ -285,10 +295,10 @@ const wrapBoxThreads = (
         waitForThread: (input) =>
           Ref.update(seen, (current) => ({ ...current, waits: [...current.waits, input] })).pipe(
             Effect.andThen(
-              stallWait === undefined
+              stalls?.wait === undefined
                 ? Effect.void
-                : Deferred.succeed(stallWait.started, undefined).pipe(
-                    Effect.andThen(Deferred.await(stallWait.release)),
+                : Deferred.succeed(stalls.wait.started, undefined).pipe(
+                    Effect.andThen(Deferred.await(stalls.wait.release)),
                   ),
             ),
             Effect.as({
@@ -447,14 +457,7 @@ const layerNamedProjectsRoot = Layer.effect(
  * OAuth. `linkSession` is filled in once A links, so B's fixture thread reads
  * as one that link started.
  */
-const serveBox = (
-  seen: Ref.Ref<Seen>,
-  linkSession: Ref.Ref<string>,
-  stallWait?: {
-    readonly started: Deferred.Deferred<void>;
-    readonly release: Deferred.Deferred<void>;
-  },
-) =>
+const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>, stalls?: BoxStalls) =>
   Effect.gen(function* () {
     const layerConfig = ServerConfig.layerTest(process.cwd(), {
       prefix: "t3-peer-forwarding-box-",
@@ -487,7 +490,7 @@ const serveBox = (
       McpHttpServer.layerThreadToolkit,
     ).pipe(
       Layer.provide(DocumentText.layer),
-      Layer.provide(wrapBoxThreads(seen, linkSession, stallWait)),
+      Layer.provide(wrapBoxThreads(seen, linkSession, stalls)),
       Layer.provide(wrapBoxLaunches(seen)),
       Layer.provide(wrapBoxProjects(seen)),
       Layer.provide(layerNamedProjectsRoot),
@@ -629,17 +632,11 @@ const makeLaptop = Effect.gen(function* () {
   return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
 });
 
-const setupLinked = (
-  access: AuthMcpClientAccess = "auto",
-  stallWait?: {
-    readonly started: Deferred.Deferred<void>;
-    readonly release: Deferred.Deferred<void>;
-  },
-) =>
+const setupLinked = (access: AuthMcpClientAccess = "auto", stalls?: BoxStalls) =>
   Effect.gen(function* () {
     const seen = yield* Ref.make<Seen>(nothingSeen);
     const linkSession = yield* Ref.make("");
-    const b = yield* serveBox(seen, linkSession, stallWait);
+    const b = yield* serveBox(seen, linkSession, stalls);
     const a = yield* makeLaptop;
     yield* linkTo(a.links, b, access);
     yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
@@ -1058,7 +1055,7 @@ it.effect("bounds a stalled t3_thread_wait response with a client-side timeout",
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
-      const { a } = yield* setupLinked("auto", { started, release });
+      const { a } = yield* setupLinked("auto", { wait: { started, release } });
 
       const waiting = yield* a
         .call("thread:laptop-full", "t3_thread_wait", {
@@ -1072,6 +1069,34 @@ it.effect("bounds a stalled t3_thread_wait response with a client-side timeout",
       yield* Deferred.await(started);
       yield* TestClock.adjust(Duration.millis(31_000));
       const result = yield* Fiber.join(waiting);
+      yield* Deferred.succeed(release, undefined);
+
+      expect(failureOf(result)).toMatchObject({
+        code: PeerMcpClient.transportFailure.replyLost.code,
+        message: PeerMcpClient.transportFailure.replyLost.message,
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("bounds a stalled t3_thread_read response with a client-side timeout", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const { a } = yield* setupLinked("auto", { read: { started, release } });
+
+      const reading = yield* a
+        .call("thread:laptop-full", "t3_thread_read", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+        })
+        .pipe(Effect.forkScoped);
+
+      // Wait until the peer has received the read request and is hanging before advancing the clock.
+      yield* Deferred.await(started);
+      yield* TestClock.adjust(Duration.seconds(60));
+      const result = yield* Fiber.join(reading);
       yield* Deferred.succeed(release, undefined);
 
       expect(failureOf(result)).toMatchObject({

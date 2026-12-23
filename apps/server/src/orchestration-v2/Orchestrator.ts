@@ -12588,25 +12588,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
     const status = command.queued === true ? "pending" : "running";
     const emitEvent = emit(events, command);
-    // Stop disposed the results owed at the time; a follow-up started after it is owed a wake again.
-    if (followsUp && parentRun.delegatedCompletion?.disposition === "stopped") {
-      yield* emitEvent({
-        type: "run.updated",
-        threadId: command.parentThreadId,
-        runId: parentRun.id,
-        nodeId: parentRun.rootNodeId,
-        providerInstanceId: parentRun.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...parentRun,
-          delegatedCompletion: {
-            ...parentRun.delegatedCompletion,
-            disposition: "open",
-            reopenedAfterStop: true,
-          },
-        },
-      });
-    }
     yield* emitEvent({
       ...common,
       type: "node.updated",
@@ -12738,7 +12719,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (task.result !== null) {
       // A Stop or cancel here that lost the race to the result still owes its stop.
       if (command.stoppedThere === undefined) {
-        return yield* emitRemoteStopOwed(events, command, task, task.remoteChild);
+        yield* emitRemoteStopOwed(events, command, task, task.remoteChild);
+        return undefined;
       }
       const owesStop =
         task.status === "cancelled" ||
@@ -12800,6 +12782,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       updatedAt: now,
     };
     yield* emitRemoteTaskCompletion(command, events, updatedTask, now);
+    const updatedParentRunId =
+      task.runId !== null &&
+      (yield* Ref.get(events)).some(
+        (event) => event.type === "run.updated" && event.payload.id === task.runId,
+      )
+        ? task.runId
+        : undefined;
     const emitEvent = emit(events, command);
     const node = parentProjection.nodes.find((candidate) => candidate.id === task.id);
     if (node !== undefined) {
@@ -12862,6 +12851,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    return updatedParentRunId;
   });
 
   /** Runs a pending remote task: the queued run there that carries it started. */
@@ -19640,7 +19630,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadLinkOriginAdopt(command, events);
         break;
       case "delegated_task.remote.complete":
-        yield* dispatchRemoteDelegatedTaskComplete(command, events);
+        updateDelegatedCompletionOnlyRunId = yield* dispatchRemoteDelegatedTaskComplete(
+          command,
+          events,
+        );
         break;
       case "delegated_task.remote.start":
         yield* dispatchRemoteDelegatedTaskStart(command, events);
