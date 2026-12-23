@@ -799,6 +799,7 @@ export const AntigravityDriver: ProviderDriver<
         processEnvironment: threadEnvironment,
         profileMcpLogFile,
         coordinatorReadOnly,
+        onProfileMcpNames,
         ...runtimeInput
       } = input;
       const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
@@ -809,6 +810,7 @@ export const AntigravityDriver: ProviderDriver<
         profileMcpLogFile,
         coordinatorReadOnly === true,
       );
+      onProfileMcpNames?.(profileMcpNames);
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,

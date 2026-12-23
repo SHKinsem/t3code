@@ -3577,6 +3577,62 @@ describe("CoordinatorRollover", () => {
       );
       expect(startedTurns[1]?.text).toContain(localOnly.id);
       expect(startedTurns[1]?.text).not.toContain(preExpanded.id);
+
+      // Update the pre-expanded memory on the destination project after Turn 2 established the watermark.
+      yield* projectContext.upsertMemory({
+        memoryId: preExpanded.id,
+        projectId: destProjectId,
+        category: "convention",
+        title: "Remote pre-expanded rule (updated)",
+        content: "REMOTE_PREEXPANDED_RULE_BODY_V2",
+        actor: { kind: "coordinator" },
+      });
+
+      // Turn 3 must NOT pass Run 1's preExpandedIds again, so the destination revision bump arrives as a delta.
+      const done3 = yield* waitForRunCompleted(3);
+      yield* threadManagement.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-remote-dedup-turn-3"),
+        threadId: destThreadId,
+        messageId: MessageId.make("msg-remote-dedup-3"),
+        text: "Apply latest destination conventions.",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* Fiber.join(done3).pipe(
+        Effect.timeoutOrElse({
+          duration: "3 seconds",
+          orElse: () => Effect.die("remote dedup run 3 timed out"),
+        }),
+      );
+      expect(startedTurns[2]?.text).toContain("<project_context_delta>");
+      expect(startedTurns[2]?.text).toContain(preExpanded.id);
+      expect(startedTurns[2]?.text).toContain("updated");
+
+      // Turn 4 with no further edits must stay silent (no repeated delta).
+      const done4 = yield* waitForRunCompleted(4);
+      yield* threadManagement.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-remote-dedup-turn-4"),
+        threadId: destThreadId,
+        messageId: MessageId.make("msg-remote-dedup-4"),
+        text: "Final check with no changes.",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* Fiber.join(done4).pipe(
+        Effect.timeoutOrElse({
+          duration: "3 seconds",
+          orElse: () => Effect.die("remote dedup run 4 timed out"),
+        }),
+      );
+      expect(startedTurns[3]?.text).not.toContain(preExpanded.id);
     }).pipe(Effect.provide(runtimeLayer), Effect.runPromise);
   });
 });

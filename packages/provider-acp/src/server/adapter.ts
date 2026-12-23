@@ -902,10 +902,15 @@ export interface AcpAdapterFlavor {
     runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
   ) => boolean;
   /**
-   * True when this ACP session negotiates eager direct MCP tools (e.g. `eagerMcpServers`), so the
-   * terminal `acp-mcp-call` fallback instructions can be omitted.
+   * True when this ACP session is expected to load T3 MCP tools eagerly on the initial turn (e.g.
+   * `eagerMcpServers`), allowing the initial turn to omit the terminal `acp-mcp-call` fallback
+   * instructions. Later turns always verify against live `tools/list` / `mcp/connect` observation
+   * so stripped or failed MCP connections automatically fall back.
    */
-  readonly sessionHasDirectMcp?: (initializeResult: EffectAcpSchema.InitializeResponse) => boolean;
+  readonly sessionHasDirectMcp?: (
+    initializeResult: EffectAcpSchema.InitializeResponse,
+    sessionId?: string,
+  ) => boolean;
 }
 
 /**
@@ -11427,26 +11432,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const isDelegatedWorker =
             turnInput.runtimePolicy.coordinatorReadOnly !== true &&
             isDelegatedAppThread(turnInput.appThread);
-          const directMcpObserved =
-            mcpSession !== undefined &&
-            (yield* mcpSessions.hasDirectMcpToolsListed(
-              turnInput.threadId,
-              mcpSession.providerSessionId,
-            ));
-          const directMcpConnected =
-            mcpSession !== undefined &&
-            (directMcpObserved ||
-              (sessionSetup !== null &&
-                flavor.sessionHasDirectMcp?.(sessionSetup.initializeResult) === true));
-          const instructionState = {
-            interactionMode: turnInput.runtimePolicy.interactionMode,
-            hasT3Mcp: mcpSession !== undefined,
-            hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
-            hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
-            ...(toolExposure === undefined ? {} : { toolExposure }),
-            ...(isDelegatedWorker ? { isDelegatedWorker: true } : {}),
-            ...(directMcpConnected ? { directMcpConnected: true } : {}),
-          } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
               ? turnInput.message.text
@@ -11469,11 +11454,35 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             messageText,
             turnInput.message.attachments,
           );
-          // Read delivery state after the awaits above, so a compaction that lands
-          // while the prompt is prepared still resends the notes in this prompt.
+          // Read delivery state after the awaits above, so a compaction or direct MCP tools/list
+          // that lands while the prompt is prepared is reflected accurately in this prompt.
           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
           const compactionEpoch = (yield* Ref.get(compactionEpochBySessionId)).get(sessionId) ?? 0;
+          const directMcpObserved =
+            mcpSession !== undefined &&
+            (yield* mcpSessions.hasDirectMcpToolsListed(
+              turnInput.threadId,
+              mcpSession.providerSessionId,
+            ));
+          // Optimistically skip ACP fallback only on the initial instruction delivery. Later turns
+          // require live direct MCP observation so Enterprise policy stripping or startup failures
+          // automatically fall back to `acp-mcp-call` on Turn 2.
+          const directMcpConnected =
+            mcpSession !== undefined &&
+            (directMcpObserved ||
+              (previousInstructionState === undefined &&
+                sessionSetup !== null &&
+                flavor.sessionHasDirectMcp?.(sessionSetup.initializeResult, sessionId) === true));
+          const instructionState = {
+            interactionMode: turnInput.runtimePolicy.interactionMode,
+            hasT3Mcp: mcpSession !== undefined,
+            hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
+            hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
+            ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(isDelegatedWorker ? { isDelegatedWorker: true } : {}),
+            ...(directMcpConnected ? { directMcpConnected: true } : {}),
+          } satisfies T3AcpInstructionState;
           const deliveredContext = (yield* Ref.get(deliveredAppContext)).get(sessionId);
           const appContextEntries = unsentAcpAppContext(
             turnInput.appContext,

@@ -4436,4 +4436,73 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
         assert.equal(replaced.nativeThreadRef?.nativeId, "coord-recovered-2");
       }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "keeps ACP fallback on Turn 1 when profileMcpNames filters t3-code, and falls back on Turn 2 when eager MCP is unconfirmed on agy >= 1.5.29",
+    () =>
+      Effect.gen(function* () {
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const promptText = (payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">) =>
+          payload.prompt.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+
+        const runCase = (opts: {
+          readonly id: string;
+          readonly profileMcpNames: ReadonlyArray<string>;
+        }) =>
+          Effect.gen(function* () {
+            const instanceId = ProviderInstanceId.make(`agy-mcp-gate-${opts.id}`);
+            const threadId = ThreadId.make(`thread-agy-mcp-gate-${opts.id}`);
+            yield* mcpSessions.set({
+              environmentId: EnvironmentId.make(`env-agy-mcp-gate-${opts.id}`),
+              threadId,
+              providerSessionId: `mcp-agy-${opts.id}`,
+              providerInstanceId: instanceId,
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: `Bearer agy-${opts.id}`,
+              browserToolsAvailable: true,
+              capabilities: new Set(["orchestration", "preview"]),
+            });
+            const seenPrompts: Array<string> = [];
+            const agy = yield* openAgyHarness({
+              instanceId,
+              threadId,
+              agentVersion: "1.5.29",
+              runtime: (_index, input) => {
+                input.onProfileMcpNames?.(opts.profileMcpNames);
+                return {
+                  sessionId: `agy-sess-${opts.id}`,
+                  onPrompt: (payload) => {
+                    seenPrompts.push(promptText(payload));
+                    return Effect.succeed(END_TURN);
+                  },
+                };
+              },
+            });
+            yield* (yield* agy.thread.startTurn("First turn.")).awaitTerminal();
+            yield* (yield* agy.thread.startTurn("Second turn.")).awaitTerminal();
+            return seenPrompts;
+          });
+
+        // Profile defines "t3-code" -> withoutProfileMcp filters it out -> Turn 1 must keep ACP fallback.
+        const filteredPrompts = yield* runCase({
+          id: "filtered",
+          profileMcpNames: ["t3-code"],
+        });
+        assert.equal(filteredPrompts.length, 2);
+        assert.include(filteredPrompts[0], "ACP fallback:");
+        assert.notInclude(filteredPrompts[1], "<t3_code_instructions>");
+
+        // Profile does not define "t3-code" -> Turn 1 optimistically omits fallback, and Turn 2
+        // recovers with ACP fallback when runtime never observes tools/list (e.g. Enterprise strip).
+        const unconfirmedPrompts = yield* runCase({
+          id: "unconfirmed",
+          profileMcpNames: ["other-mcp"],
+        });
+        assert.equal(unconfirmedPrompts.length, 2);
+        assert.include(unconfirmedPrompts[0], "<t3_code_instructions>");
+        assert.notInclude(unconfirmedPrompts[0], "ACP fallback:");
+        assert.include(unconfirmedPrompts[1], "<t3_code_instructions>");
+        assert.include(unconfirmedPrompts[1], "ACP fallback:");
+      }).pipe(Effect.provide(layerSession)),
+  );
 });

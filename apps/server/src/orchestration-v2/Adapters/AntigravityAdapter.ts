@@ -105,6 +105,8 @@ export type AntigravityAdapterRuntimeInput = Omit<
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly profileMcpLogFile?: string;
   readonly coordinatorReadOnly?: boolean;
+  /** Reports profile-defined MCP server names excluded from T3 MCP injection for this session. */
+  readonly onProfileMcpNames?: (names: ReadonlyArray<string>) => void;
 };
 
 // A child transcript can still encode the thinking level in the model ID.
@@ -156,6 +158,8 @@ export interface AntigravityAdapterOptions {
   readonly profileDirectory?: string;
   /** Sign-in method: Gemini Enterprise (`oauth-business`) can strip native MCP servers. */
   readonly authMethod?: AntigravityAuthMethod;
+  /** Optional pre-resolved profile MCP server names; `"t3-code"` disables optimistic eager MCP. */
+  readonly profileMcpNames?: ReadonlyArray<string>;
 }
 
 /**
@@ -204,6 +208,7 @@ export function makeAntigravityAcpAdapterFlavor(
       ? undefined
       : resolveAntigravityCoordinatorProfileDirectory(profileDirectory, options.path);
   const sessionProfileDirectories = new Map<string, string>();
+  const sessionExcludesT3CodeMcp = new Set<string>();
   const profileDirectoryForSession = (sessionId: string): string =>
     sessionProfileDirectories.get(sessionId) ?? profileDirectory!;
   const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
@@ -219,9 +224,15 @@ export function makeAntigravityAcpAdapterFlavor(
         coordinatorReadOnly && coordinatorProfileDirectory !== undefined
           ? coordinatorProfileDirectory
           : profileDirectory;
+      let excludesT3CodeMcp = options.profileMcpNames?.includes("t3-code") === true;
       const recordSessionProfileDirectory = (sessionId: string) => {
         if (effectiveProfileDirectory !== undefined) {
           sessionProfileDirectories.set(sessionId, effectiveProfileDirectory);
+        }
+        if (excludesT3CodeMcp) {
+          sessionExcludesT3CodeMcp.add(sessionId);
+        } else {
+          sessionExcludesT3CodeMcp.delete(sessionId);
         }
       };
       if (input.resumeSessionId !== undefined) {
@@ -251,6 +262,12 @@ export function makeAntigravityAcpAdapterFlavor(
             clientFileReads: true,
             sessionSystemPromptAppend,
             eagerMcpServers: ["t3-code"],
+            onProfileMcpNames: (names) => {
+              excludesT3CodeMcp = names.includes("t3-code");
+              if (input.resumeSessionId !== undefined) {
+                recordSessionProfileDirectory(input.resumeSessionId);
+              }
+            },
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
@@ -479,10 +496,13 @@ export function makeAntigravityAcpAdapterFlavor(
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     sessionCarriesCoordinatorPrompt: (initializeResult, policy) =>
       policy.coordinatorReadOnly === true && antigravityAppendsSystemPrompt(initializeResult),
-    // agy >= 1.5.26 loads `t3-code` eagerly via `_meta.antigravity.eagerMcpServers`; Gemini
-    // Enterprise (`oauth-business`) can strip native MCP servers and relies on runtime observation.
-    sessionHasDirectMcp: (initializeResult) =>
-      options.authMethod !== "oauth-business" && antigravitySupportsEagerMcp(initializeResult),
+    // Turn-1 optimistic gate only; Turn 2+ relies on live MCP observation.
+    // Disabled when `oauth-business` or profile-defined `"t3-code"` filters T3 MCP.
+    sessionHasDirectMcp: (initializeResult, sessionId) =>
+      options.authMethod !== "oauth-business" &&
+      options.profileMcpNames?.includes("t3-code") !== true &&
+      (sessionId === undefined || !sessionExcludesT3CodeMcp.has(sessionId)) &&
+      antigravitySupportsEagerMcp(initializeResult),
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
       buildAntigravityPrompt({

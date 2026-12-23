@@ -3349,4 +3349,26 @@ it("stamps ids on remote <project_context_expanded> blocks and aligns deduplicat
       '<project_context_selected ids="pmem_local-1, plib_local-2">\nbody\n</project_context_selected>',
     ),
   ).toEqual(["pmem_local-1", "plib_local-2"]);
+
+  // Titles or bodies mentioning `(id=foo): ` must not hijack the real item ID.
+  const trickyBlock = [
+    "<project_context>",
+    "<project_context_expanded>",
+    "- [decision] Title with (id=fake-title): note (id=pmem_real-1, rev=2): Body mentions (id=fake-body, rev=1): x",
+    "- [convention] Short ID (id=fake-short): hint (id=m_abc12345, rev=1): Uses (id=m_other999, rev=1): body",
+    "- [reference] Spec (id=fake-lib): draft (id=plib_real-2): path=/docs/spec.md | mentions (id=fake-detail): y",
+    "- [link] Bare (id=fake-bare): note (id=lib_xyz98765)",
+    "</project_context_expanded>",
+    "</project_context>",
+  ].join("\n");
+  const annotatedTricky = RemoteDelegation.annotateRemoteExpandedProjectContextIds(trickyBlock);
+  expect(annotatedTricky).toContain(
+    '<project_context_expanded ids="pmem_real-1,m_abc12345,plib_real-2,lib_xyz98765">',
+  );
+  expect(extractDelegatedPreExpandedProjectContextIds(trickyBlock)).toEqual([
+    "pmem_real-1",
+    "m_abc12345",
+    "plib_real-2",
+    "lib_xyz98765",
+  ]);
 });
