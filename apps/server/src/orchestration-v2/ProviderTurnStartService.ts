@@ -262,6 +262,60 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
 const CUT_TURN_SETTLED = "cut-turn-settled";
 const RETRY_ADMISSION = "retry-admission";
 
+const EXPANDED_PROJECT_CONTEXT_IDS_ATTR = /<project_context_expanded\s+ids="([^"]+)">/;
+const LEGACY_EXPANDED_PROJECT_CONTEXT_BLOCK =
+  /<project_context_expanded>\n([\s\S]*?)\n<\/project_context_expanded>/;
+const EXPANDED_MEMORY_KNOWN_ID =
+  /^-\s+\[(?:decision|convention|context)\]\s+.*?\(id=((?:pmem|m)_[^,)\s]+),\s*rev=\d+\)(?:: |…|$)/;
+const EXPANDED_MEMORY_ANY_ID =
+  /^-\s+\[(?:decision|convention|context)\]\s+.*?\(id=([^,)\s]+),\s*rev=\d+\)(?:: |…|$)/;
+const EXPANDED_LIBRARY_TRAILING_ID =
+  /^-\s+\[(?:reference|file|report|plan|link)\]\s+.*\(id=([^,)\s]+)\)…?$|^-\s+\[[^\]]+\]\s+.*\(id=([^,)\s]+)\)$/;
+const EXPANDED_LIBRARY_KNOWN_ID =
+  /^-\s+\[(?:reference|file|report|plan|link)\]\s+.*?\(id=((?:plib|lib)_[^,)\s]+)\)(?:: |…|$)/;
+const EXPANDED_LIBRARY_LOCATION_ID =
+  /^-\s+\[(?:reference|file|report|plan|link)\]\s+.*?\(id=([^,)\s]+)\)(?:: (?:path|url)=|…|$)/;
+const EXPANDED_FALLBACK_MEMORY_ID = /^-\s+\[[^\]]+\]\s+.*?\(id=([^,)\s]+),\s*rev=\d+\)(?:: |…|$)/;
+
+function extractExpandedProjectContextLineId(line: string): string | undefined {
+  const memoryKnown = EXPANDED_MEMORY_KNOWN_ID.exec(line)?.[1]?.trim();
+  if (memoryKnown) return memoryKnown;
+  const memoryAny = EXPANDED_MEMORY_ANY_ID.exec(line)?.[1]?.trim();
+  if (memoryAny) return memoryAny;
+  const trailingMatch = EXPANDED_LIBRARY_TRAILING_ID.exec(line);
+  const trailing = (trailingMatch?.[1] ?? trailingMatch?.[2])?.trim();
+  if (trailing) return trailing;
+  const libraryKnown = EXPANDED_LIBRARY_KNOWN_ID.exec(line)?.[1]?.trim();
+  if (libraryKnown) return libraryKnown;
+  const libraryLocation = EXPANDED_LIBRARY_LOCATION_ID.exec(line)?.[1]?.trim();
+  if (libraryLocation) return libraryLocation;
+  const fallbackMemory = EXPANDED_FALLBACK_MEMORY_ID.exec(line)?.[1]?.trim();
+  return fallbackMemory || undefined;
+}
+
+/**
+ * Extracts memory/library IDs pre-expanded into a delegated task prompt from either local
+ * `<project_context_selected ids="...">` or remote `<project_context_expanded [ids="..."]>` blocks.
+ */
+export function extractDelegatedPreExpandedProjectContextIds(text: string): ReadonlyArray<string> {
+  const ids = new Set<string>(extractPreExpandedProjectContextIds(text));
+  const attrMatch = EXPANDED_PROJECT_CONTEXT_IDS_ATTR.exec(text);
+  if (attrMatch?.[1] !== undefined) {
+    for (const raw of attrMatch[1].split(",")) {
+      const trimmed = raw.trim();
+      if (trimmed.length > 0) ids.add(trimmed);
+    }
+  }
+  const legacyMatch = LEGACY_EXPANDED_PROJECT_CONTEXT_BLOCK.exec(text);
+  if (legacyMatch?.[1] !== undefined) {
+    for (const line of legacyMatch[1].split("\n")) {
+      const id = extractExpandedProjectContextLineId(line);
+      if (id !== undefined) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
 /**
  * The latest cancelled or interrupted turn when no adapter said whether it kept the request. Later
  * runs whose request the provider never got are passed over, since a session carries a stopped
@@ -3563,11 +3617,56 @@ export const layer: Layer.Layer<
                 pushPriorKey(targetThread.id);
               }
             }
-            const preExpandedIds =
-              isDelegatedAppThread(projection.thread) && survivingDeliveredTurns.length === 0
-                ? extractPreExpandedProjectContextIds(userText)
-                : [];
             const runById = new Map(projection.runs.map((candidate) => [candidate.id, candidate]));
+            const attemptRunIdById = new Map(
+              projection.attempts.map((runAttempt) => [runAttempt.id, runAttempt.runId]),
+            );
+            const preExpandedIds: ReadonlyArray<string> = isDelegatedAppThread(projection.thread)
+              ? survivingDeliveredTurns.length === 0
+                ? extractDelegatedPreExpandedProjectContextIds(userText)
+                : projection.thread.delegatedFrom != null
+                  ? yield* (() => {
+                      // Only seed Run 1's remote pre-expanded IDs on the first local destination
+                      // delivery (when only Run 1's turns have delivered). Turn 3+ already has a
+                      // destination watermark, so passing preExpandedIds again would swallow
+                      // subsequent destination memory/library updates.
+                      const initialRun = projection.runs
+                        .filter((candidate) => candidate.ordinal < run.ordinal)
+                        .toSorted((left, right) => left.ordinal - right.ordinal)[0];
+                      if (
+                        initialRun === undefined ||
+                        !survivingDeliveredTurns.every(
+                          (turn) =>
+                            turn.runAttemptId !== null &&
+                            attemptRunIdById.get(turn.runAttemptId) === initialRun.id,
+                        )
+                      ) {
+                        return Effect.succeed([] as ReadonlyArray<string>);
+                      }
+                      const extractInitialRemoteIds = (text: string): ReadonlyArray<string> =>
+                        text.includes("<project_context>")
+                          ? extractDelegatedPreExpandedProjectContextIds(text)
+                          : [];
+                      const inMemory = projection.messages.find(
+                        (candidate) => candidate.id === initialRun.userMessageId,
+                      );
+                      if (inMemory !== undefined) {
+                        return Effect.succeed(extractInitialRemoteIds(inMemory.text));
+                      }
+                      return projectionStore
+                        .getMessagesById(projection.thread.id, [initialRun.userMessageId])
+                        .pipe(
+                          Effect.map((messagesById) => {
+                            const initialMessage = messagesById.get(initialRun.userMessageId);
+                            return initialMessage === undefined
+                              ? []
+                              : extractInitialRemoteIds(initialMessage.text);
+                          }),
+                          Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+                        );
+                    })()
+                  : []
+              : [];
             const attemptStartedAtById = new Map(
               projection.attempts.map((runAttempt) => [runAttempt.id, runAttempt.startedAt]),
             );

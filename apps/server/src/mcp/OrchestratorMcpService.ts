@@ -730,7 +730,7 @@ function isTerminalTaskStatus(
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
     result.hasPendingQuestion ||
-    result.pendingApproval !== null ||
+    result.pendingApproval != null ||
     isTerminalTaskStatus(result.status)
   );
 }
@@ -753,7 +753,7 @@ function pendingTaskApproval(
       )
       .map((run) => run.id),
   );
-  let approval: OrchestratorMcpDelegateTaskResult["pendingApproval"] = null;
+  let approval: NonNullable<OrchestratorMcpDelegateTaskResult["pendingApproval"]> | null = null;
   let oldestCreatedAt = Infinity;
   for (const request of child.runtimeRequests) {
     if (
@@ -2511,6 +2511,20 @@ const make = Effect.gen(function* () {
         instanceId: task.providerInstanceId,
         model: task.model,
       };
+    const executedModel = runExecutedModel(childControls, executionRun);
+    const modelOptions = modelSelection.options ?? [];
+    const latestTerminalStatus =
+      terminalStatus !== null && isTerminalTaskStatus(terminalStatus) ? terminalStatus : null;
+    const distinctLatestTerminalSummary =
+      latestTerminalSummary === derivedResult ? null : latestTerminalSummary;
+    const distinctLatestTerminalResultContextTransferId =
+      latestTerminalResultContextTransferId === resultContextTransferId
+        ? null
+        : latestTerminalResultContextTransferId;
+    const pendingApproval =
+      isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
+        ? null
+        : pendingTaskApproval(childControls, task.id, childRun);
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2518,25 +2532,24 @@ const make = Effect.gen(function* () {
         { environmentId: scope.environmentId, threadId: task.childThreadId },
         childControls.thread.title,
       ),
-      childRunId: childRun?.id ?? null,
-      childNodeId: task.id,
+      ...(childRun === undefined ? {} : { childRunId: childRun.id }),
       status,
       workState,
       hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
       providerInstanceId: modelSelection.instanceId,
-      model: modelSelection.model,
-      executedModel: runExecutedModel(childControls, executionRun),
-      options: modelSelection.options ?? [],
-      summary: derivedResult,
-      resultContextTransferId,
-      latestTerminalRunId: terminalRun?.id ?? null,
-      latestTerminalStatus:
-        terminalStatus !== null && isTerminalTaskStatus(terminalStatus) ? terminalStatus : null,
-      latestTerminalSummary: latestTerminalSummary === derivedResult ? null : latestTerminalSummary,
-      latestTerminalResultContextTransferId:
-        latestTerminalResultContextTransferId === resultContextTransferId
-          ? null
-          : latestTerminalResultContextTransferId,
+      ...(modelSelection.model === null ? {} : { model: modelSelection.model }),
+      ...(executedModel === null ? {} : { executedModel }),
+      ...(modelOptions.length === 0 ? {} : { options: modelOptions }),
+      ...(derivedResult === null ? {} : { summary: derivedResult }),
+      ...(resultContextTransferId === null ? {} : { resultContextTransferId }),
+      ...(terminalRun === undefined ? {} : { latestTerminalRunId: terminalRun.id }),
+      ...(latestTerminalStatus === null ? {} : { latestTerminalStatus }),
+      ...(distinctLatestTerminalSummary === null
+        ? {}
+        : { latestTerminalSummary: distinctLatestTerminalSummary }),
+      ...(distinctLatestTerminalResultContextTransferId === null
+        ? {}
+        : { latestTerminalResultContextTransferId: distinctLatestTerminalResultContextTransferId }),
       hasPendingQuestion:
         !isTerminalTaskStatus(status) &&
         childControls.runtimeRequests.some(
@@ -2545,10 +2558,7 @@ const make = Effect.gen(function* () {
             request.status === "pending" &&
             request.responseCapability.type === "live",
         ),
-      pendingApproval:
-        isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
-          ? null
-          : pendingTaskApproval(childControls, task.id, childRun),
+      ...(pendingApproval === null ? {} : { pendingApproval }),
       waitTimedOut,
       ...(task.isolationFallback === undefined
         ? {}
@@ -2712,35 +2722,32 @@ const make = Effect.gen(function* () {
           ),
         );
     }
+    const modelOptions = task.modelSelection?.options ?? [];
     return {
       taskId: task.id,
-      childThreadId: null,
       ...(task.remoteChild === undefined
         ? {}
         : {
             remoteChild: task.remoteChild,
             link: formatThreadLink(task.remoteChild, task.remoteChild.title),
           }),
-      childRunId: null,
-      childNodeId: task.id,
       status,
       workState: terminal ? "result_available" : "working",
       hasPendingChildRuns: false,
       providerInstanceId: task.providerInstanceId,
-      model: task.model,
-      executedModel: task.executedModel ?? null,
-      options: task.modelSelection?.options ?? [],
-      summary: task.result,
-      resultContextTransferId: null,
-      latestTerminalRunId: null,
-      latestTerminalStatus: terminal
-        ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
-        : null,
-      latestTerminalSummary: null,
-      latestTerminalResultContextTransferId: null,
+      ...(task.model === null ? {} : { model: task.model }),
+      ...(task.executedModel == null ? {} : { executedModel: task.executedModel }),
+      ...(modelOptions.length === 0 ? {} : { options: modelOptions }),
+      ...(task.result === null ? {} : { summary: task.result }),
+      ...(terminal
+        ? {
+            latestTerminalStatus: status as NonNullable<
+              OrchestratorMcpDelegateTaskResult["latestTerminalStatus"]
+            >,
+          }
+        : {}),
       // Its questions and approvals are answered in the environment it runs in.
       hasPendingQuestion: false,
-      pendingApproval: null,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
@@ -2762,7 +2769,7 @@ const make = Effect.gen(function* () {
       }
       // One stream per event type, so transcript events never fill a buffer.
       // A remote task has no child here; its completion lands on the parent.
-      const childThreadId = initial.childThreadId;
+      const childThreadId = initial.childThreadId ?? null;
       const wakeEvents =
         childThreadId === null
           ? TASK_WAKE_EVENTS.filter(({ thread }) => thread === "parent")
@@ -4116,7 +4123,7 @@ const make = Effect.gen(function* () {
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
       const current = yield* readTask(scope, input.taskId);
-      const childThreadId = current.childThreadId;
+      const childThreadId = current.childThreadId ?? null;
       if (childThreadId === null) {
         // The task runs in a linked environment: its thread there is stopped through the link.
         const subagents = yield* loadTasks(scope.thread.threadId, [input.taskId]);

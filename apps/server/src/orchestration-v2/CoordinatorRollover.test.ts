@@ -3258,4 +3258,381 @@ describe("CoordinatorRollover", () => {
       expect(summarizeCalls).toBe(0);
     }).pipe(Effect.provide(serviceLayer), Effect.runPromise);
   });
+
+  it("deduplicates remotely pre-expanded contextIds on destination projects across turns", async () => {
+    const destProjectId = ProjectId.make("project-remote-dedup");
+    const destThreadId = ThreadId.make("thread-remote-dedup");
+    const workerDriver = ProviderDriverKind.make("codex");
+    const workerInstanceId = ProviderInstanceId.make("codex");
+    const modelSelection = { instanceId: workerInstanceId, model: "gpt-5.4" };
+    const startedTurns: Array<{ readonly text: string }> = [];
+    let turnCounter = 0;
+    let nativeThreadCounter = 0;
+
+    const fakeAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+      instanceId: workerInstanceId,
+      driver: workerDriver,
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+      openSession: Effect.fn("RemoteDedupTest.openSession")(function* (session) {
+        const openedAt = yield* DateTime.now;
+        const events = yield* Queue.unbounded<
+          ProviderAdapter.ProviderAdapterEvent,
+          ProviderAdapter.ProviderAdapterError | Cause.Done
+        >();
+        return {
+          instanceId: workerInstanceId,
+          driver: workerDriver,
+          providerSessionId: session.providerSessionId,
+          providerSession: {
+            id: session.providerSessionId,
+            driver: workerDriver,
+            providerInstanceId: workerInstanceId,
+            status: "ready",
+            cwd: session.runtimePolicy.cwd ?? "/test",
+            model: session.modelSelection.model,
+            capabilities: CodexProviderCapabilities,
+            createdAt: openedAt,
+            updatedAt: openedAt,
+            lastError: null,
+          },
+          events: Stream.fromQueue(events),
+          resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+          ensureThread: Effect.fn("RemoteDedupTest.ensureThread")(function* (input) {
+            const now = yield* DateTime.now;
+            const existing = input.existingProviderThread;
+            if (!input.forceNewNativeThread && existing?.nativeThreadRef != null) {
+              return existing;
+            }
+            nativeThreadCounter += 1;
+            return {
+              id:
+                existing?.id ??
+                ProviderThreadId.make(`provider-thread:remote-dedup:${nativeThreadCounter}`),
+              appThreadId: input.threadId,
+              providerSessionId: input.providerSessionId ?? session.providerSessionId,
+              providerInstanceId: workerInstanceId,
+              driver: workerDriver,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: workerDriver,
+                nativeId: `native-remote-dedup-${nativeThreadCounter}`,
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "active",
+              firstRunOrdinal: existing?.firstRunOrdinal ?? null,
+              lastRunOrdinal: existing?.lastRunOrdinal ?? null,
+              handoffIds: existing?.handoffIds ?? [],
+              forkedFrom: existing?.forkedFrom ?? null,
+              contextUsage: null,
+              createdAt: existing?.createdAt ?? now,
+              updatedAt: now,
+            };
+          }),
+          startTurn: Effect.fn("RemoteDedupTest.startTurn")(function* (turn) {
+            const startedAt = DateTime.add(yield* DateTime.now, { seconds: 30 });
+            const completedAt = DateTime.add(startedAt, { seconds: 5 });
+            turnCounter += 1;
+            startedTurns.push({ text: turn.message.text });
+            const providerTurnId = ProviderTurnId.make(`pturn-remote-dedup-${turnCounter}`);
+            const assistantMsgId = MessageId.make(`assistant-remote-dedup-${turnCounter}`);
+            const assistantItemId = TurnItemId.make(`item-assistant-remote-dedup-${turnCounter}`);
+            const baseTurn: OrchestrationV2ProviderTurn = {
+              id: providerTurnId,
+              providerThreadId: turn.providerThread.id,
+              nodeId: turn.rootNodeId,
+              runAttemptId: turn.attemptId,
+              nativeTurnRef: {
+                driver: workerDriver,
+                nativeId: `native-remote-dedup-turn-${turnCounter}`,
+                strength: "strong",
+              },
+              ordinal: turn.providerTurnOrdinal,
+              status: "running",
+              startedAt,
+              completedAt: null,
+            };
+            yield* Queue.offer(events, {
+              type: "provider_turn.updated",
+              driver: workerDriver,
+              providerTurn: baseTurn,
+            });
+            yield* Queue.offer(events, {
+              type: "message.updated",
+              driver: workerDriver,
+              message: {
+                id: assistantMsgId,
+                threadId: turn.threadId,
+                runId: turn.runId,
+                nodeId: turn.rootNodeId,
+                role: "assistant",
+                text: `Reply #${turnCounter}`,
+                attachments: [],
+                streaming: false,
+                createdBy: "agent",
+                creationSource: "provider",
+                createdAt: completedAt,
+                updatedAt: completedAt,
+              },
+            });
+            yield* Queue.offer(events, {
+              type: "turn_item.updated",
+              driver: workerDriver,
+              turnItem: {
+                id: assistantItemId,
+                threadId: turn.threadId,
+                runId: turn.runId,
+                nodeId: turn.rootNodeId,
+                providerThreadId: turn.providerThread.id,
+                providerTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: turnCounter * 100 + 1,
+                type: "assistant_message",
+                status: "completed",
+                title: null,
+                messageId: assistantMsgId,
+                text: `Reply #${turnCounter}`,
+                streaming: false,
+                startedAt,
+                completedAt,
+                updatedAt: completedAt,
+              },
+            });
+            yield* Queue.offer(events, {
+              type: "provider_turn.updated",
+              driver: workerDriver,
+              providerTurn: {
+                ...baseTurn,
+                status: "completed",
+                completedAt,
+              },
+            });
+            yield* Queue.offer(events, {
+              type: "turn.terminal",
+              driver: workerDriver,
+              providerThreadId: turn.providerThread.id,
+              providerTurnId,
+              runOrdinal: turn.runOrdinal,
+              status: "completed",
+              failure: null,
+              threadDisposition: "reusable",
+            });
+          }),
+          steerTurn: () => Effect.void,
+          interruptTurn: () => Effect.void,
+          respondToRuntimeRequest: () => Effect.void,
+          applyModelSelection: () => Effect.void,
+          applyThreadTitle: () => Effect.void,
+          stopSubagent: () => Effect.void,
+          unloadThread: () => Effect.void,
+          readThreadSnapshot: () => Effect.die("unused"),
+          rollbackThread: (input) =>
+            Effect.succeed({
+              providerThread: input.providerThread,
+              messages: [],
+              runtimeRequests: [],
+            }),
+          forkThread: () => Effect.die("unused"),
+          close: () => Queue.shutdown(events),
+        };
+      }),
+    };
+
+    const layerDatabase = SqlitePersistence.layerMemory;
+    const runtimeLayer = Layer.mergeAll(
+      layerDatabase,
+      ProjectContextService.layer.pipe(
+        Layer.provide(layerDatabase),
+        Layer.provide(NodeCrypto.layer),
+      ),
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "remote-dedup-project-context" },
+        ProviderAdapterRegistry.layerFromAdapters([fakeAdapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: true,
+          settings: {
+            providerInstances: {
+              [workerInstanceId]: {
+                driver: workerDriver,
+                enabled: true,
+                displayName: "Codex",
+              },
+            },
+          },
+        },
+      ),
+    );
+
+    await Effect.gen(function* () {
+      const projectContext = yield* ProjectContextService.ProjectContextService;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const eventSink = yield* EventSink.EventSinkV2;
+
+      const preExpanded = yield* projectContext.upsertMemory({
+        projectId: destProjectId,
+        category: "convention",
+        title: "Remote pre-expanded rule",
+        content: "REMOTE_PREEXPANDED_RULE_BODY",
+        actor: { kind: "coordinator" },
+      });
+      const localOnly = yield* projectContext.upsertMemory({
+        projectId: destProjectId,
+        category: "context",
+        title: "Destination only note",
+        content: "DEST_ONLY_NOTE_BODY",
+        actor: { kind: "coordinator" },
+      });
+
+      yield* threadManagement.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-remote-dedup-create"),
+        threadId: destThreadId,
+        projectId: destProjectId,
+        title: "Remote worker",
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        linkOrigin: { sessionId: "link-session-1", label: "Laptop" },
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env-laptop"),
+          threadId: ThreadId.make("thread-laptop-parent"),
+          title: "[Coordinator] Laptop",
+          projectId: destProjectId,
+        },
+      });
+
+      const waitForRunCompleted = (expectedRunOrdinal: number) =>
+        eventSink.stream({ afterSequence: 0 }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" &&
+              stored.event.threadId === destThreadId &&
+              stored.event.payload.ordinal === expectedRunOrdinal &&
+              (stored.event.payload.status === "completed" ||
+                stored.event.payload.status === "failed"),
+          ),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+
+      // Turn 1: remote sender already injected <project_context> with <project_context_expanded ids="...">
+      const done1 = yield* waitForRunCompleted(1);
+      yield* threadManagement.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-remote-dedup-turn-1"),
+        threadId: destThreadId,
+        messageId: MessageId.make("msg-remote-dedup-1"),
+        text: [
+          "<project_context>",
+          `<project_context_expanded ids="${preExpanded.id}">`,
+          `- [convention] Remote pre-expanded rule (id=${preExpanded.id}, rev=1): REMOTE_PREEXPANDED_RULE_BODY`,
+          "</project_context_expanded>",
+          "</project_context>",
+          "",
+          "Implement the remote task.",
+        ].join("\n"),
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* Fiber.join(done1).pipe(
+        Effect.timeoutOrElse({
+          duration: "3 seconds",
+          orElse: () => Effect.die("remote dedup run 1 timed out"),
+        }),
+      );
+      // Turn 1 must not receive a second <project_context> block from the destination project.
+      expect(startedTurns[0]?.text.match(/<project_context>/g)).toHaveLength(1);
+      expect(startedTurns[0]?.text).toContain(preExpanded.id);
+
+      // Turn 2: follow-up on the remote thread initializes destination project context without re-listing preExpanded.id.
+      const done2 = yield* waitForRunCompleted(2);
+      yield* threadManagement.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-remote-dedup-turn-2"),
+        threadId: destThreadId,
+        messageId: MessageId.make("msg-remote-dedup-2"),
+        text: "Follow-up check on destination.",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* Fiber.join(done2).pipe(
+        Effect.timeoutOrElse({
+          duration: "3 seconds",
+          orElse: () => Effect.die("remote dedup run 2 timed out"),
+        }),
+      );
+      expect(startedTurns[1]?.text).toContain(localOnly.id);
+      expect(startedTurns[1]?.text).not.toContain(preExpanded.id);
+
+      // Update the pre-expanded memory on the destination project after Turn 2 established the watermark.
+      yield* projectContext.upsertMemory({
+        memoryId: preExpanded.id,
+        projectId: destProjectId,
+        category: "convention",
+        title: "Remote pre-expanded rule (updated)",
+        content: "REMOTE_PREEXPANDED_RULE_BODY_V2",
+        actor: { kind: "coordinator" },
+      });
+
+      // Turn 3 must NOT pass Run 1's preExpandedIds again, so the destination revision bump arrives as a delta.
+      const done3 = yield* waitForRunCompleted(3);
+      yield* threadManagement.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-remote-dedup-turn-3"),
+        threadId: destThreadId,
+        messageId: MessageId.make("msg-remote-dedup-3"),
+        text: "Apply latest destination conventions.",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* Fiber.join(done3).pipe(
+        Effect.timeoutOrElse({
+          duration: "3 seconds",
+          orElse: () => Effect.die("remote dedup run 3 timed out"),
+        }),
+      );
+      expect(startedTurns[2]?.text).toContain("<project_context_delta>");
+      expect(startedTurns[2]?.text).toContain(preExpanded.id);
+      expect(startedTurns[2]?.text).toContain("updated");
+
+      // Turn 4 with no further edits must stay silent (no repeated delta).
+      const done4 = yield* waitForRunCompleted(4);
+      yield* threadManagement.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-remote-dedup-turn-4"),
+        threadId: destThreadId,
+        messageId: MessageId.make("msg-remote-dedup-4"),
+        text: "Final check with no changes.",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* Fiber.join(done4).pipe(
+        Effect.timeoutOrElse({
+          duration: "3 seconds",
+          orElse: () => Effect.die("remote dedup run 4 timed out"),
+        }),
+      );
+      expect(startedTurns[3]?.text).not.toContain(preExpanded.id);
+    }).pipe(Effect.provide(runtimeLayer), Effect.runPromise);
+  });
 });

@@ -1002,6 +1002,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly homeWidgetsAvailable?: boolean;
+    readonly isDelegatedWorker?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
@@ -1036,6 +1037,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       ]),
     );
     const isCoordinatorReadOnly = input.runtimePolicy.coordinatorReadOnly === true;
+    const isDelegatedWorker = !isCoordinatorReadOnly && input.isDelegatedWorker === true;
     const t3Context =
       input.hasT3Mcp === true
         ? buildCodexAdditionalContext(
@@ -1045,10 +1047,14 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               agentFeedback: input.agentFeedback ?? "off",
             },
             {
-              browser: !isCoordinatorReadOnly && (input.browserToolsAvailable ?? true),
+              browser:
+                !isCoordinatorReadOnly &&
+                !isDelegatedWorker &&
+                (input.browserToolsAvailable ?? true),
               device: !isCoordinatorReadOnly && (input.deviceToolsAvailable ?? false),
               nativeSubagents: !isCoordinatorReadOnly && input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
+              isDelegatedWorker,
             },
           )
         : undefined;
@@ -9343,6 +9349,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
                 (flags) => flags.homeWidgets,
               ),
+              isDelegatedWorker: !coordinatorReadOnly && isDelegatedAppThread(turnInput.appThread),
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),

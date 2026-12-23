@@ -5290,4 +5290,198 @@ describe("AcpAdapter", () => {
       );
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "trims delegated worker ACP instructions and omits ACP fallback once direct MCP is confirmed",
+    () =>
+      Effect.gen(function* () {
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const extractBlock = (prompts: ReadonlyArray<string>) =>
+          /<t3_code_instructions>[\s\S]*?<\/t3_code_instructions>/.exec(prompts.join("\n"))?.[0] ??
+          "";
+
+        const runCase = (opts: {
+          readonly id: string;
+          readonly delegated: boolean;
+          readonly markDirectListed: boolean;
+          readonly flavorDirectMcp?: boolean;
+        }) =>
+          Effect.gen(function* () {
+            const instanceId = ProviderInstanceId.make(`acp-trim-${opts.id}`);
+            const threadId = ThreadId.make(`thread-acp-trim-${opts.id}`);
+            const providerSessionId = `mcp-session-${opts.id}`;
+            yield* mcpSessions.set({
+              environmentId: EnvironmentId.make(`env-${opts.id}`),
+              threadId,
+              providerSessionId,
+              providerInstanceId: instanceId,
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: `Bearer token-${opts.id}`,
+              browserToolsAvailable: true,
+              capabilities: new Set(["orchestration", "preview"]),
+            });
+            if (opts.markDirectListed) {
+              yield* mcpSessions.recordDirectMcpToolsListed(threadId, providerSessionId);
+            }
+            const seenPrompts: Array<string> = [];
+            const acp = yield* openAcpHarness({
+              instanceId,
+              threadId,
+              flavor: {
+                deferMcpTools: "proxy",
+                ...(opts.flavorDirectMcp ? { sessionHasDirectMcp: () => true } : {}),
+              },
+              runtime: {
+                onPrompt: (payload) => {
+                  seenPrompts.push(promptText(payload));
+                  return Effect.succeed(END_TURN);
+                },
+              },
+            });
+            const baseTurn = yield* acp.turnInputFor(
+              acp.thread.currentProviderThread(),
+              "Execute the assigned task.",
+              1,
+            );
+            const turnInput = opts.delegated
+              ? {
+                  ...baseTurn,
+                  appThread: {
+                    ...baseTurn.appThread,
+                    lineage: {
+                      ...baseTurn.appThread.lineage,
+                      parentThreadId: ThreadId.make("thread-parent"),
+                      relationshipToParent: "subagent" as const,
+                    },
+                  },
+                }
+              : baseTurn;
+            yield* acp.harness.session.startTurn(turnInput);
+            yield* acp.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 1);
+            return extractBlock(seenPrompts);
+          });
+
+        const parentWithFallback = yield* runCase({
+          id: "parent-fallback",
+          delegated: false,
+          markDirectListed: false,
+        });
+        const parentDirectRuntime = yield* runCase({
+          id: "parent-direct-runtime",
+          delegated: false,
+          markDirectListed: true,
+        });
+        const workerDirectRuntime = yield* runCase({
+          id: "worker-direct-runtime",
+          delegated: true,
+          markDirectListed: true,
+        });
+        const workerDirectFlavor = yield* runCase({
+          id: "worker-direct-flavor",
+          delegated: true,
+          markDirectListed: false,
+          flavorDirectMcp: true,
+        });
+
+        assert.include(parentWithFallback, "t3_thread_launch");
+        assert.include(parentWithFallback, "ACP fallback:");
+        assert.include(parentDirectRuntime, "t3_thread_launch");
+        assert.notInclude(parentDirectRuntime, "ACP fallback:");
+
+        assert.include(workerDirectRuntime, "## T3 Code delegated worker");
+        assert.notInclude(workerDirectRuntime, "t3_thread_launch");
+        assert.notInclude(workerDirectRuntime, "## T3 Code browser");
+        assert.notInclude(workerDirectRuntime, "ACP fallback:");
+        assert.isBelow(workerDirectRuntime.length, 1_500);
+        assert.isAtLeast(
+          (parentWithFallback.length - workerDirectRuntime.length) / parentWithFallback.length,
+          0.7,
+        );
+
+        assert.equal(workerDirectFlavor, workerDirectRuntime);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "falls back to ACP fallback on Turn 2 when optimistic direct MCP is never observed, and stays quiet when confirmed",
+    () =>
+      Effect.gen(function* () {
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+
+        const runTwoTurns = (opts: { readonly id: string; readonly confirmDuringTurn1: boolean }) =>
+          Effect.gen(function* () {
+            const instanceId = ProviderInstanceId.make(`acp-fallback-${opts.id}`);
+            const threadId = ThreadId.make(`thread-acp-fallback-${opts.id}`);
+            const providerSessionId = `mcp-session-fallback-${opts.id}`;
+            yield* mcpSessions.set({
+              environmentId: EnvironmentId.make(`env-fallback-${opts.id}`),
+              threadId,
+              providerSessionId,
+              providerInstanceId: instanceId,
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: `Bearer token-${opts.id}`,
+              browserToolsAvailable: true,
+              capabilities: new Set(["orchestration", "preview"]),
+            });
+            const seenPrompts: Array<string> = [];
+            const acp = yield* openAcpHarness({
+              instanceId,
+              threadId,
+              flavor: {
+                deferMcpTools: "proxy",
+                sessionHasDirectMcp: () => true,
+              },
+              runtime: {
+                onPrompt: (payload) =>
+                  Effect.gen(function* () {
+                    seenPrompts.push(promptText(payload));
+                    if (opts.confirmDuringTurn1 && seenPrompts.length === 1) {
+                      yield* mcpSessions.recordDirectMcpToolsListed(threadId, providerSessionId);
+                    }
+                    return END_TURN;
+                  }),
+              },
+            });
+
+            const turn1 = yield* acp.turnInputFor(
+              acp.thread.currentProviderThread(),
+              "First turn.",
+              1,
+            );
+            yield* acp.harness.session.startTurn(turn1);
+            yield* acp.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 1);
+
+            const turn2 = yield* acp.turnInputFor(
+              acp.thread.currentProviderThread(),
+              "Second turn.",
+              2,
+            );
+            yield* acp.harness.session.startTurn(turn2);
+            yield* acp.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 2);
+
+            return seenPrompts;
+          });
+
+        // Optimistic Turn 1 skips fallback; when live direct MCP is never observed, Turn 2 recovers with fallback.
+        const unconfirmedPrompts = yield* runTwoTurns({
+          id: "unconfirmed",
+          confirmDuringTurn1: false,
+        });
+        assert.equal(unconfirmedPrompts.length, 2);
+        assert.include(unconfirmedPrompts[0], "<t3_code_instructions>");
+        assert.notInclude(unconfirmedPrompts[0], "ACP fallback:");
+        assert.include(unconfirmedPrompts[1], "<t3_code_instructions>");
+        assert.include(unconfirmedPrompts[1], "ACP fallback:");
+
+        // When direct MCP is observed during Turn 1, Turn 2 does not resend instructions.
+        const confirmedPrompts = yield* runTwoTurns({
+          id: "confirmed",
+          confirmDuringTurn1: true,
+        });
+        assert.equal(confirmedPrompts.length, 2);
+        assert.include(confirmedPrompts[0], "<t3_code_instructions>");
+        assert.notInclude(confirmedPrompts[0], "ACP fallback:");
+        assert.notInclude(confirmedPrompts[1], "<t3_code_instructions>");
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

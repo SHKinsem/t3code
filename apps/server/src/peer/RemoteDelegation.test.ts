@@ -67,6 +67,7 @@ import { isWatchdogAlertMessageId } from "../orchestration-v2/WaitingThreadWatch
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { extractDelegatedPreExpandedProjectContextIds } from "../orchestration-v2/ProviderTurnStartService.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -1215,7 +1216,7 @@ const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>)
         return result.structuredContent as {
           taskId: NodeId;
           status: string;
-          childThreadId: null;
+          childThreadId?: ThreadId | null;
           remoteChild: { environmentId: string; threadId: ThreadId; label: string };
           link?: string;
         };
@@ -1301,9 +1302,16 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       const delegated = yield* delegateToBox(a);
       expect(delegated).toMatchObject({
         status: "running",
-        childThreadId: null,
         remoteChild: { environmentId: box.environmentId, label: "Box" },
       });
+      expect(delegated).not.toHaveProperty("childNodeId");
+      expect(delegated).not.toHaveProperty("childThreadId");
+      expect(delegated).not.toHaveProperty("childRunId");
+      expect(delegated).not.toHaveProperty("latestTerminalRunId");
+      expect(delegated).not.toHaveProperty("latestTerminalStatus");
+      expect(delegated).not.toHaveProperty("latestTerminalSummary");
+      expect(delegated).not.toHaveProperty("latestTerminalResultContextTransferId");
+      expect(delegated).not.toHaveProperty("pendingApproval");
       // The box launched it in the project with the same repository.
       expect(yield* Ref.get(thread.launched)).toBe(delegated.remoteChild.threadId);
       // Its link opens the thread there, so the parent can mention it like any other.
@@ -1356,14 +1364,15 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         .pipe(Effect.withTracer(historyTracer));
       expect(running.structuredContent).toMatchObject({
         taskId: delegated.taskId,
-        childThreadId: null,
         remoteChild: delegated.remoteChild,
         status: "running",
         workState: "working",
-        summary: null,
         hasPendingQuestion: false,
-        pendingApproval: null,
       });
+      expect(running.structuredContent).not.toHaveProperty("childNodeId");
+      expect(running.structuredContent).not.toHaveProperty("childThreadId");
+      expect(running.structuredContent).not.toHaveProperty("summary");
+      expect(running.structuredContent).not.toHaveProperty("pendingApproval");
       // A running task there needs its local row, not the parent's run or transfer history.
       expect(historyReads).toEqual([]);
 
@@ -1409,8 +1418,10 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         status: "completed",
         summary: "All 412 tests pass on the box.",
         latestTerminalStatus: "completed",
-        latestTerminalSummary: null,
       });
+      expect(status.structuredContent).not.toHaveProperty("childNodeId");
+      expect(status.structuredContent).not.toHaveProperty("latestTerminalSummary");
+      expect(status.structuredContent).not.toHaveProperty("latestTerminalRunId");
       // Delivery validation still reads messages; choosing the observer does not need another read.
       expect(messageReads).toHaveLength(2);
       expect(messageReads.filter((query) => !/\bmessage_id\s+IN\b/i.test(query))).toHaveLength(1);
@@ -1743,8 +1754,8 @@ it.effect("a task whose thread there waits on its own task ends with the answer 
       const status = yield* a.call("task_status", { taskId: delegated.taskId });
       expect(status.structuredContent).toMatchObject({
         status: "completed",
-        executedModel: null,
       });
+      expect(status.structuredContent).not.toHaveProperty("executedModel");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1795,8 +1806,8 @@ it.effect("reports the failed remote run's error instead of its earlier reply", 
         status: "failed",
         summary: error,
         latestTerminalStatus: "failed",
-        latestTerminalSummary: null,
       });
+      expect(status.structuredContent).not.toHaveProperty("latestTerminalSummary");
       const offered = yield* SubscriptionRef.changes(offers).pipe(
         Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
         Stream.runHead,
@@ -3113,11 +3124,11 @@ it.effect(
         expect(firstCall.isError, JSON.stringify(firstCall.content)).toBe(false);
         const firstPayload = firstCall.structuredContent as {
           taskId: NodeId;
-          childThreadId: ThreadId | null;
+          childThreadId?: ThreadId | null;
           warning?: string;
         };
         expect(firstPayload.warning).toBeUndefined();
-        expect(firstPayload.childThreadId).toBeNull();
+        expect(firstPayload.childThreadId).toBeUndefined();
 
         // Make the default remote environment unreachable before the client retries the request.
         yield* Ref.set(b.descriptor, descriptorOf("environment-elsewhere", "Elsewhere"));
@@ -3130,11 +3141,11 @@ it.effect(
         expect(retryCall.isError, JSON.stringify(retryCall.content)).toBe(false);
         const retryPayload = retryCall.structuredContent as {
           taskId: NodeId;
-          childThreadId: ThreadId | null;
+          childThreadId?: ThreadId | null;
           warning?: string;
         };
         expect(retryPayload.taskId).toBe(firstPayload.taskId);
-        expect(retryPayload.childThreadId).toBeNull();
+        expect(retryPayload.childThreadId).toBeUndefined();
         expect(retryPayload.warning).toBeUndefined();
 
         const { subagents } = yield* a.threads.getThreadRecords(parentThreadId, ["subagents"]);
@@ -3305,3 +3316,59 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );
+
+it("stamps ids on remote <project_context_expanded> blocks and aligns deduplication with destination turn start", () => {
+  const legacyBlock = [
+    "<project_context>",
+    "<project_context_expanded>",
+    "- [decision] Use strict schemas (id=pmem_remote-1, rev=2): Always validate wire payloads.",
+    "- [reference] API Spec (v1) (id=plib_remote-2): path=/docs/api.md | Canonical reference",
+    "- [link] Bare Link (id=plib_remote-3)",
+    "</project_context_expanded>",
+    "</project_context>",
+  ].join("\n");
+
+  const annotated = RemoteDelegation.annotateRemoteExpandedProjectContextIds(legacyBlock);
+  expect(annotated).toContain(
+    '<project_context_expanded ids="pmem_remote-1,plib_remote-2,plib_remote-3">',
+  );
+  expect(extractDelegatedPreExpandedProjectContextIds(annotated)).toEqual([
+    "pmem_remote-1",
+    "plib_remote-2",
+    "plib_remote-3",
+  ]);
+  // Destination also extracts IDs from legacy remote senders that omitted the ids attribute.
+  expect(extractDelegatedPreExpandedProjectContextIds(legacyBlock)).toEqual([
+    "pmem_remote-1",
+    "plib_remote-2",
+    "plib_remote-3",
+  ]);
+  // Local <project_context_selected ids="..."> remains supported.
+  expect(
+    extractDelegatedPreExpandedProjectContextIds(
+      '<project_context_selected ids="pmem_local-1, plib_local-2">\nbody\n</project_context_selected>',
+    ),
+  ).toEqual(["pmem_local-1", "plib_local-2"]);
+
+  // Titles or bodies mentioning `(id=foo): ` must not hijack the real item ID.
+  const trickyBlock = [
+    "<project_context>",
+    "<project_context_expanded>",
+    "- [decision] Title with (id=fake-title): note (id=pmem_real-1, rev=2): Body mentions (id=fake-body, rev=1): x",
+    "- [convention] Short ID (id=fake-short): hint (id=m_abc12345, rev=1): Uses (id=m_other999, rev=1): body",
+    "- [reference] Spec (id=fake-lib): draft (id=plib_real-2): path=/docs/spec.md | mentions (id=fake-detail): y",
+    "- [link] Bare (id=fake-bare): note (id=lib_xyz98765)",
+    "</project_context_expanded>",
+    "</project_context>",
+  ].join("\n");
+  const annotatedTricky = RemoteDelegation.annotateRemoteExpandedProjectContextIds(trickyBlock);
+  expect(annotatedTricky).toContain(
+    '<project_context_expanded ids="pmem_real-1,m_abc12345,plib_real-2,lib_xyz98765">',
+  );
+  expect(extractDelegatedPreExpandedProjectContextIds(trickyBlock)).toEqual([
+    "pmem_real-1",
+    "m_abc12345",
+    "plib_real-2",
+    "lib_xyz98765",
+  ]);
+});

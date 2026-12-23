@@ -20,6 +20,7 @@ import {
   antigravityServesT3Code,
   antigravitySessionMeta,
   antigravitySessionMode,
+  antigravitySupportsEagerMcp,
   buildAntigravityPrompt,
   makeAntigravityAcpRuntime,
   readAntigravityProfileMcpNames,
@@ -132,6 +133,10 @@ describe("Antigravity session _meta", () => {
     expect(antigravitySessionMeta(initialize("1.5.30", true), "<x/>", eager)).toEqual({
       antigravity: { systemPrompt: { append: "<x/>" }, eagerMcpServers: ["t3-code"] },
     });
+    expect(antigravitySupportsEagerMcp(initialize())).toBe(false);
+    expect(antigravitySupportsEagerMcp(initialize("1.5.25"))).toBe(false);
+    expect(antigravitySupportsEagerMcp(initialize("1.5.26"))).toBe(true);
+    expect(antigravitySupportsEagerMcp(initialize("1.5.30"))).toBe(true);
   });
 });
 

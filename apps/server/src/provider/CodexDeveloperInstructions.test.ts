@@ -23,4 +23,33 @@ describe("buildCodexAdditionalContext", () => {
       );
     }
   });
+
+  it("trims parent orchestration and browser instructions for delegated workers", () => {
+    const parent = buildCodexAdditionalContext(
+      { model: "gpt-5.4", reasoningEffort: "high" },
+      { browser: true, device: false },
+    );
+    const worker = buildCodexAdditionalContext(
+      { model: "gpt-5.4", reasoningEffort: "high" },
+      { browser: true, device: false, isDelegatedWorker: true },
+    );
+    const parentOrchestrationBytes = Object.entries(parent)
+      .filter(([key]) => key.startsWith("t3_code_orchestration_") || key === "t3_code_tools")
+      .reduce((sum, [, entry]) => sum + Buffer.byteLength(entry.value, "utf8"), 0);
+    const workerOrchestrationBytes = Object.entries(worker)
+      .filter(([key]) => key.startsWith("t3_code_orchestration_") || key === "t3_code_tools")
+      .reduce((sum, [, entry]) => sum + Buffer.byteLength(entry.value, "utf8"), 0);
+
+    NodeAssert.equal(worker["t3_code_tools"], undefined);
+    NodeAssert.equal(worker["t3_code_orchestration_02"], undefined);
+    NodeAssert.ok(
+      worker["t3_code_orchestration_01"]?.value.includes("## T3 Code delegated worker"),
+    );
+    NodeAssert.ok(!worker["t3_code_orchestration_01"]?.value.includes("t3_thread_launch"));
+    NodeAssert.ok(
+      workerOrchestrationBytes < 1_000 &&
+        (parentOrchestrationBytes - workerOrchestrationBytes) / parentOrchestrationBytes >= 0.7,
+      `expected >= 70% reduction from ${parentOrchestrationBytes} to ${workerOrchestrationBytes}`,
+    );
+  });
 });

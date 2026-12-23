@@ -56,8 +56,8 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { taskPrompt } from "./delegatedTaskModes.ts";
 
 /** A task delegated here always has a local child thread. */
-const localChild = (childThreadId: ThreadId | null): ThreadId => {
-  if (childThreadId === null) throw new Error("expected a local delegated child");
+const localChild = (childThreadId: ThreadId | null | undefined): ThreadId => {
+  if (childThreadId == null) throw new Error("expected a local delegated child");
   return childThreadId;
 };
 
@@ -355,10 +355,12 @@ describe("orchestrator MCP toolkit", () => {
           hasPendingChildRuns: false,
           latestTerminalRunId: delegated.childRunId,
           latestTerminalStatus: "completed",
-          latestTerminalSummary: null,
-          latestTerminalResultContextTransferId: null,
         });
-        expect(delegated.resultContextTransferId).not.toBeNull();
+        expect(delegated).not.toHaveProperty("childNodeId");
+        expect(delegated.latestTerminalSummary).toBeUndefined();
+        expect(delegated.latestTerminalResultContextTransferId).toBeUndefined();
+        expect(delegated.pendingApproval).toBeUndefined();
+        expect(delegated.resultContextTransferId).toBeDefined();
 
         const delegatedChild = yield* orchestrator.getThreadProjection(
           localChild(delegated.childThreadId),
@@ -459,9 +461,10 @@ describe("orchestrator MCP toolkit", () => {
           hasPendingChildRuns: true,
           latestTerminalRunId: delegated.childRunId,
           latestTerminalStatus: "completed",
-          latestTerminalSummary: null,
-          latestTerminalResultContextTransferId: null,
         });
+        expect(pendingStatus).not.toHaveProperty("childNodeId");
+        expect(pendingStatus.latestTerminalSummary).toBeUndefined();
+        expect(pendingStatus.latestTerminalResultContextTransferId).toBeUndefined();
 
         const finalSequence = yield* orchestrator.getThreadEventSequence(
           localChild(delegated.childThreadId),

@@ -207,6 +207,57 @@ const fromPeerLinkError = (error: PeerLinkError) =>
 
 const MAX_LISTED_PROJECT_CANDIDATES = 20;
 
+const REMOTE_EXPANDED_CONTEXT_BLOCK =
+  /<project_context_expanded>\n([\s\S]*?)\n<\/project_context_expanded>/;
+const REMOTE_EXPANDED_MEMORY_KNOWN_ID =
+  /^-\s+\[(?:decision|convention|context)\]\s+.*?\(id=((?:pmem|m)_[^,)\s]+),\s*rev=\d+\)(?:: |…|$)/;
+const REMOTE_EXPANDED_MEMORY_ANY_ID =
+  /^-\s+\[(?:decision|convention|context)\]\s+.*?\(id=([^,)\s]+),\s*rev=\d+\)(?:: |…|$)/;
+const REMOTE_EXPANDED_LIBRARY_TRAILING_ID =
+  /^-\s+\[(?:reference|file|report|plan|link)\]\s+.*\(id=([^,)\s]+)\)…?$|^-\s+\[[^\]]+\]\s+.*\(id=([^,)\s]+)\)$/;
+const REMOTE_EXPANDED_LIBRARY_KNOWN_ID =
+  /^-\s+\[(?:reference|file|report|plan|link)\]\s+.*?\(id=((?:plib|lib)_[^,)\s]+)\)(?:: |…|$)/;
+const REMOTE_EXPANDED_LIBRARY_LOCATION_ID =
+  /^-\s+\[(?:reference|file|report|plan|link)\]\s+.*?\(id=([^,)\s]+)\)(?:: (?:path|url)=|…|$)/;
+const REMOTE_EXPANDED_FALLBACK_MEMORY_ID =
+  /^-\s+\[[^\]]+\]\s+.*?\(id=([^,)\s]+),\s*rev=\d+\)(?:: |…|$)/;
+
+function extractRemoteExpandedContextLineId(line: string): string | undefined {
+  const memoryKnown = REMOTE_EXPANDED_MEMORY_KNOWN_ID.exec(line)?.[1]?.trim();
+  if (memoryKnown) return memoryKnown;
+  const memoryAny = REMOTE_EXPANDED_MEMORY_ANY_ID.exec(line)?.[1]?.trim();
+  if (memoryAny) return memoryAny;
+  const trailingMatch = REMOTE_EXPANDED_LIBRARY_TRAILING_ID.exec(line);
+  const trailing = (trailingMatch?.[1] ?? trailingMatch?.[2])?.trim();
+  if (trailing) return trailing;
+  const libraryKnown = REMOTE_EXPANDED_LIBRARY_KNOWN_ID.exec(line)?.[1]?.trim();
+  if (libraryKnown) return libraryKnown;
+  const libraryLocation = REMOTE_EXPANDED_LIBRARY_LOCATION_ID.exec(line)?.[1]?.trim();
+  if (libraryLocation) return libraryLocation;
+  const fallbackMemory = REMOTE_EXPANDED_FALLBACK_MEMORY_ID.exec(line)?.[1]?.trim();
+  return fallbackMemory || undefined;
+}
+
+/**
+ * Stamps the actually-expanded memory/library IDs onto `<project_context_expanded ids="...">`
+ * so destination machines can deduplicate them against local project context.
+ */
+export function annotateRemoteExpandedProjectContextIds(projectContextBlock: string): string {
+  return projectContextBlock.replace(REMOTE_EXPANDED_CONTEXT_BLOCK, (fullMatch, body: string) => {
+    const ids = [
+      ...new Set(
+        body
+          .split("\n")
+          .map(extractRemoteExpandedContextLineId)
+          .filter((id): id is string => id !== undefined && id.length > 0),
+      ),
+    ];
+    return ids.length === 0
+      ? fullMatch
+      : `<project_context_expanded ids="${ids.join(",")}">\n${body}\n</project_context_expanded>`;
+  });
+}
+
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -547,23 +598,25 @@ const make = Effect.gen(function* () {
       // Both are scoped to the provider session, as every key a caller passes is:
       // the forwarder scopes the launch's, and the record's names it.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
-      const projectContextBlock = Option.isSome(projectContext)
-        ? yield* projectContext.value
-            .formatPromptContext({
-              projectId: parent.thread.projectId,
-              remoteHome: { environmentId: hereId, projectId: parent.thread.projectId },
-              ...(input.contextIds === undefined ? {} : { preExpandIds: input.contextIds }),
-            })
-            .pipe(
-              Effect.tapError((cause) =>
-                Effect.logWarning("remote-delegation.project-context-read-failed", {
-                  parentProjectId: parent.thread.projectId,
-                  cause,
-                }),
-              ),
-              Effect.orElseSucceed(() => ""),
-            )
-        : "";
+      const projectContextBlock = annotateRemoteExpandedProjectContextIds(
+        Option.isSome(projectContext)
+          ? yield* projectContext.value
+              .formatPromptContext({
+                projectId: parent.thread.projectId,
+                remoteHome: { environmentId: hereId, projectId: parent.thread.projectId },
+                ...(input.contextIds === undefined ? {} : { preExpandIds: input.contextIds }),
+              })
+              .pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("remote-delegation.project-context-read-failed", {
+                    parentProjectId: parent.thread.projectId,
+                    cause,
+                  }),
+                ),
+                Effect.orElseSucceed(() => ""),
+              )
+          : "",
+      );
       const launchMessage = taskPrompt(input, projectContextBlock);
       if (launchMessage.length > THREAD_LAUNCH_MESSAGE_LIMIT) {
         return yield* new OrchestratorMcpFailure({

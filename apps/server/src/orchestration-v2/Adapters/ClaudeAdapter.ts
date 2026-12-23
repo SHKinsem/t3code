@@ -166,6 +166,7 @@ import {
   type RunId,
   type ResolvedMcpServer,
   type ThreadId,
+  isDelegatedAppThread,
   resolveIdleCompaction,
 } from "@t3tools/contracts";
 
@@ -2932,6 +2933,7 @@ export function makeClaudeQueryOptions(input: {
    */
   readonly claudeInChrome?: boolean;
   readonly coordinatorReadOnly?: boolean;
+  readonly isDelegatedWorker?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -3021,8 +3023,10 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
+  const isDelegatedWorker = input.coordinatorReadOnly !== true && input.isDelegatedWorker === true;
   const browserInstructions =
     input.coordinatorReadOnly !== true &&
+    !isDelegatedWorker &&
     input.mcpServers !== undefined &&
     input.browserToolsAvailable === true;
   const deviceInstructions =
@@ -3103,6 +3107,7 @@ export function makeClaudeQueryOptions(input: {
             ? ""
             : t3CodeOrchestrationInstructions({
                 widgetRouting: input.homeWidgetsAvailable === true,
+                isDelegatedWorker,
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
@@ -16308,6 +16313,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { disallowedTools: queryPolicy.disallowedTools }),
             ...(queryPolicy.coordinatorReadOnly === true ? { coordinatorReadOnly: true } : {}),
+            ...(queryPolicy.coordinatorReadOnly !== true &&
+            isDelegatedAppThread(turnInput.appThread)
+              ? { isDelegatedWorker: true }
+              : {}),
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
