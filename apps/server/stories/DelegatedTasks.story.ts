@@ -11,7 +11,7 @@ describe("Spec: Delegated Completion Delivery", () => {
     providers: { codex: { prefersMessageReferences: true } },
   });
 
-  const taskReference = /^.*task_status .*"taskId":"node:delegated-task:[^"]+"}$/;
+  const taskReference = /^.*task_status .*"taskId":"node:(?:dt|delegated-task):[^"]+"}$/;
 
   it.effect("waits for an unread child steer before waking the parent", () => {
     const parent = Thread.ref("steer-parent");

@@ -25,7 +25,7 @@ import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Struct from "effect/Struct";
-import { derive } from "./IdAllocator.ts";
+import { derive, deriveLegacyRunSignalTurnItemId } from "./IdAllocator.ts";
 import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
 
 function trimmed(value: string | null | undefined): string | undefined {
@@ -227,6 +227,8 @@ export function subagentStopNotice(
   const ids = [
     derive.runSignalTurnItem({ runId: run.id, signal: PROVIDER_STOP_REASON_SIGNAL }),
     derive.runSignalTurnItem({ runId: run.id, signal: "interrupt-result" }),
+    deriveLegacyRunSignalTurnItemId({ runId: run.id, signal: PROVIDER_STOP_REASON_SIGNAL }),
+    deriveLegacyRunSignalTurnItemId({ runId: run.id, signal: "interrupt-result" }),
   ];
   return projection.turnItems.find(
     (

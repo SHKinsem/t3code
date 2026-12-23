@@ -84,7 +84,7 @@ const COORDINATOR_WORKER_READ_TOOL_NAMES_LIST = [
 ] as const;
 
 const COORDINATOR_WORKER_WAKEUP_PATTERN =
-  /\bDelegated task\b|\bin child thread\b|thread:delegated-task:|background task\b.*\bfinished\b/i;
+  /\bDelegated task\b|\bin child thread\b|thread:(?:dt|delegated-task):|background task\b.*\bfinished\b/i;
 
 export const CLAUDE_COORDINATOR_DISALLOWED_TOOLS: ReadonlyArray<string> = [
   "Write",

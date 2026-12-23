@@ -99,6 +99,12 @@ describe("coordinatorReadOnly", () => {
     expect(buildCoordinatorBridgeAnchorNote("Delegated task finished in child thread thr_1.")).toBe(
       COORDINATOR_BRIDGE_DIGEST_ANCHOR,
     );
+    expect(buildCoordinatorBridgeAnchorNote("Wakeup from thread:dt:abcdefghijklmnopqrstuv")).toBe(
+      COORDINATOR_BRIDGE_DIGEST_ANCHOR,
+    );
+    expect(
+      buildCoordinatorBridgeAnchorNote("Wakeup from thread:delegated-task:command%3Alegacy"),
+    ).toBe(COORDINATOR_BRIDGE_DIGEST_ANCHOR);
     expect(
       buildCoordinatorBridgeAnchorNote(
         `Delegated task finished in child thread thr_1.\n\n${COORDINATOR_BRIDGE_DIGEST_ANCHOR}`,

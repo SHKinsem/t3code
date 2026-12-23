@@ -12,7 +12,12 @@ import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
+import {
+  COMPACT_HANDOFF_ITEM_ID_MAX_CHARS,
+  compactHandoffItemRef,
+  HANDOFF_COMMAND_OUTPUT_CHARS,
+  isHandoffItemRef,
+} from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
@@ -6281,7 +6286,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     : sql``
               }
               ${filter?.archiveWorkOnly ? sql`AND origin = 'app_owned'` : sql``}
-            ORDER BY COALESCE(started_at, ''), subagent_id ASC
+            ORDER BY COALESCE(started_at, ''), rowid ASC, subagent_id ASC
           `
               : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_subagents
@@ -6303,7 +6308,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             )
               -- Unary + keeps the thread check on the selected rows instead of the whole thread.
               AND +thread_id = ${threadId}
-            ORDER BY COALESCE(started_at, ''), subagent_id ASC
+            ORDER BY COALESCE(started_at, ''), rowid ASC, subagent_id ASC
           `,
           fields !== undefined && !fields.includes("providerSessions")
             ? Effect.succeed([])
@@ -8660,7 +8665,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND item.status IN ('pending', 'running', 'waiting')
                   )
                 )
-              ORDER BY COALESCE(subagent.started_at, ''), subagent.subagent_id ASC
+              ORDER BY COALESCE(subagent.started_at, ''), subagent.rowid ASC, subagent.subagent_id ASC
             `,
             providerSessions: sql<PayloadRow>`
               SELECT session.payload_json
@@ -9862,7 +9867,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       sql<{ readonly child_thread_id: string }>`SELECT child_thread_id
         FROM orchestration_v2_projection_subagents
         WHERE thread_id = ${threadId} AND origin = 'app_owned' AND child_thread_id IS NOT NULL
-        ORDER BY COALESCE(started_at, ''), subagent_id ASC`.pipe(
+        ORDER BY COALESCE(started_at, ''), rowid ASC, subagent_id ASC`.pipe(
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
@@ -11980,7 +11985,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             SELECT payload_json FROM orchestration_v2_projection_subagents
             WHERE thread_id = ${threadId}
               AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(subagentIds)}))
-            ORDER BY COALESCE(started_at, ''), subagent_id ASC
+            ORDER BY COALESCE(started_at, ''), rowid ASC, subagent_id ASC
           `.pipe(Effect.flatMap(decodeRows(decodeSubagentPayload, threadId)));
             const hasMoreHistory = bounded.hasMoreHistory || page.hasMoreHistory;
             const hasEarlierUserMessage =
@@ -12183,7 +12188,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       if (totalItems === 0) return empty;
       const after = options.afterPosition ?? -1;
       if (options.itemId !== undefined) {
-        const [item] = yield* local.read(sql`AND item.turn_item_id = ${options.itemId}`);
+        let [item] = yield* local.read(sql`AND item.turn_item_id = ${options.itemId}`);
+        if (item === undefined && isHandoffItemRef(options.itemId)) {
+          const longIds = yield* sql<{ readonly turn_item_id: string }>`
+            SELECT turn_item_id
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId}
+              AND length(turn_item_id) > ${COMPACT_HANDOFF_ITEM_ID_MAX_CHARS}
+          `;
+          const matched = longIds.filter(
+            (row) => compactHandoffItemRef(row.turn_item_id) === options.itemId,
+          );
+          if (matched.length === 1) {
+            [item] = yield* local.read(sql`AND item.turn_item_id = ${matched[0]!.turn_item_id}`);
+          }
+        }
         if (item === undefined || !local.isVisible(item)) return empty;
         const position = yield* local.visibleBefore(item.ordinal, item.id);
         // As in the full index, bounds affect the flags but never exclude the requested item.
@@ -12321,18 +12340,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         (row) => `${row.thread_id}:${row.turn_item_id}`,
                       ),
                     );
-              const inView = index.visible
-                .map((row, position) => ({ ...row, position }))
-                .filter((row) =>
-                  options.itemId === undefined
-                    ? options.view === "activity" ||
-                      ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type)
-                    : row.sourceItemId === options.itemId,
-                )
-                .filter(
-                  (row) =>
-                    attachmentOwners?.has(`${row.sourceThreadId}:${row.sourceItemId}`) ?? true,
+              const positioned = index.visible.map((row, position) => ({ ...row, position }));
+              const inView = (() => {
+                if (options.itemId === undefined) {
+                  return positioned.filter(
+                    (row) =>
+                      options.view === "activity" ||
+                      ["user_message", "assistant_message", "proposed_plan"].includes(
+                        row.item.type,
+                      ),
+                  );
+                }
+                const exact = positioned.filter((row) => row.sourceItemId === options.itemId);
+                if (exact.length > 0 || !isHandoffItemRef(options.itemId)) return exact;
+                const refMatched = positioned.filter(
+                  (row) => compactHandoffItemRef(row.sourceItemId) === options.itemId,
                 );
+                const distinctIds = new Set(refMatched.map((row) => row.sourceItemId));
+                return distinctIds.size === 1 ? refMatched : [];
+              })().filter(
+                (row) => attachmentOwners?.has(`${row.sourceThreadId}:${row.sourceItemId}`) ?? true,
+              );
               const before = options.beforePosition ?? Number.POSITIVE_INFINITY;
               const matching =
                 options.itemId === undefined

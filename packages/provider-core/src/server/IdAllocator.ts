@@ -263,16 +263,21 @@ export function deriveReimportedProviderThread(
   return ProviderThreadId.make(joinId("provider-thread", "reimport", threadId, providerThreadId));
 }
 
-const randomId =
+const uuidToCompactToken = (uuid: string): string =>
+  Buffer.from(uuid.replaceAll("-", ""), "hex").toString("base64url");
+
+const compactRandomId =
   <Id, Input>(input: {
     readonly kind: IdAllocatorV2Kind;
     readonly prefix: string;
-    readonly parts: ReadonlyArray<string | number>;
+    readonly separator?: ":" | "_" | undefined;
     readonly make: (value: string) => Id;
   }) =>
   (allocationInput: Input): Effect.Effect<Id, IdAllocatorV2Error> =>
     randomUuidV4.pipe(
-      Effect.map((uuid) => input.make(joinId(input.prefix, ...input.parts, uuid))),
+      Effect.map((uuid) =>
+        input.make(`${input.prefix}${input.separator ?? ":"}${uuidToCompactToken(uuid)}`),
+      ),
       Effect.mapError(
         (cause) =>
           new IdAllocatorV2AllocationError({
@@ -283,60 +288,156 @@ const randomId =
       ),
     );
 
-const DELEGATED_TASK_THREAD_PREFIX = joinId("thread", "delegated-task", "");
+const DELEGATED_TASK_THREAD_PREFIX = "thread:dt:";
+const LEGACY_DELEGATED_TASK_THREAD_PREFIX = joinId("thread", "delegated-task", "");
+const LEGACY_RUN_PREFIX = "run:thread:";
+const LEGACY_RUNTIME_REQUEST_PREFIX = "runtime-request:";
 
 export const isDelegatedTaskThread = (threadId: ThreadId): boolean =>
-  threadId.startsWith(DELEGATED_TASK_THREAD_PREFIX);
+  threadId.startsWith(DELEGATED_TASK_THREAD_PREFIX) ||
+  threadId.startsWith(LEGACY_DELEGATED_TASK_THREAD_PREFIX);
 
 const compactDigest = (key: string) =>
   NodeCrypto.createHash("sha256").update(key).digest("base64url").slice(0, 22);
 
-export const derive: IdAllocatorV2Derive = {
-  providerSession: (input) =>
-    ProviderSessionId.make(
-      joinId("provider-session", "provider-instance", input.providerInstanceId, "shared"),
-    ),
-  delegatedTaskNode: (input) => NodeId.make(joinId("node", "delegated-task", input.commandId)),
-  delegatedTaskThread: (input) =>
-    ThreadId.make(`${DELEGATED_TASK_THREAD_PREFIX}${encodePart(input.commandId)}`),
-  delegatedTaskMessage: (input) =>
-    MessageId.make(joinId("message", "delegated-task", input.commandId)),
-  delegatedTaskTurnItem: (input) =>
-    TurnItemId.make(joinId("turn-item", "delegated-task", input.commandId)),
-  createdThreadTurnItem: (input) =>
-    TurnItemId.make(joinId("turn-item", "created-thread", input.commandId)),
-  threadFromProviderThread: deriveThreadFromProviderThread,
-  subagentThread: makeDeriveSubagentThread(new Set()),
-  // OpenCode re-derives run IDs on resume. Roots and attempts are allocated only
-  // at creation and read from the saved run, so they can omit the nested thread ID.
-  run: (input) => RunId.make(joinId("run", "thread", input.threadId, "ordinal", input.ordinal)),
-  runAttempt: (input) =>
-    RunAttemptId.make(joinId("run-attempt", compactDigest(input.runId), input.attemptOrdinal)),
-  rootNode: (input) => NodeId.make(joinId("node", "run", compactDigest(input.runId))),
-  rootNodeAttempt: (input) =>
-    NodeId.make(joinId("node", "run", compactDigest(input.runId), input.attemptOrdinal)),
-  userTurnItem: (input) => TurnItemId.make(joinId("turn-item", "message", input.messageId)),
-  runSignalTurnItem: (input) =>
-    TurnItemId.make(joinId("turn-item", "run", input.runId, "signal", input.signal)),
-  pendingProviderThread: ({ driver, attemptId }) =>
-    ProviderThreadId.make(`provider-thread:${compactDigest(joinId("pending", driver, attemptId))}`),
-  providerThread: deriveProviderThread,
-  providerTurn: (input) =>
-    ProviderTurnId.make(
-      joinId("provider-turn", "provider", input.driver, "native-turn", input.nativeTurnId),
-    ),
-  nodeFromProviderItem: (input) =>
-    NodeId.make(joinId("node", "provider", input.driver, "native-item", input.nativeItemId)),
-  messageFromProviderItem: (input) =>
-    MessageId.make(joinId("message", "provider", input.driver, "native-item", input.nativeItemId)),
-  turnItemFromProviderItem: (input) =>
-    TurnItemId.make(
-      joinId("turn-item", "provider", input.driver, "native-item", input.nativeItemId),
-    ),
-  approvalNode: (input) => NodeId.make(joinId("node", "runtime-request", input.requestId)),
-  approvalTurnItem: (input) =>
-    TurnItemId.make(joinId("turn-item", "runtime-request", input.requestId)),
+export function deriveLegacyDelegatedTaskNode(input: { readonly commandId: CommandId }): NodeId {
+  return NodeId.make(joinId("node", "delegated-task", input.commandId));
+}
+
+export function deriveLegacyRunId(input: {
+  readonly threadId: ThreadId;
+  readonly ordinal: number;
+}): RunId {
+  return RunId.make(joinId("run", "thread", input.threadId, "ordinal", input.ordinal));
+}
+
+export function deriveLegacyRunSignalTurnItemId(input: {
+  readonly runId: RunId;
+  readonly signal: string;
+}): TurnItemId {
+  return TurnItemId.make(joinId("turn-item", "run", input.runId, "signal", input.signal));
+}
+
+export function deriveLegacyTurnItemFromProviderItem(input: {
+  readonly driver: ProviderDriverKind;
+  readonly nativeItemId: string;
+}): TurnItemId {
+  return TurnItemId.make(
+    joinId("turn-item", "provider", input.driver, "native-item", input.nativeItemId),
+  );
+}
+
+export function deriveLegacyNodeFromProviderItem(input: {
+  readonly driver: ProviderDriverKind;
+  readonly nativeItemId: string;
+}): NodeId {
+  return NodeId.make(joinId("node", "provider", input.driver, "native-item", input.nativeItemId));
+}
+
+export function deriveLegacyMessageFromProviderItem(input: {
+  readonly driver: ProviderDriverKind;
+  readonly nativeItemId: string;
+}): MessageId {
+  return MessageId.make(
+    joinId("message", "provider", input.driver, "native-item", input.nativeItemId),
+  );
+}
+
+export interface LegacyDerivedIdSets {
+  readonly subagentThreadIds?: ReadonlySet<string> | undefined;
+  readonly runIds?: ReadonlySet<string> | undefined;
+  readonly turnItemIds?: ReadonlySet<string> | undefined;
+  readonly nodeIds?: ReadonlySet<string> | undefined;
+  readonly messageIds?: ReadonlySet<string> | undefined;
+}
+
+const makeDerive = (legacy: LegacyDerivedIdSets = {}): IdAllocatorV2Derive => {
+  const legacySubagentThreads = legacy.subagentThreadIds ?? new Set<string>();
+  const legacyRuns = legacy.runIds ?? new Set<string>();
+  const legacyTurnItems = legacy.turnItemIds ?? new Set<string>();
+  const legacyNodes = legacy.nodeIds ?? new Set<string>();
+  const legacyMessages = legacy.messageIds ?? new Set<string>();
+
+  return {
+    providerSession: (input) =>
+      ProviderSessionId.make(
+        joinId("provider-session", "provider-instance", input.providerInstanceId, "shared"),
+      ),
+    delegatedTaskNode: (input) => NodeId.make(`node:dt:${compactDigest(input.commandId)}`),
+    delegatedTaskThread: (input) =>
+      ThreadId.make(`${DELEGATED_TASK_THREAD_PREFIX}${compactDigest(input.commandId)}`),
+    delegatedTaskMessage: (input) => MessageId.make(`msg_dt_${compactDigest(input.commandId)}`),
+    delegatedTaskTurnItem: (input) => TurnItemId.make(`ti:dt:${compactDigest(input.commandId)}`),
+    createdThreadTurnItem: (input) => TurnItemId.make(`ti:ct:${compactDigest(input.commandId)}`),
+    threadFromProviderThread: deriveThreadFromProviderThread,
+    subagentThread: makeDeriveSubagentThread(legacySubagentThreads),
+    // OpenCode re-derives run IDs on resume, so runs stored under their legacy id keep it.
+    run: (input) => {
+      const legacyId = deriveLegacyRunId(input);
+      if (legacyRuns.has(legacyId)) return legacyId;
+      return RunId.make(`run:${compactDigest(input.threadId)}:${input.ordinal}`);
+    },
+    runAttempt: (input) =>
+      RunAttemptId.make(joinId("run-attempt", compactDigest(input.runId), input.attemptOrdinal)),
+    rootNode: (input) => NodeId.make(joinId("node", "run", compactDigest(input.runId))),
+    rootNodeAttempt: (input) =>
+      NodeId.make(joinId("node", "run", compactDigest(input.runId), input.attemptOrdinal)),
+    // New message IDs (`msg_*`) contain no colons so this stays unencoded while matching stored legacy items.
+    userTurnItem: (input) => TurnItemId.make(joinId("turn-item", "message", input.messageId)),
+    runSignalTurnItem: (input) => {
+      if (input.runId.startsWith(LEGACY_RUN_PREFIX)) {
+        return deriveLegacyRunSignalTurnItemId(input);
+      }
+      return TurnItemId.make(
+        `ti:sig:${compactDigest(joinId("run-signal", input.runId, input.signal))}`,
+      );
+    },
+    pendingProviderThread: ({ driver, attemptId }) =>
+      ProviderThreadId.make(
+        `provider-thread:${compactDigest(joinId("pending", driver, attemptId))}`,
+      ),
+    providerThread: deriveProviderThread,
+    providerTurn: (input) =>
+      ProviderTurnId.make(
+        joinId("provider-turn", "provider", input.driver, "native-turn", input.nativeTurnId),
+      ),
+    nodeFromProviderItem: (input) => {
+      const legacyId = deriveLegacyNodeFromProviderItem(input);
+      if (legacyNodes.has(legacyId)) return legacyId;
+      return NodeId.make(
+        `nd:p:${compactDigest(joinId("provider-item", input.driver, input.nativeItemId))}`,
+      );
+    },
+    messageFromProviderItem: (input) => {
+      const legacyId = deriveLegacyMessageFromProviderItem(input);
+      if (legacyMessages.has(legacyId)) return legacyId;
+      return MessageId.make(
+        `msg_p_${compactDigest(joinId("provider-item", input.driver, input.nativeItemId))}`,
+      );
+    },
+    turnItemFromProviderItem: (input) => {
+      const legacyId = deriveLegacyTurnItemFromProviderItem(input);
+      if (legacyTurnItems.has(legacyId)) return legacyId;
+      return TurnItemId.make(
+        `ti:p:${compactDigest(joinId("provider-item", input.driver, input.nativeItemId))}`,
+      );
+    },
+    approvalNode: (input) => {
+      if (input.requestId.startsWith(LEGACY_RUNTIME_REQUEST_PREFIX)) {
+        return NodeId.make(joinId("node", "runtime-request", input.requestId));
+      }
+      return NodeId.make(`nd:req:${compactDigest(input.requestId)}`);
+    },
+    approvalTurnItem: (input) => {
+      if (input.requestId.startsWith(LEGACY_RUNTIME_REQUEST_PREFIX)) {
+        return TurnItemId.make(joinId("turn-item", "runtime-request", input.requestId));
+      }
+      return TurnItemId.make(`ti:req:${compactDigest(input.requestId)}`);
+    },
+  };
 };
+
+export const derive: IdAllocatorV2Derive = makeDerive();
 
 const make = Effect.gen(function* () {
   const secureRandom = yield* SecureRandom.SecureRandom;
@@ -348,70 +449,43 @@ const make = Effect.gen(function* () {
 
   return IdAllocatorV2.of({
     allocate: {
-      command: (input) =>
-        randomId<CommandId, typeof input>({
-          kind: "command",
-          prefix: "command",
-          parts: ["fixture", input.fixtureName, input.commandName],
-          make: CommandId.make,
-        })(input),
+      command: compactRandomId({
+        kind: "command",
+        prefix: "cmd",
+        make: CommandId.make,
+      }),
       event: () => allocateEventId,
-      rawEvent: (input) =>
-        randomId<RawEventId, typeof input>({
-          kind: "raw_event",
-          prefix: "raw-event",
-          parts: [
-            "provider-session",
-            input.providerSessionId,
-            ...(input.method === null ? [] : ["method", input.method]),
-          ],
-          make: RawEventId.make,
-        })(input),
-      project: (input) =>
-        randomId<ProjectId, typeof input>({
-          kind: "project",
-          prefix: "project",
-          parts: ["fixture", input.fixtureName],
-          make: ProjectId.make,
-        })(input),
-      thread: (input) =>
-        randomId<ThreadId, typeof input>({
-          kind: "thread",
-          prefix: "thread",
-          parts: [
-            ...(input.fixtureName === undefined ? [] : ["fixture", input.fixtureName]),
-            ...(input.projectId === undefined ? [] : ["project", input.projectId]),
-          ],
-          make: ThreadId.make,
-        })(input),
-      message: (input) =>
-        randomId<MessageId, typeof input>({
-          kind: "message",
-          prefix: "message",
-          parts: ["thread", input.threadId, "ordinal", input.ordinal],
-          make: MessageId.make,
-        })(input),
-      providerSession: (input) =>
-        randomId<ProviderSessionId, typeof input>({
-          kind: "provider_session",
-          prefix: "provider-session",
-          parts: ["provider-instance", input.providerInstanceId, "thread", input.threadId],
-          make: ProviderSessionId.make,
-        })(input),
-      runtimeRequest: (input) =>
-        randomId<RuntimeRequestId, typeof input>({
-          kind: "runtime_request",
-          prefix: "runtime-request",
-          parts: [
-            "provider",
-            input.driver,
-            ...(input.providerTurnId === undefined ? [] : ["provider-turn", input.providerTurnId]),
-            ...(input.nativeRequestId === undefined
-              ? []
-              : ["native-request", input.nativeRequestId]),
-          ],
-          make: RuntimeRequestId.make,
-        })(input),
+      rawEvent: compactRandomId({
+        kind: "raw_event",
+        prefix: "re",
+        make: RawEventId.make,
+      }),
+      project: compactRandomId({
+        kind: "project",
+        prefix: "project",
+        make: ProjectId.make,
+      }),
+      thread: compactRandomId({
+        kind: "thread",
+        prefix: "thread",
+        make: ThreadId.make,
+      }),
+      message: compactRandomId({
+        kind: "message",
+        prefix: "msg",
+        separator: "_",
+        make: MessageId.make,
+      }),
+      providerSession: compactRandomId({
+        kind: "provider_session",
+        prefix: "ps",
+        make: ProviderSessionId.make,
+      }),
+      runtimeRequest: compactRandomId({
+        kind: "runtime_request",
+        prefix: "req",
+        make: RuntimeRequestId.make,
+      }),
       checkpointScope: (input) =>
         Effect.succeed(
           CheckpointScopeId.make(
@@ -424,47 +498,21 @@ const make = Effect.gen(function* () {
             joinId("checkpoint", "scope", input.checkpointScopeId, "name", input.name),
           ),
         ),
-      contextHandoff: (input) =>
-        randomId<ContextHandoffId, typeof input>({
-          kind: "context_handoff",
-          prefix: "context-handoff",
-          parts: [
-            "thread",
-            input.threadId,
-            "from-provider-instance",
-            input.fromProviderInstanceId,
-            "to-provider-instance",
-            input.toProviderInstanceId,
-          ],
-          make: ContextHandoffId.make,
-        })(input),
-      contextTransfer: (input) =>
-        randomId<ContextTransferId, typeof input>({
-          kind: "context_transfer",
-          prefix: "context-transfer",
-          parts: [
-            "type",
-            input.type,
-            "source-thread",
-            input.sourceThreadId,
-            "target-thread",
-            input.targetThreadId,
-          ],
-          make: ContextTransferId.make,
-        })(input),
-      plan: (input) =>
-        randomId<PlanId, typeof input>({
-          kind: "plan",
-          prefix: "plan",
-          parts: [
-            "thread",
-            input.threadId,
-            "provider",
-            input.driver,
-            ...(input.runId === undefined ? [] : ["run", input.runId]),
-          ],
-          make: PlanId.make,
-        })(input),
+      contextHandoff: compactRandomId({
+        kind: "context_handoff",
+        prefix: "ch",
+        make: ContextHandoffId.make,
+      }),
+      contextTransfer: compactRandomId({
+        kind: "context_transfer",
+        prefix: "ct",
+        make: ContextTransferId.make,
+      }),
+      plan: compactRandomId({
+        kind: "plan",
+        prefix: "plan",
+        make: PlanId.make,
+      }),
     },
     derive,
   });
@@ -472,9 +520,9 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(IdAllocatorV2, make);
 
-/** For adapters: subagent threads already stored under a legacy derived id keep that id. */
-export const layerWithLegacySubagentThreads = (
-  legacyThreadIds: ReadonlySet<string>,
+/** For adapters: entities already stored under legacy derived ids keep those ids when re-derived. */
+export const layerWithLegacyIds = (
+  legacy: LegacyDerivedIdSets,
 ): Layer.Layer<IdAllocatorV2, never, SecureRandom.SecureRandom> =>
   Layer.effect(
     IdAllocatorV2,
@@ -482,7 +530,13 @@ export const layerWithLegacySubagentThreads = (
       const base = yield* IdAllocatorV2;
       return IdAllocatorV2.of({
         allocate: base.allocate,
-        derive: { ...base.derive, subagentThread: makeDeriveSubagentThread(legacyThreadIds) },
+        derive: makeDerive(legacy),
       });
     }),
   ).pipe(Layer.provide(layer));
+
+/** For adapters: subagent threads already stored under a legacy derived id keep that id. */
+export const layerWithLegacySubagentThreads = (
+  legacyThreadIds: ReadonlySet<string>,
+): Layer.Layer<IdAllocatorV2, never, SecureRandom.SecureRandom> =>
+  layerWithLegacyIds({ subagentThreadIds: legacyThreadIds });

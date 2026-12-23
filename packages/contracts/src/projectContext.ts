@@ -46,6 +46,110 @@ export const PROJECT_LIBRARY_URL_MAX_CHARS = 2_048;
 export const ProjectMemoryId = TrimmedNonEmptyString.pipe(Schema.brand("ProjectMemoryId"));
 export type ProjectMemoryId = typeof ProjectMemoryId.Type;
 
+export const PROJECT_MEMORY_SHORT_ID_PREFIX = "m_";
+export const PROJECT_MEMORY_LEGACY_ID_PREFIX = "pmem_";
+export const PROJECT_LIBRARY_SHORT_ID_PREFIX = "lib_";
+export const PROJECT_LIBRARY_LEGACY_ID_PREFIX = "plib_";
+export const PROJECT_CONTEXT_SHORT_CODE_LENGTH = 8;
+
+const PROJECT_CONTEXT_SHORT_CODE_SPACE = 36n ** BigInt(PROJECT_CONTEXT_SHORT_CODE_LENGTH);
+const LEGACY_PROJECT_MEMORY_UUID_PATTERN =
+  /^pmem_([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LEGACY_PROJECT_LIBRARY_UUID_PATTERN =
+  /^plib_([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHORTENED_LEGACY_PROJECT_MEMORY_ID_PATTERN = /^pmem_[0-9a-f]{8}$/i;
+const SHORTENED_LEGACY_PROJECT_LIBRARY_ID_PATTERN = /^plib_[0-9a-f]{8}$/i;
+
+export function formatProjectContextShortCodeFromUuid(uuid: string): string {
+  const hex = uuid.replaceAll("-", "");
+  const numeric = BigInt(`0x${hex}`);
+  return (numeric % PROJECT_CONTEXT_SHORT_CODE_SPACE)
+    .toString(36)
+    .padStart(PROJECT_CONTEXT_SHORT_CODE_LENGTH, "0");
+}
+
+export function makeShortProjectMemoryId(uuid: string): ProjectMemoryId {
+  return ProjectMemoryId.make(
+    `${PROJECT_MEMORY_SHORT_ID_PREFIX}${formatProjectContextShortCodeFromUuid(uuid)}`,
+  );
+}
+
+export function makeShortProjectLibraryItemId(uuid: string): ProjectLibraryItemId {
+  return ProjectLibraryItemId.make(
+    `${PROJECT_LIBRARY_SHORT_ID_PREFIX}${formatProjectContextShortCodeFromUuid(uuid)}`,
+  );
+}
+
+export function isProjectMemoryIdPrefix(id: string): boolean {
+  return (
+    id.startsWith(PROJECT_MEMORY_SHORT_ID_PREFIX) || id.startsWith(PROJECT_MEMORY_LEGACY_ID_PREFIX)
+  );
+}
+
+export function isProjectLibraryItemIdPrefix(id: string): boolean {
+  return (
+    id.startsWith(PROJECT_LIBRARY_SHORT_ID_PREFIX) ||
+    id.startsWith(PROJECT_LIBRARY_LEGACY_ID_PREFIX)
+  );
+}
+
+export function shortenLegacyProjectContextId(id: string): string {
+  const memoryMatch = LEGACY_PROJECT_MEMORY_UUID_PATTERN.exec(id);
+  if (memoryMatch?.[1] !== undefined) {
+    return `${PROJECT_MEMORY_LEGACY_ID_PREFIX}${memoryMatch[1].toLowerCase()}`;
+  }
+  const libraryMatch = LEGACY_PROJECT_LIBRARY_UUID_PATTERN.exec(id);
+  if (libraryMatch?.[1] !== undefined) {
+    return `${PROJECT_LIBRARY_LEGACY_ID_PREFIX}${libraryMatch[1].toLowerCase()}`;
+  }
+  return id;
+}
+
+export function isShortenedLegacyProjectMemoryId(id: string): boolean {
+  return SHORTENED_LEGACY_PROJECT_MEMORY_ID_PATTERN.test(id);
+}
+
+export function isShortenedLegacyProjectLibraryId(id: string): boolean {
+  return SHORTENED_LEGACY_PROJECT_LIBRARY_ID_PATTERN.test(id);
+}
+
+export function findLegacyShortIdCollisions(ids: ReadonlyArray<string>): ReadonlySet<string> {
+  const byShort = new Map<string, Array<string>>();
+  for (const id of ids) {
+    const short = shortenLegacyProjectContextId(id);
+    if (short === id) continue;
+    const bucket = byShort.get(short);
+    if (bucket === undefined) {
+      byShort.set(short, [id]);
+    } else {
+      bucket.push(id);
+    }
+  }
+  const colliding = new Set<string>();
+  for (const bucket of byShort.values()) {
+    if (bucket.length > 1) {
+      for (const id of bucket) colliding.add(id);
+    }
+  }
+  return colliding;
+}
+
+export function resolveManifestDisplayIds(
+  ids: ReadonlyArray<string>,
+  fullDisplayIds?: ReadonlySet<string> | undefined,
+): ReadonlyMap<string, string> {
+  const localCollisions = findLegacyShortIdCollisions(ids);
+  const display = new Map<string, string>();
+  for (const id of ids) {
+    if (localCollisions.has(id) || fullDisplayIds?.has(id)) {
+      display.set(id, id);
+    } else {
+      display.set(id, shortenLegacyProjectContextId(id));
+    }
+  }
+  return display;
+}
+
 export const ProjectMemoryCategory = Schema.Literals(["decision", "convention", "context"]);
 export type ProjectMemoryCategory = typeof ProjectMemoryCategory.Type;
 
@@ -491,19 +595,23 @@ function formatFullMemoryLine(entry: ProjectMemoryEntry): string {
   return `- [${entry.category}] ${compactSingleLine(entry.title)} (id=${entry.id}, rev=${entry.revision}): ${singleLineContent}`;
 }
 
-function formatManifestMemoryLine(entry: ProjectMemoryEntry, note?: string): string {
-  const suffix = note === undefined ? "" : `, ${note}`;
-  return `- [${entry.category}] ${compactSingleLine(entry.title)} (id=${entry.id}, rev=${entry.revision}${suffix})`;
+function formatManifestMemoryLine(
+  entry: ProjectMemoryEntry,
+  note?: string,
+  displayId: string = entry.id,
+): string {
+  const suffix = note === undefined ? "" : ` (${note})`;
+  return `- ${displayId} [${entry.category}] ${compactSingleLine(entry.title)}${suffix}`;
 }
 
-function formatManifestLibraryLine(item: ProjectLibraryItem): string {
+function formatManifestLibraryLine(item: ProjectLibraryItem, displayId: string = item.id): string {
   const location =
     item.filePath !== null
-      ? `, path=${clipText(compactSingleLine(item.filePath), 64)}`
+      ? ` (path=${clipText(compactSingleLine(item.filePath), 64)})`
       : item.url !== null
-        ? `, url=${clipText(compactSingleLine(item.url), 64)}`
+        ? ` (url=${clipText(compactSingleLine(item.url), 64)})`
         : "";
-  return `- [${item.kind}] ${compactSingleLine(item.title)} (id=${item.id}${location})`;
+  return `- ${displayId} [${item.kind}] ${compactSingleLine(item.title)}${location}`;
 }
 
 function formatExpandedLibraryLine(item: ProjectLibraryItem): string {
@@ -613,6 +721,7 @@ export function formatProjectContextManifestForPrompt(input: {
   readonly maxChars?: number | undefined;
   readonly maxMemories?: number | undefined;
   readonly maxLibraryItems?: number | undefined;
+  readonly fullDisplayIds?: ReadonlySet<string> | undefined;
 }): FormattedProjectContextManifest {
   const maxChars = input.maxChars ?? PROJECT_CONTEXT_MANIFEST_MAX_CHARS;
   const maxMemories = input.maxMemories ?? PROJECT_CONTEXT_MANIFEST_MAX_MEMORIES;
@@ -640,11 +749,16 @@ export function formatProjectContextManifestForPrompt(input: {
     };
   }
 
+  const displayIds = resolveManifestDisplayIds(
+    [...activeMemories.map((entry) => entry.id), ...activeLibrary.map((item) => item.id)],
+    input.fullDisplayIds,
+  );
+
   let remainingChars = maxChars;
   const selectedMemories: Array<{ readonly entry: ProjectMemoryEntry; readonly line: string }> = [];
   for (const entry of activeMemories) {
     if (selectedMemories.length >= maxMemories) break;
-    const line = formatManifestMemoryLine(entry);
+    const line = formatManifestMemoryLine(entry, undefined, displayIds.get(entry.id) ?? entry.id);
     const cost = (selectedMemories.length === 0 ? 0 : 1) + line.length;
     if (cost <= remainingChars) {
       selectedMemories.push({ entry, line });
@@ -662,7 +776,7 @@ export function formatProjectContextManifestForPrompt(input: {
   const selectedLibrary: Array<{ readonly item: ProjectLibraryItem; readonly line: string }> = [];
   for (const item of activeLibrary) {
     if (selectedLibrary.length >= maxLibraryItems) break;
-    const line = formatManifestLibraryLine(item);
+    const line = formatManifestLibraryLine(item, displayIds.get(item.id) ?? item.id);
     const cost = (selectedLibrary.length === 0 ? 0 : 1) + line.length;
     if (cost <= remainingChars) {
       selectedLibrary.push({ item, line });
@@ -691,9 +805,7 @@ export function formatProjectContextManifestForPrompt(input: {
   const omittedMemoryCount = activeMemories.length - selectedMemories.length;
   const omittedLibraryCount = activeLibrary.length - selectedLibrary.length;
 
-  const sections: Array<string> = [
-    "On-demand index (call t3_project_context_read with specific IDs only when relevant):",
-  ];
+  const sections: Array<string> = ["On-demand index (read via t3_project_context_read):"];
   if (selectedMemories.length > 0) {
     const note =
       omittedMemoryCount > 0
@@ -819,6 +931,7 @@ export function formatProgressiveProjectContextForPrompt(input: {
   readonly maxPinnedChars?: number | undefined;
   readonly maxPinnedEntries?: number | undefined;
   readonly maxManifestChars?: number | undefined;
+  readonly fullDisplayIds?: ReadonlySet<string> | undefined;
   readonly remoteHome?: ProjectContextPromptHome | undefined;
 }): FormattedProgressiveProjectContext {
   const sections: Array<string> = [];
@@ -900,6 +1013,7 @@ export function formatProgressiveProjectContextForPrompt(input: {
     memories: manifestMemories,
     libraryItems: manifestLibrary,
     maxChars: input.maxManifestChars,
+    fullDisplayIds: input.fullDisplayIds,
   });
   if (manifest.text.length > 0) {
     sections.push(manifest.text);
@@ -957,6 +1071,7 @@ export function formatProjectContextDeltaResultForPrompt(input: {
   readonly maxManifestChars?: number | undefined;
   readonly maxManifestMemories?: number | undefined;
   readonly maxManifestLibraryItems?: number | undefined;
+  readonly fullDisplayIds?: ReadonlySet<string> | undefined;
   readonly remoteHome?: ProjectContextPromptHome | undefined;
 }): FormattedProjectContextDelta {
   const sections: Array<string> = [];
@@ -1004,10 +1119,22 @@ export function formatProjectContextDeltaResultForPrompt(input: {
       right.entry.updatedAt.localeCompare(left.entry.updatedAt) ||
       left.entry.id.localeCompare(right.entry.id),
   );
+  const candidateLibrary = [...(input.manifestLibraryItems ?? [])].sort(
+    (left, right) =>
+      right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id),
+  );
+  const displayIds = resolveManifestDisplayIds(
+    [...candidateMemories.map((item) => item.entry.id), ...candidateLibrary.map((item) => item.id)],
+    input.fullDisplayIds,
+  );
   const selectedMemoryIdSet = new Set<ProjectMemoryId>();
   for (const item of candidateMemories) {
     if (selectedManifestMemories.length >= maxManifestMemories) break;
-    const line = formatManifestMemoryLine(item.entry, item.note);
+    const line = formatManifestMemoryLine(
+      item.entry,
+      item.note,
+      displayIds.get(item.entry.id) ?? item.entry.id,
+    );
     const cost = (selectedManifestMemories.length === 0 ? 0 : 1) + line.length;
     if (cost <= remainingManifestChars) {
       selectedManifestMemories.push({ entry: item.entry, line });
@@ -1041,14 +1168,10 @@ export function formatProjectContextDeltaResultForPrompt(input: {
     readonly item: ProjectLibraryItem;
     readonly line: string;
   }> = [];
-  const candidateLibrary = [...(input.manifestLibraryItems ?? [])].sort(
-    (left, right) =>
-      right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id),
-  );
   const selectedLibraryIdSet = new Set<ProjectLibraryItemId>();
   for (const item of candidateLibrary) {
     if (selectedManifestLibrary.length >= maxManifestLibraryItems) break;
-    const line = formatManifestLibraryLine(item);
+    const line = formatManifestLibraryLine(item, displayIds.get(item.id) ?? item.id);
     const cost = (selectedManifestLibrary.length === 0 ? 0 : 1) + line.length;
     if (cost <= remainingManifestChars) {
       selectedManifestLibrary.push({ item, line });
