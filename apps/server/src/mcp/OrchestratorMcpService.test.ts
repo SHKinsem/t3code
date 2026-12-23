@@ -44,6 +44,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
@@ -4259,6 +4260,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       readonly antigravityEnabled?: boolean;
       readonly antigravityProjectEnabled?: boolean;
       readonly antigravityModels?: ReadonlyArray<ServerProvider["models"][number]>;
+      readonly acceptedCommandIds?: ReadonlySet<CommandId>;
+      readonly existingSubagents?: ReadonlyArray<OrchestrationV2Subagent>;
     }) => {
       const antigravityEnabled = input.antigravityEnabled ?? true;
       const antigravityProjectEnabled = input.antigravityProjectEnabled ?? true;
@@ -4341,17 +4344,27 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         wrapThreads: (real) =>
           ThreadManagementService.ThreadManagementService.of({
             ...real,
-            hasReceipt: () => Effect.succeed(false),
+            hasReceipt: (commandId) =>
+              Effect.succeed(input.acceptedCommandIds?.has(commandId) ?? false),
             assertProviderInstanceEnabled: () => Effect.void,
             isProviderInstanceEnabledForProject: ({ instanceId }) =>
               Effect.succeed(instanceId === antigravityId ? antigravityProjectEnabled : true),
-            getThreadRecords: (threadId) =>
+            getThreadRecords: (threadId, _fields, filter) =>
               Effect.succeed(
                 threadId === parentThreadId
-                  ? parentProjection(
-                      delegated ? [taskRecord as unknown as OrchestrationV2Subagent] : [],
-                      parentSelection,
-                    )
+                  ? (() => {
+                      const subagents = [
+                        ...(input.existingSubagents ?? []),
+                        ...(delegated ? [taskRecord as unknown as OrchestrationV2Subagent] : []),
+                      ];
+                      const filteredSubagents =
+                        input.existingSubagents !== undefined && filter?.subagentIds !== undefined
+                          ? subagents.filter((candidate) =>
+                              filter.subagentIds!.includes(candidate.id),
+                            )
+                          : subagents;
+                      return parentProjection(filteredSubagents, parentSelection);
+                    })()
                   : ({
                       ...childProjection,
                       thread: {
@@ -4697,6 +4710,107 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(worktreeResult.isolationFallback?.applied, "shared");
           assert.equal((yield* Ref.get(worktreeFallback.remoteCalls)).length, 0);
           assert.equal((yield* Ref.get(worktreeFallback.dispatched)).length, 1);
+        }),
+    );
+
+    it.effect(
+      "replays legacy node:delegated-task remote delegations on retry even when the remote environment is offline",
+      () =>
+        Effect.gen(function* () {
+          const gcpEnvId = EnvironmentId.make("env-gcp-devbox");
+          const clientRequestId = "legacy-remote-retry-req-1";
+          const remoteCommandId = OrchestratorMcpService.stableCommandId({
+            scope,
+            requestKey: clientRequestId,
+            operation: "remote-delegate",
+          });
+          const shortRemoteTaskId = IdAllocator.derive.delegatedTaskNode({
+            commandId: remoteCommandId,
+          });
+          const legacyRemoteTaskId = IdAllocator.deriveLegacyDelegatedTaskNode({
+            commandId: remoteCommandId,
+          });
+          assert.notEqual(legacyRemoteTaskId, shortRemoteTaskId);
+
+          const legacyRemoteSubagent = {
+            id: legacyRemoteTaskId,
+            threadId: parentThreadId,
+            runId: parentRunId,
+            parentNodeId,
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: antigravityDriver,
+            providerInstanceId: antigravityId,
+            providerThreadId: null,
+            childThreadId: null,
+            remoteChild: {
+              environmentId: gcpEnvId,
+              threadId: ThreadId.make("thread:legacy-remote-child"),
+              label: "GCP-DevBox",
+            },
+            nativeTaskRef: null,
+            prompt: "Pre-upgrade remote task.",
+            title: "Legacy Remote",
+            model: "gemini-4-neon",
+            status: "running",
+            result: null,
+            startedAt: null,
+            completedAt: null,
+          } as unknown as OrchestrationV2Subagent;
+
+          // Case 1: explicit offline remote target replays legacy remote task instead of failing.
+          const explicitOffline = makeHarness({
+            defaultDelegateModelSelection: antigravityDefault,
+            remoteEnvironmentStatus: {
+              label: "GCP-DevBox",
+              reachable: false,
+              unreachableMessage: "GCP-DevBox is offline.",
+            },
+            acceptedCommandIds: new Set([remoteCommandId]),
+            existingSubagents: [legacyRemoteSubagent],
+          });
+          const explicitReplay = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+            Effect.flatMap((service) =>
+              service.delegateTask(scope, {
+                task: "Pre-upgrade remote task.",
+                target: { environmentId: gcpEnvId },
+                mode: "async",
+                clientRequestId,
+              }),
+            ),
+            Effect.provide(explicitOffline.layer),
+          );
+          assert.equal(explicitReplay.taskId, legacyRemoteTaskId);
+          assert.isUndefined(explicitReplay.warning);
+          assert.equal((yield* Ref.get(explicitOffline.remoteCalls)).length, 0);
+          assert.equal((yield* Ref.get(explicitOffline.dispatched)).length, 0);
+
+          // Case 2: offline defaultDelegateEnvironment replays legacy remote task instead of falling back locally.
+          const defaultEnvOffline = makeHarness({
+            defaultDelegateModelSelection: antigravityDefault,
+            defaultDelegateEnvironment: { environmentId: gcpEnvId },
+            remoteEnvironmentStatus: {
+              label: "GCP-DevBox",
+              reachable: false,
+              unreachableMessage: "GCP-DevBox is offline.",
+            },
+            acceptedCommandIds: new Set([remoteCommandId]),
+            existingSubagents: [legacyRemoteSubagent],
+          });
+          const defaultReplay = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+            Effect.flatMap((service) =>
+              service.delegateTask(scope, {
+                task: "Pre-upgrade remote task.",
+                mode: "async",
+                clientRequestId,
+              }),
+            ),
+            Effect.provide(defaultEnvOffline.layer),
+          );
+          assert.equal(defaultReplay.taskId, legacyRemoteTaskId);
+          assert.isUndefined(defaultReplay.warning);
+          assert.equal((yield* Ref.get(defaultEnvOffline.remoteCalls)).length, 0);
+          assert.equal((yield* Ref.get(defaultEnvOffline.dispatched)).length, 0);
         }),
     );
 

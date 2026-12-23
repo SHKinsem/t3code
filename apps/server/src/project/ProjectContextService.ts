@@ -2085,11 +2085,15 @@ const make = Effect.gen(function* () {
         ...new Set(input.ids.map((id) => id.trim()).filter((id) => id.length > 0)),
       ];
       if (uniqueIds.length === 0) return "";
-      const activeMemories = yield* listMemories({ projectId: input.projectId });
+      const allMemories = yield* listMemories({
+        projectId: input.projectId,
+        includeArchived: true,
+      });
+      const activeMemories = allMemories.filter((entry) => entry.status === "active");
       const pinnedL0Ids = new Set<string>(
         formatPinnedProjectMemoriesForPrompt(activeMemories).includedIds,
       );
-      const legacyShortMemories = buildLegacyShortLookup(activeMemories.map((entry) => entry.id));
+      const legacyShortMemories = buildLegacyShortLookup(allMemories.map((entry) => entry.id));
       const memoryIds: Array<ProjectMemoryId> = [];
       const libraryItemIds: Array<ProjectLibraryItemId> = [];
       for (const rawId of uniqueIds) {
@@ -2136,15 +2140,15 @@ const make = Effect.gen(function* () {
       activeLibrary.length > 0 &&
       (input.sinceIso == null || activeLibrary.some((item) => item.updatedAt > input.sinceIso!));
     if (!hasFreshInstructions && !hasFreshMemories && !hasFreshLibrary) return "";
-    const legacyShortMemories = buildLegacyShortLookup(activeMemories.map((entry) => entry.id));
-    const legacyShortLibrary = buildLegacyShortLookup(activeLibrary.map((item) => item.id));
+    const legacyShortMemories = buildLegacyShortLookup(snapshot.memories.map((entry) => entry.id));
+    const legacyShortLibrary = buildLegacyShortLookup(snapshot.libraryItems.map((item) => item.id));
     const resolvedPreExpandIds = input.preExpandIds?.map(
       (id) =>
         legacyShortMemories.get(id.toLowerCase()) ?? legacyShortLibrary.get(id.toLowerCase()) ?? id,
     );
     const fullDisplayIds = findLegacyShortIdCollisions([
-      ...activeMemories.map((entry) => entry.id),
-      ...activeLibrary.map((item) => item.id),
+      ...snapshot.memories.map((entry) => entry.id),
+      ...snapshot.libraryItems.map((item) => item.id),
     ]);
     return formatProgressiveProjectContextForPrompt({
       instructions: hasFreshInstructions ? snapshot.instructions : "",
@@ -2224,11 +2228,15 @@ const make = Effect.gen(function* () {
       const activeLibrary = snapshot.libraryItems.filter((item) => item.archivedAt === null);
       const activeMemoryById = new Map(activeMemories.map((entry) => [entry.id, entry]));
       const activeLibraryById = new Map(activeLibrary.map((item) => [item.id, item]));
-      const legacyShortMemories = buildLegacyShortLookup(activeMemories.map((entry) => entry.id));
-      const legacyShortLibrary = buildLegacyShortLookup(activeLibrary.map((item) => item.id));
+      const legacyShortMemories = buildLegacyShortLookup(
+        snapshot.memories.map((entry) => entry.id),
+      );
+      const legacyShortLibrary = buildLegacyShortLookup(
+        snapshot.libraryItems.map((item) => item.id),
+      );
       const fullDisplayIds = findLegacyShortIdCollisions([
-        ...activeMemories.map((entry) => entry.id),
-        ...activeLibrary.map((item) => item.id),
+        ...snapshot.memories.map((entry) => entry.id),
+        ...snapshot.libraryItems.map((item) => item.id),
       ]);
       const instructionsFingerprint = fingerprintInstructions(snapshot.instructions);
       const memoriesFingerprint = fingerprintMemories(activeMemories);

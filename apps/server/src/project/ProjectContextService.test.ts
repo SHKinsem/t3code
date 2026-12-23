@@ -1865,5 +1865,49 @@ it.effect(
       });
       expect(ambiguousRead.memories).toEqual([]);
       expect(ambiguousRead.missingIds).toEqual(["pmem_abcdef01"]);
+
+      // Active + archived rows sharing an 8-hex legacy prefix must also fall back to full UUIDs in L1
+      // and avoid split-brain resolution against full-table prefix lookup.
+      const mixedProject = ProjectId.make("project-legacy-active-archived-collision");
+      const mixedActiveMem = ProjectMemoryId.make("pmem_feedface-0000-4000-8000-000000000001");
+      const mixedArchivedMem = ProjectMemoryId.make("pmem_feedface-0000-4000-8000-000000000002");
+      const mixedActiveLib = "plib_cafebabe-0000-4000-8000-000000000001" as never;
+      const mixedArchivedLib = "plib_cafebabe-0000-4000-8000-000000000002" as never;
+      yield* sql`
+        INSERT INTO project_memories (
+          id, project_id, category, title, content, status, pinned, revision,
+          source_json, updated_by_json, archived_at, last_used_at, hit_count, created_at, updated_at
+        ) VALUES
+          (${mixedActiveMem}, ${mixedProject}, 'decision', 'Active Feedface', 'Active body', 'active', 0, 1, '{"kind":"user"}', '{"kind":"user"}', NULL, NULL, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'),
+          (${mixedArchivedMem}, ${mixedProject}, 'decision', 'Archived Feedface', 'Archived body', 'archived', 0, 1, '{"kind":"user"}', '{"kind":"user"}', '2026-12-01T00:02:00.000Z', NULL, 0, '2026-12-01T00:01:00.000Z', '2026-12-01T00:02:00.000Z')
+      `;
+      yield* sql`
+        INSERT INTO project_library_items (
+          id, project_id, kind, origin, title, summary, file_path, url,
+          environment_id, thread_id, archived_at, created_at, updated_at
+        ) VALUES
+          (${mixedActiveLib}, ${mixedProject}, 'report', 'agent_registered', 'Active Cafebabe', 'Summary', 'reports/active.md', NULL, NULL, NULL, NULL, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'),
+          (${mixedArchivedLib}, ${mixedProject}, 'report', 'agent_registered', 'Archived Cafebabe', 'Summary', 'reports/archived.md', NULL, NULL, NULL, '2026-12-01T00:02:00.000Z', '2026-12-01T00:01:00.000Z', '2026-12-01T00:02:00.000Z')
+      `;
+      const mixedPrompt = yield* service.formatPromptContext({ projectId: mixedProject });
+      expect(mixedPrompt).toContain(`- ${mixedActiveMem} [decision] Active Feedface`);
+      expect(mixedPrompt).toContain(`- ${mixedActiveLib} [report] Active Cafebabe`);
+      const mixedDelivery = yield* service.preparePromptContextDelivery({
+        projectId: mixedProject,
+        deliveryKey: "pthread-mixed-collision:native-1",
+      });
+      expect(mixedDelivery.text).toContain(`- ${mixedActiveMem} [decision] Active Feedface`);
+      expect(mixedDelivery.text).toContain(`- ${mixedActiveLib} [report] Active Cafebabe`);
+      const mixedSelectedShort = yield* service.formatSelectedContextForPrompt({
+        projectId: mixedProject,
+        ids: ["pmem_feedface", "plib_cafebabe"],
+      });
+      expect(mixedSelectedShort).toBe("");
+      const mixedSelectedFull = yield* service.formatSelectedContextForPrompt({
+        projectId: mixedProject,
+        ids: [mixedActiveMem, mixedActiveLib],
+      });
+      expect(mixedSelectedFull).toContain(mixedActiveMem);
+      expect(mixedSelectedFull).toContain(mixedActiveLib);
     }).pipe(Effect.provide(makeTestLayer())),
 );

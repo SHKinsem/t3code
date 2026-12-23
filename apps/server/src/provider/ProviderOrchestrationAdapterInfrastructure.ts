@@ -20,11 +20,11 @@ export type ProviderOrchestrationAdapterInfrastructure =
   | CursorSdk.CursorSdk
   | IdAllocator.IdAllocatorV2;
 
-// Subagent threads, runs, and in-flight provider items created before short ids keep their stored id when re-derived.
+// Subagent threads, runs, in-flight provider items, and provider messages created before short ids keep their stored id when re-derived.
 export const layerIdAllocator = Layer.unwrap(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const [threadRows, runRows, turnItemRows, nodeRows] = yield* Effect.all([
+    const [threadRows, runRows, turnItemRows, nodeRows, messageRows] = yield* Effect.all([
       sql<{ readonly id: string }>`
         SELECT thread_id AS "id" FROM orchestration_v2_projection_threads
         WHERE thread_id LIKE 'thread:provider:%'
@@ -67,12 +67,23 @@ export const layerIdAllocator = Layer.unwrap(
           }).pipe(Effect.as([])),
         ),
       ),
+      sql<{ readonly id: string }>`
+        SELECT message_id AS "id" FROM orchestration_v2_projection_messages
+        WHERE message_id LIKE 'message:provider:%'
+      `.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("orchestration-v2.legacy-message-ids-unavailable", {
+            cause,
+          }).pipe(Effect.as([])),
+        ),
+      ),
     ]);
     return IdAllocator.layerWithLegacyIds({
       subagentThreadIds: new Set(threadRows.map((row) => row.id)),
       runIds: new Set(runRows.map((row) => row.id)),
       turnItemIds: new Set(turnItemRows.map((row) => row.id)),
       nodeIds: new Set(nodeRows.map((row) => row.id)),
+      messageIds: new Set(messageRows.map((row) => row.id)),
     });
   }),
 );

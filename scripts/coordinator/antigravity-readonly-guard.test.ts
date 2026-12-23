@@ -196,6 +196,14 @@ describe("antigravity-readonly-guard", () => {
   });
 
   describe("PreInvocation bridge anchor", () => {
+    it("recognizes both short thread:dt: and legacy thread:delegated-task: wakeup payloads", () => {
+      expect(guard.isWorkerWakeupInput("Wakeup from thread:dt:abcdefghijklmnopqrstuv")).toBe(true);
+      expect(guard.isWorkerWakeupInput("Wakeup from thread:delegated-task:command%3Alegacy")).toBe(
+        true,
+      );
+      expect(guard.isWorkerWakeupInput("普通用户消息")).toBe(false);
+    });
+
     it("deduplicates per turn, isolates conversations, and handles reused step index after Stop", async () => {
       await withTempArtifactDir((artifactDirectoryPath) => {
         const wakeupA = "Delegated task finished in child thread thr_1.";

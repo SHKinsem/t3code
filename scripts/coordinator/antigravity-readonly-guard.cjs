@@ -55,7 +55,7 @@ const WEB_RESEARCH_DENIED_TOOL_PREFIXES = [
 ];
 
 const WORKER_WAKEUP_PATTERN =
-  /\bDelegated task\b|\bin child thread\b|thread:delegated-task:|background task\b.*\bfinished\b/i;
+  /\bDelegated task\b|\bin child thread\b|thread:(?:dt|delegated-task):|background task\b.*\bfinished\b/i;
 
 const WORKER_READ_TOOL_NAMES = new Set([
   "t3_thread_read",

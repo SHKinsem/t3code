@@ -153,7 +153,10 @@ it.effect(
       assert.isTrue(IdAllocator.isDelegatedTaskThread(parentThreadId));
 
       // Compare against the legacy encoded lengths for the exact same entity chain.
-      const legacyTaskNode = `node:delegated-task:${encodeURIComponent(longCommandId)}`;
+      const legacyTaskNode = IdAllocator.deriveLegacyDelegatedTaskNode({
+        commandId: longCommandId,
+      });
+      assert.equal(legacyTaskNode, `node:delegated-task:${encodeURIComponent(longCommandId)}`);
       const legacyChildThread = `thread:delegated-task:${encodeURIComponent(longCommandId)}`;
       const legacyTaskMessage = `message:delegated-task:${encodeURIComponent(longCommandId)}`;
       const legacyTaskTurnItem = `turn-item:delegated-task:${encodeURIComponent(longCommandId)}`;
@@ -232,6 +235,10 @@ it.effect(
         driver,
         nativeItemId: "native:item-42",
       });
+      const legacyMessage = IdAllocator.deriveLegacyMessageFromProviderItem({
+        driver,
+        nativeItemId: "native:item-42",
+      });
 
       const ids = yield* IdAllocator.IdAllocatorV2.pipe(
         Effect.provide(
@@ -239,6 +246,7 @@ it.effect(
             runIds: new Set([legacyRun]),
             turnItemIds: new Set([legacyItem]),
             nodeIds: new Set([legacyNode]),
+            messageIds: new Set([legacyMessage]),
           }).pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
         ),
       );
@@ -256,6 +264,14 @@ it.effect(
       assert.equal(
         ids.derive.nodeFromProviderItem({ driver, nativeItemId: "native:item-42" }),
         legacyNode,
+      );
+      assert.equal(
+        ids.derive.messageFromProviderItem({ driver, nativeItemId: "native:item-42" }),
+        legacyMessage,
+      );
+      assert.match(
+        ids.derive.messageFromProviderItem({ driver, nativeItemId: "native:item-43" }),
+        /^msg_p_[A-Za-z0-9_-]{22}$/,
       );
 
       // Signals/approvals/messages derived from legacy parent IDs keep their legacy derived keys.

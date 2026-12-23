@@ -34,6 +34,14 @@ it.effect(
         driver: ProviderDriverKind.make("codex"),
         nativeItemId: "call-legacy-in-flight",
       });
+      const legacyStreamingMessageId = IdAllocator.deriveLegacyMessageFromProviderItem({
+        driver: ProviderDriverKind.make("codex"),
+        nativeItemId: "msg-legacy-streaming",
+      });
+      const legacyHistoryMessageId = IdAllocator.deriveLegacyMessageFromProviderItem({
+        driver: ProviderDriverKind.make("codex"),
+        nativeItemId: "msg-legacy-completed",
+      });
       const layerStored = Layer.effectDiscard(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
@@ -72,6 +80,18 @@ it.effect(
           ) VALUES (
             ${legacyTurnItemId}, ${parentThreadId}, ${legacyRunId}, ${legacyNodeId}, NULL, NULL,
             NULL, 1, 'dynamic_tool', 'running', '2026-01-01T00:00:00.000Z', '{}'
+          )
+        `;
+          yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, run_id, node_id, role, streaming,
+            created_at, updated_at, payload_json
+          ) VALUES (
+            ${legacyStreamingMessageId}, ${parentThreadId}, ${legacyRunId}, ${legacyNodeId}, 'assistant', 1,
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z', '{}'
+          ), (
+            ${legacyHistoryMessageId}, ${parentThreadId}, ${legacyRunId}, ${legacyNodeId}, 'assistant', 0,
+            '2026-01-01T00:00:02.000Z', '2026-01-01T00:00:03.000Z', '{}'
           )
         `;
         }),
@@ -114,6 +134,27 @@ it.effect(
           nativeItemId: "call-legacy-in-flight",
         }),
         legacyNodeId,
+      );
+      assert.strictEqual(
+        ids.derive.messageFromProviderItem({
+          driver: ProviderDriverKind.make("codex"),
+          nativeItemId: "msg-legacy-streaming",
+        }),
+        legacyStreamingMessageId,
+      );
+      assert.strictEqual(
+        ids.derive.messageFromProviderItem({
+          driver: ProviderDriverKind.make("codex"),
+          nativeItemId: "msg-legacy-completed",
+        }),
+        legacyHistoryMessageId,
+      );
+      assert.match(
+        ids.derive.messageFromProviderItem({
+          driver: ProviderDriverKind.make("codex"),
+          nativeItemId: "msg-brand-new",
+        }),
+        /^msg_p_[A-Za-z0-9_-]{22}$/,
       );
     }),
 );

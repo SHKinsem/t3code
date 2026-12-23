@@ -3586,9 +3586,19 @@ const make = Effect.gen(function* () {
           const remoteTaskId = IdAllocator.derive.delegatedTaskNode({
             commandId: remoteCommandId,
           });
-          const existingRemoteTask = (yield* loadTasks(scope.thread.threadId, [remoteTaskId])).find(
+          const legacyRemoteTaskId = IdAllocator.deriveLegacyDelegatedTaskNode({
+            commandId: remoteCommandId,
+          });
+          const candidateTaskIds =
+            legacyRemoteTaskId === remoteTaskId
+              ? [remoteTaskId]
+              : [remoteTaskId, legacyRemoteTaskId];
+          const existingRemoteTask = (yield* loadTasks(
+            scope.thread.threadId,
+            candidateTaskIds,
+          )).find(
             (task) =>
-              task.id === remoteTaskId &&
+              (task.id === remoteTaskId || task.id === legacyRemoteTaskId) &&
               task.origin === "app_owned" &&
               task.threadId === scope.thread.threadId &&
               task.remoteChild !== undefined,

@@ -300,6 +300,10 @@ export const isDelegatedTaskThread = (threadId: ThreadId): boolean =>
 const compactDigest = (key: string) =>
   NodeCrypto.createHash("sha256").update(key).digest("base64url").slice(0, 22);
 
+export function deriveLegacyDelegatedTaskNode(input: { readonly commandId: CommandId }): NodeId {
+  return NodeId.make(joinId("node", "delegated-task", input.commandId));
+}
+
 export function deriveLegacyRunId(input: {
   readonly threadId: ThreadId;
   readonly ordinal: number;
