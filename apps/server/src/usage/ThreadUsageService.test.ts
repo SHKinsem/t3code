@@ -1,11 +1,18 @@
+import * as NodeSqlite from "node:sqlite";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProjectId, ProviderDriverKind, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import type { ProviderUsageScan } from "@t3tools/provider-core/server/usage";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -878,5 +885,380 @@ describe("ThreadUsageService", () => {
         ),
       );
     },
+  );
+
+  it.effect(
+    "merges distinct historical turns across provider_threads sharing a native session while deduplicating replayed turns (1,020 / 150k+empty=150k / 150k+120k=270k)",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedProject(PROJECT_A, "Alpha");
+
+        // Case 1: Duplicate native session carrying the same 1,020-token turn on two provider_threads -> 1,020 (NOT 2,040).
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (
+            'thread:case-dup', ${PROJECT_A}, 'Case dup', 'codex', 'full-access', 'default',
+            'pt:case-dup-2', '2026-08-01T07:00:00.000Z', '2026-08-01T07:10:00.000Z', NULL, NULL,
+            ${JSON.stringify({
+              title: "Case dup",
+              modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+              lineage: {
+                rootThreadId: "thread:case-dup",
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              activeProviderThreadId: "pt:case-dup-2",
+            })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_threads (
+            provider_thread_id, thread_id, owner_node_id, provider, provider_session_id, status,
+            first_run_ordinal, last_run_ordinal, updated_at, payload_json
+          ) VALUES
+            ('pt:case-dup-1', 'thread:case-dup', NULL, 'codex', NULL, 'closed', 1, 1, '2026-08-01T07:05:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "codex",
+                driver: "codex",
+                nativeThreadRef: { nativeId: "native-case-dup" },
+                contextUsage: null,
+              })}),
+            ('pt:case-dup-2', 'thread:case-dup', NULL, 'codex', NULL, 'idle', 1, 1, '2026-08-01T07:10:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "codex",
+                driver: "codex",
+                nativeThreadRef: { nativeId: "native-case-dup" },
+                contextUsage: null,
+              })})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_turns (
+            provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+            status, started_at, completed_at, payload_json
+          ) VALUES
+            ('turn:case-dup-1', 'thread:case-dup', 'pt:case-dup-1', 'node:d1', NULL, 1, 'completed',
+              '2026-08-01T07:01:00.000Z', '2026-08-01T07:02:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                completedAt: "2026-08-01T07:02:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 1_020,
+                  cachedInputTokens: 200,
+                  cacheCreationTokens: 0,
+                  outputTokens: 100,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })}),
+            ('turn:case-dup-2', 'thread:case-dup', 'pt:case-dup-2', 'node:d1', NULL, 1, 'completed',
+              '2026-08-01T07:01:00.000Z', '2026-08-01T07:02:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                completedAt: "2026-08-01T07:02:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 1_020,
+                  cachedInputTokens: 200,
+                  cacheCreationTokens: 0,
+                  outputTokens: 100,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })})
+        `;
+
+        // Case 2: Older provider_thread has 2 turns totaling 150,000 + active copy on same native session has 0 turns -> 150,000 (NOT 0).
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (
+            'thread:case-empty-active', ${PROJECT_A}, 'Case empty active', 'codex', 'full-access', 'default',
+            'pt:empty-active', '2026-08-01T08:00:00.000Z', '2026-08-01T08:45:00.000Z', NULL, NULL,
+            ${JSON.stringify({
+              title: "Case empty active",
+              modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+              lineage: {
+                rootThreadId: "thread:case-empty-active",
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              activeProviderThreadId: "pt:empty-active",
+            })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_threads (
+            provider_thread_id, thread_id, owner_node_id, provider, provider_session_id, status,
+            first_run_ordinal, last_run_ordinal, updated_at, payload_json
+          ) VALUES
+            ('pt:empty-hist', 'thread:case-empty-active', NULL, 'codex', NULL, 'closed', 1, 2, '2026-08-01T08:30:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "codex",
+                driver: "codex",
+                nativeThreadRef: { nativeId: "native-case-empty" },
+                contextUsage: { usedTokens: 64_000 },
+              })}),
+            ('pt:empty-active', 'thread:case-empty-active', NULL, 'codex', NULL, 'idle', 3, 3, '2026-08-01T08:45:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "codex",
+                driver: "codex",
+                nativeThreadRef: { nativeId: "native-case-empty" },
+                contextUsage: null,
+              })})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_turns (
+            provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+            status, started_at, completed_at, payload_json
+          ) VALUES
+            ('turn:eh-1', 'thread:case-empty-active', 'pt:empty-hist', 'node:eh1', NULL, 1, 'completed',
+              '2026-08-01T08:11:00.000Z', '2026-08-01T08:15:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                completedAt: "2026-08-01T08:15:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 50_000,
+                  cachedInputTokens: 0,
+                  cacheCreationTokens: 0,
+                  outputTokens: 3_000,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })}),
+            ('turn:eh-2', 'thread:case-empty-active', 'pt:empty-hist', 'node:eh2', NULL, 2, 'completed',
+              '2026-08-01T08:20:00.000Z', '2026-08-01T08:30:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                completedAt: "2026-08-01T08:30:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 100_000,
+                  cachedInputTokens: 80_000,
+                  cacheCreationTokens: 0,
+                  outputTokens: 2_000,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })})
+        `;
+
+        // Case 3: Older provider_thread has 150,000 + active copy on same native session adds independent 120,000 turn -> 270,000 (NOT 120,000).
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (
+            'thread:case-merged', ${PROJECT_A}, 'Case merged turns', 'codex', 'full-access', 'default',
+            'pt:merged-active', '2026-08-01T09:00:00.000Z', '2026-08-01T09:50:00.000Z', NULL, NULL,
+            ${JSON.stringify({
+              title: "Case merged turns",
+              modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+              lineage: {
+                rootThreadId: "thread:case-merged",
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              activeProviderThreadId: "pt:merged-active",
+            })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_threads (
+            provider_thread_id, thread_id, owner_node_id, provider, provider_session_id, status,
+            first_run_ordinal, last_run_ordinal, updated_at, payload_json
+          ) VALUES
+            ('pt:merged-hist', 'thread:case-merged', NULL, 'codex', NULL, 'closed', 1, 2, '2026-08-01T09:30:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "codex",
+                driver: "codex",
+                nativeThreadRef: { nativeId: "native-case-merged" },
+                contextUsage: { usedTokens: 64_000 },
+              })}),
+            ('pt:merged-active', 'thread:case-merged', NULL, 'codex', NULL, 'idle', 3, 3, '2026-08-01T09:50:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "codex",
+                driver: "codex",
+                nativeThreadRef: { nativeId: "native-case-merged" },
+                contextUsage: { usedTokens: 120_000 },
+              })})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_turns (
+            provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+            status, started_at, completed_at, payload_json
+          ) VALUES
+            ('turn:mh-1', 'thread:case-merged', 'pt:merged-hist', 'node:mh1', NULL, 1, 'completed',
+              '2026-08-01T09:11:00.000Z', '2026-08-01T09:15:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                completedAt: "2026-08-01T09:15:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 50_000,
+                  cachedInputTokens: 0,
+                  cacheCreationTokens: 0,
+                  outputTokens: 3_000,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })}),
+            ('turn:mh-2', 'thread:case-merged', 'pt:merged-hist', 'node:mh2', NULL, 2, 'completed',
+              '2026-08-01T09:20:00.000Z', '2026-08-01T09:30:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                completedAt: "2026-08-01T09:30:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 100_000,
+                  cachedInputTokens: 80_000,
+                  cacheCreationTokens: 0,
+                  outputTokens: 2_000,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })}),
+            ('turn:ma-1', 'thread:case-merged', 'pt:merged-active', 'node:ma1', NULL, 1, 'completed',
+              '2026-08-01T09:40:00.000Z', '2026-08-01T09:50:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                completedAt: "2026-08-01T09:50:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 120_000,
+                  cachedInputTokens: 90_000,
+                  cacheCreationTokens: 0,
+                  outputTokens: 4_000,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })})
+        `;
+
+        const service = yield* ThreadUsageService.ThreadUsageService;
+        const summary = yield* service.readSummary({});
+
+        const byThread = new Map(summary.sessions.map((s) => [s.threadId, s] as const));
+        // 1. Duplicate turn deduplicated -> 1,020 (NOT 2,040).
+        assert.strictEqual(
+          byThread.get(ThreadId.make("thread:case-dup"))?.totals.totalInputTokens,
+          1_020,
+        );
+        assert.strictEqual(byThread.get(ThreadId.make("thread:case-dup"))?.totals.turns, 1);
+        // 2. Historical 150,000 + empty active copy -> 150,000 (NOT 0).
+        assert.strictEqual(
+          byThread.get(ThreadId.make("thread:case-empty-active"))?.totals.totalInputTokens,
+          150_000,
+        );
+        assert.strictEqual(
+          byThread.get(ThreadId.make("thread:case-empty-active"))?.totals.turns,
+          2,
+        );
+        assert.strictEqual(
+          byThread.get(ThreadId.make("thread:case-empty-active"))?.latestContextTokens,
+          64_000,
+        );
+        // 3. Historical 150,000 + active independent 120,000 -> 270,000 (NOT 120,000).
+        assert.strictEqual(
+          byThread.get(ThreadId.make("thread:case-merged"))?.totals.totalInputTokens,
+          270_000,
+        );
+        assert.strictEqual(byThread.get(ThreadId.make("thread:case-merged"))?.totals.turns, 3);
+        assert.strictEqual(summary.totals.totalInputTokens, 1_020 + 150_000 + 270_000);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "executes readSummary inside a read-only WAL snapshot without holding a write lock (second connection writes concurrently without SQLITE_BUSY)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-usage-wal-" });
+        const dbPath = path.join(tempDir, "usage-wal.sqlite");
+
+        const walLayer = ThreadUsageService.layer.pipe(
+          Layer.provideMerge(
+            SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              usageHistoryRetentionDays: "unlimited",
+              providerInstances: {
+                [ProviderInstanceId.make("codex")]: {
+                  driver: ProviderDriverKind.make("codex"),
+                },
+              },
+            }),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* seedFixture();
+          const service = yield* ThreadUsageService.ThreadUsageService;
+
+          const enteredSnapshot = yield* Deferred.make<void>();
+          const releaseSnapshot = yield* Deferred.make<void>();
+          let statementCalls = 0;
+          const pauseMidSnapshot: Statement.Transformer = (statement) =>
+            Effect.suspend(() => {
+              statementCalls += 1;
+              // Call 1 already executed threadRows inside the open transaction; pause before call 2.
+              if (statementCalls === 2) {
+                return Deferred.succeed(enteredSnapshot, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseSnapshot)),
+                  Effect.as(statement),
+                );
+              }
+              return Effect.succeed(statement);
+            });
+
+          const readFiber = yield* Effect.forkChild(
+            service
+              .readSummary({ driver: "codex" })
+              .pipe(Effect.provideService(Statement.CurrentTransformer, pauseMidSnapshot)),
+          );
+          yield* Deferred.await(enteredSnapshot);
+
+          // Open a second independent WAL connection with busy_timeout=0 so any write lock held
+          // by readSummary (such as BEGIN IMMEDIATE) would fail immediately with SQLITE_BUSY.
+          const concurrentWrite = yield* Effect.sync(() => {
+            const secondConn = new NodeSqlite.DatabaseSync(dbPath);
+            try {
+              secondConn.exec("PRAGMA busy_timeout = 0;");
+              secondConn.exec("BEGIN IMMEDIATE;");
+              secondConn
+                .prepare(
+                  `INSERT INTO projection_projects (
+                    project_id, title, has_custom_title, workspace_root, default_model_selection_json,
+                    default_thread_env_mode, auto_pull, favicon_path, project_icon_json, scripts_json,
+                    tracked_folders_json, pinned_at, archived_at, created_at, updated_at, deleted_at
+                  ) VALUES (?, ?, 0, ?, NULL, NULL, 0, NULL, NULL, '[]', '[]', NULL, NULL, ?, ?, NULL)`,
+                )
+                .run(
+                  "project:concurrent-writer",
+                  "Concurrent Writer",
+                  "/repo/concurrent-writer",
+                  "2026-08-01T12:00:00.000Z",
+                  "2026-08-01T12:00:00.000Z",
+                );
+              secondConn.exec("COMMIT;");
+              return "committed" as const;
+            } finally {
+              secondConn.close();
+            }
+          });
+          assert.strictEqual(concurrentWrite, "committed");
+
+          yield* Deferred.succeed(releaseSnapshot, undefined);
+          const summary = yield* Fiber.join(readFiber);
+          assert.strictEqual(summary.totals.totalInputTokens, 150_000);
+        }).pipe(Effect.provide(walLayer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

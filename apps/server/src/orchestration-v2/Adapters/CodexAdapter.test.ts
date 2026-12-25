@@ -3454,6 +3454,102 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "consumes a single token usage update at most once across interleaved Codex compactions",
+    () =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "native-compaction-interleaved-single-usage",
+          client: {
+            onRequest: (method, params, ctrl, fallback) => {
+              if (method !== "thread/compact/start") return fallback();
+              const threadId = (params as { readonly threadId: string }).threadId;
+              return ctrl
+                .schedule(
+                  Effect.gen(function* () {
+                    yield* ctrl.emitTurnStarted({ threadId, turnId: "compact-turn-interleaved" });
+                    const breakdown = (totalTokens: number, inputTokens = totalTokens) => ({
+                      totalTokens,
+                      inputTokens,
+                      cachedInputTokens: 0,
+                      outputTokens: 0,
+                      reasoningOutputTokens: 0,
+                    });
+                    const reportUsage = (last: ReturnType<typeof breakdown>) =>
+                      ctrl.emitNotification("thread/tokenUsage/updated", {
+                        threadId,
+                        turnId: "compact-turn-interleaved",
+                        tokenUsage: {
+                          total: breakdown(2_000_000),
+                          last,
+                          modelContextWindow: 200_000,
+                        },
+                      });
+                    yield* reportUsage(breakdown(140_000));
+                    const itemA = { type: "contextCompaction", id: "compact-interleaved-a" };
+                    const itemB = { type: "contextCompaction", id: "compact-interleaved-b" };
+                    // A completes -> B starts -> single 28k usage update -> B completes.
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      item: itemA,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      item: itemA,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      item: itemB,
+                    });
+                    yield* reportUsage(breakdown(28_000, 0));
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      item: itemB,
+                    });
+                    yield* ctrl.completeTurn({
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      status: "completed",
+                    });
+                  }),
+                )
+                .pipe(Effect.as({}));
+            },
+          },
+        });
+        const turn = yield* thread.compact("/compact");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        const latestByNativeId = new Map<
+          string,
+          Extract<
+            ReturnType<typeof harness.eventsOf<"turn_item.updated">>[number]["turnItem"],
+            { type: "compaction" }
+          >
+        >();
+        for (const event of harness.eventsOf("turn_item.updated")) {
+          if (event.turnItem.type === "compaction") {
+            latestByNativeId.set(
+              event.turnItem.nativeItemRef?.nativeId ?? event.turnItem.id,
+              event.turnItem,
+            );
+          }
+        }
+        // Single 28k update backfills A only; B must NOT reuse the already-consumed 28k update.
+        assert.equal(latestByNativeId.get("compact-interleaved-a")?.beforeTokenCount, 140_000);
+        assert.equal(latestByNativeId.get("compact-interleaved-a")?.afterTokenCount, 28_000);
+        assert.isUndefined(latestByNativeId.get("compact-interleaved-b")?.beforeTokenCount);
+        assert.isUndefined(latestByNativeId.get("compact-interleaved-b")?.afterTokenCount);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { itemType: "contextCompaction" as const, outcome: "failed" as const },
     { itemType: "webSearch" as const, outcome: "completed" as const },

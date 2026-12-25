@@ -19,6 +19,7 @@ import {
   ScheduledTaskId,
   type ServerProvider,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
   type ScheduledTask,
 } from "@t3tools/contracts";
@@ -232,6 +233,14 @@ function seedEventsFromRecords(
       threadId: data.thread.id,
       occurredAt,
       payload: turn,
+    })),
+    ...data.turnItems.map((turnItem, index): OrchestrationV2DomainEvent => ({
+      id: EventId.make(`${prefix}:turn-item:${index}`),
+      type: "turn-item.updated",
+      threadId: data.thread.id,
+      ...(turnItem.runId === null ? {} : { runId: turnItem.runId }),
+      occurredAt,
+      payload: turnItem,
     })),
   ];
 }
@@ -1457,5 +1466,93 @@ describe("IdleCompactionService", () => {
         expect(after.runs.map((run) => run.id)).toEqual([runId]);
       }).pipe(Effect.provide(runtimeLayer));
     }),
+  );
+
+  it.effect(
+    "loads active background work items under Orchestrator dispatch lock and skips compaction while a background command is running",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const settings = {
+          idleCompaction: "beforeCacheExpires" as const,
+          idleCompactionMinTokens: 50_000,
+          idleCompactionIdleMinutes: 20,
+        };
+        const adapter = {
+          instanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: () => Effect.die("no provider session expected"),
+        } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
+        const runtimeLayer = Layer.mergeAll(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "idle-compaction-running-bg-command" },
+            ProviderAdapterRegistry.layerFromAdapters([adapter]),
+            { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
+          ),
+          ServerSettings.layerTest(settings),
+        );
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          // Claude 95k / 5m cache, idle 21 minutes, with an active background command still running.
+          const base = records({ usedTokens: 95_000, cacheExpiresInMs: 5 * MINUTE_MS });
+          const dataWithRunningCommand: IdleCompactionRecords = {
+            ...base,
+            turnItems: [
+              {
+                id: TurnItemId.make("bg-cmd-1"),
+                threadId,
+                runId,
+                nodeId: NodeId.make("root-node"),
+                providerThreadId,
+                providerTurnId: ProviderTurnId.make("provider-turn-1"),
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "command_execution",
+                status: "running",
+                title: "Background server",
+                input: "pnpm dev",
+                startedAt: at(-MINUTE_MS),
+                completedAt: null,
+                updatedAt: at(),
+              },
+            ],
+          };
+          expect(
+            idleCompactionWindow(dataWithRunningCommand, NOW_MS + 21 * MINUTE_MS, {
+              minThresholdTokens: 50_000,
+              idleWaitMs: 20 * MINUTE_MS,
+              crossProviderIdleThreshold: true,
+            }),
+          ).toBeNull();
+
+          yield* sink.write({
+            events: seedEventsFromRecords(dataWithRunningCommand, "bg-cmd"),
+          });
+          yield* TestClock.adjust(21 * MINUTE_MS);
+
+          const receipt = yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+            messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+            threadId,
+            text: IDLE_COMPACTION_TEXT,
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "idleThreshold",
+            dispatchMode: { type: "start_immediately" },
+          });
+          expect(receipt.storedEvents.some((stored) => stored.event.type === "run.created")).toBe(
+            false,
+          );
+          const after = yield* projections.getThreadProjection(threadId);
+          expect(after.runs.map((run) => run.id)).toEqual([runId]);
+        }).pipe(Effect.provide(runtimeLayer));
+      }),
   );
 });

@@ -4241,4 +4241,114 @@ describe("UsageService", () => {
         );
       }),
   );
+
+  it.effect(
+    "prevents a paused maxStaleMs reuse scan from overwriting a newer force-refresh summary cache entry",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home } = yield* setup;
+        let currentOutputTokens = 100;
+        const reuseScanStarted = yield* Deferred.make<void>();
+        const releaseReuseScan = yield* Deferred.make<void>();
+
+        const makeRecord = (outputTokens: number, key: string): UsageRecord => ({
+          provider: "antigravity",
+          sessionId: "ag-reuse-race",
+          timestampMs: Date.parse("2026-08-01T10:00:00Z"),
+          model: "claude-fable-5",
+          totals: {
+            uncachedInputTokens: outputTokens * 10,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: `ag:reuse-race:${key}`,
+        });
+
+        const settings = {
+          providerInstances: {
+            [ProviderInstanceId.make("antigravity")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+            },
+          },
+        };
+        const mockAg = Layer.succeed(
+          AntigravityUsage.AntigravityUsage,
+          AntigravityUsage.AntigravityUsage.of({
+            scan: (input) =>
+              Effect.gen(function* () {
+                // Capture snapshot at scan start; pause the maxStaleMs reuse scan (Request A)
+                // while Request B performs a fresh force-refresh returning 900 tokens.
+                const snapshotTokens = currentOutputTokens;
+                if (input.maxStaleMs !== undefined) {
+                  yield* Deferred.succeed(reuseScanStarted, undefined);
+                  yield* Deferred.await(releaseReuseScan);
+                }
+                return [
+                  {
+                    dir: NodePath.join(home, "ag"),
+                    files: [
+                      {
+                        path: NodePath.join(home, "ag", "ag-reuse-race.db"),
+                        records: [makeRecord(snapshotTokens, `out-${snapshotTokens}`)],
+                      },
+                    ],
+                    status: "ok" as const,
+                  },
+                ];
+              }),
+            awaitPersisted: Effect.void,
+          }),
+        );
+
+        const SUB_WINDOW: UsageSummaryInput = {
+          timeZone: "UTC",
+          sinceDay: UsageDay.make("2026-08-01"),
+          untilDay: UsageDay.make("2026-08-01"),
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+
+          // Seed lastScanReaderFreshAtMs on WINDOW with 100 tokens so SUB_WINDOW misses summaryCache
+          // while scanReadersCouldReuse is true.
+          const warmup = yield* service.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(warmup), 100);
+
+          // Step 1: Request A enters reuse scan path (maxStaleMs), captures 100 tokens, and pauses.
+          const requestAFiber = yield* Effect.forkChild(
+            service.readSummary({ ...SUB_WINDOW, maxStaleMs: 60_000 }),
+          );
+          yield* Deferred.await(reuseScanStarted);
+
+          // Step 2: Request B force-refreshes SUB_WINDOW and commits 900 tokens into summaryCache.
+          currentOutputTokens = 900;
+          const requestB = yield* service.readSummary(SUB_WINDOW);
+          assert.strictEqual(totalOutputTokens(requestB), 900);
+
+          // Step 3: Request A resumes with its stale 100-token snapshot and finishes.
+          yield* Deferred.succeed(releaseReuseScan, undefined);
+          const requestA = yield* Fiber.join(requestAFiber);
+          assert.strictEqual(totalOutputTokens(requestA), 100);
+
+          // Step 4: Subsequent maxStaleMs cache hit MUST return 900 tokens, NOT overwritten 100!
+          const cached = yield* service.readSummary({ ...SUB_WINDOW, maxStaleMs: 60_000 });
+          assert.strictEqual(totalOutputTokens(cached), 900);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.merge(
+              layerService({ prefix: "usage-service-reuse-scan-race", home, settings }),
+              mockAg,
+            ),
+          ),
+        );
+      }),
+  );
 });

@@ -1796,6 +1796,8 @@ export const make = Effect.gen(function* () {
       { concurrency: "unbounded" },
     );
 
+    const initialScanReaderVersion = scanReaderVersion;
+    const initialCommittedScanReaderGeneration = committedScanReaderGeneration;
     const scanGeneration = ++nextScanReaderGeneration;
     // Scan independent transcript directories concurrently with bounded concurrency; Effect.forEach preserves order.
     const [transcripts, scanDirs] = yield* Effect.all(
@@ -1836,6 +1838,8 @@ export const make = Effect.gen(function* () {
     );
     const flattenedScanDirs = scanDirs.flat();
     let staleScanReaderSnapshot = false;
+    let collectedScanReaderVersion = initialScanReaderVersion;
+    let collectedCommittedScanReaderGeneration = initialCommittedScanReaderGeneration;
     if (
       !scansFromMemory &&
       !scanReadersCouldReuse &&
@@ -1895,13 +1899,24 @@ export const make = Effect.gen(function* () {
           lastScanReaderDigest = digest;
           scanReaderVersion += 1;
         }
+        collectedScanReaderVersion = scanReaderVersion;
+        collectedCommittedScanReaderGeneration = committedScanReaderGeneration;
       }
+    } else if (
+      committedScanReaderGeneration !== initialCommittedScanReaderGeneration ||
+      scanReaderVersion !== initialScanReaderVersion ||
+      scanGeneration < committedScanReaderGeneration
+    ) {
+      // A newer scan committed while this reused/partial/in-memory scan was in flight;
+      // keep pre-scan versions and mark stale so it cannot overwrite newer cached summaries.
+      staleScanReaderSnapshot = true;
     }
     const scanned: readonly ScannedDir[] = [...transcripts, ...pending, ...flattenedScanDirs];
     return {
       scanned,
       effectiveScannedAtMs: oldestReusedScanAtMs,
-      collectedScanReaderVersion: scanReaderVersion,
+      collectedScanReaderVersion,
+      collectedCommittedScanReaderGeneration,
       collectedFileCacheVersion: fileCacheVersion,
       staleScanReaderSnapshot,
     };
@@ -2119,6 +2134,7 @@ export const make = Effect.gen(function* () {
         scannedDirs: collected.scanned,
         effectiveScannedAtMs: collected.effectiveScannedAtMs,
         collectedScanReaderVersion: collected.collectedScanReaderVersion,
+        collectedCommittedScanReaderGeneration: collected.collectedCommittedScanReaderGeneration,
         collectedFileCacheVersion: collected.collectedFileCacheVersion,
         staleScanReaderSnapshot: collected.staleScanReaderSnapshot,
         fromMemory,
@@ -2130,6 +2146,7 @@ export const make = Effect.gen(function* () {
         scannedDirs,
         effectiveScannedAtMs,
         collectedScanReaderVersion,
+        collectedCommittedScanReaderGeneration,
         collectedFileCacheVersion,
         staleScanReaderSnapshot,
         fromMemory,
@@ -2236,6 +2253,7 @@ export const make = Effect.gen(function* () {
     // so an older concurrent scan cannot adopt a newer version and overwrite newer cached summaries.
     let scanFileCacheVersion = collectedFileCacheVersion;
     const scanScanReaderVersion = collectedScanReaderVersion;
+    const scanCommittedScanReaderGeneration = collectedCommittedScanReaderGeneration;
 
     // Usage two transcripts share counts in the first one, so saved files take the order an exact
     // scan reads them in: walked files in walk order, then the directory's deleted files.
@@ -2675,6 +2693,7 @@ export const make = Effect.gen(function* () {
       !staleScanReaderSnapshot &&
       scanFileCacheVersion === fileCacheVersion &&
       scanScanReaderVersion === scanReaderVersion &&
+      scanCommittedScanReaderGeneration === committedScanReaderGeneration &&
       scanRatesVersion === ratesVersion &&
       pendingAccessRequests.length === 0 &&
       !sources.some(

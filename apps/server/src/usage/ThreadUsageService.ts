@@ -21,6 +21,7 @@ import {
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import type { ProviderUsageInstance, UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -207,8 +208,15 @@ interface RunStatsRow {
   readonly lastActiveAt: string | null;
 }
 
-interface AggregatedTurnRow {
+interface TurnUsageRow {
+  readonly providerTurnId: string;
   readonly providerThreadId: string;
+  readonly nodeId: string;
+  readonly runAttemptId: string | null;
+  readonly nativeTurnId: string | null;
+  readonly ordinal: number;
+  readonly startedAt: string | null;
+  readonly completedAt: string | null;
   readonly model: string;
   readonly totalInputTokens: number;
   readonly cachedInputTokens: number;
@@ -216,8 +224,7 @@ interface AggregatedTurnRow {
   readonly uncachedInputTokens: number;
   readonly outputTokens: number;
   readonly reasoningTokens: number;
-  readonly turns: number;
-  readonly zeroCacheTurns: number;
+  readonly zeroCacheTurn: number;
 }
 
 interface LatestTurnContextRow {
@@ -422,9 +429,10 @@ const make = Effect.gen(function* () {
         Effect.mapError((cause) => new UsageReadError({ reason: "scanFailed", detail, cause })),
       );
 
-    // Execute all SQL filtering and aggregation inside one consistent read snapshot transaction.
-    const snapshot = yield* sql
-      .withTransaction(
+    // Execute all SQL filtering and aggregation inside one consistent read-only snapshot transaction
+    // so concurrent writers on WAL connections are never blocked by BEGIN IMMEDIATE.
+    const snapshot = yield* NodeSqliteClient.readOnly(
+      sql.withTransaction(
         Effect.gen(function* () {
           const threadRows = yield* sql<ThreadRow>`
             SELECT
@@ -499,11 +507,23 @@ const make = Effect.gen(function* () {
               )
             GROUP BY r.thread_id, r.provider, json_extract(pt.payload_json, '$.driver')
           `;
-          // Aggregate provider turns in SQL per (provider_thread_id, model) with UTC epoch ms filtering.
-          const aggregatedTurnRows = yield* sql<AggregatedTurnRow>`
+          // Read in-window non-zero provider turns with turn-level identity so multiple provider
+          // threads sharing one native session merge distinct historical turns without double-counting.
+          const turnUsageRows = yield* sql<TurnUsageRow>`
             WITH normalized_turns AS (
               SELECT
+                turn.provider_turn_id AS providerTurnId,
                 turn.provider_thread_id AS providerThreadId,
+                turn.node_id AS nodeId,
+                turn.run_attempt_id AS runAttemptId,
+                NULLIF(trim(json_extract(turn.payload_json, '$.nativeTurnRef.nativeId')), '') AS nativeTurnId,
+                turn.ordinal AS ordinal,
+                COALESCE(json_extract(turn.payload_json, '$.startedAt'), turn.started_at) AS startedAt,
+                COALESCE(
+                  json_extract(turn.payload_json, '$.completedAt'),
+                  turn.completed_at,
+                  json_extract(turn.payload_json, '$.tokenUsage.updatedAt')
+                ) AS completedAt,
                 COALESCE(
                   NULLIF(trim(json_extract(turn.payload_json, '$.turnTokenUsage.models[0]')), ''),
                   NULLIF(trim(json_extract(turn.payload_json, '$.model')), ''),
@@ -550,7 +570,14 @@ const make = Effect.gen(function* () {
             ),
             clamped AS (
               SELECT
+                providerTurnId,
                 providerThreadId,
+                nodeId,
+                runAttemptId,
+                nativeTurnId,
+                ordinal,
+                startedAt,
+                completedAt,
                 model,
                 totalInput,
                 MIN(totalInput, rawCached) AS cachedInput,
@@ -561,18 +588,24 @@ const make = Effect.gen(function* () {
               WHERE totalInput > 0 OR outputTokens > 0
             )
             SELECT
+              providerTurnId AS "providerTurnId",
               providerThreadId AS "providerThreadId",
+              nodeId AS "nodeId",
+              runAttemptId AS "runAttemptId",
+              nativeTurnId AS "nativeTurnId",
+              ordinal AS "ordinal",
+              startedAt AS "startedAt",
+              completedAt AS "completedAt",
               model AS "model",
-              SUM(totalInput) AS "totalInputTokens",
-              SUM(cachedInput) AS "cachedInputTokens",
-              SUM(cacheCreation) AS "cacheCreationTokens",
-              SUM(MAX(0, totalInput - cachedInput - cacheCreation)) AS "uncachedInputTokens",
-              SUM(outputTokens) AS "outputTokens",
-              SUM(reasoningTokens) AS "reasoningTokens",
-              COUNT(*) AS "turns",
-              SUM(CASE WHEN totalInput > 0 AND cachedInput = 0 THEN 1 ELSE 0 END) AS "zeroCacheTurns"
+              totalInput AS "totalInputTokens",
+              cachedInput AS "cachedInputTokens",
+              cacheCreation AS "cacheCreationTokens",
+              MAX(0, totalInput - cachedInput - cacheCreation) AS "uncachedInputTokens",
+              outputTokens AS "outputTokens",
+              reasoningTokens AS "reasoningTokens",
+              CASE WHEN totalInput > 0 AND cachedInput = 0 THEN 1 ELSE 0 END AS "zeroCacheTurn"
             FROM clamped
-            GROUP BY providerThreadId, model
+            ORDER BY providerThreadId, ordinal ASC, providerTurnId ASC
           `;
           // Latest per-turn tokenUsage.usedTokens per provider_thread (Claude & Codex report context here).
           const latestTurnContextRows = yield* sql<LatestTurnContextRow>`
@@ -696,20 +729,20 @@ const make = Effect.gen(function* () {
             threadRows,
             providerThreadRows,
             runStatsRows,
-            aggregatedTurnRows,
+            turnUsageRows,
             latestTurnContextRows,
             messageStatsRows,
             compactionStatsRows,
           };
         }),
-      )
-      .pipe((effect) => querySql(effect, "Failed to read thread usage snapshot."));
+      ),
+    ).pipe((effect) => querySql(effect, "Failed to read thread usage snapshot."));
 
     const {
       threadRows,
       providerThreadRows,
       runStatsRows,
-      aggregatedTurnRows,
+      turnUsageRows,
       latestTurnContextRows,
       messageStatsRows,
       compactionStatsRows,
@@ -722,8 +755,8 @@ const make = Effect.gen(function* () {
       else list.push(row);
     }
 
-    const turnsByProviderThread = new Map<string, Array<AggregatedTurnRow>>();
-    for (const row of aggregatedTurnRows) {
+    const turnsByProviderThread = new Map<string, Array<TurnUsageRow>>();
+    for (const row of turnUsageRows) {
       const list = turnsByProviderThread.get(row.providerThreadId);
       if (list === undefined) turnsByProviderThread.set(row.providerThreadId, [row]);
       else list.push(row);
@@ -821,9 +854,10 @@ const make = Effect.gen(function* () {
         )
       : new Map<string, ReadonlyArray<UsageRecord>>();
 
-    // Deduplicate native sessions strictly by `(instanceId, nativeSessionId)` across all provider threads
-    // so a duplicate provider_thread never falls through to projection turns and double-counts.
-    const claimedNativeSessions = new Set<string>();
+    // Deduplicate projection turns per `(instanceId, nativeSessionId)` at turn granularity so
+    // multiple provider_thread rows sharing a resumed native session merge distinct historical
+    // turns without dropping earlier turns or double-counting replayed/duplicated turns.
+    const seenTurnsByNativeSession = new Map<string, Set<string>>();
     const claimedAgNativeIds = new Set<string>();
     const overallTotals = emptyTotals();
     const roleAccumulators = new Map<
@@ -966,74 +1000,104 @@ const make = Effect.gen(function* () {
       const modelByProviderThread = new Map<string, string>();
 
       // Resolve latest context tokens across both per-turn tokenUsage (Claude/Codex) and
-      // providerThread.contextUsage (Antigravity/ACP), restricted to matching driver when filtered.
+      // providerThread.contextUsage (Antigravity/ACP), preferring the active provider thread and
+      // falling back to other matching provider threads when a freshly resumed copy has no turns yet.
       const preferredContextPt =
         attributedPts.find(
           (entry) => entry.pt.providerThreadId === thread.activeProviderThreadId,
         ) ?? attributedPts[0];
-      const latestContextTokens =
-        preferredContextPt === undefined
-          ? null
-          : (latestTurnContextByPt.get(preferredContextPt.pt.providerThreadId) ??
-            toNullableNonNegInt(preferredContextPt.pt.contextUsedTokens));
+      let latestContextTokens: number | null = null;
+      for (const entry of attributedPts) {
+        const candidateContext =
+          latestTurnContextByPt.get(entry.pt.providerThreadId) ??
+          toNullableNonNegInt(entry.pt.contextUsedTokens);
+        if (candidateContext !== null) {
+          latestContextTokens = candidateContext;
+          break;
+        }
+      }
 
       for (const entry of attributedPts) {
         const { pt, driver: ptDriver, instanceId: ptInstanceId, nativeId } = entry;
+        if (nativeId !== null && ptDriver === "antigravity" && antigravityBySession.has(nativeId)) {
+          // When Antigravity DB has this session, it is the sole authoritative data source
+          // across all provider_thread rows referencing that native session (no projection fallback).
+          if (claimedAgNativeIds.has(nativeId)) {
+            continue;
+          }
+          claimedAgNativeIds.add(nativeId);
+          const agRecords = antigravityBySession.get(nativeId) ?? [];
+          for (const record of agRecords) {
+            const uncached = toNonNegInt(record.totals.uncachedInputTokens);
+            const cached = toNonNegInt(record.totals.cachedInputTokens);
+            const cacheCreation = toNonNegInt(record.totals.cacheCreationTokens);
+            const totalInput = uncached + cached + cacheCreation;
+            const output = toNonNegInt(record.totals.outputTokens);
+            const reasoning = toNonNegInt(record.totals.reasoningTokens);
+            const delta: MutableTotals = {
+              totalInputTokens: totalInput,
+              cachedInputTokens: cached,
+              uncachedInputTokens: uncached,
+              cacheCreationTokens: cacheCreation,
+              outputTokens: output,
+              reasoningTokens: reasoning,
+              turns: 1,
+              zeroCacheTurns: totalInput > 0 && cached === 0 ? 1 : 0,
+              compactions: 0,
+              compactionTokensSaved: 0,
+            };
+            const modelName = record.model.trim() || defaultModel;
+            observedModel = modelName;
+            modelByProviderThread.set(pt.providerThreadId, modelName);
+            addTotals(sessionTotals, delta);
+            addProviderModelDelta(ptDriver, modelName, thread.threadId, delta);
+          }
+          continue;
+        }
+
+        let seenTurnsForSession: Set<string> | undefined;
         if (nativeId !== null) {
           const nativeSessionKey = `${ptInstanceId}\0${nativeId}`;
-          if (claimedNativeSessions.has(nativeSessionKey)) {
-            continue;
-          }
-          if (ptDriver === "antigravity" && claimedAgNativeIds.has(nativeId)) {
-            claimedNativeSessions.add(nativeSessionKey);
-            continue;
-          }
-          claimedNativeSessions.add(nativeSessionKey);
-
-          // When Antigravity DB has this session, it is the sole authoritative data source (no projection fallback).
-          if (ptDriver === "antigravity" && antigravityBySession.has(nativeId)) {
-            claimedAgNativeIds.add(nativeId);
-            const agRecords = antigravityBySession.get(nativeId) ?? [];
-            for (const record of agRecords) {
-              const uncached = toNonNegInt(record.totals.uncachedInputTokens);
-              const cached = toNonNegInt(record.totals.cachedInputTokens);
-              const cacheCreation = toNonNegInt(record.totals.cacheCreationTokens);
-              const totalInput = uncached + cached + cacheCreation;
-              const output = toNonNegInt(record.totals.outputTokens);
-              const reasoning = toNonNegInt(record.totals.reasoningTokens);
-              const delta: MutableTotals = {
-                totalInputTokens: totalInput,
-                cachedInputTokens: cached,
-                uncachedInputTokens: uncached,
-                cacheCreationTokens: cacheCreation,
-                outputTokens: output,
-                reasoningTokens: reasoning,
-                turns: 1,
-                zeroCacheTurns: totalInput > 0 && cached === 0 ? 1 : 0,
-                compactions: 0,
-                compactionTokensSaved: 0,
-              };
-              const modelName = record.model.trim() || defaultModel;
-              observedModel = modelName;
-              modelByProviderThread.set(pt.providerThreadId, modelName);
-              addTotals(sessionTotals, delta);
-              addProviderModelDelta(ptDriver, modelName, thread.threadId, delta);
-            }
-            continue;
+          seenTurnsForSession = seenTurnsByNativeSession.get(nativeSessionKey);
+          if (seenTurnsForSession === undefined) {
+            seenTurnsForSession = new Set();
+            seenTurnsByNativeSession.set(nativeSessionKey, seenTurnsForSession);
           }
         }
 
-        const aggregatedTurns = turnsByProviderThread.get(pt.providerThreadId) ?? [];
-        for (const row of aggregatedTurns) {
+        // Per-provider-thread occurrence counter keeps repeated identical turns within one
+        // provider_thread distinct while deduplicating replayed copies across sibling provider_threads.
+        const occurrenceByFingerprint = new Map<string, number>();
+        const turnRows = turnsByProviderThread.get(pt.providerThreadId) ?? [];
+        for (const row of turnRows) {
           const totalInput = toNonNegInt(row.totalInputTokens);
           const cached = toNonNegInt(row.cachedInputTokens);
           const cacheCreation = toNonNegInt(row.cacheCreationTokens);
           const uncached = toNonNegInt(row.uncachedInputTokens);
           const output = toNonNegInt(row.outputTokens);
           const reasoning = toNonNegInt(row.reasoningTokens);
-          const turns = toNonNegInt(row.turns);
-          const zeroCacheTurns = toNonNegInt(row.zeroCacheTurns);
+          const zeroCacheTurns = toNonNegInt(row.zeroCacheTurn);
           if (totalInput === 0 && output === 0) continue;
+
+          if (seenTurnsForSession !== undefined) {
+            let turnDedupeKey: string;
+            if (row.nativeTurnId !== null && row.nativeTurnId.length > 0) {
+              turnDedupeKey = `native:${row.nativeTurnId}`;
+            } else {
+              const baseFingerprint =
+                row.runAttemptId !== null && row.runAttemptId.length > 0
+                  ? `attempt:${row.runAttemptId}\0${row.startedAt ?? ""}\0${row.completedAt ?? ""}\0${row.model}\0${totalInput}\0${cached}\0${cacheCreation}\0${output}\0${reasoning}`
+                  : `turn:${row.nodeId}\0${row.startedAt ?? ""}\0${row.completedAt ?? ""}\0${row.model}\0${totalInput}\0${cached}\0${cacheCreation}\0${output}\0${reasoning}`;
+              const occurrence = (occurrenceByFingerprint.get(baseFingerprint) ?? 0) + 1;
+              occurrenceByFingerprint.set(baseFingerprint, occurrence);
+              turnDedupeKey = `${baseFingerprint}#${occurrence}`;
+            }
+            if (seenTurnsForSession.has(turnDedupeKey)) {
+              continue;
+            }
+            seenTurnsForSession.add(turnDedupeKey);
+          }
+
           const delta: MutableTotals = {
             totalInputTokens: totalInput,
             cachedInputTokens: cached,
@@ -1041,7 +1105,7 @@ const make = Effect.gen(function* () {
             cacheCreationTokens: cacheCreation,
             outputTokens: output,
             reasoningTokens: reasoning,
-            turns,
+            turns: 1,
             zeroCacheTurns,
             compactions: 0,
             compactionTokensSaved: 0,

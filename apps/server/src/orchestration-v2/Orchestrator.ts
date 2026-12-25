@@ -8927,8 +8927,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : yield* ProviderAdapter.sessionCanCompactThread(liveSession, activeProviderThread).pipe(
               Effect.orElseSucceed(() => false),
             );
+      // readCommandProjection omits active background work turn items that idleCompactionWindow
+      // relies on via derivePendingBackgroundWork.
+      const backgroundTurnItems = (yield* projectionStore
+        .getThreadRecords(command.threadId, ["turnItems"], {
+          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+          turnItemStatuses: ["pending", "running", "waiting"],
+        })
+        .pipe(mapDispatchError(command))).turnItems;
       const idleWindow = idleCompactionWindow(
-        projection,
+        {
+          ...projection,
+          turnItems: [...projection.turnItems, ...backgroundTurnItems],
+        },
         nowMs,
         idleCompactionOptionsFromSettings(idleSettings, {
           sessionIdleTimeoutMs: liveSession?.idleTimeoutMs,

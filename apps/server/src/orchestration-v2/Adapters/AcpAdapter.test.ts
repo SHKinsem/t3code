@@ -1444,6 +1444,69 @@ describe("AcpAdapter", () => {
           assert.equal(completed[0].beforeTokenCount, 120_000);
           assert.equal(completed[0].afterTokenCount, 28_000);
         }
+        // Explicit compaction telemetry must sync the thread context cache immediately (not leave stale 99k).
+        assert.equal(acp.thread.currentProviderThread().contextUsage?.usedTokens, 28_000);
+        assert.equal(acp.thread.currentProviderThread().contextUsage?.maxTokens, 200_000);
+        const latestThreadEvent = acp.eventsOf("provider_thread.updated").at(-1);
+        assert.equal(latestThreadEvent?.providerThread.contextUsage?.usedTokens, 28_000);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "consumes a single post-compaction usage_update at most once across interleaved ACP compactions",
+    () =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("interleavedCompaction.onPrompt")(
+              function* (_payload, _promptOptions, ctrl) {
+                yield* emit(
+                  ctrl,
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 140_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                  // A starts and completes without an immediate post-compaction usage_update.
+                  u.compact("compact-interleaved-a", "in_progress"),
+                  u.compact("compact-interleaved-a", "completed"),
+                  // B starts before the single 28k usage_update arrives, then B completes afterwards.
+                  u.compact("compact-interleaved-b", "in_progress"),
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 28_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                  u.compact("compact-interleaved-b", "completed"),
+                );
+                return END_TURN;
+              },
+            ),
+          },
+        });
+        yield* acp.thread.turn("Run interleaved compactions.");
+        const byNativeId = new Map(
+          acp.harness
+            .turnItems()
+            .filter(
+              (i): i is Extract<typeof i, { type: "compaction" }> =>
+                i.type === "compaction" && i.status === "completed",
+            )
+            .map((item) => [item.nativeItemRef?.nativeId ?? item.id, item] as const),
+        );
+        // The single 28k usage_update is consumed by A and MUST NOT be reused to backfill B.
+        assert.equal(
+          byNativeId.get("acp-compaction:compact-interleaved-a")?.beforeTokenCount,
+          140_000,
+        );
+        assert.equal(
+          byNativeId.get("acp-compaction:compact-interleaved-a")?.afterTokenCount,
+          28_000,
+        );
+        assert.isUndefined(
+          byNativeId.get("acp-compaction:compact-interleaved-b")?.beforeTokenCount,
+        );
+        assert.isUndefined(byNativeId.get("acp-compaction:compact-interleaved-b")?.afterTokenCount);
       }).pipe(Effect.provide(layerTest)),
   );
 

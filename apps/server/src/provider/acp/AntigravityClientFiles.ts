@@ -5,7 +5,11 @@ import type * as Path from "effect/Path";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
-import { boundExplicitLineSlice, summarizeOversizedToolOutput } from "../../mcp/ToolOutputGuard.ts";
+import {
+  boundExplicitLineSlice,
+  parseReadContinuationPath,
+  summarizeOversizedToolOutput,
+} from "../../mcp/ToolOutputGuard.ts";
 
 const CLIENT_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const UNBOUNDED_READ_MAX_BYTES = 32 * 1024;
@@ -80,16 +84,53 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
     readonly allowedRoots: ReadonlyArray<string>;
     readonly request: EffectAcpSchema.ReadTextFileRequest;
   }): Effect.fn.Return<EffectAcpSchema.ReadTextFileResponse, EffectAcpErrors.AcpError> {
-    const filePath = yield* resolveClientFilePath({ ...input, requestPath: input.request.path });
-    const info = yield* input.fileSystem
-      .stat(filePath)
-      .pipe(
-        Effect.mapError(() =>
-          EffectAcpErrors.AcpRequestError.resourceNotFound(
-            `File '${input.request.path}' not found.`,
-          ),
-        ),
-      );
+    let byteOffset = 0;
+    let filePath: string;
+    let info: FileSystem.File.Info;
+    const literalTarget = yield* resolveClientFilePath({
+      ...input,
+      requestPath: input.request.path,
+    }).pipe(
+      Effect.flatMap((resolvedPath) =>
+        input.fileSystem
+          .stat(resolvedPath)
+          .pipe(Effect.map((stat) => ({ filePath: resolvedPath, info: stat }))),
+      ),
+      Effect.option,
+    );
+    if (Option.isSome(literalTarget)) {
+      filePath = literalTarget.value.filePath;
+      info = literalTarget.value.info;
+    } else {
+      const continuation = parseReadContinuationPath(input.request.path);
+      if (continuation !== null) {
+        filePath = yield* resolveClientFilePath({
+          ...input,
+          requestPath: continuation.filePath,
+        });
+        info = yield* input.fileSystem
+          .stat(filePath)
+          .pipe(
+            Effect.mapError(() =>
+              EffectAcpErrors.AcpRequestError.resourceNotFound(
+                `File '${continuation.filePath}' not found.`,
+              ),
+            ),
+          );
+        byteOffset = continuation.byteOffset;
+      } else {
+        filePath = yield* resolveClientFilePath({ ...input, requestPath: input.request.path });
+        info = yield* input.fileSystem
+          .stat(filePath)
+          .pipe(
+            Effect.mapError(() =>
+              EffectAcpErrors.AcpRequestError.resourceNotFound(
+                `File '${input.request.path}' not found.`,
+              ),
+            ),
+          );
+      }
+    }
     if (info.type !== "File" || Number(info.size) > CLIENT_FILE_MAX_BYTES) {
       return yield* EffectAcpErrors.AcpRequestError.invalidParams(
         `File '${input.request.path}' is not a readable text file under ${CLIENT_FILE_MAX_BYTES} bytes.`,
@@ -116,7 +157,7 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
     }
     const line = input.request.line ?? undefined;
     const limit = input.request.limit ?? undefined;
-    if (line === undefined && limit === undefined) {
+    if (line === undefined && limit === undefined && byteOffset === 0) {
       const bounded = summarizeOversizedToolOutput(text, {
         maxInlineBytes: UNBOUNDED_READ_MAX_BYTES,
         maxInlineLines: UNBOUNDED_READ_MAX_LINES,
@@ -136,6 +177,7 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
       totalFileLines: lines.length,
       filePath,
       maxBytes: EXPLICIT_READ_MAX_BYTES,
+      byteOffset,
     });
     return { content: bounded.content };
   },

@@ -8,6 +8,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ChatFileAttachment,
   EnvironmentId,
+  hasOnlyPairedSurrogates,
   MessageId,
   type ModelSelection,
   type OrchestrationV2TurnItem,
@@ -1464,6 +1465,79 @@ describe("AntigravityAdapter workspace changes", () => {
           .readTextFile({ sessionId: SESSION_ID, path: hugeFile, line: 409, limit: 3 });
         assert.include(sliced.content, "ERROR: compilation failed at src/index.ts:42");
         assert.notInclude(sliced.content, "Output truncated to protect context budget");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "reads a 200k extended-CJK single-line file all the way to the tail via executable readTextFile continuation paths",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-cjk-single-" });
+        const outsideDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-ag-cjk-outside-",
+        });
+        const singleLineFile = path.join(dir, "ext-cjk-200k.txt");
+        const outsideFile = path.join(outsideDir, "secret.txt");
+        const original = `${"𠮷".repeat(200_000)}TAIL_END_SENTINEL`;
+        yield* fileSystem.writeFileString(singleLineFile, original);
+        yield* fileSystem.writeFileString(outsideFile, "outside-secret");
+
+        const agy = yield* openAgyHarness({
+          runtimePolicy: { cwd: dir },
+        });
+
+        // Follow the exact continuation path & line emitted by readTextFile until EOF.
+        let currentPath = singleLineFile;
+        let currentLine = 1;
+        let chunks = 0;
+        let reassembled = "";
+        const continuationNoticePattern =
+          /\n\n\[(?:Line \d+ truncated|Truncated)[^\]]*Continue with path="([^"]+)", line=(\d+)[^\]]*\]$/;
+
+        while (chunks < 20) {
+          const response = yield* agy.controller().readTextFile({
+            sessionId: SESSION_ID,
+            path: currentPath,
+            line: currentLine,
+            limit: 1,
+          });
+          chunks += 1;
+          assert.isAtMost(Buffer.byteLength(response.content, "utf8"), 128 * 1024);
+          assert.isTrue(hasOnlyPairedSurrogates(response.content));
+
+          const match = continuationNoticePattern.exec(response.content);
+          if (match === null) {
+            reassembled += response.content;
+            break;
+          }
+          // Must not advertise an unusable standalone `byteOffset=` parameter outside `#byteOffset=`.
+          assert.notInclude(match[0], ", byteOffset=");
+          reassembled += response.content.slice(0, match.index);
+          currentPath = match[1]!;
+          currentLine = Number.parseInt(match[2]!, 10);
+        }
+
+        assert.isAbove(chunks, 1);
+        assert.isBelow(chunks, 20);
+        assert.include(reassembled, "TAIL_END_SENTINEL");
+        assert.equal(reassembled, original);
+
+        // Continuation suffix must still enforce workspace containment.
+        const outsideError = yield* agy
+          .controller()
+          .readTextFile({
+            sessionId: SESSION_ID,
+            path: `${outsideFile}#byteOffset=0`,
+            line: 1,
+            limit: 1,
+          })
+          .pipe(Effect.flip);
+        assert.equal(
+          outsideError.message,
+          `Path '${outsideFile}' is outside the session workspace.`,
+        );
       }).pipe(Effect.provide(layerSession)),
   );
 });

@@ -4,6 +4,7 @@ import {
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
+  NonNegativeInt,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PendingBackgroundTask,
@@ -2170,6 +2171,8 @@ interface ActiveAcpTurn {
   readonly initialContextUsedTokens: number | undefined;
   /** Monotonic counter incremented on every `usage_update` received during this turn. */
   usageUpdateSeq: number;
+  /** Highest `usageUpdateSeq` already consumed by a compaction item's `afterTokenCount`. */
+  lastConsumedUsageSeqForCompaction: number;
   /** False after an unresolved compaction invalidates stale pre-compaction context usage. */
   contextUsageValidForCompactionBefore: boolean;
   /** Context size & usage sequence captured when each `acp-compaction:` item started running. */
@@ -3157,7 +3160,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // session/load replays history before activeSessionId names the loaded session.
         const loadingSessionId = yield* Ref.make<string | null>(null);
         const contextUsageBySessionId = yield* Ref.make(
-          new Map<string, ThreadTokenUsageSnapshot>(),
+          new Map<string, ThreadTokenUsageSnapshot | null>(),
         );
         const nativeMetadataBySessionId = yield* Ref.make(
           new Map<string, OrchestrationV2ProviderThreadNativeMetadata | null>(),
@@ -3882,6 +3885,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           );
           if (knownProviderThread === undefined) return;
           const now = yield* DateTime.now;
+          const contextUsageMap = yield* Ref.get(contextUsageBySessionId);
           const metadataMap = yield* Ref.get(nativeMetadataBySessionId);
           const providerThread: OrchestrationV2ProviderThread = {
             ...knownProviderThread,
@@ -3889,10 +3893,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(context === null && knownProviderThread.status === "active"
               ? { status: "idle" as const }
               : {}),
-            contextUsage:
-              (yield* Ref.get(contextUsageBySessionId)).get(sessionId) ??
-              knownProviderThread.contextUsage ??
-              null,
+            contextUsage: contextUsageMap.has(sessionId)
+              ? (contextUsageMap.get(sessionId) ?? null)
+              : (knownProviderThread.contextUsage ?? null),
             nativeMetadata: metadataMap.has(sessionId)
               ? (metadataMap.get(sessionId) ?? null)
               : (knownProviderThread.nativeMetadata ?? null),
@@ -6995,6 +6998,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const hasPostStartUsageUpdate =
               startState !== undefined &&
               context.usageUpdateSeq > startState.startUsageSeq &&
+              context.usageUpdateSeq > context.lastConsumedUsageSeqForCompaction &&
               context.contextUsage?.usedTokens !== undefined;
             const observedAfter =
               explicitAfter ??
@@ -7015,7 +7019,37 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (observedAfter !== undefined) {
                 // Any earlier pending compaction can no longer be attributed to future usage updates.
                 context.pendingCompactionsAfterTokens.clear();
-                context.contextUsageValidForCompactionBefore = hasPostStartUsageUpdate;
+                if (explicitAfter === undefined && hasPostStartUsageUpdate) {
+                  context.lastConsumedUsageSeqForCompaction = context.usageUpdateSeq;
+                  context.contextUsageValidForCompactionBefore = true;
+                } else if (explicitAfter !== undefined) {
+                  if (hasPostStartUsageUpdate) {
+                    context.lastConsumedUsageSeqForCompaction = context.usageUpdateSeq;
+                  }
+                  const baseUsage =
+                    context.contextUsage ??
+                    (yield* Ref.get(contextUsageBySessionId)).get(context.nativeThreadId) ??
+                    context.input.providerThread.contextUsage ??
+                    null;
+                  const syncedContextUsage: ThreadTokenUsageSnapshot = {
+                    ...(baseUsage?.maxTokens === undefined
+                      ? {}
+                      : { maxTokens: baseUsage.maxTokens }),
+                    ...(baseUsage?.compactsAutomatically === undefined
+                      ? {}
+                      : { compactsAutomatically: baseUsage.compactsAutomatically }),
+                    ...(baseUsage?.autoCompactThreshold === undefined
+                      ? {}
+                      : { autoCompactThreshold: baseUsage.autoCompactThreshold }),
+                    usedTokens: NonNegativeInt.make(explicitAfter),
+                  };
+                  context.contextUsage = syncedContextUsage;
+                  context.contextUsageValidForCompactionBefore = true;
+                  yield* Ref.update(contextUsageBySessionId, (current) =>
+                    new Map(current).set(context.nativeThreadId, syncedContextUsage),
+                  );
+                  yield* publishProviderThreadState(context.nativeThreadId, context);
+                }
               } else {
                 // Check if another compaction already completed at the exact same usage sequence
                 // with no intervening usage_update: future unkeyed usage updates are ambiguous.
@@ -7042,11 +7076,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 }
                 context.contextUsageValidForCompactionBefore = false;
                 context.contextUsage = null;
-                yield* Ref.update(contextUsageBySessionId, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(context.nativeThreadId);
-                  return updated;
-                });
+                yield* Ref.update(contextUsageBySessionId, (current) =>
+                  new Map(current).set(context.nativeThreadId, null),
+                );
               }
               // A completion projected at turn end must not swallow the agent's later real one.
               yield* markSessionCompacted(
@@ -8188,8 +8220,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   const firstPending = context.pendingCompactionsAfterTokens.entries().next().value;
                   if (firstPending !== undefined) {
                     const [pendingId, pending] = firstPending;
-                    if (pending.completedUsageSeq < context.usageUpdateSeq) {
+                    if (
+                      pending.completedUsageSeq < context.usageUpdateSeq &&
+                      context.usageUpdateSeq > context.lastConsumedUsageSeqForCompaction
+                    ) {
                       context.pendingCompactionsAfterTokens.delete(pendingId);
+                      context.lastConsumedUsageSeqForCompaction = context.usageUpdateSeq;
                       const backfilled: Extract<OrchestrationV2TurnItem, { type: "compaction" }> = {
                         ...pending.turnItem,
                         afterTokenCount: stateEvent.usage.usedTokens,
@@ -11163,11 +11199,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 : undefined;
             if (afterTokenCount === undefined) {
               context.contextUsage = null;
-              yield* Ref.update(contextUsageBySessionId, (current) => {
-                const updated = new Map(current);
-                updated.delete(context.nativeThreadId);
-                return updated;
-              });
+              yield* Ref.update(contextUsageBySessionId, (current) =>
+                new Map(current).set(context.nativeThreadId, null),
+              );
             }
             const nativeItemId = `${context.nativeTurnId}:compaction`;
             yield* emitProviderEvent({
@@ -12721,9 +12755,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const promptDispatched = yield* Deferred.make<void, never>();
             const promptStarted = yield* Deferred.make<void, never>();
             const deliveryEpoch = yield* bumpDeliveryEpoch(requestedSessionId);
-            const rememberedContextUsage = (yield* Ref.get(contextUsageBySessionId)).get(
-              requestedSessionId,
-            );
+            const contextUsageMap = yield* Ref.get(contextUsageBySessionId);
+            const hasRememberedContextUsage = contextUsageMap.has(requestedSessionId);
+            const initialContextUsage = hasRememberedContextUsage
+              ? (contextUsageMap.get(requestedSessionId) ?? null)
+              : (turnInput.providerThread.contextUsage ?? null);
             const metadataMap = yield* Ref.get(nativeMetadataBySessionId);
             const hasRememberedMetadata = metadataMap.has(requestedSessionId);
             const rememberedNativeMetadata = metadataMap.get(requestedSessionId);
@@ -12775,14 +12811,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ? yield* flavor.watchHookPolicyDenials(requestedSessionId)
                   : undefined,
               closingAssistantSegments: [],
-              contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
-              initialContextUsedTokens: (
-                rememberedContextUsage ?? turnInput.providerThread.contextUsage
-              )?.usedTokens,
+              contextUsage: initialContextUsage,
+              initialContextUsedTokens: initialContextUsage?.usedTokens,
               usageUpdateSeq: 0,
-              contextUsageValidForCompactionBefore:
-                (rememberedContextUsage ?? turnInput.providerThread.contextUsage)?.usedTokens !==
-                undefined,
+              lastConsumedUsageSeqForCompaction: 0,
+              contextUsageValidForCompactionBefore: initialContextUsage?.usedTokens !== undefined,
               compactionStartState: new Map(),
               pendingCompactionsAfterTokens: new Map(),
               nativeMetadata: initialNativeMetadata,

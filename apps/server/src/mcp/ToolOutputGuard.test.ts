@@ -395,4 +395,133 @@ describe("ToolOutputGuard", () => {
         expect(result.text).toContain("not persisted to disk");
       }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "serializes concurrent spills per spill root so 3x6KB writes never breach an 8,192B global quota",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-spill-concurrent-" });
+        const fixedNowMs = Date.parse("2026-08-01T12:00:00Z");
+        yield* TestClock.setTime(fixedNowMs);
+
+        const makePayload = (tag: string) => `${tag}-`.padEnd(6_000, tag);
+        const results = yield* Effect.all(
+          [
+            spillOversizedTextOutput({
+              text: makePayload("A"),
+              stateDir,
+              projectId: "proj:race",
+              threadId: "thread:1",
+              toolName: "bulk_a",
+              maxInlineBytes: 512,
+              maxInlineLines: 10,
+              maxFileBytes: 8_192,
+              maxTotalBytes: 8_192,
+              ttlMs: 60_000,
+            }),
+            spillOversizedTextOutput({
+              text: makePayload("B"),
+              stateDir,
+              projectId: "proj:race",
+              threadId: "thread:2",
+              toolName: "bulk_b",
+              maxInlineBytes: 512,
+              maxInlineLines: 10,
+              maxFileBytes: 8_192,
+              maxTotalBytes: 8_192,
+              ttlMs: 60_000,
+            }),
+            spillOversizedTextOutput({
+              text: makePayload("C"),
+              stateDir,
+              projectId: "proj:race",
+              threadId: "thread:3",
+              toolName: "bulk_c",
+              maxInlineBytes: 512,
+              maxInlineLines: 10,
+              maxFileBytes: 8_192,
+              maxTotalBytes: 8_192,
+              ttlMs: 60_000,
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(results.some((r) => r.spillPath !== undefined)).toBe(true);
+
+        // Sum all persisted files remaining under spillRoot; must strictly obey maxTotalBytes (8,192B).
+        const { spillRoot } = spillDirectoryForThread({
+          stateDir,
+          projectId: "proj:race",
+          threadId: "thread:1",
+          path,
+        });
+        const totalPersistedBytes = yield* Effect.promise(async () => {
+          let sum = 0;
+          const walk = async (dir: string): Promise<void> => {
+            const entries = await NodeFSP.readdir(dir, { withFileTypes: true });
+            for (const entry of entries) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) await walk(full);
+              else if (entry.isFile()) {
+                sum += (await NodeFSP.stat(full)).size;
+              }
+            }
+          };
+          await walk(spillRoot);
+          return sum;
+        });
+        expect(totalPersistedBytes).toBeLessThanOrEqual(8_192);
+        expect(totalPersistedBytes).toBe(6_000);
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "detects and redacts quoted JSON sensitive fields without spilling raw values to disk",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-spill-json-sec-" });
+
+        const sensitiveCases: ReadonlyArray<readonly [string, string]> = [
+          ["password", "hunter2"],
+          ["access_token", "tok_access_999"],
+          ["refresh_token", "tok_refresh_888"],
+          ["api_key", "key_live_777"],
+          ["secret", "s3cr3t_val"],
+          ["client_secret", "cs_prod_666"],
+          ["authorization", "Bearer jwt.payload.sig"],
+          ["apiKey", "camel_key_555"],
+        ];
+
+        for (const [field, value] of sensitiveCases) {
+          const jsonPayload = `${JSON.stringify({ ok: true, [field]: value })}\n${"padding\n".repeat(300)}`;
+          expect(containsSensitiveToolOutput(jsonPayload)).toBe(true);
+          const redacted = redactSensitiveToolOutput(jsonPayload);
+          expect(redacted).not.toContain(value);
+          expect(redacted).toContain(`"${field}":"[REDACTED]"`);
+
+          const spilled = yield* spillOversizedTextOutput({
+            text: jsonPayload,
+            stateDir,
+            projectId: "proj:json",
+            threadId: "thread:json",
+            toolName: "http_response",
+            maxInlineBytes: 1_024,
+            maxInlineLines: 20,
+          });
+          expect(spilled.spillPath).toBeUndefined();
+          expect(spilled.sensitiveRedacted).toBe(true);
+          expect(spilled.text).not.toContain(value);
+        }
+
+        // Empty/whitespace or benign non-credential JSON fields must not false-positive.
+        expect(
+          containsSensitiveToolOutput(
+            JSON.stringify({ password: "", secret: "   ", secretary: "Alice", max_tokens: "100" }),
+          ),
+        ).toBe(false);
+      }).pipe(Effect.provide(testLayer)),
+  );
 });

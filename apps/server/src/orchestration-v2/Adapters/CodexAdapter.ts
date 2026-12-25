@@ -1626,6 +1626,7 @@ interface ActiveCodexTurnContext extends CodexSteerState {
   readonly startedAt: DateTime.Utc;
   latestContextUsage?: ReturnType<typeof codexProviderTurnTokenUsage>;
   usageUpdateSeq: number;
+  lastConsumedUsageSeqForCompaction: number;
   contextUsageValidForCompactionBefore: boolean;
   readonly compactionStartState: Map<
     string,
@@ -3453,6 +3454,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             compactionStartState: new Map(),
             pendingCompactionsAfterTokens: new Map(),
             usageUpdateSeq: 0,
+            lastConsumedUsageSeqForCompaction: 0,
             contextUsageValidForCompactionBefore:
               input.turnInput.providerThread.contextUsage?.usedTokens !== undefined,
             runningWebSearchItems: new Map(),
@@ -4260,6 +4262,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               compactionStartState: new Map(),
               pendingCompactionsAfterTokens: new Map(),
               usageUpdateSeq: 0,
+              lastConsumedUsageSeqForCompaction: 0,
               contextUsageValidForCompactionBefore:
                 subagent.providerThread.contextUsage?.usedTokens !== undefined,
               runningWebSearchItems: new Map(),
@@ -6321,8 +6324,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const firstPending = context.pendingCompactionsAfterTokens.entries().next().value;
               if (firstPending !== undefined) {
                 const [pendingId, pending] = firstPending;
-                if (pending.completedUsageSeq < context.usageUpdateSeq) {
+                if (
+                  pending.completedUsageSeq < context.usageUpdateSeq &&
+                  context.usageUpdateSeq > context.lastConsumedUsageSeqForCompaction
+                ) {
                   context.pendingCompactionsAfterTokens.delete(pendingId);
+                  context.lastConsumedUsageSeqForCompaction = context.usageUpdateSeq;
                   yield* emitProviderEvent({
                     type: "turn_item.updated",
                     driver: CODEX_PROVIDER,
@@ -6700,6 +6707,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           const hasPostStartUsageUpdate =
             startState !== undefined &&
             context.usageUpdateSeq > startState.startUsageSeq &&
+            context.usageUpdateSeq > context.lastConsumedUsageSeqForCompaction &&
             latest !== undefined;
           const afterTokenCount =
             status === "completed" && hasPostStartUsageUpdate ? latest.usedTokens : undefined;
@@ -6736,6 +6744,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           if (status === "completed") {
             if (afterTokenCount !== undefined) {
               context.pendingCompactionsAfterTokens.clear();
+              context.lastConsumedUsageSeqForCompaction = context.usageUpdateSeq;
               context.contextUsageValidForCompactionBefore = true;
             } else {
               const hasAmbiguousOverlap = [...context.pendingCompactionsAfterTokens.entries()].some(
@@ -9270,6 +9279,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             compactionStartState: new Map(),
             pendingCompactionsAfterTokens: new Map(),
             usageUpdateSeq: 0,
+            lastConsumedUsageSeqForCompaction: 0,
             contextUsageValidForCompactionBefore:
               turnInput.providerThread.contextUsage?.usedTokens !== undefined,
             runningWebSearchItems: new Map(),
