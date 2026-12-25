@@ -170,103 +170,33 @@ const NON_SECRET_UNQUOTED_VALUES = new Set([
 const NUMERIC_LITERAL_PATTERN = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 const SENSITIVE_KEY_SUFFIX =
-  "(?:password|passwd|passphrase|secret|authorization|cookie|(?:api|secret|private)[_-]?key|token)";
+  "(?:password|passwd|passphrase|secret|authorization|cookie|(?:api|secret|private)[_$-]*key|token)";
 
 /** Fast stateless pre-check so inputs without any candidate key suffix skip full field scanning. */
 const SENSITIVE_KEY_HINT_PATTERN = new RegExp(SENSITIVE_KEY_SUFFIX, "i");
 
-const SENSITIVE_KEY_PATTERN = `(?:(?:"([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})"\\]?)|(?:'([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})'\\]?)|(?:\\\\"([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})\\\\"\\]?)|(?:(?<![A-Za-z0-9_$.-])(?:--?)?([A-Za-z_$][A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX}|${SENSITIVE_KEY_SUFFIX})))`;
+const AUTH_SCHEME_PREFIXES: ReadonlyArray<string> = ["bearer", "basic", "token", "apikey"];
 
-const UNQUOTED_VALUE_CHAR = `[^\\s"'\`\\\\,;{}\\[\\]()<>&]`;
+interface TextRange {
+  readonly start: number;
+  readonly end: number;
+}
 
-/**
- * Pass 1 matcher covering double-quoted, single-quoted, backtick, and escaped-JSON double-quoted
- * values after a candidate sensitive key (`=` or `:`, excluding `==`, `=>`, `::`).
- * Run before unquoted scanning so chained assignments like `const token = auth.token = "secret"`
- * redact the quoted literal first instead of letting the earlier key consume `auth.token`.
- */
-const SENSITIVE_QUOTED_FIELD_PATTERN = new RegExp(
-  `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:)))(?:(\\s*")([ \\t]*(?:\\\\.|[^ \\t"\\\\\\r\\n])(?:\\\\.|[^"\\\\\\r\\n])*)(")|(\\s*')([ \\t]*(?:\\\\.|[^ \\t'\\\\\\r\\n])(?:\\\\.|[^'\\\\\\r\\n])*)(')|(\\s*\`)([ \\t]*(?:\\\\.|[^ \\t\`\\\\\\r\\n])(?:\\\\.|[^\`\\\\\\r\\n])*)(\`)|(\\s*\\\\")([ \\t]*(?:[^ \\t"\\\\\\r\\n]|\\\\[^"\\r\\n])(?:[^"\\\\\\r\\n]|\\\\[^"\\r\\n])*)(\\\\"))`,
-  "gi",
-);
-
-/**
- * Pass 2 matcher covering unquoted values after a candidate sensitive key (`=` or `:`, excluding
- * `==`, `=>`, `::`). The negative lookahead prevents matching the LHS identifier of a chained
- * assignment (e.g. `auth.token` in `const inputToken = auth.token = bare_secret`) without
- * backtracking mid-token.
- */
-const SENSITIVE_UNQUOTED_FIELD_PATTERN = new RegExp(
-  `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:))[ \\t]*(?:(?:Bearer|Basic|Token)[ \\t]+)?)(${UNQUOTED_VALUE_CHAR}+)(?!${UNQUOTED_VALUE_CHAR}|[ \\t]*=(?![=>]))`,
-  "gi",
-);
-
-const UNQUOTED_KEY_CHARS_PATTERN = /^(?:--?)?[A-Za-z_$][A-Za-z0-9_$.-]*$/;
-
-interface ParsedSensitiveQuotedFieldMatch {
-  readonly prefix: string;
+interface ParsedQuotedKey {
   readonly rawKey: string;
-  readonly rawValue: string;
-  readonly closingQuote: string;
+  readonly end: number;
+  readonly openingLen: number;
 }
 
-interface ParsedSensitiveUnquotedFieldMatch {
-  readonly prefix: string;
-  readonly rawKey: string;
-  readonly rawValue: string;
+interface ParsedQuotedValue {
+  readonly contentStart: number;
+  readonly contentEnd: number;
+  readonly afterCloseQuote: number;
 }
 
-function parseSensitiveQuotedFieldMatch(
-  match: RegExpExecArray,
-): ParsedSensitiveQuotedFieldMatch | null {
-  const keyAndOp = match[1];
-  const rawKey = match[2] ?? match[3] ?? match[4] ?? match[5];
-  if (keyAndOp === undefined || rawKey === undefined) return null;
-
-  if (match[7] !== undefined) {
-    return {
-      prefix: `${keyAndOp}${match[6] ?? ""}`,
-      rawKey,
-      rawValue: match[7],
-      closingQuote: match[8] ?? "",
-    };
-  }
-  if (match[10] !== undefined) {
-    return {
-      prefix: `${keyAndOp}${match[9] ?? ""}`,
-      rawKey,
-      rawValue: match[10],
-      closingQuote: match[11] ?? "",
-    };
-  }
-  if (match[13] !== undefined) {
-    return {
-      prefix: `${keyAndOp}${match[12] ?? ""}`,
-      rawKey,
-      rawValue: match[13],
-      closingQuote: match[14] ?? "",
-    };
-  }
-  if (match[16] !== undefined) {
-    return {
-      prefix: `${keyAndOp}${match[15] ?? ""}`,
-      rawKey,
-      rawValue: match[16],
-      closingQuote: match[17] ?? "",
-    };
-  }
-  return null;
-}
-
-function parseSensitiveUnquotedFieldMatch(
-  match: RegExpExecArray,
-): ParsedSensitiveUnquotedFieldMatch | null {
-  const prefix = match[1];
-  const rawKey = match[2] ?? match[3] ?? match[4] ?? match[5];
-  const rawValue = match[6];
-  if (prefix === undefined || rawKey === undefined || rawValue === undefined) return null;
-  return { prefix, rawKey, rawValue };
-}
+type KeyValueSeparator =
+  | { readonly kind: "="; readonly afterOp: number }
+  | { readonly kind: ":"; readonly afterOp: number };
 
 function isAsciiUpper(code: number): boolean {
   return code >= 65 && code <= 90;
@@ -278,6 +208,115 @@ function isAsciiLower(code: number): boolean {
 
 function isAsciiDigit(code: number): boolean {
   return code >= 48 && code <= 57;
+}
+
+function isHorizontalWhitespace(code: number): boolean {
+  return code === 32 /* space */ || code === 9; /* \t */
+}
+
+function isBoundaryChar(code: number): boolean {
+  return (
+    code === 10 /* \n */ ||
+    code === 13 /* \r */ ||
+    code === 59 /* ; */ ||
+    code === 44 /* , */ ||
+    code === 123 /* { */ ||
+    code === 125 /* } */ ||
+    code === 40 /* ( */ ||
+    code === 41 /* ) */ ||
+    code === 91 /* [ */ ||
+    code === 93 /* ] */ ||
+    code === 38 /* & */ ||
+    code === 124 /* | */ ||
+    code === 63 /* ? */ ||
+    code === 60 /* < */ ||
+    code === 62 /* > */ ||
+    code === 33 /* ! */
+  );
+}
+
+function isRhsTerminatorChar(code: number): boolean {
+  return (
+    code === 10 /* \n */ ||
+    code === 13 /* \r */ ||
+    code === 59 /* ; */ ||
+    code === 44 /* , */ ||
+    code === 125 /* } */ ||
+    code === 41 /* ) */ ||
+    code === 93 /* ] */ ||
+    code === 38 /* & */ ||
+    code === 124 /* | */ ||
+    code === 63 /* ? */ ||
+    code === 60 /* < */ ||
+    code === 62 /* > */
+  );
+}
+
+function isIdentStartChar(code: number): boolean {
+  return isAsciiUpper(code) || isAsciiLower(code) || code === 95 /* _ */ || code === 36; /* $ */
+}
+
+function isKeyChar(code: number): boolean {
+  return (
+    isAsciiUpper(code) ||
+    isAsciiLower(code) ||
+    isAsciiDigit(code) ||
+    code === 95 /* _ */ ||
+    code === 36 /* $ */ ||
+    code === 46 /* . */ ||
+    code === 45 /* - */
+  );
+}
+
+function isPrevWordChar(code: number): boolean {
+  // Forbids starting an unquoted key mid-word (e.g. `123token=foo`) while allowing `.` after
+  // `)` or `]` (e.g. `items[0].password = "secret"` or `getAuth().token = "secret"`).
+  return (
+    isAsciiUpper(code) ||
+    isAsciiLower(code) ||
+    isAsciiDigit(code) ||
+    code === 95 /* _ */ ||
+    code === 36 /* $ */ ||
+    code === 45 /* - */
+  );
+}
+
+function isUnquotedValueChar(code: number): boolean {
+  // Mirrors [^\s"'`\\,;{}[\]()<>&]
+  if (code <= 32) return false;
+  if (
+    code === 34 /* " */ ||
+    code === 38 /* & */ ||
+    code === 39 /* ' */ ||
+    code === 40 /* ( */ ||
+    code === 41 /* ) */ ||
+    code === 44 /* , */ ||
+    code === 59 /* ; */ ||
+    code === 60 /* < */ ||
+    code === 62 /* > */ ||
+    code === 91 /* [ */ ||
+    code === 92 /* \ */ ||
+    code === 93 /* ] */ ||
+    code === 96 /* ` */ ||
+    code === 123 /* { */ ||
+    code === 125 /* } */
+  ) {
+    return false;
+  }
+  if (
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** O(n) single-pass identifier tokenizer without backtracking regexes. */
@@ -338,6 +377,19 @@ function extractLastTwoDotSegments(rawKey: string): {
 }
 
 type SensitiveFieldKeyKind = "none" | "explicit_credential" | "ambiguous_token";
+
+function maxSensitiveFieldKeyKind(
+  left: SensitiveFieldKeyKind,
+  right: SensitiveFieldKeyKind,
+): SensitiveFieldKeyKind {
+  if (left === "explicit_credential" || right === "explicit_credential") {
+    return "explicit_credential";
+  }
+  if (left === "ambiguous_token" || right === "ambiguous_token") {
+    return "ambiguous_token";
+  }
+  return "none";
+}
 
 function hasExplicitCredentialSuffix(word: string): boolean {
   if (EXPLICIT_CREDENTIAL_EXACT_WORDS.has(word)) return true;
@@ -403,7 +455,7 @@ function classifySensitiveFieldKey(rawKey: string): SensitiveFieldKeyKind {
 
 function isSensitiveQuotedValue(rawValue: string): boolean {
   const trimmed = rawValue.trim();
-  return trimmed.length > 0 && trimmed !== "[REDACTED]";
+  return trimmed.length > 0 && trimmed !== "[REDACTED]" && trimmed !== "<REDACTED>";
 }
 
 function isSensitiveUnquotedValue(rawValue: string, allowNumericExemption: boolean): boolean {
@@ -414,56 +466,441 @@ function isSensitiveUnquotedValue(rawValue: string, allowNumericExemption: boole
   return true;
 }
 
-function matchesSensitiveQuotedField(rawKey: string, rawValue: string): boolean {
-  return classifySensitiveFieldKey(rawKey) !== "none" && isSensitiveQuotedValue(rawValue);
+function parseQuotedKeyAt(text: string, start: number): ParsedQuotedKey | null {
+  const len = text.length;
+  if (start >= len) return null;
+  const first = text.charCodeAt(start);
+
+  let openingLen = 1;
+  let isEscapedDouble = false;
+  if (first === 92 /* \ */) {
+    if (start + 1 >= len || text.charCodeAt(start + 1) !== 34 /* " */) return null;
+    openingLen = 2;
+    isEscapedDouble = true;
+  } else if (first !== 34 /* " */ && first !== 39 /* ' */) {
+    return null;
+  }
+
+  const keyStart = start + openingLen;
+  let cursor = keyStart;
+  while (cursor < len && isKeyChar(text.charCodeAt(cursor))) {
+    cursor += 1;
+  }
+  if (cursor === keyStart) return null;
+
+  let afterClose: number;
+  if (isEscapedDouble) {
+    if (
+      cursor + 1 >= len ||
+      text.charCodeAt(cursor) !== 92 /* \ */ ||
+      text.charCodeAt(cursor + 1) !== 34 /* " */
+    ) {
+      return null;
+    }
+    afterClose = cursor + 2;
+  } else {
+    if (cursor >= len || text.charCodeAt(cursor) !== first) return null;
+    afterClose = cursor + 1;
+  }
+
+  // Optional closing bracket from bracket property access (e.g. `obj["token"] = ...`).
+  if (afterClose < len && text.charCodeAt(afterClose) === 93 /* ] */) {
+    afterClose += 1;
+  }
+
+  return {
+    rawKey: text.slice(keyStart, cursor),
+    end: afterClose,
+    openingLen,
+  };
 }
 
-function matchesSensitiveUnquotedField(rawKey: string, rawValue: string): boolean {
-  const keyKind = classifySensitiveFieldKey(rawKey);
-  if (keyKind === "none") return false;
-  return isSensitiveUnquotedValue(rawValue, keyKind === "ambiguous_token");
+function tryParseBracketKey(
+  text: string,
+  bracketPos: number,
+): { readonly key: string; readonly nextPos: number } | null {
+  const len = text.length;
+  if (bracketPos >= len || text.charCodeAt(bracketPos) !== 91 /* [ */) return null;
+  const parsed = parseQuotedKeyAt(text, bracketPos + 1);
+  if (parsed === null || text.charCodeAt(parsed.end - 1) !== 93 /* ] */) return null;
+  return { key: parsed.rawKey, nextPos: parsed.end };
+}
+
+function parseUnquotedKeyAt(
+  text: string,
+  start: number,
+  allowCliDashPrefix: boolean,
+): { readonly rawKey: string; readonly end: number; readonly endedWithDash: boolean } | null {
+  const len = text.length;
+  let cursor = start;
+  if (cursor >= len) return null;
+  const first = text.charCodeAt(cursor);
+  if (first === 45 /* - */) {
+    if (!allowCliDashPrefix) return null;
+    cursor += 1;
+    if (cursor < len && text.charCodeAt(cursor) === 45 /* - */) {
+      cursor += 1;
+    }
+    if (cursor >= len || !isIdentStartChar(text.charCodeAt(cursor))) return null;
+  } else if (!isIdentStartChar(first)) {
+    return null;
+  }
+
+  const keyStart = cursor;
+  cursor += 1;
+  while (cursor < len && isKeyChar(text.charCodeAt(cursor))) {
+    cursor += 1;
+  }
+  let rawKey = text.slice(keyStart, cursor);
+  let endedWithDash = text.charCodeAt(cursor - 1) === 45; /* - */
+
+  // Support bracket and chained dot property paths such as `auth["token"]` or `cfg['api_key']`.
+  while (cursor < len) {
+    const ch = text.charCodeAt(cursor);
+    if (ch === 91 /* [ */) {
+      const bracket = tryParseBracketKey(text, cursor);
+      if (bracket === null) break;
+      rawKey = `${rawKey}.${bracket.key}`;
+      cursor = bracket.nextPos;
+      endedWithDash = false;
+    } else if (ch === 46 /* . */ && cursor + 1 < len && isKeyChar(text.charCodeAt(cursor + 1))) {
+      const dotStart = cursor;
+      cursor += 1;
+      while (cursor < len && isKeyChar(text.charCodeAt(cursor))) {
+        cursor += 1;
+      }
+      rawKey = `${rawKey}${text.slice(dotStart, cursor)}`;
+      endedWithDash = text.charCodeAt(cursor - 1) === 45; /* - */
+    } else {
+      break;
+    }
+  }
+
+  return { rawKey, end: cursor, endedWithDash };
+}
+
+function matchKeyValueSeparator(
+  text: string,
+  pos: number,
+  attachedDashBeforeOp: boolean,
+): KeyValueSeparator | null {
+  const len = text.length;
+  if (pos >= len) return null;
+  const code = text.charCodeAt(pos);
+  if (code === 61 /* = */) {
+    if (attachedDashBeforeOp) return null; // Reject compound `-=`
+    const next = pos + 1 < len ? text.charCodeAt(pos + 1) : -1;
+    if (next === 61 /* == */ || next === 62 /* => */) return null;
+    return { kind: "=", afterOp: pos + 1 };
+  }
+  if (code === 58 /* : */) {
+    const next = pos + 1 < len ? text.charCodeAt(pos + 1) : -1;
+    if (next === 58 /* :: */) return null;
+    if (next === 47 /* / */ && pos + 2 < len && text.charCodeAt(pos + 2) === 47 /* // */) {
+      return null; // Reject URL scheme `://`
+    }
+    return { kind: ":", afterOp: pos + 1 };
+  }
+  return null;
 }
 
 /**
- * Linear O(L) scan inside a rejected unquoted token (e.g. `inputToken=auth.token=bare_secret`
- * without whitespace around `=`) so unspaced chained assignments cannot hide a trailing
- * sensitive key/value pair without causing quadratic regex re-scanning.
+ * Single-step lookahead checking whether the right-hand side of a `=` (or spaced/quoted `:`)
+ * begins another assignment `nextKey = <non-boundary-rhs>`. Because the main scanner immediately
+ * advances to the returned `keyStart`, each key character is visited at most twice overall (O(n)).
  */
-function findEmbeddedUnquotedSensitiveValueOffset(rawValue: string): number {
-  let segStart = 0;
-  const len = rawValue.length;
-  for (let i = 0; i < len; i += 1) {
-    const ch = rawValue.charCodeAt(i);
-    if (ch !== 61 /* = */ && ch !== 58 /* : */) continue;
-    const next = i + 1 < len ? rawValue.charCodeAt(i + 1) : -1;
-    if (ch === 61 && (next === 61 || next === 62)) {
-      segStart = i + 2;
-      i += 1;
-      continue;
-    }
-    if (ch === 58 && next === 58) {
-      segStart = i + 2;
-      i += 1;
-      continue;
-    }
-    const candidateKey = rawValue.slice(segStart, i);
-    const valStart = i + 1;
-    if (
-      candidateKey.length > 0 &&
-      valStart < len &&
-      UNQUOTED_KEY_CHARS_PATTERN.test(candidateKey)
-    ) {
-      const keyKind = classifySensitiveFieldKey(candidateKey);
-      if (
-        keyKind !== "none" &&
-        isSensitiveUnquotedValue(rawValue.slice(valStart), keyKind === "ambiguous_token")
-      ) {
-        return valStart;
-      }
-    }
-    segStart = valStart;
+function peekChainedAssignmentKeyStart(text: string, afterOp: number, opKind: "=" | ":"): number {
+  const len = text.length;
+  let keyStart = afterOp;
+  while (keyStart < len && isHorizontalWhitespace(text.charCodeAt(keyStart))) {
+    keyStart += 1;
   }
-  return -1;
+  if (keyStart >= len || !isIdentStartChar(text.charCodeAt(keyStart))) return -1;
+
+  const nextKey = parseUnquotedKeyAt(text, keyStart, false);
+  if (nextKey === null) return -1;
+
+  let nextOpPos = nextKey.end;
+  while (nextOpPos < len && isHorizontalWhitespace(text.charCodeAt(nextOpPos))) {
+    nextOpPos += 1;
+  }
+  if (nextOpPos >= len || text.charCodeAt(nextOpPos) !== 61 /* = */) return -1;
+  if (nextKey.endedWithDash && nextOpPos === nextKey.end) return -1;
+
+  const afterNextEq = nextOpPos + 1;
+  if (afterNextEq < len) {
+    const afterChar = text.charCodeAt(afterNextEq);
+    if (afterChar === 61 /* == */ || afterChar === 62 /* => */) return -1;
+  }
+
+  let rhsStart = afterNextEq;
+  while (rhsStart < len && isHorizontalWhitespace(text.charCodeAt(rhsStart))) {
+    rhsStart += 1;
+  }
+  // Require a non-terminating RHS after the second `=` so trailing Base64 `=` at EOL/delimiter
+  // stays a single terminal bare value, while allowing opening delimiters like `[REDACTED]` or `{`.
+  if (rhsStart >= len) return -1;
+  const rhsChar = text.charCodeAt(rhsStart);
+  if (isRhsTerminatorChar(rhsChar)) return -1;
+
+  if (opKind === ":") {
+    const hasSpaceAroundEq = nextOpPos > nextKey.end || rhsStart > afterNextEq;
+    const isQuotedRhs =
+      rhsChar === 34 /* " */ ||
+      rhsChar === 39 /* ' */ ||
+      rhsChar === 96 /* ` */ ||
+      (rhsChar === 92 /* \ */ && rhsStart + 1 < len && text.charCodeAt(rhsStart + 1) === 34);
+    if (!hasSpaceAroundEq && !isQuotedRhs) return -1;
+  }
+
+  return keyStart;
+}
+
+function parseQuotedValueAt(text: string, start: number): ParsedQuotedValue | null {
+  const len = text.length;
+  if (start >= len) return null;
+  const first = text.charCodeAt(start);
+
+  // Escaped JSON double-quoted string: \"...\"
+  if (first === 92 /* \ */ && start + 1 < len && text.charCodeAt(start + 1) === 34 /* " */) {
+    const contentStart = start + 2;
+    let cursor = contentStart;
+    while (cursor < len) {
+      const ch = text.charCodeAt(cursor);
+      if (ch === 10 /* \n */ || ch === 13 /* \r */ || ch === 34 /* " */) return null;
+      if (ch === 92 /* \ */) {
+        if (cursor + 1 >= len) return null;
+        const next = text.charCodeAt(cursor + 1);
+        if (next === 34 /* " */) {
+          return { contentStart, contentEnd: cursor, afterCloseQuote: cursor + 2 };
+        }
+        if (next === 10 /* \n */ || next === 13 /* \r */) return null;
+        cursor += 2;
+        continue;
+      }
+      cursor += 1;
+    }
+    return null;
+  }
+
+  // Standard single-char quote delimiter: ", ', or `
+  if (first !== 34 /* " */ && first !== 39 /* ' */ && first !== 96 /* ` */) return null;
+  const contentStart = start + 1;
+  let cursor = contentStart;
+  while (cursor < len) {
+    const ch = text.charCodeAt(cursor);
+    if (ch === 10 /* \n */ || ch === 13 /* \r */) return null;
+    if (ch === 92 /* \ */) {
+      if (cursor + 1 >= len) return null;
+      const next = text.charCodeAt(cursor + 1);
+      if (next === 10 /* \n */ || next === 13 /* \r */) return null;
+      cursor += 2;
+      continue;
+    }
+    if (ch === first) {
+      return { contentStart, contentEnd: cursor, afterCloseQuote: cursor + 1 };
+    }
+    cursor += 1;
+  }
+  return null;
+}
+
+function matchAsciiWordIgnoreCase(text: string, start: number, lowerWord: string): boolean {
+  if (start + lowerWord.length > text.length) return false;
+  for (let offset = 0; offset < lowerWord.length; offset += 1) {
+    let code = text.charCodeAt(start + offset);
+    if (code >= 65 && code <= 90) code += 32;
+    if (code !== lowerWord.charCodeAt(offset)) return false;
+  }
+  return true;
+}
+
+function skipAuthSchemePrefix(text: string, valStart: number): number {
+  const len = text.length;
+  for (const scheme of AUTH_SCHEME_PREFIXES) {
+    if (!matchAsciiWordIgnoreCase(text, valStart, scheme)) continue;
+    let cursor = valStart + scheme.length;
+    if (cursor >= len || !isHorizontalWhitespace(text.charCodeAt(cursor))) continue;
+    while (cursor < len && isHorizontalWhitespace(text.charCodeAt(cursor))) {
+      cursor += 1;
+    }
+    if (
+      cursor < len &&
+      (isUnquotedValueChar(text.charCodeAt(cursor)) || text.startsWith("[REDACTED]", cursor))
+    ) {
+      return cursor;
+    }
+  }
+  return valStart;
+}
+
+/**
+ * Single-pass O(n) scanner for sensitive key-value fields; propagates max chain sensitivity across
+ * forward, reverse, and mixed-space `=` chains without regex backtracking.
+ */
+function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<TextRange> {
+  const ranges: Array<TextRange> = [];
+  const len = text.length;
+  let i = 0;
+  let chainSensitivity: SensitiveFieldKeyKind = "none";
+
+  while (i < len) {
+    const code = text.charCodeAt(i);
+
+    if (isHorizontalWhitespace(code)) {
+      i += 1;
+      continue;
+    }
+
+    if (isBoundaryChar(code) || code === 61 /* = */ || code === 58 /* : */) {
+      chainSensitivity = "none";
+      i += 1;
+      continue;
+    }
+
+    // Preserve escaped backslash pairs (`\\`) so `\\"` is treated as `\\` followed by a real `"`.
+    if (code === 92 /* \ */ && i + 1 < len && text.charCodeAt(i + 1) === 92 /* \ */) {
+      chainSensitivity = "none";
+      i += 2;
+      continue;
+    }
+
+    let rawKey: string | undefined;
+    let sep: KeyValueSeparator | null = null;
+
+    // 1. Potential quoted key: "...", '...', or \"...\"
+    if (
+      code === 34 /* " */ ||
+      code === 39 /* ' */ ||
+      (code === 92 /* \ */ && i + 1 < len && text.charCodeAt(i + 1) === 34) /* " */
+    ) {
+      const openingLen = code === 92 ? 2 : 1;
+      const parsedKey = parseQuotedKeyAt(text, i);
+      if (parsedKey !== null) {
+        let opPos = parsedKey.end;
+        while (opPos < len && isHorizontalWhitespace(text.charCodeAt(opPos))) {
+          opPos += 1;
+        }
+        const matchedSep = matchKeyValueSeparator(text, opPos, false);
+        if (matchedSep !== null) {
+          rawKey = parsedKey.rawKey;
+          sep = matchedSep;
+        }
+      }
+      if (sep === null) {
+        // Step inside the quote so embedded assignments like `{"log": "auth.token=secret"}` match.
+        chainSensitivity = "none";
+        i += openingLen;
+        continue;
+      }
+    } else if (
+      (isIdentStartChar(code) || code === 45) /* - */ &&
+      (i === 0 || !isPrevWordChar(text.charCodeAt(i - 1)))
+    ) {
+      // 2. Potential unquoted identifier / property path / CLI flag key.
+      const parsedKey = parseUnquotedKeyAt(text, i, true);
+      if (parsedKey === null) {
+        chainSensitivity = "none";
+        i += 1;
+        continue;
+      }
+      let opPos = parsedKey.end;
+      while (opPos < len && isHorizontalWhitespace(text.charCodeAt(opPos))) {
+        opPos += 1;
+      }
+      const matchedSep = matchKeyValueSeparator(
+        text,
+        opPos,
+        parsedKey.endedWithDash && opPos === parsedKey.end,
+      );
+      if (matchedSep === null) {
+        chainSensitivity = "none";
+        i = opPos;
+        continue;
+      }
+      rawKey = parsedKey.rawKey;
+      sep = matchedSep;
+    } else {
+      chainSensitivity = "none";
+      i += 1;
+      continue;
+    }
+
+    // 3. Key-value pair matched (`rawKey`, `sep`).
+    const keySensitivity = classifySensitiveFieldKey(rawKey!);
+    const effectiveSensitivity = maxSensitiveFieldKeyKind(chainSensitivity, keySensitivity);
+
+    // Chained assignment: inherit max sensitivity and advance straight to the next LHS key.
+    const chainedKeyStart = peekChainedAssignmentKeyStart(text, sep.afterOp, sep.kind);
+    if (chainedKeyStart !== -1) {
+      chainSensitivity = effectiveSensitivity;
+      i = chainedKeyStart;
+      continue;
+    }
+
+    // Terminal value reached; reset chain state before evaluating the value.
+    chainSensitivity = "none";
+
+    // Non-sensitive key at terminal position: advance only past the separator so nested objects
+    // and string values (e.g. `{"log": "auth.token=secret"}`, `{ auth: { token: ... } }`) are scanned.
+    if (effectiveSensitivity === "none") {
+      i = sep.afterOp;
+      continue;
+    }
+
+    let valStart = sep.afterOp;
+    while (valStart < len && isHorizontalWhitespace(text.charCodeAt(valStart))) {
+      valStart += 1;
+    }
+    if (valStart >= len) {
+      i = valStart;
+      continue;
+    }
+
+    const valFirst = text.charCodeAt(valStart);
+    const isQuoteStart =
+      valFirst === 34 /* " */ ||
+      valFirst === 39 /* ' */ ||
+      valFirst === 96 /* ` */ ||
+      (valFirst === 92 /* \ */ && valStart + 1 < len && text.charCodeAt(valStart + 1) === 34);
+
+    if (isQuoteStart) {
+      const quoted = parseQuotedValueAt(text, valStart);
+      if (quoted === null) {
+        // Unclosed quote before EOL/EOF: step past opening delimiter so inner text is still scanned.
+        i = valStart + (valFirst === 92 ? 2 : 1);
+        continue;
+      }
+      const rawValue = text.slice(quoted.contentStart, quoted.contentEnd);
+      if (isSensitiveQuotedValue(rawValue)) {
+        ranges.push({ start: quoted.contentStart, end: quoted.contentEnd });
+        if (stopAtFirst) return ranges;
+      }
+      i = quoted.afterCloseQuote;
+      continue;
+    }
+
+    // Unquoted terminal value (preserving optional `Bearer` / `Basic` / `Token` / `ApiKey` scheme).
+    const bareStart = skipAuthSchemePrefix(text, valStart);
+    let bareEnd = bareStart;
+    while (bareEnd < len && isUnquotedValueChar(text.charCodeAt(bareEnd))) {
+      bareEnd += 1;
+    }
+    if (bareEnd === bareStart) {
+      // E.g. `token = { ... }`, `token = (...)`, or `token = [REDACTED]`: land on delimiter to scan inside.
+      i = bareStart;
+      continue;
+    }
+
+    const rawValue = text.slice(bareStart, bareEnd);
+    if (isSensitiveUnquotedValue(rawValue, effectiveSensitivity === "ambiguous_token")) {
+      ranges.push({ start: bareStart, end: bareEnd });
+      if (stopAtFirst) return ranges;
+    }
+    i = bareEnd;
+  }
+
+  return ranges;
 }
 
 const READ_CONTINUATION_SUFFIX = /^(.*)#byteOffset=(\d+)$/;
@@ -696,37 +1133,7 @@ export function containsSensitiveToolOutput(text: string): boolean {
   if (!SENSITIVE_KEY_HINT_PATTERN.test(text)) {
     return false;
   }
-
-  // Pass 1: quoted / backtick / escaped-JSON string values.
-  SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = SENSITIVE_QUOTED_FIELD_PATTERN.exec(text)) !== null) {
-    const parsed = parseSensitiveQuotedFieldMatch(match);
-    if (parsed !== null && matchesSensitiveQuotedField(parsed.rawKey, parsed.rawValue)) {
-      SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
-      return true;
-    }
-    if (parsed !== null) {
-      SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = match.index + parsed.prefix.length;
-    }
-  }
-  SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
-
-  // Pass 2: unquoted values (skipping chained-assignment LHS identifiers).
-  SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
-  while ((match = SENSITIVE_UNQUOTED_FIELD_PATTERN.exec(text)) !== null) {
-    const parsed = parseSensitiveUnquotedFieldMatch(match);
-    if (parsed === null) continue;
-    if (
-      matchesSensitiveUnquotedField(parsed.rawKey, parsed.rawValue) ||
-      findEmbeddedUnquotedSensitiveValueOffset(parsed.rawValue) !== -1
-    ) {
-      SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
-      return true;
-    }
-  }
-  SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
-  return false;
+  return scanSensitiveFieldRanges(text, true).length > 0;
 }
 
 /** Redacts detected secret/credential patterns in-place for inline previews. */
@@ -746,57 +1153,20 @@ export function redactSensitiveToolOutput(text: string): string {
     return redacted;
   }
 
-  // Pass 1: redact quoted / backtick / escaped-JSON string values first so chained assignments
-  // like `const token = auth.token = "secret"` redact the string literal without consuming `auth.token`.
-  SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
-  const quotedChunks: Array<string> = [];
-  let quotedLastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = SENSITIVE_QUOTED_FIELD_PATTERN.exec(redacted)) !== null) {
-    const parsed = parseSensitiveQuotedFieldMatch(match);
-    if (parsed === null || !matchesSensitiveQuotedField(parsed.rawKey, parsed.rawValue)) {
-      if (parsed !== null) {
-        SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = match.index + parsed.prefix.length;
-      }
-      continue;
-    }
-    quotedChunks.push(redacted.slice(quotedLastIndex, match.index));
-    quotedChunks.push(`${parsed.prefix}[REDACTED]${parsed.closingQuote}`);
-    quotedLastIndex = match.index + match[0].length;
-  }
-  SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
-  if (quotedLastIndex > 0) {
-    quotedChunks.push(redacted.slice(quotedLastIndex));
-    redacted = quotedChunks.join("");
+  const ranges = scanSensitiveFieldRanges(redacted, false);
+  if (ranges.length === 0) {
+    return redacted;
   }
 
-  // Pass 2: redact unquoted values (skipping chained-assignment LHS identifiers).
-  SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
-  const unquotedChunks: Array<string> = [];
-  let unquotedLastIndex = 0;
-  while ((match = SENSITIVE_UNQUOTED_FIELD_PATTERN.exec(redacted)) !== null) {
-    const parsed = parseSensitiveUnquotedFieldMatch(match);
-    if (parsed === null) continue;
-    if (matchesSensitiveUnquotedField(parsed.rawKey, parsed.rawValue)) {
-      unquotedChunks.push(redacted.slice(unquotedLastIndex, match.index));
-      unquotedChunks.push(`${parsed.prefix}[REDACTED]`);
-      unquotedLastIndex = match.index + match[0].length;
-      continue;
-    }
-    const embeddedOffset = findEmbeddedUnquotedSensitiveValueOffset(parsed.rawValue);
-    if (embeddedOffset !== -1) {
-      unquotedChunks.push(redacted.slice(unquotedLastIndex, match.index));
-      unquotedChunks.push(`${parsed.prefix}${parsed.rawValue.slice(0, embeddedOffset)}[REDACTED]`);
-      unquotedLastIndex = match.index + match[0].length;
-    }
+  const chunks: Array<string> = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    chunks.push(redacted.slice(cursor, range.start));
+    chunks.push("[REDACTED]");
+    cursor = range.end;
   }
-  SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
-  if (unquotedLastIndex > 0) {
-    unquotedChunks.push(redacted.slice(unquotedLastIndex));
-    redacted = unquotedChunks.join("");
-  }
-
-  return redacted;
+  chunks.push(redacted.slice(cursor));
+  return chunks.join("");
 }
 
 /**

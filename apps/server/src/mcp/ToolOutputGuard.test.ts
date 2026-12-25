@@ -906,7 +906,7 @@ describe("ToolOutputGuard", () => {
   );
 
   it.effect(
-    "blocks disk spill and redacts previews via boundMcpTextBlocks for chained assignments with quoted and unquoted secrets",
+    "blocks disk spill and redacts previews via boundMcpTextBlocks for forward, reverse, mixed-space, and unspaced chained assignments",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -918,6 +918,43 @@ describe("ToolOutputGuard", () => {
           readonly expectedRedacted: string;
           readonly secret: string;
         }> = [
+          {
+            label: "mixed-space bare chain: inputToken = auth.token= fake_918273",
+            snippet: "inputToken = auth.token= fake_918273",
+            expectedRedacted: "inputToken = auth.token= [REDACTED]",
+            secret: "fake_918273",
+          },
+          {
+            label: "mixed-space bare chain: token = auth.token= fake_918273",
+            snippet: "token = auth.token= fake_918273",
+            expectedRedacted: "token = auth.token= [REDACTED]",
+            secret: "fake_918273",
+          },
+          {
+            label: 'reverse chain quoted: auth.token = cachedValue = "fake_918273"',
+            snippet: 'auth.token = cachedValue = "fake_918273"',
+            expectedRedacted: 'auth.token = cachedValue = "[REDACTED]"',
+            secret: "fake_918273",
+          },
+          {
+            label: "reverse chain bare: auth.token = cachedValue = fake_918273",
+            snippet: "auth.token = cachedValue = fake_918273",
+            expectedRedacted: "auth.token = cachedValue = [REDACTED]",
+            secret: "fake_918273",
+          },
+          {
+            label: "reverse chain unspaced bare: auth.token=cachedValue=bare_secret_918273",
+            snippet: "auth.token=cachedValue=bare_secret_918273",
+            expectedRedacted: "auth.token=cachedValue=[REDACTED]",
+            secret: "bare_secret_918273",
+          },
+          {
+            label:
+              "reverse chain numeric explicit credential: auth.token = cachedValue = 123456789012",
+            snippet: "auth.token = cachedValue = 123456789012",
+            expectedRedacted: "auth.token = cachedValue = [REDACTED]",
+            secret: "123456789012",
+          },
           {
             label: "non-sensitive inputToken chained to quoted auth.token",
             snippet: 'const inputToken = auth.token = "fake_918273";',
@@ -949,7 +986,13 @@ describe("ToolOutputGuard", () => {
             secret: "fake_backtick_918273",
           },
           {
-            label: "unspaced chained assignment inputToken=auth.token=bare_secret",
+            label: "unspaced chained assignment inputToken=auth.token=bare_secret_918273",
+            snippet: "inputToken=auth.token=bare_secret_918273",
+            expectedRedacted: "inputToken=auth.token=[REDACTED]",
+            secret: "bare_secret_918273",
+          },
+          {
+            label: "const unspaced chained assignment inputToken=auth.token=bare_secret",
             snippet: "const inputToken=auth.token=bare_secret_918273;",
             expectedRedacted: "const inputToken=auth.token=[REDACTED];",
             secret: "bare_secret_918273",
@@ -959,6 +1002,48 @@ describe("ToolOutputGuard", () => {
             snippet: "const a = auth.token = bare_secret_918273;",
             expectedRedacted: "const a = auth.token = [REDACTED];",
             secret: "bare_secret_918273",
+          },
+          {
+            label: "embedded assignment inside non-sensitive JSON string field",
+            snippet: '{"log": "auth.token=secret_in_log_918273"}',
+            expectedRedacted: '{"log": "auth.token=[REDACTED]"}',
+            secret: "secret_in_log_918273",
+          },
+          {
+            label: "Authorization Basic header with space-separated scheme",
+            snippet: "Authorization: Basic dXNlcjpwYXNz",
+            expectedRedacted: "Authorization: Basic [REDACTED]",
+            secret: "dXNlcjpwYXNz",
+          },
+          {
+            label: "Authorization Token header with space-separated scheme",
+            snippet: "Authorization: Token tok_header_918273",
+            expectedRedacted: "Authorization: Token [REDACTED]",
+            secret: "tok_header_918273",
+          },
+          {
+            label: "Base64 env secret ending with single =",
+            snippet: "DB_PASSWORD=dGVzdHBhc3N3b3Jk=",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]",
+            secret: "dGVzdHBhc3N3b3Jk=",
+          },
+          {
+            label: "Base64 env secret ending with ==",
+            snippet: "DB_PASSWORD=dGVzdHBhc3N3b3Jk==",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]",
+            secret: "dGVzdHBhc3N3b3Jk==",
+          },
+          {
+            label: "URL query param access_token separated by &",
+            snippet: "https://example.com/cb?state=ok&access_token=tok_query_918273&next=home",
+            expectedRedacted: "https://example.com/cb?state=ok&access_token=[REDACTED]&next=home",
+            secret: "tok_query_918273",
+          },
+          {
+            label: "bracket property access numeric explicit credential",
+            snippet: 'auth["token"] = 123456789012',
+            expectedRedacted: 'auth["token"] = [REDACTED]',
+            secret: "123456789012",
           },
         ];
 
@@ -1000,10 +1085,79 @@ describe("ToolOutputGuard", () => {
           expect(preview, testCase.label).toContain("not persisted to disk");
         }
 
-        // Benign chained numeric usage assignment must not false-positive.
+        // Benign chained numeric usage assignment must not false-positive and must still spill.
         const benignChained = "const token = usage.token = 1200;";
         expect(containsSensitiveToolOutput(benignChained)).toBe(false);
         expect(redactSensitiveToolOutput(benignChained)).toBe(benignChained);
+
+        const benignStateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-chain-ok-" });
+        const boundedBenign = yield* boundMcpTextBlocks({
+          blocks: [{ type: "text" as const, text: `${benignChained}\n${padding}` }],
+          maxTotalBytes: 1_024,
+          maxTotalLines: 20,
+          toolName: "inspect_code",
+          stateDir: benignStateDir,
+          projectId: "proj:chain-ok",
+          threadId: "thread:chain-ok",
+        });
+        expect(boundedBenign.truncated).toBe(true);
+        expect(boundedBenign.spillPath).toBeDefined();
+        expect(yield* fs.exists(boundedBenign.spillPath!)).toBe(true);
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "scans 8/16/32/64 KiB repeated chained inputToken= assignments in linear time without quadratic regression",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const unit = "inputToken=";
+
+        for (const targetBytes of [8 * 1024, 16 * 1024, 32 * 1024, 64 * 1024]) {
+          const repeats = Math.ceil(targetBytes / unit.length);
+          const benignPayload = `${unit.repeat(repeats)}usage.token = 1200;`;
+          expect(containsSensitiveToolOutput(benignPayload)).toBe(false);
+          expect(redactSensitiveToolOutput(benignPayload)).toBe(benignPayload);
+        }
+
+        // 32 KiB repeated inputToken= ending in a real secret must still block spill and redact.
+        const secretRepeats = Math.ceil((32 * 1024) / unit.length);
+        const secretPayload = `${unit.repeat(secretRepeats)}auth.token = fake_918273;`;
+        expect(containsSensitiveToolOutput(secretPayload)).toBe(true);
+        const redactedSecret = redactSensitiveToolOutput(secretPayload);
+        expect(redactedSecret).not.toContain("fake_918273");
+        expect(redactedSecret.endsWith("auth.token = [REDACTED];")).toBe(true);
+
+        const secretStateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-rep-sec-" });
+        const boundedSecret = yield* boundMcpTextBlocks({
+          blocks: [{ type: "text" as const, text: secretPayload }],
+          maxTotalBytes: 1_024,
+          maxTotalLines: 20,
+          toolName: "large_chain",
+          stateDir: secretStateDir,
+          projectId: "proj:rep",
+          threadId: "thread:rep-sec",
+        });
+        expect(boundedSecret.truncated).toBe(true);
+        expect(boundedSecret.spillPath).toBeUndefined();
+        expect(yield* fs.readDirectory(secretStateDir)).toEqual([]);
+
+        // 32 KiB benign repeated inputToken= ending in usage.token = 1200; must still spill.
+        const benignRepeats = Math.ceil((32 * 1024) / unit.length);
+        const benign32k = `${unit.repeat(benignRepeats)}usage.token = 1200;`;
+        const benignStateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-rep-ok-" });
+        const boundedBenign = yield* boundMcpTextBlocks({
+          blocks: [{ type: "text" as const, text: benign32k }],
+          maxTotalBytes: 1_024,
+          maxTotalLines: 20,
+          toolName: "large_chain",
+          stateDir: benignStateDir,
+          projectId: "proj:rep",
+          threadId: "thread:rep-ok",
+        });
+        expect(boundedBenign.truncated).toBe(true);
+        expect(boundedBenign.spillPath).toBeDefined();
+        expect(yield* fs.exists(boundedBenign.spillPath!)).toBe(true);
       }).pipe(Effect.provide(testLayer)),
   );
 });
