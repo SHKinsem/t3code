@@ -1160,4 +1160,255 @@ describe("ToolOutputGuard", () => {
         expect(yield* fs.exists(boundedBenign.spillPath!)).toBe(true);
       }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "handles cross-line quoted assignments and Base64 trailing = / == padding boundaries via boundMcpTextBlocks without swallowing adjacent env assignments",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const padding = Array.from({ length: 120 }, (_, i) => `log line ${i + 1}: ok`).join("\n");
+
+        const sensitiveBoundaryCases: ReadonlyArray<{
+          readonly label: string;
+          readonly snippet: string;
+          readonly expectedRedacted: string;
+          readonly secrets: ReadonlyArray<string>;
+          readonly preserved?: ReadonlyArray<string>;
+        }> = [
+          {
+            label: "cross-line double-quoted assignment",
+            snippet: 'auth.token =\n  "fake_918273"',
+            expectedRedacted: 'auth.token =\n  "[REDACTED]"',
+            secrets: ["fake_918273"],
+          },
+          {
+            label: "cross-line CRLF single-quoted assignment",
+            snippet: "auth.token =\r\n  'fake_single_918273'",
+            expectedRedacted: "auth.token =\r\n  '[REDACTED]'",
+            secrets: ["fake_single_918273"],
+          },
+          {
+            label: "cross-line backtick assignment",
+            snippet: "auth.token =\n  `fake_backtick_918273`",
+            expectedRedacted: "auth.token =\n  `[REDACTED]`",
+            secrets: ["fake_backtick_918273"],
+          },
+          {
+            label: "cross-line colon double-quoted assignment",
+            snippet: 'api_key:\n  "secret_multiline_918273"',
+            expectedRedacted: 'api_key:\n  "[REDACTED]"',
+            secrets: ["secret_multiline_918273"],
+          },
+          {
+            label: "cross-line JSON quoted key with double-quoted value",
+            snippet: '"password":\n  "json_multiline_918273"',
+            expectedRedacted: '"password":\n  "[REDACTED]"',
+            secrets: ["json_multiline_918273"],
+          },
+          {
+            label: "cross-line reverse chained assignment to quoted value",
+            snippet: 'auth.token = cachedValue =\n  "fake_918273"',
+            expectedRedacted: 'auth.token = cachedValue =\n  "[REDACTED]"',
+            secrets: ["fake_918273"],
+          },
+          {
+            label: "cross-line 3-way chained assignment to quoted value",
+            snippet: 'const inputToken = auth.token = cachedValue =\n  "fake_918273";',
+            expectedRedacted: 'const inputToken = auth.token = cachedValue =\n  "[REDACTED]";',
+            secrets: ["fake_918273"],
+          },
+          {
+            label: "Base64 single = followed by # comment",
+            snippet: "DB_PASSWORD=YWJjZGU= # sample",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] # sample",
+            secrets: ["YWJjZGU="],
+            preserved: ["# sample"],
+          },
+          {
+            label: "Base64 double == followed by # comment",
+            snippet: "DB_PASSWORD=YWJjZA== # sample",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] # sample",
+            secrets: ["YWJjZA=="],
+            preserved: ["# sample"],
+          },
+          {
+            label: "Base64 single = followed by // comment",
+            snippet: "DB_PASSWORD=YWJjZGU= // sample",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] // sample",
+            secrets: ["YWJjZGU="],
+            preserved: ["// sample"],
+          },
+          {
+            label: "Base64 single = followed by newline and DB_USER=alice",
+            snippet: "DB_PASSWORD=YWJjZGU=\nDB_USER=alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]\nDB_USER=alice",
+            secrets: ["YWJjZGU="],
+            preserved: ["DB_USER=alice"],
+          },
+          {
+            label: "Base64 double == followed by newline and DB_USER=alice",
+            snippet: "DB_PASSWORD=YWJjZA==\nDB_USER=alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]\nDB_USER=alice",
+            secrets: ["YWJjZA=="],
+            preserved: ["DB_USER=alice"],
+          },
+          {
+            label: "Base64 single = followed by same-line DB_USER=alice",
+            snippet: "DB_PASSWORD=YWJjZGU= DB_USER=alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] DB_USER=alice",
+            secrets: ["YWJjZGU="],
+            preserved: ["DB_USER=alice"],
+          },
+          {
+            label: "Base64 double == followed by same-line DB_USER=alice",
+            snippet: "DB_PASSWORD=YWJjZA== DB_USER=alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] DB_USER=alice",
+            secrets: ["YWJjZA=="],
+            preserved: ["DB_USER=alice"],
+          },
+          {
+            label: "Base64 single = followed by same-line quoted DB_USER",
+            snippet: 'DB_PASSWORD=YWJjZGU= DB_USER="alice"',
+            expectedRedacted: 'DB_PASSWORD=[REDACTED] DB_USER="alice"',
+            secrets: ["YWJjZGU="],
+            preserved: ['DB_USER="alice"'],
+          },
+          {
+            label: "two adjacent same-line Base64 sensitive env vars",
+            snippet: "DB_PASSWORD=YWJjZGU= DB_SECRET=c2VjcmV0=",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] DB_SECRET=[REDACTED]",
+            secrets: ["YWJjZGU=", "c2VjcmV0="],
+          },
+          {
+            label: "Base64 single = env prefix before shell command",
+            snippet: "DB_PASSWORD=YWJjZGU= psql -U alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] psql -U alice",
+            secrets: ["YWJjZGU="],
+            preserved: ["psql -U alice"],
+          },
+          {
+            label: "spaced = with Base64 single = followed by DB_USER=alice",
+            snippet: "DB_PASSWORD = YWJjZGU= DB_USER=alice",
+            expectedRedacted: "DB_PASSWORD = [REDACTED] DB_USER=alice",
+            secrets: ["YWJjZGU="],
+            preserved: ["DB_USER=alice"],
+          },
+          {
+            label: "Base64 single = inside embedded JSON string field",
+            snippet: '{"cmd": "DB_PASSWORD=YWJjZGU=", "user": "alice"}',
+            expectedRedacted: '{"cmd": "DB_PASSWORD=[REDACTED]", "user": "alice"}',
+            secrets: ["YWJjZGU="],
+            preserved: ['"user": "alice"'],
+          },
+          {
+            label: "empty DB_PASSWORD followed by quoted JSON api_key on next line",
+            snippet: 'DB_PASSWORD=\n"api_key": "real_secret_918273"',
+            expectedRedacted: 'DB_PASSWORD=\n"api_key": "[REDACTED]"',
+            secrets: ["real_secret_918273"],
+            preserved: ['"api_key":'],
+          },
+        ];
+
+        for (const testCase of sensitiveBoundaryCases) {
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-edge-sec-" });
+          const payload = `${testCase.snippet}\n${padding}`;
+          expect(containsSensitiveToolOutput(payload), testCase.label).toBe(true);
+
+          const redactedSnippet = redactSensitiveToolOutput(testCase.snippet);
+          expect(redactedSnippet, testCase.label).toBe(testCase.expectedRedacted);
+          for (const secret of testCase.secrets) {
+            expect(redactedSnippet, testCase.label).not.toContain(secret);
+          }
+          expect(containsSensitiveToolOutput(redactedSnippet), `${testCase.label} idempotent`).toBe(
+            false,
+          );
+
+          const bounded = yield* boundMcpTextBlocks({
+            blocks: [{ type: "text" as const, text: payload }],
+            maxTotalBytes: 1_024,
+            maxTotalLines: 20,
+            toolName: "inspect_env",
+            stateDir,
+            projectId: "proj:edge-sec",
+            threadId: "thread:edge-sec",
+          });
+
+          expect(bounded.truncated, testCase.label).toBe(true);
+          expect(bounded.spillPath, testCase.label).toBeUndefined();
+          expect(yield* fs.readDirectory(stateDir), testCase.label).toEqual([]);
+
+          const preview = bounded.blocks
+            .filter(
+              (block): block is { readonly type: "text"; readonly text: string } =>
+                block.type === "text",
+            )
+            .map((block) => block.text)
+            .join("\n");
+          for (const secret of testCase.secrets) {
+            expect(preview, testCase.label).not.toContain(secret);
+          }
+          for (const kept of testCase.preserved ?? []) {
+            expect(preview, testCase.label).toContain(kept);
+          }
+          expect(preview, testCase.label).toContain("[REDACTED]");
+          expect(preview, testCase.label).toContain("not persisted to disk");
+        }
+
+        // Bare (unquoted) values must never cross a newline and swallow the next assignment.
+        const benignEmptyEnvCases: ReadonlyArray<{
+          readonly label: string;
+          readonly snippet: string;
+        }> = [
+          {
+            label: "empty DB_PASSWORD followed by bare DB_USER=alice on next line",
+            snippet: "DB_PASSWORD=\nDB_USER=alice",
+          },
+          {
+            label: "empty DB_PASSWORD with spaces followed by indented DB_USER=alice",
+            snippet: "DB_PASSWORD=   \n  DB_USER=alice",
+          },
+          {
+            label: "empty DB_PASSWORD followed by quoted DB_USER on next line",
+            snippet: 'DB_PASSWORD=\nDB_USER="alice"',
+          },
+          {
+            label: "empty DB_PASSWORD followed by quoted JSON DB_USER key on next line",
+            snippet: 'DB_PASSWORD=\n"DB_USER": "alice"',
+          },
+        ];
+
+        for (const testCase of benignEmptyEnvCases) {
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-edge-ok-" });
+          const payload = `${testCase.snippet}\n${padding}`;
+          expect(containsSensitiveToolOutput(payload), testCase.label).toBe(false);
+          expect(redactSensitiveToolOutput(testCase.snippet), testCase.label).toBe(
+            testCase.snippet,
+          );
+
+          const bounded = yield* boundMcpTextBlocks({
+            blocks: [{ type: "text" as const, text: payload }],
+            maxTotalBytes: 1_024,
+            maxTotalLines: 20,
+            toolName: "inspect_env",
+            stateDir,
+            projectId: "proj:edge-ok",
+            threadId: "thread:edge-ok",
+          });
+
+          expect(bounded.truncated, testCase.label).toBe(true);
+          expect(bounded.spillPath, testCase.label).toBeDefined();
+          expect(yield* fs.exists(bounded.spillPath!), testCase.label).toBe(true);
+          const preview = bounded.blocks
+            .filter(
+              (block): block is { readonly type: "text"; readonly text: string } =>
+                block.type === "text",
+            )
+            .map((block) => block.text)
+            .join("\n");
+          expect(preview, testCase.label).toContain("DB_USER");
+          expect(preview, testCase.label).toContain("alice");
+          expect(preview, testCase.label).not.toContain("[REDACTED]");
+        }
+      }).pipe(Effect.provide(testLayer)),
+  );
 });

@@ -214,6 +214,33 @@ function isHorizontalWhitespace(code: number): boolean {
   return code === 32 /* space */ || code === 9; /* \t */
 }
 
+function isVerticalWhitespace(code: number): boolean {
+  return (
+    code === 10 /* \n */ ||
+    code === 13 /* \r */ ||
+    code === 11 /* \v */ ||
+    code === 12 /* \f */ ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function isUnicodeSpace(code: number): boolean {
+  return (
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function isAnyWhitespace(code: number): boolean {
+  return isHorizontalWhitespace(code) || isVerticalWhitespace(code) || isUnicodeSpace(code);
+}
+
 function isBoundaryChar(code: number): boolean {
   return (
     code === 10 /* \n */ ||
@@ -303,17 +330,7 @@ function isUnquotedValueChar(code: number): boolean {
   ) {
     return false;
   }
-  if (
-    code === 0xa0 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x3000 ||
-    code === 0xfeff
-  ) {
+  if (isVerticalWhitespace(code) || isUnicodeSpace(code)) {
     return false;
   }
   return true;
@@ -604,12 +621,118 @@ function matchKeyValueSeparator(
   return null;
 }
 
+function isQuoteValueStartAt(text: string, pos: number): boolean {
+  const len = text.length;
+  if (pos >= len) return false;
+  const code = text.charCodeAt(pos);
+  return (
+    code === 34 /* " */ ||
+    code === 39 /* ' */ ||
+    code === 96 /* ` */ ||
+    (code === 92 /* \ */ && pos + 1 < len && text.charCodeAt(pos + 1) === 34) /* \" */
+  );
+}
+
+function isCommentStartAt(text: string, pos: number): boolean {
+  const len = text.length;
+  if (pos >= len) return false;
+  const code = text.charCodeAt(pos);
+  if (code === 35 /* # */) return true;
+  if (code === 47 /* / */ && pos + 1 < len) {
+    const next = text.charCodeAt(pos + 1);
+    return next === 47 /* // */ || next === 42; /* /* */
+  }
+  return false;
+}
+
+function isUpperEnvKey(rawKey: string): boolean {
+  let hasUpper = false;
+  for (let idx = 0; idx < rawKey.length; idx += 1) {
+    const code = rawKey.charCodeAt(idx);
+    if (isAsciiUpper(code)) {
+      hasUpper = true;
+      continue;
+    }
+    if (isAsciiDigit(code) || code === 95 /* _ */) {
+      continue;
+    }
+    return false;
+  }
+  return hasUpper;
+}
+
+function isPlainBase64Candidate(rawKey: string): boolean {
+  if (rawKey.includes(".") || rawKey.includes("[") || rawKey.includes("$")) return false;
+  return classifySensitiveFieldKey(rawKey) === "none";
+}
+
+function startsAssignmentAt(
+  text: string,
+  pos: number,
+  requireUnspacedOp: boolean,
+  allowColonOp: boolean,
+): boolean {
+  const len = text.length;
+  if (pos >= len) return false;
+  const first = text.charCodeAt(pos);
+
+  if (
+    first === 34 /* " */ ||
+    first === 39 /* ' */ ||
+    (first === 92 /* \ */ && pos + 1 < len && text.charCodeAt(pos + 1) === 34) /* \" */
+  ) {
+    const parsedKey = parseQuotedKeyAt(text, pos);
+    if (parsedKey === null) return false;
+    let opPos = parsedKey.end;
+    if (!requireUnspacedOp) {
+      while (opPos < len && isHorizontalWhitespace(text.charCodeAt(opPos))) {
+        opPos += 1;
+      }
+    }
+    const sep = matchKeyValueSeparator(text, opPos, false);
+    return sep !== null && (sep.kind === "=" || allowColonOp);
+  }
+
+  if (isIdentStartChar(first) || first === 45 /* - */) {
+    const parsedKey = parseUnquotedKeyAt(text, pos, true);
+    if (parsedKey === null) return false;
+    let opPos = parsedKey.end;
+    if (!requireUnspacedOp) {
+      while (opPos < len && isHorizontalWhitespace(text.charCodeAt(opPos))) {
+        opPos += 1;
+      }
+    }
+    const sep = matchKeyValueSeparator(
+      text,
+      opPos,
+      parsedKey.endedWithDash && opPos === parsedKey.end,
+    );
+    if (sep === null) return false;
+    if (sep.kind === "=") {
+      return (
+        !requireUnspacedOp ||
+        sep.afterOp >= len ||
+        !isHorizontalWhitespace(text.charCodeAt(sep.afterOp))
+      );
+    }
+    return allowColonOp && opPos === parsedKey.end;
+  }
+
+  return false;
+}
+
 /**
  * Single-step lookahead checking whether the right-hand side of a `=` (or spaced/quoted `:`)
- * begins another assignment `nextKey = <non-boundary-rhs>`. Because the main scanner immediately
- * advances to the returned `keyStart`, each key character is visited at most twice overall (O(n)).
+ * begins another assignment `nextKey = <valid-rhs>`. Because the main scanner immediately
+ * advances to the returned `keyStart`, each character is visited O(1) times overall (O(n)).
  */
-function peekChainedAssignmentKeyStart(text: string, afterOp: number, opKind: "=" | ":"): number {
+function peekChainedAssignmentKeyStart(
+  text: string,
+  rawKey: string,
+  afterOp: number,
+  opKind: "=" | ":",
+  effectiveSensitivity: SensitiveFieldKeyKind,
+): number {
   const len = text.length;
   let keyStart = afterOp;
   while (keyStart < len && isHorizontalWhitespace(text.charCodeAt(keyStart))) {
@@ -617,6 +740,7 @@ function peekChainedAssignmentKeyStart(text: string, afterOp: number, opKind: "=
   }
   if (keyStart >= len || !isIdentStartChar(text.charCodeAt(keyStart))) return -1;
 
+  const hasSpaceAfterFirstOp = keyStart > afterOp;
   const nextKey = parseUnquotedKeyAt(text, keyStart, false);
   if (nextKey === null) return -1;
 
@@ -625,7 +749,8 @@ function peekChainedAssignmentKeyStart(text: string, afterOp: number, opKind: "=
     nextOpPos += 1;
   }
   if (nextOpPos >= len || text.charCodeAt(nextOpPos) !== 61 /* = */) return -1;
-  if (nextKey.endedWithDash && nextOpPos === nextKey.end) return -1;
+  const hasSpaceBeforeSecondEq = nextOpPos > nextKey.end;
+  if (nextKey.endedWithDash && !hasSpaceBeforeSecondEq) return -1;
 
   const afterNextEq = nextOpPos + 1;
   if (afterNextEq < len) {
@@ -634,23 +759,65 @@ function peekChainedAssignmentKeyStart(text: string, afterOp: number, opKind: "=
   }
 
   let rhsStart = afterNextEq;
-  while (rhsStart < len && isHorizontalWhitespace(text.charCodeAt(rhsStart))) {
+  let rhsCrossedNewline = false;
+  while (rhsStart < len && isAnyWhitespace(text.charCodeAt(rhsStart))) {
+    if (isVerticalWhitespace(text.charCodeAt(rhsStart))) {
+      rhsCrossedNewline = true;
+    }
     rhsStart += 1;
   }
-  // Require a non-terminating RHS after the second `=` so trailing Base64 `=` at EOL/delimiter
-  // stays a single terminal bare value, while allowing opening delimiters like `[REDACTED]` or `{`.
+  const hasSpaceAfterSecondEq = rhsStart > afterNextEq;
+
+  // Require a valid non-terminating, non-comment RHS after the second `=`; across a newline,
+  // only quoted/backtick values may continue the chain (e.g. `auth.token = cached =\n  "secret"`).
   if (rhsStart >= len) return -1;
   const rhsChar = text.charCodeAt(rhsStart);
-  if (isRhsTerminatorChar(rhsChar)) return -1;
+  const rhsIsQuoted = isQuoteValueStartAt(text, rhsStart);
+  if (rhsCrossedNewline) {
+    if (!rhsIsQuoted || startsAssignmentAt(text, rhsStart, true, true)) return -1;
+  } else {
+    if (isRhsTerminatorChar(rhsChar) || isCommentStartAt(text, rhsStart)) return -1;
+  }
+
+  if (rhsIsQuoted) {
+    // Reject embedded closing quotes like `{"cmd":"DB_PASSWORD=YWJjZGU="}` where the quote closes
+    // an outer string rather than opening a new quoted RHS value.
+    const quoteLen = rhsChar === 92 ? 2 : 1;
+    if (
+      !hasSpaceBeforeSecondEq &&
+      !hasSpaceAfterSecondEq &&
+      (rhsStart + quoteLen >= len || isRhsTerminatorChar(text.charCodeAt(rhsStart + quoteLen)))
+    ) {
+      return -1;
+    }
+    if (parseQuotedValueAt(text, rhsStart) === null) return -1;
+  }
+
+  // Standalone env/CLI/config assignments with Base64 trailing `=` padding (e.g.
+  // `DB_PASSWORD=YWJjZGU= DB_USER=alice`, `DB_PASSWORD=YWJjZGU= psql ...`, or
+  // `--db-password=YWJjZGU= --user=alice`) must stay a single bare value instead of chaining.
+  if (
+    effectiveSensitivity !== "none" &&
+    !hasSpaceBeforeSecondEq &&
+    (hasSpaceAfterSecondEq || rhsCrossedNewline) &&
+    isPlainBase64Candidate(nextKey.rawKey)
+  ) {
+    if (opKind === "=" && !hasSpaceAfterFirstOp) {
+      if (
+        (effectiveSensitivity === "explicit_credential" &&
+          (isUpperEnvKey(rawKey) || rawKey.includes("-"))) ||
+        startsAssignmentAt(text, rhsStart, false, rhsCrossedNewline)
+      ) {
+        return -1;
+      }
+    } else if (startsAssignmentAt(text, rhsStart, true, opKind === ":")) {
+      return -1;
+    }
+  }
 
   if (opKind === ":") {
-    const hasSpaceAroundEq = nextOpPos > nextKey.end || rhsStart > afterNextEq;
-    const isQuotedRhs =
-      rhsChar === 34 /* " */ ||
-      rhsChar === 39 /* ' */ ||
-      rhsChar === 96 /* ` */ ||
-      (rhsChar === 92 /* \ */ && rhsStart + 1 < len && text.charCodeAt(rhsStart + 1) === 34);
-    if (!hasSpaceAroundEq && !isQuotedRhs) return -1;
+    const hasSpaceAroundEq = hasSpaceBeforeSecondEq || hasSpaceAfterSecondEq;
+    if (!hasSpaceAroundEq && !rhsIsQuoted) return -1;
   }
 
   return keyStart;
@@ -831,7 +998,13 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     const effectiveSensitivity = maxSensitiveFieldKeyKind(chainSensitivity, keySensitivity);
 
     // Chained assignment: inherit max sensitivity and advance straight to the next LHS key.
-    const chainedKeyStart = peekChainedAssignmentKeyStart(text, sep.afterOp, sep.kind);
+    const chainedKeyStart = peekChainedAssignmentKeyStart(
+      text,
+      rawKey!,
+      sep.afterOp,
+      sep.kind,
+      effectiveSensitivity,
+    );
     if (chainedKeyStart !== -1) {
       chainSensitivity = effectiveSensitivity;
       i = chainedKeyStart;
@@ -849,7 +1022,11 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     }
 
     let valStart = sep.afterOp;
-    while (valStart < len && isHorizontalWhitespace(text.charCodeAt(valStart))) {
+    let crossedNewline = false;
+    while (valStart < len && isAnyWhitespace(text.charCodeAt(valStart))) {
+      if (isVerticalWhitespace(text.charCodeAt(valStart))) {
+        crossedNewline = true;
+      }
       valStart += 1;
     }
     if (valStart >= len) {
@@ -857,14 +1034,11 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
       continue;
     }
 
-    const valFirst = text.charCodeAt(valStart);
-    const isQuoteStart =
-      valFirst === 34 /* " */ ||
-      valFirst === 39 /* ' */ ||
-      valFirst === 96 /* ` */ ||
-      (valFirst === 92 /* \ */ && valStart + 1 < len && text.charCodeAt(valStart + 1) === 34);
-
-    if (isQuoteStart) {
+    if (
+      isQuoteValueStartAt(text, valStart) &&
+      (!crossedNewline || !startsAssignmentAt(text, valStart, true, true))
+    ) {
+      const valFirst = text.charCodeAt(valStart);
       const quoted = parseQuotedValueAt(text, valStart);
       if (quoted === null) {
         // Unclosed quote before EOL/EOF: step past opening delimiter so inner text is still scanned.
@@ -877,6 +1051,13 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
         if (stopAtFirst) return ranges;
       }
       i = quoted.afterCloseQuote;
+      continue;
+    }
+
+    // Bare (unquoted) values must never cross a line break and swallow the next line
+    // (e.g. `DB_PASSWORD=\nDB_USER=alice`).
+    if (crossedNewline) {
+      i = valStart;
       continue;
     }
 
