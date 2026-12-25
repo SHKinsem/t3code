@@ -689,4 +689,219 @@ describe("ToolOutputGuard", () => {
         expect(usagePreview).not.toContain("Sensitive content detected");
       }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "blocks disk spill and redacts previews via boundMcpTextBlocks for numeric explicit credentials and concatenated credential field names",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const padding = Array.from({ length: 120 }, (_, i) => `log line ${i + 1}: ok`).join("\n");
+
+        const regressionCases: ReadonlyArray<{
+          readonly label: string;
+          readonly snippet: string;
+          readonly secret: string;
+        }> = [
+          {
+            label: "numeric unquoted DB_PASSWORD",
+            snippet: "DB_PASSWORD=123456789012",
+            secret: "123456789012",
+          },
+          {
+            label: "concatenated JSON string dbpassword",
+            snippet: '{"dbpassword":"db_pass_str_998877"}',
+            secret: "db_pass_str_998877",
+          },
+          {
+            label: "concatenated JSON numeric dbpassword",
+            snippet: '{"dbpassword":123456789012}',
+            secret: "123456789012",
+          },
+          {
+            label: "concatenated JSON userpasswd",
+            snippet: '{"userpasswd":"upw_112233"}',
+            secret: "upw_112233",
+          },
+          {
+            label: "concatenated JSON appsecret",
+            snippet: '{"appsecret":"asec_223344"}',
+            secret: "asec_223344",
+          },
+          {
+            label: "concatenated JSON myapikey",
+            snippet: '{"myapikey":"mak_334455"}',
+            secret: "mak_334455",
+          },
+          {
+            label: "concatenated JSON accesstoken",
+            snippet: '{"accesstoken":"atok_445566"}',
+            secret: "atok_445566",
+          },
+          {
+            label: "concatenated JSON refreshtoken",
+            snippet: '{"refreshtoken":"rtok_556677"}',
+            secret: "rtok_556677",
+          },
+          {
+            label: "concatenated JSON authtoken",
+            snippet: '{"authtoken":"auth_667788"}',
+            secret: "auth_667788",
+          },
+          {
+            label: "concatenated JSON clientsecret",
+            snippet: '{"clientsecret":"csec_778899"}',
+            secret: "csec_778899",
+          },
+          {
+            label: "concatenated JSON privatekey",
+            snippet: '{"privatekey":"pkey_889900"}',
+            secret: "pkey_889900",
+          },
+          {
+            label: "numeric unquoted API_KEY",
+            snippet: "API_KEY=987654321012",
+            secret: "987654321012",
+          },
+          {
+            label: "numeric unquoted ACCESS_TOKEN",
+            snippet: "ACCESS_TOKEN=112233445566",
+            secret: "112233445566",
+          },
+          {
+            label: "numeric unquoted AUTH_TOKEN",
+            snippet: "AUTH_TOKEN=665544332211",
+            secret: "665544332211",
+          },
+          {
+            label: "numeric unquoted PRIVATE_KEY",
+            snippet: "PRIVATE_KEY=445566778899",
+            secret: "445566778899",
+          },
+          {
+            label: "numeric dot-property auth.token",
+            snippet: "auth.token = 334455667788",
+            secret: "334455667788",
+          },
+        ];
+
+        for (const testCase of regressionCases) {
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-cred-reg-" });
+          const payload = `${testCase.snippet}\n${padding}`;
+          expect(containsSensitiveToolOutput(payload), testCase.label).toBe(true);
+          expect(redactSensitiveToolOutput(payload), testCase.label).not.toContain(testCase.secret);
+
+          const bounded = yield* boundMcpTextBlocks({
+            blocks: [{ type: "text" as const, text: payload }],
+            maxTotalBytes: 1_024,
+            maxTotalLines: 20,
+            toolName: "inspect_env",
+            stateDir,
+            projectId: "proj:cred-reg",
+            threadId: "thread:cred-reg",
+          });
+
+          expect(bounded.truncated, testCase.label).toBe(true);
+          expect(bounded.spillPath, testCase.label).toBeUndefined();
+          expect(yield* fs.readDirectory(stateDir), testCase.label).toEqual([]);
+
+          const preview = bounded.blocks
+            .filter(
+              (block): block is { readonly type: "text"; readonly text: string } =>
+                block.type === "text",
+            )
+            .map((block) => block.text)
+            .join("\n");
+          expect(preview, testCase.label).not.toContain(testCase.secret);
+          expect(preview, testCase.label).toContain("[REDACTED]");
+          expect(preview, testCase.label).toContain("not persisted to disk");
+        }
+
+        // Bare/usage numeric token counts remain exempted.
+        const benignNumericTokens = [
+          '{"token": 1200, "input_token": 500, "output_token": 300, "token_count": 800, "token_type": "bearer"}',
+          "usage.token = 1200",
+        ].join("\n");
+        expect(containsSensitiveToolOutput(benignNumericTokens)).toBe(false);
+        expect(redactSensitiveToolOutput(benignNumericTokens)).toBe(benignNumericTokens);
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "processes 32 KiB and 64 KiB continuous uppercase field names in linear time without stalling while still detecting trailing credentials",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const upper32k = "A".repeat(32 * 1024);
+        const upper64k = "A".repeat(64 * 1024);
+
+        // 1. 32 KiB / 64 KiB continuous uppercase key ending in PASSWORD (previously quadratic backtrack).
+        const upper32kPasswordPayload = `${upper32k}PASSWORD=123456789012`;
+        const upper64kPasswordPayload = `${upper64k}PASSWORD=123456789012`;
+        // 2. 32 KiB continuous uppercase key ending in _TOKEN with numeric value (non-sensitive).
+        const upperNumericTokenPayload = `${upper32k}_TOKEN=123456`;
+        // 3. 32 KiB continuous uppercase line with short credentials hidden at the tail.
+        const upperWithTailSecret = `${upper32k}\nDB_PASSWORD=123456789012\n{"dbpassword":"tail_secret_4242"}`;
+
+        expect(containsSensitiveToolOutput(upper32kPasswordPayload)).toBe(true);
+        const redactedUpper32k = redactSensitiveToolOutput(upper32kPasswordPayload);
+        expect(redactedUpper32k).not.toContain("123456789012");
+        expect(redactedUpper32k).toContain("PASSWORD=[REDACTED]");
+
+        expect(containsSensitiveToolOutput(upper64kPasswordPayload)).toBe(true);
+        const redactedUpper64k = redactSensitiveToolOutput(upper64kPasswordPayload);
+        expect(redactedUpper64k).not.toContain("123456789012");
+        expect(redactedUpper64k).toContain("PASSWORD=[REDACTED]");
+
+        expect(containsSensitiveToolOutput(upperNumericTokenPayload)).toBe(false);
+        expect(redactSensitiveToolOutput(upperNumericTokenPayload)).toBe(upperNumericTokenPayload);
+
+        expect(containsSensitiveToolOutput(upperWithTailSecret)).toBe(true);
+        const redactedTail = redactSensitiveToolOutput(upperWithTailSecret);
+        expect(redactedTail).not.toContain("123456789012");
+        expect(redactedTail).not.toContain("tail_secret_4242");
+        expect(redactedTail).toContain("DB_PASSWORD=[REDACTED]");
+        expect(redactedTail).toContain('"dbpassword":"[REDACTED]"');
+
+        const secretStateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-upper-sec-" });
+        const boundedTailSecret = yield* boundMcpTextBlocks({
+          blocks: [{ type: "text" as const, text: upperWithTailSecret }],
+          maxTotalBytes: 1_024,
+          maxTotalLines: 20,
+          toolName: "large_dump",
+          stateDir: secretStateDir,
+          projectId: "proj:perf",
+          threadId: "thread:perf-sec",
+        });
+
+        const benignStateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-upper-ok-" });
+        const boundedBenignUpper = yield* boundMcpTextBlocks({
+          blocks: [{ type: "text" as const, text: upperNumericTokenPayload }],
+          maxTotalBytes: 1_024,
+          maxTotalLines: 20,
+          toolName: "large_dump",
+          stateDir: benignStateDir,
+          projectId: "proj:perf",
+          threadId: "thread:perf-ok",
+        });
+
+        expect(boundedTailSecret.truncated).toBe(true);
+        expect(boundedTailSecret.spillPath).toBeUndefined();
+        expect(yield* fs.readDirectory(secretStateDir)).toEqual([]);
+        const secretPreview = boundedTailSecret.blocks
+          .filter(
+            (block): block is { readonly type: "text"; readonly text: string } =>
+              block.type === "text",
+          )
+          .map((block) => block.text)
+          .join("\n");
+        expect(secretPreview).not.toContain("123456789012");
+        expect(secretPreview).not.toContain("tail_secret_4242");
+        expect(secretPreview).toContain("[REDACTED]");
+        expect(secretPreview).toContain("not persisted to disk");
+
+        expect(boundedBenignUpper.truncated).toBe(true);
+        expect(boundedBenignUpper.spillPath).toBeDefined();
+        expect(yield* fs.exists(boundedBenignUpper.spillPath!)).toBe(true);
+      }).pipe(Effect.provide(testLayer)),
+  );
 });

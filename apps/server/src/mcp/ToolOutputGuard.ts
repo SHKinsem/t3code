@@ -40,29 +40,82 @@ const SENSITIVE_LITERAL_PATTERNS: ReadonlyArray<RegExp> = [
   /(\b(?:Set-Cookie|Cookie)\s*:\s*)[^\r\n]+/gi,
 ];
 
-const SENSITIVE_FIELD_LAST_WORDS = new Set([
+/**
+ * High-confidence explicit credential suffixes that are always treated as credentials
+ * even when concatenated without separators (e.g. `dbpassword`, `userpasswd`, `appsecret`,
+ * `myapikey`, `accesstoken`, `refreshtoken`, `authtoken`, `clientsecret`, `privatekey`).
+ */
+const EXPLICIT_CREDENTIAL_SUFFIXES: ReadonlyArray<string> = [
   "password",
   "passwd",
   "passphrase",
   "secret",
-  "clientsecret",
-  "apisecret",
   "authorization",
   "cookie",
-  "setcookie",
   "apikey",
   "secretkey",
   "privatekey",
   "accesstoken",
   "refreshtoken",
-  "idtoken",
   "authtoken",
   "sessiontoken",
   "secrettoken",
   "bearertoken",
-]);
+  "apitoken",
+  "oauthtoken",
+  "bottoken",
+  "csrftoken",
+  "xsrftoken",
+  "jwttoken",
+];
+
+/** Exact credential words that would risk substring false positives as arbitrary suffixes (e.g. `validtoken`). */
+const EXPLICIT_CREDENTIAL_EXACT_WORDS = new Set(["idtoken"]);
 
 const SENSITIVE_KEY_PREFIX_WORDS = new Set(["api", "secret", "private"]);
+
+/** Prefixes that qualify `token` as an explicit credential (so numeric values are never exempted). */
+const EXPLICIT_TOKEN_PREFIX_WORDS = new Set([
+  "access",
+  "refresh",
+  "id",
+  "auth",
+  "session",
+  "secret",
+  "bearer",
+  "api",
+  "oauth",
+  "bot",
+  "csrf",
+  "xsrf",
+  "jwt",
+  "private",
+  "personal",
+  "client",
+  "service",
+  "webhook",
+  "signing",
+  "pat",
+]);
+
+/** Parent object segments that qualify `.token` (e.g. `auth.token`) as an explicit credential. */
+const EXPLICIT_TOKEN_PARENT_WORDS = new Set([
+  ...EXPLICIT_TOKEN_PREFIX_WORDS,
+  "credential",
+  "credentials",
+  "creds",
+]);
+
+/** Suffixes of a preceding word that still identify an explicit `*_token` credential (e.g. `myaccess_token`). */
+const EXPLICIT_TOKEN_PREFIX_SUFFIXES: ReadonlyArray<string> = [
+  "access",
+  "refresh",
+  "auth",
+  "session",
+  "secret",
+  "bearer",
+  "oauth",
+];
 
 /** Prefixes that qualify singular `token` as LLM usage/counting metadata rather than a credential. */
 const NON_CREDENTIAL_TOKEN_PREFIXES = new Set([
@@ -85,6 +138,7 @@ const NON_CREDENTIAL_TOKEN_PREFIXES = new Set([
   "available",
   "estimated",
   "creation",
+  "usage",
 ]);
 
 const NON_SECRET_UNQUOTED_VALUES = new Set([
@@ -118,93 +172,212 @@ const NUMERIC_LITERAL_PATTERN = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const SENSITIVE_KEY_SUFFIX =
   "(?:password|passwd|passphrase|secret|authorization|cookie|(?:api|secret|private)[_-]?key|token)";
 
+/** Fast stateless pre-check so inputs without any candidate key suffix skip full field scanning. */
+const SENSITIVE_KEY_HINT_PATTERN = new RegExp(SENSITIVE_KEY_SUFFIX, "i");
+
 const SENSITIVE_KEY_PATTERN = `(?:(?:"([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})"\\]?)|(?:'([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})'\\]?)|(?:\\\\"([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})\\\\"\\]?)|(?:(?<![A-Za-z0-9_$.-])(?:--?)?([A-Za-z_$][A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX}|${SENSITIVE_KEY_SUFFIX})))`;
 
-interface SensitiveFieldPattern {
+/**
+ * Single-pass matcher covering double-quoted, single-quoted, backtick, escaped-JSON double-quoted,
+ * and unquoted values after a candidate sensitive key (`=` or `:`, excluding `==`, `=>`, `::`).
+ */
+const SENSITIVE_FIELD_PATTERN = new RegExp(
+  `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:)))(?:(\\s*")([ \\t]*(?:\\\\.|[^ \\t"\\\\\\r\\n])(?:\\\\.|[^"\\\\\\r\\n])*)(")|(\\s*')([ \\t]*(?:\\\\.|[^ \\t'\\\\\\r\\n])(?:\\\\.|[^'\\\\\\r\\n])*)(')|(\\s*\`)([ \\t]*(?:\\\\.|[^ \\t\`\\\\\\r\\n])(?:\\\\.|[^\`\\\\\\r\\n])*)(\`)|(\\s*\\\\")([ \\t]*(?:[^ \\t"\\\\\\r\\n]|\\\\[^"\\r\\n])(?:[^"\\\\\\r\\n]|\\\\[^"\\r\\n])*)(\\\\")|([ \\t]*(?:(?:Bearer|Basic|Token)[ \\t]+)?)([^\\s"'\`\\\\,;{}\\[\\]()<>&]+))`,
+  "gi",
+);
+
+interface ParsedSensitiveFieldMatch {
+  readonly prefix: string;
+  readonly rawKey: string;
+  readonly rawValue: string;
   readonly kind: "quoted" | "unquoted";
-  readonly regex: RegExp;
+  readonly closingQuote: string;
 }
 
-const SENSITIVE_FIELD_PATTERNS: ReadonlyArray<SensitiveFieldPattern> = [
-  // Double-quoted string value: `"token": "..."`, `{ token: "..." }`, `auth.token = "..."`
-  {
-    kind: "quoted",
-    regex: new RegExp(
-      `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:))\\s*")([ \\t]*(?:\\\\.|[^ \\t"\\\\\\r\\n])(?:\\\\.|[^"\\\\\\r\\n])*)(")`,
-      "gi",
-    ),
-  },
-  // Single-quoted string value: `'token': '...'`, `{ token: '...' }`, `auth.token = '...'`
-  {
-    kind: "quoted",
-    regex: new RegExp(
-      `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:))\\s*')([ \\t]*(?:\\\\.|[^ \\t'\\\\\\r\\n])(?:\\\\.|[^'\\\\\\r\\n])*)(')`,
-      "gi",
-    ),
-  },
-  // Backtick template/string value: `{ auth: { token: \`...\` } }`, `auth.token = \`...\``
-  {
-    kind: "quoted",
-    regex: new RegExp(
-      `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:))\\s*\`)([ \\t]*(?:\\\\.|[^ \\t\`\\\\\\r\\n])(?:\\\\.|[^\`\\\\\\r\\n])*)(\`)`,
-      "gi",
-    ),
-  },
-  // Escaped double-quoted string value inside serialized JSON logs: `\"token\": \"...\"`, `auth.token = \"...\"`
-  {
-    kind: "quoted",
-    regex: new RegExp(
-      `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:))\\s*\\\\")([ \\t]*(?:[^ \\t"\\\\\\r\\n]|\\\\[^"\\r\\n])(?:[^"\\\\\\r\\n]|\\\\[^"\\r\\n])*)(\\\\")`,
-      "gi",
-    ),
-  },
-  // Unquoted credential value: `auth.token = raw_secret`, `auth.token: raw_secret`, `API_KEY=raw_secret`
-  {
-    kind: "unquoted",
-    regex: new RegExp(
-      `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:))[ \\t]*(?:(?:Bearer|Basic|Token)[ \\t]+)?)([^\\s"'\`\\\\,;{}\\[\\]()<>&]+)`,
-      "gi",
-    ),
-  },
-];
+function parseSensitiveFieldMatch(match: RegExpExecArray): ParsedSensitiveFieldMatch | null {
+  const keyAndOp = match[1];
+  const rawKey = match[2] ?? match[3] ?? match[4] ?? match[5];
+  if (keyAndOp === undefined || rawKey === undefined) return null;
 
+  if (match[7] !== undefined) {
+    return {
+      prefix: `${keyAndOp}${match[6] ?? ""}`,
+      rawKey,
+      rawValue: match[7],
+      kind: "quoted",
+      closingQuote: match[8] ?? "",
+    };
+  }
+  if (match[10] !== undefined) {
+    return {
+      prefix: `${keyAndOp}${match[9] ?? ""}`,
+      rawKey,
+      rawValue: match[10],
+      kind: "quoted",
+      closingQuote: match[11] ?? "",
+    };
+  }
+  if (match[13] !== undefined) {
+    return {
+      prefix: `${keyAndOp}${match[12] ?? ""}`,
+      rawKey,
+      rawValue: match[13],
+      kind: "quoted",
+      closingQuote: match[14] ?? "",
+    };
+  }
+  if (match[16] !== undefined) {
+    return {
+      prefix: `${keyAndOp}${match[15] ?? ""}`,
+      rawKey,
+      rawValue: match[16],
+      kind: "quoted",
+      closingQuote: match[17] ?? "",
+    };
+  }
+  if (match[19] !== undefined) {
+    return {
+      prefix: `${keyAndOp}${match[18] ?? ""}`,
+      rawKey,
+      rawValue: match[19],
+      kind: "unquoted",
+      closingQuote: "",
+    };
+  }
+  return null;
+}
+
+function isAsciiUpper(code: number): boolean {
+  return code >= 65 && code <= 90;
+}
+
+function isAsciiLower(code: number): boolean {
+  return code >= 97 && code <= 122;
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+/** O(n) single-pass identifier tokenizer without backtracking regexes. */
 function splitIdentifierWords(identifier: string): ReadonlyArray<string> {
-  return identifier
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
-    .toLowerCase()
-    .split(/[_-]+/)
-    .filter((word) => word.length > 0);
+  const words: Array<string> = [];
+  let start = -1;
+  const length = identifier.length;
+  for (let i = 0; i < length; i += 1) {
+    const code = identifier.charCodeAt(i);
+    if (code === 95 /* _ */ || code === 45 /* - */ || code === 36 /* $ */) {
+      if (start !== -1) {
+        words.push(identifier.slice(start, i).toLowerCase());
+        start = -1;
+      }
+      continue;
+    }
+    if (start === -1) {
+      start = i;
+      continue;
+    }
+    if (isAsciiUpper(code)) {
+      const prev = identifier.charCodeAt(i - 1);
+      const next = i + 1 < length ? identifier.charCodeAt(i + 1) : -1;
+      if (isAsciiLower(prev) || isAsciiDigit(prev) || (isAsciiUpper(prev) && isAsciiLower(next))) {
+        words.push(identifier.slice(start, i).toLowerCase());
+        start = i;
+      }
+    }
+  }
+  if (start !== -1) {
+    words.push(identifier.slice(start).toLowerCase());
+  }
+  return words;
 }
 
-function isSensitiveFieldKey(rawKey: string): boolean {
-  const segments = rawKey.split(".").filter((segment) => segment.length > 0);
-  const leaf = segments.at(-1);
-  if (leaf === undefined) return false;
+function extractLastTwoDotSegments(rawKey: string): {
+  readonly leaf: string | undefined;
+  readonly parent: string | undefined;
+} {
+  let end = rawKey.length;
+  let leaf: string | undefined;
+  let parent: string | undefined;
+  while (end > 0) {
+    const dot = rawKey.lastIndexOf(".", end - 1);
+    const segStart = dot + 1;
+    if (segStart < end) {
+      const segment = rawKey.slice(segStart, end);
+      if (leaf === undefined) {
+        leaf = segment;
+      } else {
+        parent = segment;
+        break;
+      }
+    }
+    end = dot;
+  }
+  return { leaf, parent };
+}
+
+type SensitiveFieldKeyKind = "none" | "explicit_credential" | "ambiguous_token";
+
+function hasExplicitCredentialSuffix(word: string): boolean {
+  if (EXPLICIT_CREDENTIAL_EXACT_WORDS.has(word)) return true;
+  for (const suffix of EXPLICIT_CREDENTIAL_SUFFIXES) {
+    if (word.endsWith(suffix)) return true;
+  }
+  return false;
+}
+
+function classifySensitiveFieldKey(rawKey: string): SensitiveFieldKeyKind {
+  const { leaf, parent } = extractLastTwoDotSegments(rawKey);
+  if (leaf === undefined) return "none";
   const words = splitIdentifierWords(leaf);
   const last = words.at(-1);
-  if (last === undefined) return false;
-  if (SENSITIVE_FIELD_LAST_WORDS.has(last)) return true;
+  if (last === undefined) return "none";
+  if (hasExplicitCredentialSuffix(last)) return "explicit_credential";
   if (last === "key") {
     const prev = words.at(-2);
-    return prev !== undefined && SENSITIVE_KEY_PREFIX_WORDS.has(prev);
+    if (
+      prev !== undefined &&
+      (SENSITIVE_KEY_PREFIX_WORDS.has(prev) ||
+        prev.endsWith("api") ||
+        prev.endsWith("secret") ||
+        prev.endsWith("private"))
+    ) {
+      return "explicit_credential";
+    }
+    return "none";
   }
   if (last === "token") {
     const prev = words.at(-2);
-    if (prev !== undefined && NON_CREDENTIAL_TOKEN_PREFIXES.has(prev)) {
-      return false;
+    if (prev !== undefined) {
+      if (NON_CREDENTIAL_TOKEN_PREFIXES.has(prev)) {
+        return "none";
+      }
+      if (
+        EXPLICIT_TOKEN_PREFIX_WORDS.has(prev) ||
+        EXPLICIT_TOKEN_PREFIX_SUFFIXES.some((suffix) => prev.endsWith(suffix))
+      ) {
+        return "explicit_credential";
+      }
+      return "ambiguous_token";
     }
-    const parentSegment = segments.at(-2);
-    if (words.length === 1 && parentSegment !== undefined) {
-      const parentWords = splitIdentifierWords(parentSegment);
+    if (parent !== undefined) {
+      const parentWords = splitIdentifierWords(parent);
       const parentLast = parentWords.at(-1);
-      if (parentLast !== undefined && NON_CREDENTIAL_TOKEN_PREFIXES.has(parentLast)) {
-        return false;
+      if (parentLast !== undefined) {
+        if (NON_CREDENTIAL_TOKEN_PREFIXES.has(parentLast)) {
+          return "none";
+        }
+        if (
+          EXPLICIT_TOKEN_PARENT_WORDS.has(parentLast) ||
+          EXPLICIT_TOKEN_PREFIX_SUFFIXES.some((suffix) => parentLast.endsWith(suffix))
+        ) {
+          return "explicit_credential";
+        }
       }
     }
-    return true;
+    return "ambiguous_token";
   }
-  return false;
+  return "none";
 }
 
 function isSensitiveQuotedValue(rawValue: string): boolean {
@@ -212,23 +385,20 @@ function isSensitiveQuotedValue(rawValue: string): boolean {
   return trimmed.length > 0 && trimmed !== "[REDACTED]";
 }
 
-function isSensitiveUnquotedValue(rawValue: string): boolean {
+function isSensitiveUnquotedValue(rawValue: string, allowNumericExemption: boolean): boolean {
   const trimmed = rawValue.trim();
   if (trimmed.length < 4) return false;
-  if (NUMERIC_LITERAL_PATTERN.test(trimmed)) return false;
+  if (allowNumericExemption && NUMERIC_LITERAL_PATTERN.test(trimmed)) return false;
   if (NON_SECRET_UNQUOTED_VALUES.has(trimmed.toLowerCase())) return false;
   return true;
 }
 
-function matchesSensitiveField(
-  entry: SensitiveFieldPattern,
-  rawKey: string,
-  rawValue: string,
-): boolean {
-  if (!isSensitiveFieldKey(rawKey)) return false;
-  return entry.kind === "quoted"
-    ? isSensitiveQuotedValue(rawValue)
-    : isSensitiveUnquotedValue(rawValue);
+function matchesSensitiveField(parsed: ParsedSensitiveFieldMatch): boolean {
+  const keyKind = classifySensitiveFieldKey(parsed.rawKey);
+  if (keyKind === "none") return false;
+  return parsed.kind === "quoted"
+    ? isSensitiveQuotedValue(parsed.rawValue)
+    : isSensitiveUnquotedValue(parsed.rawValue, keyKind === "ambiguous_token");
 }
 
 const READ_CONTINUATION_SUFFIX = /^(.*)#byteOffset=(\d+)$/;
@@ -458,23 +628,22 @@ export function containsSensitiveToolOutput(text: string): boolean {
       return true;
     }
   }
-  for (const entry of SENSITIVE_FIELD_PATTERNS) {
-    entry.regex.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = entry.regex.exec(text)) !== null) {
-      const rawKey = match[2] ?? match[3] ?? match[4] ?? match[5];
-      const rawValue = match[6];
-      if (
-        rawKey !== undefined &&
-        rawValue !== undefined &&
-        matchesSensitiveField(entry, rawKey, rawValue)
-      ) {
-        entry.regex.lastIndex = 0;
-        return true;
-      }
-    }
-    entry.regex.lastIndex = 0;
+  if (!SENSITIVE_KEY_HINT_PATTERN.test(text)) {
+    return false;
   }
+  SENSITIVE_FIELD_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SENSITIVE_FIELD_PATTERN.exec(text)) !== null) {
+    const parsed = parseSensitiveFieldMatch(match);
+    if (parsed !== null && matchesSensitiveField(parsed)) {
+      SENSITIVE_FIELD_PATTERN.lastIndex = 0;
+      return true;
+    }
+    if (parsed !== null && parsed.kind === "quoted") {
+      SENSITIVE_FIELD_PATTERN.lastIndex = match.index + parsed.prefix.length;
+    }
+  }
+  SENSITIVE_FIELD_PATTERN.lastIndex = 0;
   return false;
 }
 
@@ -491,34 +660,29 @@ export function redactSensitiveToolOutput(text: string): string {
     });
     pattern.lastIndex = 0;
   }
-  for (const entry of SENSITIVE_FIELD_PATTERNS) {
-    entry.regex.lastIndex = 0;
-    redacted = redacted.replace(
-      entry.regex,
-      (
-        match,
-        prefix: string,
-        dqKey?: string,
-        sqKey?: string,
-        escKey?: string,
-        uqKey?: string,
-        rawValue?: string,
-        closingQuote?: string,
-      ) => {
-        const rawKey = dqKey ?? sqKey ?? escKey ?? uqKey;
-        if (
-          rawKey === undefined ||
-          rawValue === undefined ||
-          !matchesSensitiveField(entry, rawKey, rawValue)
-        ) {
-          return match;
-        }
-        return entry.kind === "quoted" && typeof closingQuote === "string"
-          ? `${prefix}[REDACTED]${closingQuote}`
-          : `${prefix}[REDACTED]`;
-      },
-    );
-    entry.regex.lastIndex = 0;
+  if (!SENSITIVE_KEY_HINT_PATTERN.test(redacted)) {
+    return redacted;
+  }
+  SENSITIVE_FIELD_PATTERN.lastIndex = 0;
+  const chunks: Array<string> = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SENSITIVE_FIELD_PATTERN.exec(redacted)) !== null) {
+    const parsed = parseSensitiveFieldMatch(match);
+    if (parsed === null || !matchesSensitiveField(parsed)) {
+      if (parsed !== null && parsed.kind === "quoted") {
+        SENSITIVE_FIELD_PATTERN.lastIndex = match.index + parsed.prefix.length;
+      }
+      continue;
+    }
+    chunks.push(redacted.slice(lastIndex, match.index));
+    chunks.push(`${parsed.prefix}[REDACTED]${parsed.closingQuote}`);
+    lastIndex = match.index + match[0].length;
+  }
+  SENSITIVE_FIELD_PATTERN.lastIndex = 0;
+  if (lastIndex > 0) {
+    chunks.push(redacted.slice(lastIndex));
+    redacted = chunks.join("");
   }
   return redacted;
 }
