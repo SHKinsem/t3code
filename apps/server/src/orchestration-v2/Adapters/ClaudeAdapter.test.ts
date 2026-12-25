@@ -2056,6 +2056,14 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           })
           .pipe(Effect.forkScoped);
         const questionReq = yield* h.harness.awaitRequest((r) => r.kind === "user_input");
+        const offersBeforeSteer = h.claude.offers().length;
+        const declinedSteer = yield* Effect.flip(
+          h.steerTurn(turn, "Do not steer while AskUserQuestion is pending", {
+            creationSource: "mcp",
+          }),
+        );
+        assert.equal(declinedSteer._tag, "ProviderAdapterSteerDeclinedError");
+        assert.equal(h.claude.offers().length, offersBeforeSteer);
         yield* h.runtime.respondToRuntimeRequest({
           requestId: questionReq.id,
           answers: { [longQuestion]: ["Production", "Staging"] },

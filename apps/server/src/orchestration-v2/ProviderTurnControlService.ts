@@ -432,16 +432,27 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          if (storedMessage.creationSource === "server") {
-            const { runtimeRequests } = yield* projections.getThreadRecords(
+          const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const appContext = yield* McpAppModelContext.forProvider(
+            mcpAppModelContext,
+            input.threadId,
+          );
+          if (storedMessage.creationSource === "server" || storedMessage.creationSource === "mcp") {
+            const { runtimeRequests, providerTurns } = yield* projections.getThreadRecords(
               input.threadId,
-              ["runtimeRequests"],
-              { runtimeRequestStatuses: ["pending"] },
+              ["runtimeRequests", "providerTurns"],
+              { runtimeRequestStatuses: ["pending"], runningProviderTurnsOnly: true },
+            );
+            const targetTurns = providerTurns.filter(
+              (turn) =>
+                turn.id === loaded.providerTurn.id ||
+                (loaded.providerTurn.runAttemptId !== null &&
+                  turn.runAttemptId === loaded.providerTurn.runAttemptId),
             );
             if (
               liveQuestionRequestIds({
                 runtimeRequests,
-                providerTurns: [loaded.providerTurn],
+                providerTurns: targetTurns,
               }).length > 0
             ) {
               return yield* new ProviderTurnControlError({
@@ -449,15 +460,13 @@ export const layer: Layer.Layer<
                 operation: "steer",
                 providerTurnId: input.providerTurnId,
                 steerDeclined: true,
-                cause: "A live user question arrived before the server wake was steered.",
+                cause:
+                  storedMessage.creationSource === "mcp"
+                    ? "A live user question arrived before the agent steer was sent."
+                    : "A live user question arrived before the server wake was steered.",
               });
             }
           }
-          const message = withMessageReferences(storedMessage, loaded.session.value, false);
-          const appContext = yield* McpAppModelContext.forProvider(
-            mcpAppModelContext,
-            input.threadId,
-          );
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

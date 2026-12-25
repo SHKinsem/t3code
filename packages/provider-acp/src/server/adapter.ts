@@ -13367,6 +13367,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   detail: `Provider turn ${turnInput.providerTurnId} is not active and cannot be steered.`,
                 });
               }
+              const hasPendingUserInput = (
+                targetProviderTurnId: ProviderAdapter.ProviderAdapterSteerInput["providerTurnId"],
+              ) =>
+                Ref.get(pendingRuntimeRequests).pipe(
+                  Effect.map((current) =>
+                    Array.from(current.values()).some(
+                      (entry) =>
+                        entry.type === "user_input" &&
+                        entry.runtimeRequest.providerTurnId === targetProviderTurnId,
+                    ),
+                  ),
+                );
+              if (yield* hasPendingUserInput(context.providerTurnId)) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              }
               // An agent that drops an early cancel drops an early steer too.
               const startHold = flavor.cancelAfterPromptStarts;
               if (startHold !== undefined) {
@@ -13405,6 +13424,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     : appContextEntries.map(formatAcpAppContextEntry).join("\n");
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
+              if (yield* hasPendingUserInput(context.providerTurnId)) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              }
               const steerId = yield* steering.send(
                 runtime,
                 context.nativeThreadId,

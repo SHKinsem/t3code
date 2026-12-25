@@ -594,3 +594,116 @@ it.effect(
       assert.deepEqual(calls, []);
     }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
 );
+
+it.effect.each(["server", "mcp"] as const)(
+  "declines %s steer when a live question arrives during async McpAppModelContext.forProvider",
+  (creationSource) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const steerMessageId = MessageId.make(`message:control:race:${creationSource}`);
+      const liveQuestionId = RuntimeRequestId.make(`request:control:race:${creationSource}`);
+      yield* eventSink.write({
+        events: [
+          ...fixtureEvents(now),
+          {
+            id: EventId.make(`control:race-message:${creationSource}`),
+            type: "message.updated",
+            threadId,
+            runId,
+            nodeId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: steerMessageId,
+              threadId,
+              runId,
+              nodeId,
+              role: "user",
+              text: "Steer racing with async question arrival.",
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+
+      const calls: Array<string> = [];
+      let forThreadCalls = 0;
+      const runtime = makeControlSession(now, calls);
+      const layerSessions = makeControlSessionManagerLayer(runtime);
+      const raceMcpAppModelContext = Layer.succeed(
+        McpAppModelContext.McpAppModelContext,
+        McpAppModelContext.McpAppModelContext.of({
+          set: () => Effect.void,
+          forThread: () =>
+            Effect.gen(function* () {
+              forThreadCalls += 1;
+              yield* eventSink
+                .write({
+                  events: [
+                    {
+                      id: EventId.make(`control:race-question:${creationSource}`),
+                      type: "runtime-request.updated",
+                      threadId,
+                      runId,
+                      nodeId,
+                      providerInstanceId,
+                      occurredAt: now,
+                      payload: {
+                        id: liveQuestionId,
+                        nodeId,
+                        providerTurnId,
+                        nativeRequestRef: null,
+                        kind: "user_input",
+                        status: "pending",
+                        responseCapability: { type: "live", providerSessionId },
+                        createdAt: now,
+                        resolvedAt: null,
+                      },
+                    },
+                  ],
+                })
+                .pipe(Effect.orDie);
+              return [];
+            }),
+        }),
+      );
+
+      const error = yield* Effect.gen(function* () {
+        const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+        return yield* Effect.flip(
+          control.steer({
+            threadId,
+            providerThreadId,
+            providerTurnId,
+            providerSessionId,
+            messageId: steerMessageId,
+          }),
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderTurnControlService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, store),
+                Layer.succeed(EventSink.EventSinkV2, eventSink),
+                layerSessions,
+                raceMcpAppModelContext,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      assert.equal(forThreadCalls, 1);
+      assert.equal(error._tag, "ProviderTurnControlError");
+      assert.equal(error.steerDeclined, true);
+      assert.deepEqual(calls, []);
+    }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
+);

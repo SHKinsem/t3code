@@ -5777,6 +5777,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
             });
           }
+          const hasPendingUserInput = (
+            targetProviderTurnId: ProviderAdapter.ProviderAdapterSteerInput["providerTurnId"],
+          ) =>
+            [...pending.values()].some(
+              (entry) =>
+                entry.request.kind === "user_input" &&
+                entry.request.providerTurnId === targetProviderTurnId,
+            );
+          if (hasPendingUserInput(turn.providerTurn.id)) {
+            return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+              driver,
+              providerThreadId: steerInput.providerThread.id,
+              providerTurnId: steerInput.providerTurnId,
+            });
+          }
           const inboxID = steerPromptId(sessionId, steerInput.message.messageId);
           if (turn.settledInbox.has(inboxID)) return;
           const steer = {
@@ -5837,6 +5852,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: OPENCODE_PROVIDER,
                   detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
+                });
+              }
+              if (hasPendingUserInput(turn.providerTurn.id)) {
+                releaseSubmission(false);
+                if (state.active === turn) yield* endIfSettled(state, turn);
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver,
+                  providerThreadId: steerInput.providerThread.id,
+                  providerTurnId: steerInput.providerTurnId,
                 });
               }
               // OpenCode can deliver before session.prompt returns.

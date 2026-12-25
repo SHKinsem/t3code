@@ -4516,6 +4516,21 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
               return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
             }
+            const hasPendingUserInput = (
+              targetProviderTurnId: ProviderAdapter.ProviderAdapterSteerInput["providerTurnId"],
+            ) =>
+              Array.from(pendingPrompts.values()).some(
+                (prompt) =>
+                  prompt.runtimeRequest.kind === "user_input" &&
+                  prompt.runtimeRequest.providerTurnId === targetProviderTurnId,
+              );
+            if (hasPendingUserInput(turn.providerTurn.id)) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: PI_PROVIDER,
+                providerThreadId: steerInput.providerThread.id,
+                providerTurnId: steerInput.providerTurnId,
+              });
+            }
             const compactCommand = parsePiCompactCommand(steerInput.message.text);
             const payload =
               compactCommand === null
@@ -4530,6 +4545,13 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               Effect.gen(function* () {
                 if (threadState?.activeTurn !== turn) {
                   return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
+                }
+                if (hasPendingUserInput(turn.providerTurn.id)) {
+                  return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver: PI_PROVIDER,
+                    providerThreadId: steerInput.providerThread.id,
+                    providerTurnId: steerInput.providerTurnId,
+                  });
                 }
                 if (compactCommand !== null) {
                   turn.manualCompactInFlight = true;
@@ -4557,14 +4579,15 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           },
           (effect, steerInput) =>
             effect.pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: PI_PROVIDER,
-                    providerThreadId: steerInput.providerThread.id,
-                    providerTurnId: steerInput.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterSteerDeclinedError"
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterSteerRunError({
+                      driver: PI_PROVIDER,
+                      providerThreadId: steerInput.providerThread.id,
+                      providerTurnId: steerInput.providerTurnId,
+                      cause,
+                    }),
               ),
             ),
         ),

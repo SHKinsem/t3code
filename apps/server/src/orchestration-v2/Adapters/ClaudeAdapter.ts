@@ -6478,6 +6478,7 @@ type PendingClaudeRuntimeRequest =
     }
   | {
       readonly type: "user_input";
+      readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
     };
 
@@ -15319,6 +15320,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
+                providerTurnId: context.providerTurnId,
                 answers,
               });
               return updated;
@@ -17381,6 +17383,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,
               });
             }
+            const hasPendingUserInput = (targetProviderTurnId: OrchestrationV2ProviderTurn["id"]) =>
+              Ref.get(pendingRuntimeRequests).pipe(
+                Effect.map((current) =>
+                  Array.from(current.values()).some(
+                    (entry) =>
+                      entry.type === "user_input" && entry.providerTurnId === targetProviderTurnId,
+                  ),
+                ),
+              );
+            if (yield* hasPendingUserInput(currentTurn.providerTurnId)) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: CLAUDE_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
+            }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             if (hasClaudeSkillMention(turnInput.message.text)) {
@@ -17482,6 +17500,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             };
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
+            }
+            if (yield* hasPendingUserInput(currentTurn.providerTurnId)) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: CLAUDE_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
             }
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never

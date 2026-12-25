@@ -2311,7 +2311,29 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               turn.compact
             )
               return yield* protocolError("This Muse turn cannot be steered");
+            const hasPendingUserInput = (
+              targetProviderTurnId: ProviderAdapter.ProviderAdapterSteerInput["providerTurnId"],
+            ) =>
+              [...pending.values()].some(
+                (entry) =>
+                  entry.request.kind === "user_input" &&
+                  entry.request.providerTurnId === targetProviderTurnId,
+              );
+            if (hasPendingUserInput(turn.providerTurn.id)) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: MUSE_PROVIDER,
+                providerThreadId: args.providerThread.id,
+                providerTurnId: args.providerTurnId,
+              });
+            }
             const parts = yield* prompt(args.message);
+            if (hasPendingUserInput(turn.providerTurn.id)) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: MUSE_PROVIDER,
+                providerThreadId: args.providerThread.id,
+                providerTurnId: args.providerTurnId,
+              });
+            }
             const result = yield* request("turn/steer", {
               expectedTurnId: turn.nativeId,
               input: parts,
@@ -2322,14 +2344,15 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           (effect, args) =>
             effect.pipe(
               commands.withPermits(1),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: MUSE_PROVIDER,
-                    providerThreadId: args.providerThread.id,
-                    providerTurnId: args.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterSteerDeclinedError"
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterSteerRunError({
+                      driver: MUSE_PROVIDER,
+                      providerThreadId: args.providerThread.id,
+                      providerTurnId: args.providerTurnId,
+                      cause,
+                    }),
               ),
             ),
         ),
