@@ -14671,13 +14671,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         now,
       });
     }
+    const targetActiveTurn =
+      target?.status === "running"
+        ? projection.providerTurns.find(
+            (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
+          )
+        : undefined;
+    if (
+      queuedRun.steerWhenReadyRunId !== undefined &&
+      (queuedMessage.creationSource === "server" || queuedMessage.creationSource === "mcp") &&
+      targetActiveTurn !== undefined &&
+      liveQuestionRequestIds({
+        runtimeRequests: projection.runtimeRequests,
+        providerTurns: [targetActiveTurn],
+      }).length > 0
+    ) {
+      const { steerWhenReadyRunId: _cleared, ...queued } = queuedRun;
+      yield* emitEvent({
+        type: "run.updated",
+        threadId: command.threadId,
+        runId: queuedRun.id,
+        nodeId: queuedRootNode.id,
+        providerInstanceId: queuedRun.providerInstanceId,
+        occurredAt: now,
+        payload: queued,
+      });
+      return;
+    }
     if (
       (target?.status === "preparing" ||
         target?.status === "starting" ||
-        (target?.status === "running" &&
-          !projection.providerTurns.some(
-            (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-          ))) &&
+        (target?.status === "running" && targetActiveTurn === undefined)) &&
       !(yield* stopReachedRun(command, command.threadId, target.id))
     ) {
       if (yield* limitForbidsParkedSteer) {

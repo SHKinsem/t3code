@@ -16,6 +16,7 @@ import {
   ProviderSessionId,
   type ProviderUserInputAnswers,
   type RuntimeMode,
+  type RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -4483,6 +4484,216 @@ describe("AcpAdapter", () => {
               event.turnItem.type === "system_notice" && event.turnItem.level === "warning",
           );
         assert.equal(warnings.length, 2);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "allows active current-turn native child and sessionless elicitations while rejecting finished or prior-turn native children",
+    () =>
+      Effect.gen(function* () {
+        let activeChildResponse: EffectAcpSchema.CreateElicitationResponse | undefined;
+        let sessionlessResponse: EffectAcpSchema.CreateElicitationResponse | undefined;
+        let finishedChildResponse: EffectAcpSchema.CreateElicitationResponse | undefined;
+        let priorTurnChildResponse: EffectAcpSchema.CreateElicitationResponse | undefined;
+        let promptIndex = 0;
+
+        const schema = {
+          type: "object",
+          properties: { answer: { type: "string" } },
+          required: ["answer"],
+        } as const;
+
+        const acp = yield* openAcpHarness({
+          continuation: true,
+          runtimeMode: "full-access",
+          flavor: {
+            followAgentWorkState: true,
+            extractSubagentSessionEvent: (notification) => {
+              const meta = (notification.update as { readonly _meta?: Record<string, unknown> })
+                ._meta;
+              if (meta?.testSubagentEvent === "state") {
+                return {
+                  type: "state",
+                  childSessionId: String(meta.childSessionId),
+                  parentSessionId: String(meta.parentSessionId),
+                  status: meta.status as "running" | "completed" | "failed" | "cancelled",
+                  result: typeof meta.result === "string" ? meta.result : null,
+                  title: typeof meta.title === "string" ? meta.title : null,
+                };
+              }
+              if (meta?.testSubagentEvent === "delegation") {
+                return {
+                  type: "delegation",
+                  childSessionId: String(meta.childSessionId),
+                  parentSessionId: String(meta.parentSessionId),
+                  delegationId: String(meta.delegationId),
+                  prompt: String(meta.prompt),
+                };
+              }
+              return undefined;
+            },
+          },
+          runtime: {
+            onPrompt: Effect.fn("nativeChildElicitation.onPrompt")(function* (_p, _o, ctrl) {
+              promptIndex += 1;
+              if (promptIndex === 1) {
+                yield* ctrl.emitSessionUpdate(u.user("turn 1"));
+                // Announce and delegate an active native child owned by Turn 1.
+                yield* ctrl.emitSessionUpdate(
+                  u.msg("", undefined, {
+                    testSubagentEvent: "state",
+                    childSessionId: "child-active",
+                    parentSessionId: SESSION_ID,
+                    status: "running",
+                    title: "Active child",
+                  }),
+                );
+                yield* ctrl.emitSessionUpdate(
+                  u.msg("", undefined, {
+                    testSubagentEvent: "delegation",
+                    childSessionId: "child-active",
+                    parentSessionId: SESSION_ID,
+                    delegationId: "del-active",
+                    prompt: "Help in turn 1",
+                  }),
+                );
+
+                // 1. Active native child belonging to Turn 1 is allowed to prompt.
+                activeChildResponse = yield* ctrl.requestElicitation({
+                  sessionId: "child-active",
+                  message: "Active child question",
+                  mode: "form",
+                  requestedSchema: schema,
+                });
+
+                // 2. Valid sessionless elicitation (omitting sessionId) remains allowed.
+                sessionlessResponse = yield* ctrl.requestElicitation({
+                  message: "Sessionless question",
+                  mode: "form",
+                  requestedSchema: schema,
+                } as unknown as EffectAcpSchema.CreateElicitationRequest);
+
+                // 3. Once the native child finishes, residual elicitations from it must be cancelled.
+                yield* ctrl.emitSessionUpdate(
+                  u.msg("", undefined, {
+                    testSubagentEvent: "state",
+                    childSessionId: "child-active",
+                    parentSessionId: SESSION_ID,
+                    status: "completed",
+                    result: "Done.",
+                  }),
+                );
+                finishedChildResponse = yield* ctrl.requestElicitation({
+                  sessionId: "child-active",
+                  message: "Stale finished child question",
+                  mode: "form",
+                  requestedSchema: schema,
+                });
+
+                // Announce a second child that ends as failed in Turn 1 (still stays in nativeChildren).
+                yield* ctrl.emitSessionUpdate(
+                  u.msg("", undefined, {
+                    testSubagentEvent: "state",
+                    childSessionId: "child-prior-turn",
+                    parentSessionId: SESSION_ID,
+                    status: "running",
+                    title: "Prior turn child",
+                  }),
+                );
+                yield* ctrl.emitSessionUpdate(
+                  u.msg("", undefined, {
+                    testSubagentEvent: "delegation",
+                    childSessionId: "child-prior-turn",
+                    parentSessionId: SESSION_ID,
+                    delegationId: "del-prior-turn",
+                    prompt: "Left over from turn 1",
+                  }),
+                );
+                yield* ctrl.emitSessionUpdate(
+                  u.msg("", undefined, {
+                    testSubagentEvent: "state",
+                    childSessionId: "child-prior-turn",
+                    parentSessionId: SESSION_ID,
+                    status: "failed",
+                    result: "Errored.",
+                  }),
+                );
+                yield* ctrl.emitSessionUpdate({
+                  sessionUpdate: "state_update",
+                  state: "idle",
+                  stopReason: "end_turn",
+                } as unknown as EffectAcpSchema.SessionUpdate);
+                return END_TURN;
+              }
+
+              // Turn 2: residual elicitations from Turn 1's finished children must not inject into Turn 2.
+              yield* ctrl.emitSessionUpdate(u.user("turn 2"));
+              priorTurnChildResponse = yield* ctrl.requestElicitation({
+                sessionId: "child-prior-turn",
+                message: "Prior turn stale child question",
+                mode: "form",
+                requestedSchema: schema,
+              });
+              yield* ctrl.emitSessionUpdate({
+                sessionUpdate: "state_update",
+                state: "idle",
+                stopReason: "end_turn",
+              } as unknown as EffectAcpSchema.SessionUpdate);
+              return END_TURN;
+            }),
+          },
+        });
+
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        const awaitQuestion = (excludeRequestId?: RuntimeRequestId) =>
+          acp.harness.awaitEvent(
+            (
+              e,
+            ): e is Extract<typeof e, { type: "turn_item.updated" }> & {
+              readonly turnItem: Extract<
+                Extract<typeof e, { type: "turn_item.updated" }>["turnItem"],
+                { type: "user_input_request" }
+              >;
+            } =>
+              e.type === "turn_item.updated" &&
+              e.turnItem.type === "user_input_request" &&
+              e.turnItem.status === "waiting" &&
+              e.turnItem.requestId !== excludeRequestId,
+          );
+
+        const q1 = yield* awaitQuestion();
+        yield* t1.respond({
+          requestId: q1.turnItem.requestId,
+          answers: { [q1.turnItem.questions[0]!.id]: "from-active-child" },
+        });
+
+        const q2 = yield* awaitQuestion(q1.turnItem.requestId);
+        yield* t1.respond({
+          requestId: q2.turnItem.requestId,
+          answers: { [q2.turnItem.questions[0]!.id]: "from-sessionless" },
+        });
+
+        assert.equal((yield* t1.awaitTerminal()).status, "completed");
+        assert.deepStrictEqual(activeChildResponse, {
+          action: "accept",
+          content: { answer: "from-active-child" },
+        });
+        assert.deepStrictEqual(sessionlessResponse, {
+          action: "accept",
+          content: { answer: "from-sessionless" },
+        });
+        assert.deepStrictEqual(finishedChildResponse, { action: "cancel" });
+
+        const requestsAfterTurn1 = acp.eventsOf("runtime_request.updated").length;
+        const t2 = yield* acp.thread.startTurn("turn 2");
+        assert.equal((yield* t2.awaitTerminal()).status, "completed");
+        assert.deepStrictEqual(priorTurnChildResponse, { action: "cancel" });
+        // Neither the finished child in Turn 1 nor the prior-turn child in Turn 2 registered a request.
+        const uniqueRequestIds = new Set(
+          acp.eventsOf("runtime_request.updated").map((event) => event.runtimeRequest.id),
+        );
+        assert.equal(uniqueRequestIds.size, 2);
+        assert.equal(acp.eventsOf("runtime_request.updated").length, requestsAfterTurn1);
       }).pipe(Effect.provide(layerTest)),
   );
 

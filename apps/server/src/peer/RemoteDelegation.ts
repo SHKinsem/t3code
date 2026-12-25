@@ -75,6 +75,7 @@ import {
   remoteApprovalPrefix,
   remoteQuestionNotice,
   remoteQuestionPrefix,
+  runtimeRequestCursor,
 } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -159,7 +160,7 @@ export class RemoteDelegation extends Context.Service<
     readonly followUp: (
       scope: McpInvocationContext.McpInvocationScope,
       environmentId: EnvironmentId,
-      request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId">,
+      request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId" | "outputSchema">,
       sent: OrchestratorMcpThreadSendResult,
     ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
     /**
@@ -182,6 +183,7 @@ export class RemoteDelegation extends Context.Service<
     readonly runStatus: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
+      options?: { readonly requireLatest?: boolean },
     ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
     /**
      * Follows every open remote task until it ends, including after a
@@ -846,6 +848,7 @@ const make = Effect.gen(function* () {
             threadId: sent.threadId,
             label: existing.remoteChild.label,
             runId: sent.runId,
+            ...(request.outputSchema === undefined ? {} : { hasOutputSchema: true }),
           },
           completionWake: "always",
           ...(sent.delivery === "queued" ? { queued: true } : {}),
@@ -885,7 +888,11 @@ const make = Effect.gen(function* () {
             );
       if (taskId === undefined) return sent;
       yield* ensureFollowing(parentThreadId, taskId);
-      return { ...sent, taskId, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
+      return {
+        ...sent,
+        taskId,
+        ...(request.outputSchema === undefined ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
+      };
     },
   );
 
@@ -1506,6 +1513,10 @@ const make = Effect.gen(function* () {
         ),
       );
     const pending = task.status === "pending";
+    const waitOptions: PeerForwarding.PeerForwardingWaitOptions = {
+      questionCursor: runtimeRequestCursor(questions),
+      approvalCursor: runtimeRequestCursor(approvals),
+    };
     const waited = yield* forwarding
       .waitForThread(
         scope,
@@ -1520,8 +1531,7 @@ const make = Effect.gen(function* () {
           // An older peer ignores this and reports the run alone.
           untilDelegatedWorkSettled: true,
         },
-        canonicalJsonDigest([...questions].toSorted()),
-        canonicalJsonDigest([...approvals].toSorted()),
+        waitOptions,
       )
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
@@ -1680,9 +1690,20 @@ const make = Effect.gen(function* () {
     Effect.suspend(() => {
       const running = following.get(taskId);
       if (running !== undefined) {
-        for (const id of questions) running.questions.add(id);
-        for (const id of approvals) running.approvals.add(id);
-        if (rerunIfActive) running.again = true;
+        let addedRecovery = false;
+        for (const id of questions) {
+          if (!running.questions.has(id)) {
+            running.questions.add(id);
+            addedRecovery = true;
+          }
+        }
+        for (const id of approvals) {
+          if (!running.approvals.has(id)) {
+            running.approvals.add(id);
+            addedRecovery = true;
+          }
+        }
+        if (rerunIfActive || addedRecovery) running.again = true;
         return Effect.void;
       }
       const state = {
@@ -1801,7 +1822,11 @@ const make = Effect.gen(function* () {
   );
 
   const runStatus = Effect.fn("RemoteDelegation.runStatus")(
-    function* (scope: ThreadScope, task: OrchestrationV2Subagent) {
+    function* (
+      scope: ThreadScope,
+      task: OrchestrationV2Subagent,
+      options?: { readonly requireLatest?: boolean },
+    ) {
       const remote = task.remoteChild;
       if (remote?.runId === undefined) return null;
       const read = yield* forwarding.readThread(
@@ -1809,27 +1834,53 @@ const make = Effect.gen(function* () {
         remote.environmentId,
         { threadId: remote.threadId, limit: 1, runLimit: 50 },
       );
+      if (options?.requireLatest === true && read.thread.latestRunId !== remote.runId) {
+        return null;
+      }
       return read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null;
     },
     Effect.orElseSucceed(() => null),
   );
 
   const reconcileOpenTasks = Effect.fn("RemoteDelegation.reconcileOpenTasks")(function* (
-    includeQueuedQuestions: boolean,
+    recoveredParents: Set<ThreadId> | null,
   ) {
     const open = yield* projections.getOpenRemoteDelegatedTasks;
+    let completedInitialScan = true;
     yield* Effect.forEach(
       Map.groupBy(open, (task) => task.parentThreadId),
       Effect.fn("RemoteDelegation.recoverParent")(function* ([parentThreadId, tasks]) {
+        const needsInitialScan = recoveredParents !== null && !recoveredParents.has(parentThreadId);
         const queuedQuestions = new Map<string, Set<RuntimeRequestId>>();
         const queuedApprovals = new Map<string, Set<RuntimeRequestId>>();
-        if (includeQueuedQuestions) {
+        if (needsInitialScan) {
           // An answer or approval decision while this server was down must also withdraw the queued wake.
-          const { runs } = yield* threads
+          const loaded = yield* threads
             .getThreadRecords(parentThreadId, ["runs"], {
               runStatuses: ["queued"],
             })
-            .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+            .pipe(
+              Effect.asSome,
+              Effect.catchCause((cause) =>
+                Effect.logWarning("remote-delegation.recover-queued-wakes-failed", {
+                  parentThreadId,
+                  cause,
+                }).pipe(Effect.as(Option.none())),
+              ),
+            );
+          if (Option.isNone(loaded)) {
+            completedInitialScan = false;
+            yield* Effect.forEach(
+              tasks.filter(({ needsStop }) => needsStop === true),
+              ({ taskId }) =>
+                followOne(parentThreadId, taskId, undefined, true).pipe(
+                  Effect.forkIn(followers, { startImmediately: true }),
+                  Effect.asVoid,
+                ),
+              { concurrency: "unbounded", discard: true },
+            );
+            return;
+          }
           const recordQueued = (
             userMessageId: string,
             prefix: string,
@@ -1845,22 +1896,19 @@ const make = Effect.gen(function* () {
             ids.add(RuntimeRequestId.make(id));
             target.set(key, ids);
           };
-          for (const { userMessageId } of runs) {
+          for (const { userMessageId } of loaded.value.runs) {
             if (!userMessageId) continue;
             recordQueued(userMessageId, REMOTE_QUESTION_MESSAGE_PREFIX, queuedQuestions);
             recordQueued(userMessageId, REMOTE_APPROVAL_MESSAGE_PREFIX, queuedApprovals);
           }
+          recoveredParents.add(parentThreadId);
         }
         yield* Effect.forEach(
           tasks,
           ({ taskId, needsStop }) => {
             const encodedTaskId = encodeURIComponent(taskId);
-            const taskQuestions = includeQueuedQuestions
-              ? queuedQuestions.get(encodedTaskId)
-              : undefined;
-            const taskApprovals = includeQueuedQuestions
-              ? queuedApprovals.get(encodedTaskId)
-              : undefined;
+            const taskQuestions = needsInitialScan ? queuedQuestions.get(encodedTaskId) : undefined;
+            const taskApprovals = needsInitialScan ? queuedApprovals.get(encodedTaskId) : undefined;
             return needsStop === true
               ? followOne(parentThreadId, taskId, taskQuestions, true, taskApprovals).pipe(
                   Effect.forkIn(followers, { startImmediately: true }),
@@ -1876,6 +1924,7 @@ const make = Effect.gen(function* () {
         discard: true,
       },
     );
+    return completedInitialScan;
   });
 
   const start: RemoteDelegation["Service"]["start"] = () =>
@@ -1902,12 +1951,16 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),
         );
-        let first = true;
+        let initialRecoveryComplete = false;
+        const recoveredParents = new Set<ThreadId>();
         yield* Effect.suspend(() =>
-          reconcileOpenTasks(first).pipe(
-            Effect.tap(() =>
+          reconcileOpenTasks(initialRecoveryComplete ? null : recoveredParents).pipe(
+            Effect.tap((completedInitialScan) =>
               Effect.sync(() => {
-                first = false;
+                if (completedInitialScan) {
+                  initialRecoveryComplete = true;
+                  recoveredParents.clear();
+                }
               }),
             ),
           ),

@@ -10,7 +10,6 @@ import type {
   ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
 import {
-  canonicalJsonDigest,
   type ChatAttachment,
   CommandId,
   isCompactionCommandMessage,
@@ -95,6 +94,11 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
+import {
+  runtimeRequestCursor,
+  sortByRuntimeRequestId,
+  sortRuntimeRequestIds,
+} from "../peer/remoteQuestion.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
@@ -1589,11 +1593,11 @@ const make = Effect.gen(function* () {
         }
       }
       return {
-        pendingQuestionRequestIds: pendingQuestionRequestIds.toSorted(),
-        pendingNonBlockingQuestionRequestIds: pendingNonBlockingQuestionRequestIds.toSorted(),
-        pendingApprovals: pendingApprovals.toSorted((left, right) =>
-          left.requestId.localeCompare(right.requestId),
+        pendingQuestionRequestIds: sortRuntimeRequestIds(pendingQuestionRequestIds),
+        pendingNonBlockingQuestionRequestIds: sortRuntimeRequestIds(
+          pendingNonBlockingQuestionRequestIds,
         ),
+        pendingApprovals: sortByRuntimeRequestId(pendingApprovals),
       };
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (snapshot: {
@@ -1616,10 +1620,10 @@ const make = Effect.gen(function* () {
         const pending = yield* pendingActiveRequests(delegated?.runs ?? [current.run]);
         const questionChanged =
           input.questionCursor !== undefined &&
-          canonicalJsonDigest(pending.pendingQuestionRequestIds) !== input.questionCursor;
+          runtimeRequestCursor(pending.pendingQuestionRequestIds) !== input.questionCursor;
         const approvalChanged =
           input.approvalCursor !== undefined &&
-          canonicalJsonDigest(pending.pendingApprovals.map((entry) => entry.requestId)) !==
+          runtimeRequestCursor(pending.pendingApprovals.map((entry) => entry.requestId)) !==
             input.approvalCursor;
         if (questionChanged || approvalChanged) {
           return {

@@ -925,6 +925,9 @@ const makeLaptop = (
     readonly workspaceRoot?: string;
     readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly projectContextPrompt?: string;
+    readonly wrapThreads?: (
+      threads: ThreadManagement.ThreadManagementService["Service"],
+    ) => ThreadManagement.ThreadManagementService["Service"];
   },
 ) =>
   Effect.gen(function* () {
@@ -993,10 +996,12 @@ const makeLaptop = (
               ThreadManagement.ThreadManagementService,
               Effect.gen(function* () {
                 const threads = yield* ThreadManagement.ThreadManagementService;
+                const wrapped =
+                  options?.wrapThreads === undefined ? threads : options.wrapThreads(threads);
                 return {
-                  ...threads,
+                  ...wrapped,
                   getThreadEventSequence: (threadId: ThreadId) =>
-                    beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
+                    beforeFollow.pipe(Effect.andThen(wrapped.getThreadEventSequence(threadId))),
                 };
               }),
             ),
@@ -3443,6 +3448,342 @@ it.effect(
           next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
         });
         expect((followUpSend.structuredContent as { taskId?: NodeId }).taskId).toBeDefined();
+
+        // Tracked remote follow-up with outputSchema persists hasOutputSchema and omits next.
+        const schemaFollowUp = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Return structured summary.",
+          mode: "queue",
+          outputSchema: {
+            type: "object",
+            properties: { ok: { type: "boolean" } },
+            required: ["ok"],
+          },
+        });
+        expect(schemaFollowUp.isError, JSON.stringify(schemaFollowUp.content)).toBe(false);
+        const schemaTaskId = (schemaFollowUp.structuredContent as { taskId?: NodeId }).taskId;
+        expect(schemaTaskId).toBeDefined();
+        expect(schemaFollowUp.structuredContent).not.toHaveProperty("next");
+        const schemaTask = (yield* a.orchestrator.getThreadProjection(
+          parentThreadId,
+        )).subagents.find((task) => task.id === schemaTaskId);
+        expect(schemaTask?.remoteChild?.hasOutputSchema).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "blocks without tight polling on mixed-case concurrent remote approvals and wakes on change",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+        const run = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        const upperId = RuntimeRequestId.make("request:ZebraApproval");
+        const lowerId = RuntimeRequestId.make("request:alphaApproval");
+        const makeApproval = (id: RuntimeRequestId, status: "pending" | "resolved") => ({
+          id,
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command" as const,
+          status,
+          responseCapability: {
+            type: "live" as const,
+            providerSessionId: ProviderSessionId.make("session:box-mixed"),
+          },
+          createdAt: now,
+          resolvedAt: status === "resolved" ? now : null,
+        });
+
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:remote-mixed-approval-lower"),
+              type: "runtime-request.updated",
+              threadId: remoteThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: makeApproval(lowerId, "pending"),
+            },
+            {
+              id: EventId.make("event:remote-mixed-approval-upper"),
+              type: "runtime-request.updated",
+              threadId: remoteThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: makeApproval(upperId, "pending"),
+            },
+          ],
+        });
+
+        const awaitWakeFor = (requestId: RuntimeRequestId) =>
+          a.orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: 0,
+              eventType: "message.updated",
+            })
+            .pipe(
+              Stream.filterMap(({ event }) =>
+                event.type === "message.updated" && event.payload.text.includes(requestId)
+                  ? Result.succeed(event.payload)
+                  : Result.failVoid,
+              ),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            );
+
+        const [lowerWake, upperWake] = yield* Effect.all([
+          awaitWakeFor(lowerId),
+          awaitWakeFor(upperId),
+        ]);
+
+        // After syncing both mixed-case approvals, the follower must stay blocked on a single
+        // long-poll rather than spinning in a tight cursor-mismatch loop.
+        const waitsAfterSync = (yield* Ref.get(thread.waitedFor)).length;
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const waitsAfterIdle = (yield* Ref.get(thread.waitedFor)).length;
+        expect(waitsAfterIdle - waitsAfterSync).toBeLessThanOrEqual(1);
+
+        // Resolving one approval wakes the blocked follower immediately and cancels only its wake.
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:remote-mixed-approval-lower-resolved"),
+              type: "runtime-request.updated",
+              threadId: remoteThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: makeApproval(lowerId, "resolved"),
+            },
+          ],
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === lowerWake.id &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.runHead,
+          );
+
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(
+          parent.runs.find((candidate) => candidate.userMessageId === upperWake.id)?.status,
+        ).toBe("queued");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "retries initial restart recovery when reading queued runs fails so resolved remote approvals are still withdrawn",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linksBefore = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        yield* linkTo(Context.get(linksBefore, PeerLinks.PeerLinks), b, "full-access");
+
+        // Before the restart: delegate, raise a remote approval wake in the parent, then shut down.
+        const remoteThreadId = ThreadId.make("thread:box:restart-approval-retry");
+        const before = yield* makeLaptop(database, offers, linksBefore);
+        yield* seedParent(before);
+        yield* before.orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("command:create:box-restart-approval"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: remoteThreadId,
+          projectId: boxProject,
+          title: "Box approval restart",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const now = yield* DateTime.now;
+        const boxRootNodeId = NodeId.make(`node:root:${boxRunId}`);
+        const boxUserMessageId = MessageId.make(`msg:${boxRunId}`);
+        yield* before.sink.write({
+          commandId: CommandId.make("command:seed:box-restart-approval-run"),
+          events: [
+            {
+              id: EventId.make("event:seed-box-restart-node"),
+              type: "node.updated",
+              threadId: remoteThreadId,
+              runId: boxRunId,
+              nodeId: boxRootNodeId,
+              driver,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: boxRootNodeId,
+                threadId: remoteThreadId,
+                runId: boxRunId,
+                parentNodeId: null,
+                rootNodeId: boxRootNodeId,
+                kind: "root_turn",
+                status: "running",
+                countsForRun: true,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            {
+              id: EventId.make("event:seed-box-restart-run"),
+              type: "run.updated",
+              threadId: remoteThreadId,
+              runId: boxRunId,
+              nodeId: boxRootNodeId,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: boxRunId,
+                threadId: remoteThreadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: boxUserMessageId,
+                rootNodeId: boxRootNodeId,
+                activeAttemptId: RunAttemptId.make("attempt:box-restart:1"),
+                status: "running",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        yield* Ref.set(thread.launched, remoteThreadId);
+        yield* Ref.set(thread.real, before.threads);
+
+        // Record the open remote task and a pre-restart queued approval wake in the parent.
+        const taskCommandId = CommandId.make("command:remote-task:restart-approval-retry");
+        const recorded = yield* before.orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: taskCommandId,
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Run remote migration",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild: {
+            environmentId: box.environmentId,
+            threadId: remoteThreadId,
+            label: "Box",
+            runId: boxRunId,
+          },
+          completionWake: "always",
+        });
+        const taskEvent = recorded.storedEvents.find(
+          (stored) => stored.event.type === "subagent.updated",
+        );
+        const taskId =
+          taskEvent?.event.type === "subagent.updated"
+            ? taskEvent.event.payload.id
+            : yield* Effect.die("expected subagent.updated");
+        const approvalId = RuntimeRequestId.make("request:pre-restart-approval");
+        const approvalWakeMessageId = MessageId.make(
+          `message:remote-approval:${encodeURIComponent(taskId)}:${approvalId}`,
+        );
+        yield* before.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:seed-pre-restart-approval-wake"),
+          threadId: parentThreadId,
+          messageId: approvalWakeMessageId,
+          text: `Delegated task ${taskId} is blocked waiting for user approval (command) (requestId ${approvalId}).`,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+
+        // After restart: the approval is already resolved on the box (no pending approvals left),
+        // and the first queued-runs read during startup reconciliation fails transiently.
+        const reconcile = yield* steppedRetries;
+        let queuedReadAttempts = 0;
+        const after = yield* makeLaptop(database, offers, linksBefore, Effect.void, {
+          wrapThreads: (real) => ({
+            ...real,
+            getThreadRecords: ((threadId, fields, filter) => {
+              if (
+                threadId === parentThreadId &&
+                (fields as ReadonlyArray<string>).includes("runs") &&
+                filter?.runStatuses?.includes("queued")
+              ) {
+                queuedReadAttempts += 1;
+                if (queuedReadAttempts === 1) {
+                  return Effect.fail(
+                    new Orchestrator.OrchestratorProjectionError({
+                      threadId: parentThreadId,
+                      cause: "transient-startup-queued-read-failure",
+                    }),
+                  );
+                }
+              }
+              return real.getThreadRecords(threadId, fields, filter);
+            }) as ThreadManagement.ThreadManagementService["Service"]["getThreadRecords"],
+          }),
+        }).pipe(
+          Effect.provideService(RemoteDelegation.FollowReconcileSchedule, reconcile.schedule),
+        );
+        yield* Ref.set(thread.real, after.threads);
+        yield* after.remote.start();
+
+        // First startup scan failed reading queued runs: wake stays queued and scan is NOT marked done.
+        yield* Queue.take(reconcile.failed);
+        expect(queuedReadAttempts).toBe(1);
+        expect(
+          (yield* after.orchestrator.getThreadProjection(parentThreadId)).runs.find(
+            (candidate) => candidate.userMessageId === approvalWakeMessageId,
+          )?.status,
+        ).toBe("queued");
+
+        // Second scan retries queued-run recovery, succeeds, and withdraws the resolved approval wake.
+        yield* Queue.offer(reconcile.retry, undefined);
+        yield* after.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === approvalWakeMessageId &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.runHead,
+          );
+        expect(queuedReadAttempts).toBe(2);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

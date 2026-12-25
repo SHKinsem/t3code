@@ -1106,3 +1106,56 @@ it.effect("bounds a stalled t3_thread_read response with a client-side timeout",
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("forwards questionCursor and approvalCursor via PeerForwardingWaitOptions", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const b = yield* serveBox(seen, linkSession);
+      const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
+      yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
+      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+
+      const waitOptions: PeerForwarding.PeerForwardingWaitOptions = {
+        questionCursor: "question-cursor-hash",
+        approvalCursor: "approval-cursor-hash",
+      };
+      yield* Effect.gen(function* () {
+        const forwarding = yield* PeerForwarding.PeerForwarding;
+        return yield* forwarding.waitForThread(
+          {
+            environmentId: laptop.environmentId,
+            requestNamespace: "client:test",
+            thread: undefined,
+            client: { sessionId: "test", label: "Test", access: "full-access" },
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          },
+          box.environmentId,
+          { threadId: boxThread, timeoutMs: 1_000 },
+          waitOptions,
+        );
+      }).pipe(
+        Effect.provide(
+          PeerForwarding.layer.pipe(
+            Layer.provide(
+              layerOrchestrationCore("peer-forwarding-wait-options").pipe(
+                Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              ),
+            ),
+          ),
+        ),
+        Effect.provideContext(linking),
+      );
+
+      expect((yield* Ref.get(seen)).waits).toEqual([
+        expect.objectContaining({
+          threadId: boxThread,
+          questionCursor: "question-cursor-hash",
+          approvalCursor: "approval-cursor-hash",
+        }),
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

@@ -2258,6 +2258,151 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  it.effect(
+    "recovers local delegated approval wakes across startup recovery by withdrawing expired approvals",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const now = yield* DateTime.now;
+
+        const parentThreadId = ThreadId.make("runtime-approval-restart-parent");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("approval-restart:parent:create"),
+          threadId: parentThreadId,
+          projectId: ProjectId.make("runtime-approval-restart-project"),
+          title: "[Coordinator] Local approval restart",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("approval-restart:parent:start"),
+          threadId: parentThreadId,
+          messageId: MessageId.make("approval-restart:parent:first"),
+          text: "Delegate approval task.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("approval-restart:delegate"),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Run command needing approval.",
+          title: "Needs approval",
+          modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          completionWake: "always",
+        });
+        const childThreadId = (yield* orchestrator.getThreadProjection(parentThreadId))
+          .subagents[0]!.childThreadId!;
+        const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+        const approvalId = RuntimeRequestId.make("request:local-restart-approval");
+        const wakeMessageId = MessageId.make(
+          `message:delegated-task-approval:${parentThreadId}:${approvalId}`,
+        );
+
+        // Start DelegatedTaskQuestionReactor as server.ts does.
+        yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor.pipe(
+          Effect.flatMap((reactor) => reactor.start()),
+          Effect.provide(DelegatedTaskQuestionReactor.layer),
+        );
+        yield* Effect.yieldNow;
+
+        // Child raises a live approval request; reactor queues an approval wake on the parent.
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("approval-restart:child:approval-pending"),
+              type: "runtime-request.updated",
+              threadId: childThreadId,
+              runId: childRun.id,
+              occurredAt: now,
+              payload: {
+                id: approvalId,
+                nodeId: childRun.rootNodeId!,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "command",
+                status: "pending",
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: ProviderSessionId.make("session:local-restart-child"),
+                },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            },
+          ],
+        });
+        yield* orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "message.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) => event.type === "message.updated" && event.payload.id === wakeMessageId,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(parentThreadId)).runs.find(
+            (run) => run.userMessageId === wakeMessageId,
+          )?.status,
+          "queued",
+        );
+
+        // Simulate local server restart recovery: live approval expires, and the reactor withdraws
+        // the queued approval wake via its lifecycle stream.
+        yield* recovery.reconcile("startup");
+        yield* orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === wakeMessageId &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+
+        const childAfterRestart = yield* orchestrator.getThreadProjection(childThreadId);
+        assert.equal(
+          childAfterRestart.runtimeRequests.find((req) => req.id === approvalId)?.status,
+          "expired",
+        );
+        const parentAfterRestart = yield* orchestrator.getThreadProjection(parentThreadId);
+        assert.equal(
+          parentAfterRestart.runs.find((run) => run.userMessageId === wakeMessageId)?.status,
+          "cancelled",
+        );
+      }),
+  );
+
   const seedPendingQuestion = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runId: RunId | null,

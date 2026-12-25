@@ -1,4 +1,35 @@
-import type { ProviderRequestKind } from "@t3tools/contracts";
+import { canonicalJsonDigest, type ProviderRequestKind } from "@t3tools/contracts";
+
+/** Strict Unicode code-point comparison (never locale-dependent). */
+function compareCodePoints(left: string, right: string): number {
+  if (left === right) return 0;
+  const leftIter = left[Symbol.iterator]();
+  const rightIter = right[Symbol.iterator]();
+  while (true) {
+    const leftNext = leftIter.next();
+    const rightNext = rightIter.next();
+    if (leftNext.done && rightNext.done) return 0;
+    if (leftNext.done) return -1;
+    if (rightNext.done) return 1;
+    const leftCp = leftNext.value.codePointAt(0)!;
+    const rightCp = rightNext.value.codePointAt(0)!;
+    if (leftCp !== rightCp) return leftCp < rightCp ? -1 : 1;
+  }
+}
+
+export function sortRuntimeRequestIds<T extends string>(ids: Iterable<T>): Array<T> {
+  return [...ids].toSorted(compareCodePoints);
+}
+
+export function sortByRuntimeRequestId<T extends { readonly requestId: string }>(
+  entries: Iterable<T>,
+): Array<T> {
+  return [...entries].toSorted((left, right) => compareCodePoints(left.requestId, right.requestId));
+}
+
+export function runtimeRequestCursor(ids: Iterable<string>): string {
+  return canonicalJsonDigest(sortRuntimeRequestIds(ids));
+}
 
 export const REMOTE_QUESTION_MESSAGE_PREFIX = "message:remote-question:";
 export const REMOTE_APPROVAL_MESSAGE_PREFIX = "message:remote-approval:";

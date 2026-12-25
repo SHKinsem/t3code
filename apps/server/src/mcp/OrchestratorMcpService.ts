@@ -5082,24 +5082,48 @@ const make = Effect.gen(function* () {
           settings?.providerInstances[parent.thread.modelSelection.instanceId]?.displayName,
         );
       if (!coordinator) return;
-      const tracked = parent.subagents.find(
+      const openRemoteTasks = parent.subagents.filter(
         (task) =>
           task.origin === "app_owned" &&
           task.result === null &&
           task.completionDelivery?.state !== "disposed" &&
           task.remoteChild !== undefined &&
           task.remoteChild.environmentId === environmentId &&
-          task.remoteChild.threadId === input.threadId &&
-          (input.runId === undefined ||
-            task.remoteChild.runId === undefined ||
-            task.remoteChild.runId === input.runId),
+          task.remoteChild.threadId === input.threadId,
       );
-      if (tracked !== undefined) {
-        return yield* failure(
-          "invalid_request",
-          `Do not call t3_thread_wait on tracked delegated task ${tracked.id} (thread ${input.threadId}): completion, questions, and approvals automatically wake this Coordinator thread. Continue other work, and end your turn when none is left.`,
-        );
+      if (openRemoteTasks.length === 0) return;
+      const startedAtMs = (task: OrchestrationV2Subagent) =>
+        task.startedAt === null ? 0 : DateTime.toEpochMillis(task.startedAt);
+      const tracked =
+        input.runId !== undefined
+          ? openRemoteTasks.find((task) => task.remoteChild?.runId === input.runId)
+          : openRemoteTasks.reduce<OrchestrationV2Subagent | undefined>(
+              (latest, task) =>
+                latest === undefined || startedAtMs(task) >= startedAtMs(latest) ? task : latest,
+              undefined,
+            );
+      // Without a persisted runId we cannot confirm which remote run is targeted (it could be
+      // historical or require structured output); runs with `outputSchema` are always waitable.
+      if (
+        tracked?.remoteChild?.runId === undefined ||
+        tracked.remoteChild.hasOutputSchema === true
+      ) {
+        return;
       }
+      const remoteStatus = yield* remoteDelegation.runStatus(
+        scope as McpThreadInvocationScope,
+        tracked,
+        input.runId === undefined ? { requireLatest: true } : undefined,
+      );
+      // Only block when the target run is confirmed still active remotely; allow already-finished
+      // runs whose local completion callback is lagging behind, and unconfirmed/historical targets.
+      if (remoteStatus === null || ThreadManagementService.isTerminalRunStatus(remoteStatus)) {
+        return;
+      }
+      return yield* failure(
+        "invalid_request",
+        `Do not call t3_thread_wait on tracked delegated task ${tracked.id} (thread ${input.threadId}): completion, questions, and approvals automatically wake this Coordinator thread. Continue other work, and end your turn when none is left.`,
+      );
     }),
     decorateRemoteThreadWaitResult: Effect.fn(
       "OrchestratorMcpService.decorateRemoteThreadWaitResult",
@@ -5107,6 +5131,7 @@ const make = Effect.gen(function* () {
       if (
         !waited.timedOut ||
         waited.next !== undefined ||
+        input.untilOutput === true ||
         scope.thread === undefined ||
         (waited.pendingQuestionRequestIds?.length ?? 0) > 0 ||
         (waited.pendingApprovals?.length ?? 0) > 0
@@ -5126,9 +5151,12 @@ const make = Effect.gen(function* () {
           task.remoteChild !== undefined &&
           task.remoteChild.environmentId === environmentId &&
           task.remoteChild.threadId === input.threadId &&
-          (input.runId === undefined ||
-            task.remoteChild.runId === undefined ||
-            task.remoteChild.runId === input.runId),
+          task.remoteChild.hasOutputSchema !== true &&
+          (waited.runId !== null
+            ? task.remoteChild.runId === undefined || task.remoteChild.runId === waited.runId
+            : input.runId === undefined ||
+              task.remoteChild.runId === undefined ||
+              task.remoteChild.runId === input.runId),
       );
       return tracked === true ? { ...waited, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : waited;
     }),

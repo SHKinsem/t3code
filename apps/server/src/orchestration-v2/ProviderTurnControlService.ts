@@ -1,6 +1,7 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
+  liveQuestionRequestIds,
   MessageId,
   type ModelSelection,
   type NodeId,
@@ -430,6 +431,27 @@ export const layer: Layer.Layer<
               providerTurnId: input.providerTurnId,
               cause: "The persisted steering message or target run is missing.",
             });
+          }
+          if (storedMessage.creationSource === "server") {
+            const { runtimeRequests } = yield* projections.getThreadRecords(
+              input.threadId,
+              ["runtimeRequests"],
+              { runtimeRequestStatuses: ["pending"] },
+            );
+            if (
+              liveQuestionRequestIds({
+                runtimeRequests,
+                providerTurns: [loaded.providerTurn],
+              }).length > 0
+            ) {
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "steer",
+                providerTurnId: input.providerTurnId,
+                steerDeclined: true,
+                cause: "A live user question arrived before the server wake was steered.",
+              });
+            }
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
           const appContext = yield* McpAppModelContext.forProvider(

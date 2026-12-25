@@ -2354,6 +2354,93 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "orders same-millisecond concurrent questions and approvals identically across SQL and memory shells",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sameMs = DateTime.makeUnsafe("2026-06-20T00:05:00.000Z");
+
+      // Insert in both ascending and descending requestId orders to prove tie-breaking
+      // does not depend on insertion order and matches SQL's `runtime_request_id DESC`.
+      for (const [suffix, ids] of [
+        ["asc", ["req:Alpha", "req:Zebra", "req:beta"]],
+        ["desc", ["req:beta", "req:Zebra", "req:Alpha"]],
+      ] as const) {
+        const threadId = ThreadId.make(`thread:same-ms-tie:${suffix}`);
+        const nodeId = NodeId.make(`node:same-ms-tie:${suffix}`);
+        yield* store.apply(
+          threadCreatedEvent(
+            `event:same-ms:${suffix}:thread`,
+            makeThread(threadId, sameMs),
+            sameMs,
+          ),
+        );
+        for (const [index, rawId] of ids.entries()) {
+          yield* store.apply({
+            id: EventId.make(`event:same-ms:${suffix}:q:${index}`),
+            type: "runtime-request.updated",
+            threadId,
+            nodeId,
+            occurredAt: sameMs,
+            payload: {
+              id: RuntimeRequestId.make(rawId),
+              nodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: sameMs,
+              resolvedAt: null,
+            },
+          });
+        }
+        // Add two concurrent same-ms approvals too so both slots are exercised.
+        const approvalIds =
+          suffix === "asc"
+            ? (["req:AppA", "req:appZ"] as const)
+            : (["req:appZ", "req:AppA"] as const);
+        for (const [index, rawId] of approvalIds.entries()) {
+          yield* store.apply({
+            id: EventId.make(`event:same-ms:${suffix}:a:${index}`),
+            type: "runtime-request.updated",
+            threadId,
+            nodeId,
+            occurredAt: sameMs,
+            payload: {
+              id: RuntimeRequestId.make(rawId),
+              nodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: sameMs,
+              resolvedAt: null,
+            },
+          });
+        }
+
+        const fromGet = yield* store.getThreadShell(threadId);
+        const fromSnapshot = (yield* store.getShellSnapshot()).threads.find(
+          (row) => row.id === threadId,
+        );
+        const fromMemory = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(threadId),
+        );
+
+        // Under strict BINARY / code-unit DESC order: "req:beta" > "req:Zebra" > "req:Alpha"
+        // and "req:appZ" > "req:AppA".
+        for (const shell of [fromGet, fromSnapshot, fromMemory]) {
+          assert.equal(shell?.pendingRuntimeRequest?.id, RuntimeRequestId.make("req:appZ"));
+          assert.equal(shell?.pendingUserInputRequest?.id, RuntimeRequestId.make("req:beta"));
+        }
+      }
+      yield* assertShellIndexCoversShells();
+    }).pipe(Effect.provide(layerTest)),
+);
+
 const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(function* (
   suffix: string,
 ) {

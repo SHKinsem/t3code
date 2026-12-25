@@ -38,6 +38,11 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
 
+export interface PeerForwardingWaitOptions {
+  readonly questionCursor?: string | undefined;
+  readonly approvalCursor?: string | undefined;
+}
+
 /**
  * Runs T3 MCP tools in a linked environment for an agent here. The tool's own
  * declaration checks the agent here first; the linked environment then holds
@@ -74,8 +79,7 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
-      questionCursor?: string,
-      approvalCursor?: string,
+      options?: PeerForwardingWaitOptions,
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -254,8 +258,7 @@ const make = Effect.gen(function* () {
     scope,
     environmentId,
     input,
-    questionCursor,
-    approvalCursor,
+    options,
   ) => {
     const timeoutMs = Math.min(
       MAX_WAIT_TIMEOUT_MS,
@@ -272,8 +275,8 @@ const make = Effect.gen(function* () {
         timeoutMs,
       },
       {
-        questionCursor,
-        approvalCursor,
+        questionCursor: options?.questionCursor,
+        approvalCursor: options?.approvalCursor,
         requestTimeout: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
       },
     );

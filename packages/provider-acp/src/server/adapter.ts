@@ -2350,6 +2350,7 @@ interface AcpNativeChildSession {
   activityUnset: boolean;
   subagent: ActiveAcpSubagent | undefined;
   owner: ActiveAcpTurn | undefined;
+  announcedInTurn: ActiveAcpTurn | undefined;
   readonly pending: Array<EffectAcpSchema.SessionNotification>;
 }
 
@@ -5820,6 +5821,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               activityUnset: false,
               subagent: undefined,
               owner: undefined,
+              announcedInTurn: undefined,
               pending: [],
             };
             nativeChildren.set(sessionId, child);
@@ -5855,6 +5857,59 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             child = nativeChildren.get(sessionId);
           }
         };
+
+        const isActiveNativeChildForTurn = (
+          sessionId: string,
+          rootSessionId: string | null,
+          turn: ActiveAcpTurn | null,
+        ): boolean => {
+          if (rootSessionId === null) return false;
+          const child = nativeChildren.get(sessionId);
+          if (child === undefined || child.status !== "running") return false;
+          const visited = new Set<string>();
+          let currentId: string | null = sessionId;
+          let current: AcpNativeChildSession | undefined = child;
+          let subagentOwner: AcpNativeChildSession | undefined;
+          while (current !== undefined && currentId !== null && !visited.has(currentId)) {
+            visited.add(currentId);
+            if (current.subagent !== undefined && subagentOwner === undefined) {
+              subagentOwner = current;
+            }
+            if (current.parentSessionId === rootSessionId) {
+              const owningChild = subagentOwner ?? current;
+              if (owningChild.status !== "running") return false;
+              if (
+                owningChild.subagent !== undefined &&
+                acpSubagentStatusIsTerminal(owningChild.subagent.task.status)
+              ) {
+                return false;
+              }
+              const owningTurn = owningChild.owner ?? owningChild.announcedInTurn;
+              if (turn !== null) {
+                return owningTurn !== undefined
+                  ? owningTurn === turn
+                  : turn.nativeThreadId === rootSessionId;
+              }
+              return owningTurn === undefined || !owningTurn.finalized;
+            }
+            currentId = current.parentSessionId;
+            current = currentId === null ? undefined : nativeChildren.get(currentId);
+          }
+          return false;
+        };
+
+        const isAllowedElicitationSession = Effect.fnUntraced(function* (
+          requestSessionId: string | undefined,
+          turn: ActiveAcpTurn | null,
+        ) {
+          if (requestSessionId === undefined) return true;
+          const currentSessionId = yield* Ref.get(activeSessionId);
+          if (currentSessionId === null) return false;
+          if (requestSessionId === currentSessionId) {
+            return turn === null || turn.nativeThreadId === currentSessionId;
+          }
+          return isActiveNativeChildForTurn(requestSessionId, currentSessionId, turn);
+        });
 
         const hasWorkingDescendant = (sessionId: string) => {
           for (const [id, child] of nativeChildren) {
@@ -6094,6 +6149,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (event.status !== undefined) {
                 child.activityUnset = false;
                 yield* setNativeChildState(child, event.status, event.result);
+                if (context !== null && event.status === "running" && child.owner === undefined) {
+                  child.announcedInTurn = context;
+                }
               } else if (!known) {
                 child.activityUnset = true;
                 child.status = "completed";
@@ -6104,6 +6162,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (child.activityUnset) {
                 child.activityUnset = false;
                 child.status = "running";
+              }
+              if (context !== null && child.owner === undefined) {
+                child.announcedInTurn = context;
               }
             }
             if (context !== null) yield* syncNativeChildren(context);
@@ -6147,6 +6208,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (trafficChild.activityUnset) {
             trafficChild.activityUnset = false;
             trafficChild.status = "running";
+            if (context !== null && trafficChild.owner === undefined) {
+              trafficChild.announcedInTurn = context;
+            }
           }
           if (update.sessionUpdate === "state_update") {
             const child = nativeChild(notification.sessionId);
@@ -8469,16 +8533,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             generation: number,
             makeRequest: (context: ActiveAcpTurn) => Effect.Effect<AcpAdapterUserInputRequest>,
             transportRequestId: string,
+            shouldAdmit?: (context: ActiveAcpTurn) => Effect.Effect<boolean>,
           ) {
             if (!(yield* awaitRequestTurn(generation))) {
               return { answers: null, acknowledgeNativeResponse: Effect.void };
             }
             return yield* runRuntimeCallbackAtGeneration(
               generation,
-              beginUserInputRequest(makeRequest, generation, transportRequestId),
+              Effect.gen(function* () {
+                const context = yield* activeContext;
+                if (shouldAdmit !== undefined && !(yield* shouldAdmit(context))) {
+                  return null;
+                }
+                return yield* beginUserInputRequest(makeRequest, generation, transportRequestId);
+              }),
             ).pipe(
               Effect.flatMap((pending) => {
                 if (Option.isNone(pending)) return Effect.never;
+                if (pending.value === null) {
+                  return Effect.succeed({
+                    answers: null,
+                    acknowledgeNativeResponse: Effect.void,
+                  });
+                }
                 const { answers, requestId } = pending.value;
                 return Deferred.await(answers).pipe(
                   Effect.flatMap((result) =>
@@ -9415,11 +9492,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ? params.sessionId
                   : undefined;
               if (requestSessionId !== undefined) {
-                const currentSessionId = yield* Ref.get(activeSessionId);
-                if (
-                  requestSessionId !== currentSessionId &&
-                  !nativeChildren.has(requestSessionId)
-                ) {
+                const currentTurn = yield* Ref.get(activeTurn);
+                if (!(yield* isAllowedElicitationSession(requestSessionId, currentTurn))) {
+                  const currentSessionId = yield* Ref.get(activeSessionId);
                   yield* Effect.logWarning("acp.elicitation.session-mismatch").pipe(
                     Effect.annotateLogs({
                       driver,
@@ -9580,6 +9655,27 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     };
                   }),
                 transportRequestId,
+                requestSessionId === undefined
+                  ? undefined
+                  : (context) =>
+                      isAllowedElicitationSession(requestSessionId, context).pipe(
+                        Effect.tap((allowed) =>
+                          allowed
+                            ? Effect.void
+                            : Ref.get(activeSessionId).pipe(
+                                Effect.flatMap((currentSessionId) =>
+                                  Effect.logWarning("acp.elicitation.session-mismatch").pipe(
+                                    Effect.annotateLogs({
+                                      driver,
+                                      requestSessionId,
+                                      activeSessionId: currentSessionId ?? "none",
+                                      transportRequestId,
+                                    }),
+                                  ),
+                                ),
+                              ),
+                        ),
+                      ),
               );
               const response =
                 userInput.answers === null

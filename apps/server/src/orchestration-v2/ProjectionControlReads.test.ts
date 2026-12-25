@@ -36,6 +36,29 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import { makeProviderSession } from "../../testkit/PersistenceFixtures.ts";
 import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
 
+const makeControlSessionManagerLayer = (
+  controlSession: ProviderAdapter.ProviderAdapterSessionRuntime,
+) =>
+  Layer.succeed(
+    ProviderSessionManager.ProviderSessionManagerV2,
+    ProviderSessionManager.ProviderSessionManagerV2.of({
+      shutdown: Effect.void,
+      checkCompatible: () => Effect.void,
+      open: () => Effect.die("Unexpected open in ProjectionControlReads"),
+      get: () => Effect.succeedSome(controlSession),
+      isLive: () => Effect.succeed(true),
+      close: () => Effect.void,
+      closeInstance: () => Effect.void,
+      release: () => Effect.void,
+      detach: () => Effect.void,
+      otherWorkingThreads: () => Effect.succeed([]),
+      releaseUnlessBusy: () => Effect.succeed(true),
+      forgetLoadedProviderThread: () => Effect.void,
+      holdForTurnStart: (_input, effect) => effect,
+      subscribePromptSuggestion: () => Stream.empty,
+    }),
+  );
+
 const threadId = ThreadId.make("thread:control-reads");
 const providerThreadId = ProviderThreadId.make("provider-thread:control-reads");
 const providerTurnId = ProviderTurnId.make("provider-turn:control-reads");
@@ -352,25 +375,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
 
     const calls: string[] = [];
     const controlSession = makeControlSession(now, calls);
-    const layerSessions = Layer.succeed(
-      ProviderSessionManager.ProviderSessionManagerV2,
-      ProviderSessionManager.ProviderSessionManagerV2.of({
-        shutdown: Effect.void,
-        checkCompatible: () => Effect.void,
-        open: () => Effect.die("Unexpected open in ProjectionControlReads"),
-        get: () => Effect.succeedSome(controlSession),
-        isLive: () => Effect.succeed(true),
-        close: () => Effect.void,
-        closeInstance: () => Effect.void,
-        release: () => Effect.void,
-        detach: () => Effect.void,
-        otherWorkingThreads: () => Effect.succeed([]),
-        releaseUnlessBusy: () => Effect.succeed(true),
-        forgetLoadedProviderThread: () => Effect.void,
-        holdForTurnStart: (_input, effect) => effect,
-        subscribePromptSuggestion: () => Stream.empty,
-      }),
-    );
+    const layerSessions = makeControlSessionManagerLayer(controlSession);
     // Each pull is announced, so a second pull proves Stop evaluated the first event and kept waiting.
     const pulls = yield* Queue.unbounded<void>();
     const layerEvents = Layer.succeed(
@@ -494,4 +499,98 @@ it.effect("controls and replies read only their exact durable targets", () =>
       ),
     );
   }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
+);
+
+it.effect(
+  "declines a server steer before calling session.steerTurn when a live question arrives in between",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const serverWakeMessageId = MessageId.make("message:control:server-wake");
+      const liveQuestionId = RuntimeRequestId.make("request:control:live-question");
+      yield* eventSink.write({
+        events: [
+          ...fixtureEvents(now),
+          {
+            id: EventId.make("control:server-wake-message"),
+            type: "message.updated",
+            threadId,
+            runId,
+            nodeId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: serverWakeMessageId,
+              threadId,
+              runId,
+              nodeId,
+              role: "user",
+              text: "Delegated child finished.",
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("control:live-question-pending"),
+            type: "runtime-request.updated",
+            threadId,
+            runId,
+            nodeId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: liveQuestionId,
+              nodeId,
+              providerTurnId,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        ],
+      });
+
+      const calls: Array<string> = [];
+      const runtime = makeControlSession(now, calls);
+      const layerSessions = makeControlSessionManagerLayer(runtime);
+
+      const error = yield* Effect.gen(function* () {
+        const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+        return yield* Effect.flip(
+          control.steer({
+            threadId,
+            providerThreadId,
+            providerTurnId,
+            providerSessionId,
+            messageId: serverWakeMessageId,
+          }),
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderTurnControlService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, store),
+                Layer.succeed(EventSink.EventSinkV2, eventSink),
+                layerSessions,
+                McpAppModelContext.layerEmpty,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      assert.equal(error._tag, "ProviderTurnControlError");
+      assert.equal(error.steerDeclined, true);
+      assert.deepEqual(calls, []);
+    }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
 );

@@ -1190,10 +1190,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const remoteTaskId = NodeId.make("node:mcp-coord-wait-remote");
         const parentRunId = RunId.make("run:mcp-coord-wait-parent");
         const childRunId = RunId.make("run:mcp-coord-wait-child");
+        const remoteRunId = RunId.make("run:mcp-coord-wait-remote");
+        const remoteHistoricalRunId = RunId.make("run:mcp-coord-wait-remote-old");
         const now = yield* DateTime.now;
         let childFinished = false;
         let childHasOutputSchema = false;
         let remoteFinished = false;
+        let remoteHasOutputSchema = false;
+        let remoteHasRunId = true;
+        let remoteRunStatus: OrchestrationV2Run["status"] | null = "running";
         let waitCalls = 0;
 
         const childRun = (): OrchestrationV2Run =>
@@ -1235,6 +1240,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   threadId: ThreadId.make("thread:remote-child"),
                   label: "Cloud",
                   title: "Remote worker",
+                  ...(remoteHasRunId ? { runId: remoteRunId } : {}),
+                  ...(remoteHasOutputSchema ? { hasOutputSchema: true } : {}),
                 },
                 status: remoteFinished ? "completed" : "running",
                 result: remoteFinished ? "Remote done." : null,
@@ -1317,7 +1324,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           assert.include(blockedLocal.message, "Do not call t3_thread_wait");
           assert.equal(waitCalls, 0);
 
-          // Coordinator pre-forward guard blocks remote tracked task wait immediately.
+          // Coordinator pre-forward guard blocks remote tracked task wait when confirmed active.
           const blockedRemote = yield* Effect.flip(
             service.assertRemoteThreadWaitAllowed(
               coordinatorScope,
@@ -1328,12 +1335,89 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           assert.equal(blockedRemote.code, "invalid_request");
           assert.include(blockedRemote.message, "Do not call t3_thread_wait");
 
-          // Carve-out 1: remote wait with `untilOutput: true` is allowed.
+          const blockedRemoteExplicitRun = yield* Effect.flip(
+            service.assertRemoteThreadWaitAllowed(
+              coordinatorScope,
+              EnvironmentId.make("env:cloud"),
+              { threadId: ThreadId.make("thread:remote-child"), runId: remoteRunId },
+            ),
+          );
+          assert.equal(blockedRemoteExplicitRun.code, "invalid_request");
+
+          // Carve-out 1a: remote wait with `untilOutput: true` is allowed.
           yield* service.assertRemoteThreadWaitAllowed(
             coordinatorScope,
             EnvironmentId.make("env:cloud"),
             { threadId: ThreadId.make("thread:remote-child"), untilOutput: true },
           );
+
+          // Carve-out 1b: remote tracked task sent with `outputSchema` is allowed (and omits `next`).
+          remoteHasOutputSchema = true;
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child") },
+          );
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteRunId },
+          );
+          const decoratedSchemaWait = yield* service.decorateRemoteThreadWaitResult(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteRunId },
+            {
+              threadId: ThreadId.make("thread:remote-child"),
+              runId: remoteRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(decoratedSchemaWait, "next");
+          remoteHasOutputSchema = false;
+
+          // Carve-out 1c: remote wait targeting a historical runId is allowed.
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteHistoricalRunId },
+          );
+
+          // Carve-out 1d: remote task missing persisted runId cannot be confirmed active and is allowed.
+          remoteHasRunId = false;
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child") },
+          );
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteHistoricalRunId },
+          );
+          remoteHasRunId = true;
+
+          // Carve-out 1e: remote run already finished remotely while local completion callback lags is allowed.
+          remoteRunStatus = "completed";
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child") },
+          );
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteRunId },
+          );
+          // Unconfirmed remote status (e.g. unreachable or superseded latestRunId) also does not false-block.
+          remoteRunStatus = null;
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child") },
+          );
+          remoteRunStatus = "running";
 
           // Carve-out 2: independent top-level thread wait is allowed.
           const independentWaited = yield* service.waitForThread(coordinatorScope, {
@@ -1367,6 +1451,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         }).pipe(
           Effect.provide(
             layerOrchestratorMcp({
+              wrapRemoteDelegation: (real) =>
+                RemoteDelegation.RemoteDelegation.of({
+                  ...real,
+                  runStatus: () => Effect.succeed(remoteRunStatus),
+                }),
               wrapThreads: (real) =>
                 ThreadManagementService.ThreadManagementService.of({
                   ...real,

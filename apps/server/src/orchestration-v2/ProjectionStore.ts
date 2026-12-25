@@ -2516,6 +2516,8 @@ export function threadShellFromProjection(
         null)
       : null;
   const runlessWorkStatus = runlessWorkActivityStatus(runlessWork?.status ?? null);
+  const compareIdDesc = (left: string, right: string) => (right > left ? 1 : right < left ? -1 : 0);
+
   const pendingRequests = projection.runtimeRequests.filter(
     (request) => request.status === "pending",
   );
@@ -2523,7 +2525,8 @@ export function threadShellFromProjection(
     pendingRequests.toSorted(
       (left, right) =>
         Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
-        DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
+        DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt) ||
+        compareIdDesc(left.id, right.id),
     )[0] ?? null,
   );
   let pendingUserInput = pendingRuntimeRequestSummary(
@@ -2531,7 +2534,8 @@ export function threadShellFromProjection(
       .filter((request) => request.kind === "user_input")
       .toSorted(
         (left, right) =>
-          DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
+          DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt) ||
+          compareIdDesc(left.id, right.id),
       )[0] ?? null,
   );
 
@@ -2561,7 +2565,8 @@ export function threadShellFromProjection(
       )
       .toSorted(
         (left, right) =>
-          DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+          DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
+          compareIdDesc(left.id, right.id),
       )[0] ?? null,
   );
   if (
@@ -13704,7 +13709,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           const waitingCard = secretRequestAsPendingInput(
             waitingCards.toSorted(
               (left, right) =>
-                DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+                DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
+                (right.id > left.id ? 1 : right.id < left.id ? -1 : 0),
             )[0] ?? null,
           );
           if (
