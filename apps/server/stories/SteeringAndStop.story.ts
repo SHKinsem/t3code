@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  NodeId,
   ProviderInstanceId,
   RuntimeRequestId,
   ScheduledTaskId,
@@ -62,6 +63,42 @@ describe("Spec: Steering & Completion Races", () => {
       Story.runningTurn(caller, "coordinate"),
       Story.when(launchNotice("completed")),
       Story.runs(caller, ["running", "queued"]),
+    ),
+  );
+
+  it.effect("queues server wakes instead of steering a turn waiting on a live user question", () =>
+    receipts(
+      Story.runningTurn(caller, "coordinate"),
+      Story.emit(Provider.userInputRequest(caller, { id: "live-q-1" })),
+      Story.when(
+        launchNotice("completed"),
+        Thread.queue(caller, "delegated child finished", {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: {
+              kind: "delegated_task",
+              taskIds: [NodeId.make("task:child-1")],
+              childThreadId: Thread.ref("child-1"),
+            },
+            outcome: "completed",
+            summary: "Child finished",
+          },
+        }),
+        Thread.steer(caller, "server steer during question", {
+          createdBy: "agent",
+          creationSource: "server",
+        }),
+      ),
+      Story.runs(caller, ["running", "queued", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "launch completed"),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "delegated child finished"),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "server steer during question"),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.runs(caller, ["completed", "completed", "completed", "completed"]),
     ),
   );
 

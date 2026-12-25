@@ -2255,6 +2255,105 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "exposes pendingUserInputRequest when an approval occupies pendingRuntimeRequest across SQL and memory shells",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+      const later = DateTime.makeUnsafe("2026-06-20T00:01:00.000Z");
+      const threadId = ThreadId.make("thread:coexisting-requests");
+      const nodeId = NodeId.make("node:coexisting-requests");
+      const approvalId = RuntimeRequestId.make("req:coexisting-approval");
+      const questionId = RuntimeRequestId.make("req:coexisting-question");
+
+      yield* store.apply(
+        threadCreatedEvent("event:coexisting:thread", makeThread(threadId, now), now),
+      );
+      yield* store.apply({
+        id: EventId.make("event:coexisting:approval"),
+        type: "runtime-request.updated",
+        threadId,
+        nodeId,
+        occurredAt: now,
+        payload: {
+          id: approvalId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("event:coexisting:question"),
+        type: "runtime-request.updated",
+        threadId,
+        nodeId,
+        occurredAt: later,
+        payload: {
+          id: questionId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: later,
+          resolvedAt: null,
+        },
+      });
+
+      const readAllShells = Effect.fnUntraced(function* () {
+        const fromGet = yield* store.getThreadShell(threadId);
+        const fromSnapshot = (yield* store.getShellSnapshot()).threads.find(
+          (row) => row.id === threadId,
+        );
+        const fromMemory = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(threadId),
+        );
+        return [fromGet, fromSnapshot, fromMemory] as const;
+      });
+
+      for (const shell of yield* readAllShells()) {
+        assert.equal(shell?.pendingRuntimeRequest?.id, approvalId);
+        assert.equal(shell?.pendingRuntimeRequest?.kind, "command");
+        assert.equal(shell?.pendingUserInputRequest?.id, questionId);
+        assert.equal(shell?.pendingUserInputRequest?.kind, "user_input");
+      }
+      yield* assertShellIndexCoversShells();
+
+      // Once the approval resolves, user_input promotes to pendingRuntimeRequest and the secondary slot clears.
+      yield* store.apply({
+        id: EventId.make("event:coexisting:approval-resolved"),
+        type: "runtime-request.updated",
+        threadId,
+        nodeId,
+        occurredAt: later,
+        payload: {
+          id: approvalId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "resolved",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: later,
+        },
+      });
+
+      for (const shell of yield* readAllShells()) {
+        assert.equal(shell?.pendingRuntimeRequest?.id, questionId);
+        assert.equal(shell?.pendingRuntimeRequest?.kind, "user_input");
+        assert.isUndefined(shell?.pendingUserInputRequest);
+      }
+    }).pipe(Effect.provide(layerTest)),
+);
+
 const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(function* (
   suffix: string,
 ) {

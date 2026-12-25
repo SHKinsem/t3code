@@ -74,7 +74,10 @@ export function hasQueuedTurnStart(
 }
 
 export interface ThreadSnoozeShell extends QueuedThreadShell {
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+  readonly source?: Pick<
+    EnvironmentThreadShell["source"],
+    "pendingRuntimeRequest" | "pendingUserInputRequest"
+  >;
   readonly snoozedUntil?: string | null;
   readonly snoozedAt?: string | null;
   readonly hasPendingApprovals: boolean;
@@ -85,7 +88,10 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
 }
 
 function pendingQuestionAt(shell: ThreadSnoozeShell): string | null {
-  const request = shell.source?.pendingRuntimeRequest;
+  const request =
+    shell.source?.pendingRuntimeRequest?.kind === "user_input"
+      ? shell.source.pendingRuntimeRequest
+      : shell.source?.pendingUserInputRequest;
   return (
     shell.pendingUserInputAt ??
     (request?.kind === "user_input" ? DateTime.formatIso(request.createdAt) : null)

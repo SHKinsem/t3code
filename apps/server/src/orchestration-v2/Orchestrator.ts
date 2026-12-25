@@ -8057,8 +8057,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         input.command.threadId,
         turnStartedModes(input.projection.attempts, targetRun),
       );
-      // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
-      if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
+      // An agent's or server wake's steer never reaches a live question the turn waits on; queued promotions still steer.
+      if (
+        input.command.type === "message.dispatch" &&
+        (input.creationSource === "mcp" || input.creationSource === "server")
+      ) {
         const requestIds = liveQuestionRequestIds({
           runtimeRequests: input.projection.runtimeRequests,
           providerTurns: [providerTurn],
@@ -9403,6 +9406,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             active.modelSelection,
             command.attachments.length > 0,
           )) &&
+        liveQuestionRequestIds({
+          runtimeRequests: projection.runtimeRequests,
+          providerTurns: [activeTurn],
+        }).length === 0 &&
         (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage))
       ) {
         const session = yield* providerSessions
@@ -9488,13 +9495,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
+      const targetActiveTurn =
+        target?.status === "running"
+          ? projection.providerTurns.find(
+              (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
+            )
+          : undefined;
       if (
+        command.creationSource === "server" &&
+        targetActiveTurn !== undefined &&
+        liveQuestionRequestIds({
+          runtimeRequests: projection.runtimeRequests,
+          providerTurns: [targetActiveTurn],
+        }).length > 0
+      ) {
+        dispatchMode = { type: "queue_after_active" };
+      } else if (
         (target?.status === "preparing" ||
           target?.status === "starting" ||
-          (target?.status === "running" &&
-            !projection.providerTurns.some(
-              (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-            ))) &&
+          (target?.status === "running" && targetActiveTurn === undefined)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
         // Such a caller's message waits for its own turn instead.

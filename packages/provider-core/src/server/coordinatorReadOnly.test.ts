@@ -35,6 +35,13 @@ describe("coordinatorReadOnly", () => {
     expect(COORDINATOR_SESSION_PROMPT).toContain("orchestrator_capabilities");
     expect(COORDINATOR_SESSION_PROMPT).toContain("defaultDelegateTarget");
     expect(COORDINATOR_SESSION_PROMPT).toContain("delegated child threads on a regular shared");
+    expect(COORDINATOR_SESSION_PROMPT).toContain("AskUserQuestion");
+    expect(COORDINATOR_SESSION_PROMPT).toContain("request_user_input");
+    expect(COORDINATOR_SESSION_PROMPT).toContain("请选一下：");
+    expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).toContain("ask_question");
+    expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).toContain("AskUserQuestion");
+    expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).toContain("request_user_input");
+    expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).toContain("请选一下：");
     expect(COORDINATOR_SESSION_PROMPT).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
     expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
   });

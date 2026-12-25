@@ -15257,6 +15257,52 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           if (toolName === "AskUserQuestion") {
             const questions = claudeUserInputQuestions(nativeToolInput);
+            if (questions.length === 0) {
+              const now = yield* DateTime.now;
+              const noticeItemId = `${nativeRequestId}:empty-questions`;
+              yield* Effect.logWarning("claude.user-input.empty-questions").pipe(
+                Effect.annotateLogs({
+                  threadId: context.input.threadId,
+                  nativeRequestId,
+                }),
+              );
+              yield* emitProviderEvent({
+                type: "turn_item.updated",
+                driver: CLAUDE_PROVIDER,
+                turnItem: {
+                  id: idAllocator.derive.turnItemFromProviderItem({
+                    driver: CLAUDE_PROVIDER,
+                    nativeItemId: noticeItemId,
+                  }),
+                  threadId: context.input.threadId,
+                  runId: context.input.runId,
+                  nodeId: context.input.rootNodeId,
+                  providerThreadId: context.input.providerThread.id,
+                  providerTurnId: context.providerTurnId,
+                  nativeItemRef: {
+                    driver: CLAUDE_PROVIDER,
+                    nativeId: noticeItemId,
+                    strength: "weak",
+                  },
+                  parentItemId: null,
+                  ordinal: yield* resolveItemOrdinal(context, noticeItemId),
+                  type: "system_notice",
+                  status: "completed",
+                  level: "warning",
+                  title: "Skipped empty question request",
+                  message: "AskUserQuestion contained no valid questions to display.",
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              });
+              return {
+                behavior: "deny",
+                message:
+                  "AskUserQuestion contained no valid questions to display. Ask again with at least one valid question.",
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
             const artifacts = yield* buildApprovalRequestArtifacts({
               context,
               nativeItemId: nativeRequestId,

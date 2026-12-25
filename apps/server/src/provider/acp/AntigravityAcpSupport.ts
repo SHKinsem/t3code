@@ -57,7 +57,10 @@ export {
   legacyAntigravityFamily,
   OPEN_MODEL_ACCESS_RELEASE,
 };
-import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
+import {
+  isAntigravityUserInputRequest,
+  normalizeAntigravitySessionUpdate,
+} from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -320,6 +323,8 @@ export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ) {
+  // Malformed interaction_* questions must never fall through to auto-approval.
+  if (isAntigravityUserInputRequest(request)) return "deny";
   if (policy.coordinatorReadOnly === true) {
     if (isAntigravityT3McpRequest(request)) return "allow";
     if (

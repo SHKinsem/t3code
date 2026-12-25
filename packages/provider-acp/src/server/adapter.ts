@@ -645,6 +645,10 @@ export interface AcpAdapterFlavor {
       cwd: string | null,
     ) => Effect.Effect<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError>;
   };
+  /** Identifies permission-transport user-input prompts so malformed ones cancel instead of falling through to approval policy. */
+  readonly isPermissionUserInputRequest?: (
+    request: EffectAcpSchema.RequestPermissionRequest,
+  ) => boolean;
   readonly extractPermissionQuestion?: (request: EffectAcpSchema.RequestPermissionRequest) =>
     | {
         readonly question: OrchestrationV2UserInputQuestion;
@@ -9233,6 +9237,31 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* userInput.acknowledgeNativeResponse;
                 return response ?? ({ outcome: { outcome: "cancelled" } } as const);
               }
+              if (flavor.isPermissionUserInputRequest?.(params) === true) {
+                yield* Effect.logWarning("acp.permission-question.malformed").pipe(
+                  Effect.annotateLogs({
+                    driver,
+                    sessionId: params.sessionId,
+                    toolCallId: params.toolCall.toolCallId,
+                    optionCount: params.options.length,
+                    transportRequestId,
+                  }),
+                );
+                yield* runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    const context = yield* Ref.get(activeTurn);
+                    if (context !== null) {
+                      yield* emitNotice(context, {
+                        severity: "warning",
+                        title: "Skipped malformed question request",
+                        description: `Agent sent a question (${params.toolCall.toolCallId}) with invalid options; cancelled instead of auto-approving.`,
+                      });
+                    }
+                  }),
+                );
+                return { outcome: { outcome: "cancelled" } } as const;
+              }
               const answerableParams =
                 flavor.answerablePermissionOptions === undefined
                   ? params
@@ -9381,6 +9410,55 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* targetRuntime.handleElicitation((params, requestContext) =>
             Effect.gen(function* () {
               const transportRequestId = requestContext.requestId;
+              const requestSessionId =
+                "sessionId" in params && typeof params.sessionId === "string"
+                  ? params.sessionId
+                  : undefined;
+              if (requestSessionId !== undefined) {
+                const currentSessionId = yield* Ref.get(activeSessionId);
+                if (
+                  requestSessionId !== currentSessionId &&
+                  !nativeChildren.has(requestSessionId)
+                ) {
+                  yield* Effect.logWarning("acp.elicitation.session-mismatch").pipe(
+                    Effect.annotateLogs({
+                      driver,
+                      requestSessionId,
+                      activeSessionId: currentSessionId ?? "none",
+                      transportRequestId,
+                    }),
+                  );
+                  return { action: "cancel" } as const;
+                }
+              }
+              const declineWithNotice = Effect.fn("AcpAdapter.declineElicitation")(function* (
+                reason: string,
+                description: string,
+              ) {
+                yield* Effect.logWarning("acp.elicitation.declined").pipe(
+                  Effect.annotateLogs({
+                    driver,
+                    reason,
+                    mode: params.mode,
+                    ...(requestSessionId === undefined ? {} : { sessionId: requestSessionId }),
+                    transportRequestId,
+                  }),
+                );
+                yield* runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    const context = yield* Ref.get(activeTurn);
+                    if (context !== null) {
+                      yield* emitNotice(context, {
+                        severity: "warning",
+                        title: "Skipped invalid question form",
+                        description,
+                      });
+                    }
+                  }),
+                );
+                return { action: "decline" } as const;
+              });
               if (
                 params.mode === "form" &&
                 (unknownRecord(params._meta)?.codex_approval_kind === "mcp_tool_call" ||
@@ -9451,7 +9529,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 return admitted.value;
               }
               if (params.mode !== "form" || !("requestedSchema" in params)) {
-                return { action: "decline" } as const;
+                return yield* declineWithNotice(
+                  "unsupported_mode",
+                  `Agent requested an unsupported elicitation mode (${params.mode}); declined so the turn can continue.`,
+                );
               }
               const nativeForm = flavor.extractElicitationForm?.(params);
               const parsedForm =
@@ -9474,7 +9555,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                             : { action: "accept", content };
                         },
                       };
-              if (form === undefined) return { action: "decline" } as const;
+              if (form === undefined || form.questions.length === 0) {
+                return yield* declineWithNotice(
+                  form === undefined ? "unparseable_form" : "empty_questions",
+                  "Agent sent a question form with no valid questions to display; declined so the turn can continue.",
+                );
+              }
 
               const userInput = yield* requestUserInputWithAdmission(
                 handlerGeneration,

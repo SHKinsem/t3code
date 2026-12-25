@@ -254,6 +254,10 @@ function shouldDropMissingPartialTurnItem(
   item: OrchestrationV2TurnItem,
   latestLocalTurnOrdinal: number | null | undefined,
 ): boolean {
+  // User-input cards can stay actionable past partial-window pagination boundaries.
+  if (item.type === "user_input_request") {
+    return false;
+  }
   // A queued run keeps the ordinal it got when queued, so a steer sent later
   // can raise the watermark past it. Items of a run that has not finished are
   // new, not unloaded history: the first lands while the run is still queued,

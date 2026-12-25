@@ -67,6 +67,7 @@ import {
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
   isAntigravityForwardedChildToolUpdate,
+  isAntigravityUserInputRequest,
   makeAntigravityReadRepair,
   makeAntigravityUpdateStepsPlans,
   makeAntigravityUserInputResponse,
@@ -576,6 +577,7 @@ export function makeAntigravityAcpAdapterFlavor(
     permissionDisposition: antigravityPermissionDisposition,
     approvalOptions: antigravityApprovalOptions,
     approvalPresentation: antigravityApprovalPresentation,
+    isPermissionUserInputRequest: isAntigravityUserInputRequest,
     extractPermissionQuestion: (request) => {
       const question = extractAntigravityUserInputQuestion(request);
       if (question === undefined) return undefined;

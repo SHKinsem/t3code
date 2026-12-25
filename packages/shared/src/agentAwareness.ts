@@ -53,6 +53,7 @@ export function subagentUserWait(
     | "lineage"
     | "pendingBackgroundTasks"
     | "pendingRuntimeRequest"
+    | "pendingUserInputRequest"
   >,
 ): { readonly id: string; readonly waitsForInput: boolean } | null {
   const subagent =
@@ -69,6 +70,9 @@ export function subagentUserWait(
     (thread.activityRunStatus != null || request.kind === "user_input")
   ) {
     return { id: request.id, waitsForInput: request.kind === "user_input" };
+  }
+  if (subagent && thread.pendingUserInputRequest?.userOnly === true) {
+    return { id: thread.pendingUserInputRequest.id, waitsForInput: true };
   }
   // The newest mark wins, ties by task id, so roster order never changes the wait. The mark time
   // is in the id so a re-mark alerts again; undated marks keep their older id.
@@ -122,6 +126,7 @@ export interface ProjectThreadAwarenessV2Input {
     | "modelSelection"
     | "pendingBackgroundTasks"
     | "pendingRuntimeRequest"
+    | "pendingUserInputRequest"
     | "settledOverride"
     | "status"
     | "title"

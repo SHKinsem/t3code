@@ -183,7 +183,9 @@ export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSuba
   return (
     (isChildRunLive(thread) || thread.pendingRuntimeRequest?.userOnly === true
       ? requestOf(thread)
-      : null) ?? (waitsOnUser(thread) ? "user_input" : null)
+      : null) ??
+    (thread.pendingUserInputRequest?.userOnly === true ? "user_input" : null) ??
+    (waitsOnUser(thread) ? "user_input" : null)
   );
 }
 
@@ -214,7 +216,9 @@ const rolledUpRequest = (
   request: PendingSubagentRequest | null,
 ): RolledUpRequest | null =>
   request === "user_input" &&
-  (thread.pendingRuntimeRequest?.userOnly === true || waitsOnUser(thread))
+  (thread.pendingRuntimeRequest?.userOnly === true ||
+    thread.pendingUserInputRequest?.userOnly === true ||
+    waitsOnUser(thread))
     ? "user_only_input"
     : request;
 

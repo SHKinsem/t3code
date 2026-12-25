@@ -339,6 +339,7 @@ export function parseElicitationForm(
       ...(kind !== "multiChoice" && !required.has(id) ? { required: false } : {}),
     });
   }
+  if (questions.length === 0) return undefined;
   return {
     questions,
     content: (answers) => {

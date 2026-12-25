@@ -4423,6 +4423,69 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "emits warnings for empty/invalid elicitations, rejects mismatched sessionId, and cancels malformed interaction_* questions",
+    () =>
+      Effect.gen(function* () {
+        let emptyResponse: EffectAcpSchema.CreateElicitationResponse | undefined;
+        let mismatchResponse: EffectAcpSchema.CreateElicitationResponse | undefined;
+        let malformedQuestionResponse: EffectAcpSchema.RequestPermissionResponse | undefined;
+        const acp = yield* openAcpHarness({
+          runtimeMode: "full-access",
+          flavor: {
+            isPermissionUserInputRequest: (request) =>
+              request.toolCall.toolCallId.startsWith("interaction_"),
+            extractPermissionQuestion: () => undefined,
+          },
+          runtime: {
+            onPrompt: Effect.fn("hardenedQuestion.onPrompt")(function* (_p, _o, ctrl) {
+              emptyResponse = yield* ctrl.requestElicitation({
+                sessionId: SESSION_ID,
+                message: "Empty form",
+                mode: "form",
+                requestedSchema: { type: "object", properties: {} },
+              });
+              mismatchResponse = yield* ctrl.requestElicitation({
+                sessionId: "other-session-id",
+                message: "Wrong session",
+                mode: "form",
+                requestedSchema: {
+                  type: "object",
+                  properties: { answer: { type: "string" } },
+                },
+              });
+              malformedQuestionResponse = yield* ctrl.requestPermission({
+                sessionId: SESSION_ID,
+                toolCall: {
+                  toolCallId: "interaction_broken",
+                  title: "Choose an option",
+                  kind: "other",
+                },
+                options: [
+                  { optionId: "dup", name: "A", kind: "allow_once" },
+                  { optionId: "dup", name: "B", kind: "allow_once" },
+                ],
+              });
+              return END_TURN;
+            }),
+          },
+        });
+        const t1 = yield* acp.thread.startTurn("go");
+        assert.equal((yield* t1.awaitTerminal()).status, "completed");
+        assert.deepStrictEqual(emptyResponse, { action: "decline" });
+        assert.deepStrictEqual(mismatchResponse, { action: "cancel" });
+        assert.deepStrictEqual(malformedQuestionResponse, { outcome: { outcome: "cancelled" } });
+        assert.isEmpty(acp.eventsOf("runtime_request.updated"));
+        const warnings = acp
+          .eventsOf("turn_item.updated")
+          .filter(
+            (event) =>
+              event.turnItem.type === "system_notice" && event.turnItem.level === "warning",
+          );
+        assert.equal(warnings.length, 2);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("retains finalized ACP prompts until every wire call settles", () =>
     Effect.gen(function* () {
       const prompts =

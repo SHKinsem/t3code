@@ -558,7 +558,8 @@ export function derivePendingThreadRequests(
         (candidate) =>
           candidate.type === "user_input_request" && candidate.requestId === request.id,
       );
-      if (item === undefined || item.type !== "user_input_request") continue;
+      if (item === undefined || item.type !== "user_input_request" || item.questions.length === 0)
+        continue;
       userInputs.push({
         requestId: request.id,
         createdAt: DateTime.formatIso(request.createdAt),

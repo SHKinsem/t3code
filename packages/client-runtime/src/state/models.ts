@@ -355,6 +355,10 @@ export function presentThreadShell(
         } satisfies ThreadRunSummary);
   const runtime = shellRuntime(thread);
   const waitsOnUserAction = backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
+  const pendingUserInput =
+    thread.pendingRuntimeRequest?.kind === "user_input"
+      ? thread.pendingRuntimeRequest
+      : (thread.pendingUserInputRequest ?? null);
   // The newest of an open question and every marked wait, so a snooze outlasts unrelated runs
   // and any fresh ask wakes it. ISO stamps from the projection, so the newest sorts last.
   const pendingUserInputAt = (thread.pendingBackgroundTasks ?? []).reduce<string | null>(
@@ -364,9 +368,7 @@ export function presentThreadShell(
       (newest === null || task.needsUserActionAt > newest)
         ? task.needsUserActionAt
         : newest,
-    thread.pendingRuntimeRequest?.kind === "user_input"
-      ? iso(thread.pendingRuntimeRequest.createdAt)
-      : null,
+    pendingUserInput !== null ? iso(pendingUserInput.createdAt) : null,
   );
   const pullRequests = threadPullRequestsOf(thread);
   const branchPullRequest = thread.branchPullRequest ?? null;
@@ -411,7 +413,7 @@ export function presentThreadShell(
       thread.pendingRuntimeRequest.kind !== "auth_refresh",
     // Async questions count too, so a thread with any open question leaves Working. So does a
     // wait on work only the user can finish; that has no card, and its own end wakes the agent.
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input" || waitsOnUserAction,
+    hasPendingUserInput: pendingUserInput !== null || waitsOnUserAction,
     pendingUserInputAt,
     pendingSubagentRequest,
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,

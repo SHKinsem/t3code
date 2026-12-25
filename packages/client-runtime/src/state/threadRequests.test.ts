@@ -590,6 +590,112 @@ it("loads only child user input option cards and retains their destination acros
   registry.dispose();
 });
 
+it("skips empty user_input_request cards and surfaces coexisting child approvals and questions together", () => {
+  const emptyDerived = derivePendingThreadRequests({
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: ProviderSessionId.make("s1") },
+        createdAt: v2Now,
+        resolvedAt: null,
+      },
+    ],
+    turnItems: [
+      {
+        id: TurnItemId.make("empty-question-card"),
+        threadId: v2ThreadShell.id,
+        runId: null,
+        nodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "waiting",
+        title: null,
+        startedAt: v2Now,
+        completedAt: null,
+        updatedAt: v2Now,
+        type: "user_input_request",
+        requestId,
+        questions: [],
+      },
+    ],
+  });
+  expect(emptyDerived.userInputs).toEqual([]);
+
+  const envId = EnvironmentId.make("local");
+  const parent = { environmentId: envId, threadId: ThreadId.make("parent-coexist") };
+  const childId = ThreadId.make("child-coexist");
+  const presented = presentThreadShell(envId, {
+    ...v2ThreadShell,
+    id: childId,
+    title: "Worker",
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("req-approval"),
+      kind: "command",
+      createdAt: v2Now,
+    },
+    pendingUserInputRequest: {
+      id: RuntimeRequestId.make("req-question"),
+      kind: "user_input",
+      createdAt: v2Now,
+    },
+  });
+  expect(presented.hasPendingApprovals).toBe(true);
+  expect(presented.hasPendingUserInput).toBe(true);
+
+  const children = Atom.make([presented]);
+  const details = Atom.make<PendingThreadRequests | null>({
+    approvals: [
+      {
+        requestId: RuntimeRequestId.make("req-approval"),
+        requestKind: "command",
+        createdAt: "2026-10-19T00:00:00Z",
+        responseCapability: "live",
+      },
+    ],
+    userInputs: [
+      {
+        requestId: RuntimeRequestId.make("req-question"),
+        createdAt: "2026-10-19T00:00:00Z",
+        questions: [
+          {
+            id: "q1",
+            header: "Choice",
+            question: "Which path?",
+            multiSelect: false,
+            options: [{ label: "A", description: "Path A" }],
+          },
+        ],
+        responseCapability: "live",
+        dismissible: false,
+      },
+    ],
+  });
+  const approvalsAtom = createChildThreadApprovalsAtom({
+    childThreadInputsAtom: () => children,
+    pendingRequestsAtom: () => details,
+  });
+  const userInputsAtom = createChildThreadUserInputsAtom({
+    childThreadInputsAtom: () => children,
+    pendingRequestsAtom: () => details,
+  });
+  const registry = AtomRegistry.make();
+  const unmountA = registry.mount(approvalsAtom(parent));
+  const unmountQ = registry.mount(userInputsAtom(parent));
+  expect(registry.get(approvalsAtom(parent))).toHaveLength(1);
+  expect(registry.get(userInputsAtom(parent))).toHaveLength(1);
+  unmountA();
+  unmountQ();
+  registry.dispose();
+});
+
 it("names the characters of an approval that a screen would not draw", () => {
   const named = (text: string) =>
     approvalTextParts(text)

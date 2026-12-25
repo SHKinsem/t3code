@@ -2520,6 +2520,45 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "rejects empty Codex user-input requests with a warning notice instead of deadlocking",
+    () =>
+      Effect.gen(function* () {
+        let answerPayload: unknown;
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "question-empty",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                answerPayload = yield* controller.sendServerRequest("item/tool/requestUserInput", {
+                  threadId,
+                  turnId,
+                  itemId: "empty-question-item",
+                  isBlocking: true,
+                  questions: [],
+                });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Pick one.");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(answerPayload, { answers: {} });
+        assert.isEmpty(harness.eventsOf("runtime_request.updated"));
+        assert.isFalse(harness.turnItems().some((item) => item.type === "user_input_request"));
+        assert.isTrue(
+          harness
+            .turnItems()
+            .some(
+              (item) =>
+                item.type === "system_notice" &&
+                item.level === "warning" &&
+                item.title === "Skipped empty question request",
+            ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("signs a Codex MCP server in only while it isn't connected in the thread", () =>
     Effect.gen(function* () {
       let statusCalls = 0;

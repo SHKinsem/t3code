@@ -352,6 +352,7 @@ export const extractAntigravityElicitationForm: NonNullable<
     }
     return { ...question, header: `Question ${index + 1}`, question: field.title.trim() };
   });
+  if (questions.length === 0) return undefined;
   if (answerByLabel) {
     const rawRequired = (request.requestedSchema as { readonly required?: unknown }).required;
     const required = new Set(

@@ -1863,6 +1863,7 @@ type ShellThreadRow = {
   readonly blocking_run_background_wake: number;
   readonly blocking_failure_payload_json: string | null;
   readonly pending_request_payload_json: string | null;
+  readonly pending_user_input_request_payload_json: string | null;
   readonly pending_secret_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
@@ -2515,12 +2516,21 @@ export function threadShellFromProjection(
         null)
       : null;
   const runlessWorkStatus = runlessWorkActivityStatus(runlessWork?.status ?? null);
+  const pendingRequests = projection.runtimeRequests.filter(
+    (request) => request.status === "pending",
+  );
   let pendingRuntimeRequest = pendingRuntimeRequestSummary(
-    projection.runtimeRequests
-      .filter((request) => request.status === "pending")
+    pendingRequests.toSorted(
+      (left, right) =>
+        Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
+        DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
+    )[0] ?? null,
+  );
+  let pendingUserInput = pendingRuntimeRequestSummary(
+    pendingRequests
+      .filter((request) => request.kind === "user_input")
       .toSorted(
         (left, right) =>
-          Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
           DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
       )[0] ?? null,
   );
@@ -2542,33 +2552,38 @@ export function threadShellFromProjection(
         (left, right) =>
           DateTime.toEpochMillis(right.requestedAt) - DateTime.toEpochMillis(left.requestedAt),
       )[0]?.requestedAt ?? null;
-  if (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") {
-    const waitingCard = secretRequestAsPendingInput(
-      projection.turnItems
-        .filter(
-          (item) =>
-            item.status === "waiting" &&
-            waitsOnUser(
-              item,
-              liveRunIds,
-              latestUserAuthoredMessageAt,
-              latestCompletedRunRequestedAt,
-            ),
-        )
-        .toSorted(
-          (left, right) =>
-            DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
-        )[0] ?? null,
-    );
-    if (
-      waitingCard !== null &&
-      (pendingRuntimeRequest === null ||
-        DateTime.toEpochMillis(waitingCard.createdAt) >=
-          DateTime.toEpochMillis(pendingRuntimeRequest.createdAt))
-    ) {
-      pendingRuntimeRequest = waitingCard;
-    }
+  const waitingCard = secretRequestAsPendingInput(
+    projection.turnItems
+      .filter(
+        (item) =>
+          item.status === "waiting" &&
+          waitsOnUser(item, liveRunIds, latestUserAuthoredMessageAt, latestCompletedRunRequestedAt),
+      )
+      .toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+      )[0] ?? null,
+  );
+  if (
+    waitingCard !== null &&
+    (pendingUserInput === null ||
+      DateTime.toEpochMillis(waitingCard.createdAt) >=
+        DateTime.toEpochMillis(pendingUserInput.createdAt))
+  ) {
+    pendingUserInput = waitingCard;
   }
+  if (
+    (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") &&
+    pendingUserInput !== null
+  ) {
+    pendingRuntimeRequest = pendingUserInput;
+  }
+  const pendingUserInputRequest =
+    pendingRuntimeRequest !== null &&
+    pendingRuntimeRequest.kind !== "user_input" &&
+    pendingUserInput !== null
+      ? pendingUserInput
+      : undefined;
   const latestUserMessage = userMessages[0] ?? null;
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
@@ -2663,6 +2678,7 @@ export function threadShellFromProjection(
       providerSession?.lastError ?? null,
     ),
     pendingRuntimeRequest,
+    ...(pendingUserInputRequest === undefined ? {} : { pendingUserInputRequest }),
     pendingGuestMessageCount: pendingGuestMessageCount(projection.thread.guestShare),
     // Thread detail owns message bodies. Keeping them out of shell rows makes
     // initial hydration and streaming updates independent of transcript size.
@@ -2861,6 +2877,7 @@ type ShellThreadState = {
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
+  readonly pendingUserInputRequest?: OrchestrationV2PendingRuntimeRequestSummary;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
@@ -2956,6 +2973,9 @@ function shellFromState(input: {
     lastErrorCode: input.state.lastErrorCode,
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
+    ...(input.state.pendingUserInputRequest === undefined
+      ? {}
+      : { pendingUserInputRequest: input.state.pendingUserInputRequest }),
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
     latestVisibleMessage: null,
     latestUserMessageAt: input.state.latestUserMessageAt,
@@ -12948,6 +12968,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 LIMIT 1
               ) AS pending_request_payload_json,
               (
+                SELECT request.payload_json
+                FROM orchestration_v2_projection_runtime_requests request
+                WHERE request.thread_id = t.thread_id
+                  AND request.status = 'pending'
+                  AND request.kind = 'user_input'
+                ORDER BY request.created_at DESC, request.runtime_request_id DESC
+                LIMIT 1
+              ) AS pending_user_input_request_payload_json,
+              (
                 SELECT secret.payload_json
                 -- Keep runs outermost and read only live items, so a running run's settled
                 -- history is never fetched. The status IN term must match active_run_idx exactly.
@@ -13665,10 +13694,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 yield* decodeRuntimeRequestPayload(row.pending_request_payload_json),
               )
             : null;
-        if (
-          (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") &&
-          waitingCards.length > 0
-        ) {
+        let pendingUserInput =
+          row.pending_user_input_request_payload_json !== null
+            ? pendingRuntimeRequestSummary(
+                yield* decodeRuntimeRequestPayload(row.pending_user_input_request_payload_json),
+              )
+            : null;
+        if (waitingCards.length > 0) {
           const waitingCard = secretRequestAsPendingInput(
             waitingCards.toSorted(
               (left, right) =>
@@ -13677,13 +13709,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           );
           if (
             waitingCard !== null &&
-            (pendingRuntimeRequest === null ||
+            (pendingUserInput === null ||
               DateTime.toEpochMillis(waitingCard.createdAt) >=
-                DateTime.toEpochMillis(pendingRuntimeRequest.createdAt))
+                DateTime.toEpochMillis(pendingUserInput.createdAt))
           ) {
-            pendingRuntimeRequest = waitingCard;
+            pendingUserInput = waitingCard;
           }
         }
+        if (
+          (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") &&
+          pendingUserInput !== null
+        ) {
+          pendingRuntimeRequest = pendingUserInput;
+        }
+        const pendingUserInputRequest =
+          pendingRuntimeRequest !== null &&
+          pendingRuntimeRequest.kind !== "user_input" &&
+          pendingUserInput !== null
+            ? pendingUserInput
+            : undefined;
         let terminalFailureItem =
           row.terminal_failure_payload_json === null
             ? null
@@ -13786,6 +13830,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           ),
           pendingRuntimeRequest,
+          ...(pendingUserInputRequest === undefined ? {} : { pendingUserInputRequest }),
           latestUserMessageAt:
             row.latest_user_message_at === null
               ? null
@@ -14197,6 +14242,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               latestRunBackgroundWake: state.latestRunBackgroundWake,
               latestRunQuiet: state.latestRunQuiet,
               pendingRuntimeRequest: state.pendingRuntimeRequest,
+              ...(state.pendingUserInputRequest === undefined
+                ? {}
+                : { pendingUserInputRequest: state.pendingUserInputRequest }),
               pendingBackgroundTasks: state.pendingBackgroundTasks,
             })),
           ),

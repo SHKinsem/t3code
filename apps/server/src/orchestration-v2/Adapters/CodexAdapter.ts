@@ -7150,6 +7150,27 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
 
+            if (
+              payload.item.delivery === "async" &&
+              Array.isArray(payload.item.questions) &&
+              payload.item.questions.length === 0
+            ) {
+              yield* Effect.logWarning("codex.user-input-async.empty-questions").pipe(
+                Effect.annotateLogs({
+                  threadId: context.projectionThreadId,
+                  itemId: payload.item.id,
+                  turnId: payload.turnId,
+                }),
+              );
+              yield* emitSystemNotice(
+                context,
+                `empty-async-user-input:${payload.item.id}`,
+                "Skipped empty question request",
+                "Codex sent an async user-input prompt with no valid questions to display.",
+                "warning",
+              );
+            }
+
             if (payload.item.delivery === "async" && payload.item.questions?.length) {
               const artifacts = yield* buildUserInputRequestArtifacts({
                 context,
@@ -7801,6 +7822,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 `No active Codex turn context for user input request turn ${payload.turnId}.`,
                 payload,
               );
+            }
+
+            if (payload.questions.length === 0) {
+              yield* Effect.logWarning("codex.user-input.empty-questions").pipe(
+                Effect.annotateLogs({
+                  threadId: context.projectionThreadId,
+                  itemId: payload.itemId,
+                  turnId: payload.turnId,
+                }),
+              );
+              yield* emitSystemNotice(
+                context,
+                `empty-user-input:${payload.itemId}`,
+                "Skipped empty question request",
+                "Codex requested user input with no valid questions to display.",
+                "warning",
+              );
+              return { answers: {} } satisfies CodexSchema.ToolRequestUserInputResponse;
             }
 
             const artifacts = yield* buildUserInputRequestArtifacts({
