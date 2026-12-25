@@ -14,6 +14,8 @@ import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2ForceStopThreadResult,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
@@ -21,6 +23,7 @@ import {
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2TurnItem,
   OrchestratorMcpFailure,
+  type OrchestratorMcpThreadContextSignal,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpIsolationFallback,
@@ -121,6 +124,11 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isCoordinatorThread } from "../orchestration-v2/CoordinatorRollover.ts";
+import {
+  HOT_THREAD_RUN_COUNT_THRESHOLD,
+  evaluateThreadContextSignal,
+  shouldSurfaceThreadContextSignal,
+} from "../orchestration-v2/ThreadContextGuard.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -1212,6 +1220,7 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  contextSignal?: OrchestratorMcpThreadContextSignal,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
@@ -1270,6 +1279,7 @@ function threadDetail(
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
     ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
+    ...(contextSignal === undefined ? {} : { contextSignal }),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
   };
@@ -2368,6 +2378,71 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const computeThreadContextSignal = Effect.fn("OrchestratorMcpService.computeThreadContextSignal")(
+    function* (input: {
+      readonly thread: Pick<
+        OrchestrationV2ThreadProjection["thread"],
+        "id" | "activeProviderThreadId" | "providerInstanceId"
+      >;
+      readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+      readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
+      readonly providerTurns?: ReadonlyArray<OrchestrationV2ProviderTurn>;
+      readonly totalRunCount?: number;
+      readonly includeUpcomingRun?: boolean;
+      readonly nowMs?: number;
+    }): Effect.fn.Return<OrchestratorMcpThreadContextSignal | undefined> {
+      const activePtId = input.thread.activeProviderThreadId;
+      const missing: Array<ProjectionRecordField> = [];
+      if (input.runs === undefined) missing.push("runs");
+      if (input.providerThreads === undefined && activePtId !== null)
+        missing.push("providerThreads");
+      if (input.providerTurns === undefined && activePtId !== null) missing.push("providerTurns");
+      const loaded =
+        missing.length === 0
+          ? undefined
+          : yield* threadManagement
+              .getThreadRecords(
+                input.thread.id,
+                missing,
+                activePtId === null
+                  ? undefined
+                  : {
+                      providerThreadIds: [activePtId],
+                      providerTurnThreadIds: [activePtId],
+                      latestProviderTurnUsageOnly: true,
+                    },
+              )
+              .pipe(Effect.orElseSucceed(() => undefined));
+      if (missing.length > 0 && loaded === undefined) return undefined;
+      const runs = input.runs ?? loaded?.runs ?? [];
+      const providerThreads = input.providerThreads ?? loaded?.providerThreads ?? [];
+      const providerTurns = input.providerTurns ?? loaded?.providerTurns ?? [];
+      const projectedRunCount = Math.max(runs.length, input.totalRunCount ?? 0);
+      const neededForCompactionReset =
+        projectedRunCount + (input.includeUpcomingRun === true ? 1 : 0) >=
+        HOT_THREAD_RUN_COUNT_THRESHOLD;
+      const compactionItems = neededForCompactionReset
+        ? yield* threadManagement
+            .getThreadRecords(input.thread.id, ["turnItems"], { turnItemTypes: ["compaction"] })
+            .pipe(
+              Effect.map((records) => records.turnItems),
+              Effect.orElseSucceed((): ReadonlyArray<OrchestrationV2TurnItem> => []),
+            )
+        : undefined;
+      const signal = evaluateThreadContextSignal({
+        thread: input.thread,
+        runs,
+        providerThreads,
+        providerTurns,
+        ...(compactionItems === undefined ? {} : { turnItems: compactionItems }),
+        ...(input.totalRunCount === undefined ? {} : { totalRunCount: input.totalRunCount }),
+        ...(input.includeUpcomingRun === true ? { includeUpcomingRun: true } : {}),
+        nowMs: input.nowMs ?? (yield* Clock.currentTimeMillis),
+      });
+      return shouldSurfaceThreadContextSignal(signal) ? signal : undefined;
+    },
+  );
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
@@ -2539,6 +2614,12 @@ const make = Effect.gen(function* () {
       isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
         ? null
         : pendingTaskApproval(childControls, task.id, childRun);
+    const contextSignal = yield* computeThreadContextSignal({
+      thread: childControls.thread,
+      runs: childControls.runs,
+      providerThreads: childControls.providerThreads,
+      providerTurns: childControls.providerTurns,
+    });
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2577,6 +2658,7 @@ const make = Effect.gen(function* () {
       ...(task.isolationFallback === undefined
         ? {}
         : { isolationFallback: task.isolationFallback }),
+      ...(contextSignal === undefined ? {} : { contextSignal }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -4857,14 +4939,25 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
+      const nowMs = yield* Clock.currentTimeMillis;
+      const contextSignal = firstPage
+        ? yield* computeThreadContextSignal({
+            thread: target.thread,
+            runs: target.runs,
+            providerTurns: target.providerTurns,
+            totalRunCount: runCount,
+            nowMs,
+          })
+        : undefined;
       const thread = threadDetail(
         scope,
         target,
         runCount,
         timeline.totalItems,
         shell,
-        yield* Clock.currentTimeMillis,
+        nowMs,
         firstPage,
+        contextSignal,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
@@ -4970,6 +5063,13 @@ const make = Effect.gen(function* () {
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
       const mode = input.mode ?? "auto";
+      const preSendContextSignal =
+        input.freshContext === true
+          ? undefined
+          : yield* computeThreadContextSignal({
+              thread: target.thread,
+              includeUpcomingRun: true,
+            });
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,
@@ -5060,6 +5160,7 @@ const make = Effect.gen(function* () {
         delivery: result.delivery,
         ...(result.read === undefined ? {} : { read: result.read }),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
+        ...(preSendContextSignal === undefined ? {} : { contextSignal: preSendContextSignal }),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
     assertRemoteThreadWaitAllowed: Effect.fn(

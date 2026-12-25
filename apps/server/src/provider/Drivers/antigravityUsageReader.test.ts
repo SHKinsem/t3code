@@ -474,7 +474,7 @@ describe("readAntigravityUsage", () => {
         });
         assert.isFalse(corruptedDecoded.has(corruptedKey));
 
-        // Version 2 caches hold model-id maps learned before gemini-*-b priced at its base model.
+        // Version 3 caches predate per-database candidate deduplication and must be rebuilt.
         const staleModels = {
           ...encodedPayload.databases[corruptedKey],
           m: [[1532, null]],
@@ -482,7 +482,7 @@ describe("readAntigravityUsage", () => {
         assert.strictEqual(
           decodeAntigravityUsageCache({
             ...encodedPayload,
-            version: 2,
+            version: 3,
             databases: { ...encodedPayload.databases, [corruptedKey]: staleModels },
           }).size,
           0,
@@ -711,5 +711,55 @@ describe("readAntigravityUsage", () => {
         before,
       );
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "collapses duplicate step and gen_metadata rows per database before writing cache entries",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.realPath(yield* tempDir);
+        const file = path.join(dir, "dedupe-cache.db");
+        const stamp = protoNumber(1, 1780000000);
+        const usage = [
+          ...protoNumber(2, 100),
+          ...protoNumber(3, 40),
+          ...protoNumber(5, 20),
+          ...protoText(11, "shared-response-1"),
+        ];
+        const generation = protoBytes(1, [
+          ...protoBytes(4, usage),
+          ...protoText(19, "Gemini 3 Pro"),
+          ...protoBytes(9, protoBytes(4, stamp)),
+        ]);
+        const step = [...protoBytes(9, usage), ...protoBytes(8, stamp)];
+        yield* seedDatabase(file, (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            // Simulate Antigravity emitting duplicate gen_metadata rows plus matching step row.
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(generation),
+            ]);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              1,
+              new Uint8Array(generation),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [0, new Uint8Array(step)]);
+          }),
+        );
+
+        const cache = makeAntigravityUsageCache();
+        const result = yield* readAntigravityUsage(dir, 0, cache);
+        assert.strictEqual(records(result).length, 1);
+
+        const encoded = JSON.parse(encodeAntigravityUsageCache(cache)) as {
+          readonly version: number;
+          readonly databases: Record<string, { readonly c?: unknown[][] }>;
+        };
+        assert.strictEqual(encoded.version, 4);
+        assert.strictEqual(encoded.databases[file]?.c?.length, 1);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

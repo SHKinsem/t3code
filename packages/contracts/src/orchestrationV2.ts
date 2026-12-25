@@ -1278,6 +1278,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   progress: Schema.optional(Schema.String),
   watchdog: Schema.optional(Schema.NullOr(OrchestrationV2ThreadWatchdog)),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
+  /** Soft baton-pass cue when the child thread crossed run-count or context-size guardrails. */
+  contextGuardrailNote: Schema.optional(TrimmedNonEmptyString),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),

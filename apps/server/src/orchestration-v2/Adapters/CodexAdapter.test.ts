@@ -3254,6 +3254,76 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "preserves beforeTokenCount and backfills afterTokenCount when Codex token usage arrives after compaction completes",
+    () =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "native-compaction-delayed-after",
+          client: {
+            onRequest: (method, params, ctrl, fallback) => {
+              if (method !== "thread/compact/start") return fallback();
+              const threadId = (params as { readonly threadId: string }).threadId;
+              return ctrl
+                .schedule(
+                  Effect.gen(function* () {
+                    yield* ctrl.emitTurnStarted({ threadId, turnId: "compact-turn-2" });
+                    const breakdown = (totalTokens: number, inputTokens = totalTokens) => ({
+                      totalTokens,
+                      inputTokens,
+                      cachedInputTokens: 0,
+                      outputTokens: 0,
+                      reasoningOutputTokens: 0,
+                    });
+                    const reportUsage = (last: ReturnType<typeof breakdown>) =>
+                      ctrl.emitNotification("thread/tokenUsage/updated", {
+                        threadId,
+                        turnId: "compact-turn-2",
+                        tokenUsage: {
+                          total: breakdown(2_000_000),
+                          last,
+                          modelContextWindow: 200_000,
+                        },
+                      });
+                    yield* reportUsage(breakdown(160_000));
+                    const item = { type: "contextCompaction", id: "compact-item-2" };
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-2",
+                      item,
+                    });
+                    // Complete before Codex emits the post-compaction token usage update.
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-2",
+                      item,
+                    });
+                    yield* reportUsage(breakdown(22_000, 0));
+                    yield* ctrl.completeTurn({
+                      threadId,
+                      turnId: "compact-turn-2",
+                      status: "completed",
+                    });
+                  }),
+                )
+                .pipe(Effect.as({}));
+            },
+          },
+        });
+        const turn = yield* thread.compact("/compact");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        const items = harness
+          .eventsOf("turn_item.updated")
+          .flatMap((event) => (event.turnItem.type === "compaction" ? [event.turnItem] : []));
+        const latest = items.at(-1);
+        assert.equal(latest?.status, "completed");
+        assert.equal(latest?.beforeTokenCount, 160_000);
+        assert.equal(latest?.afterTokenCount, 22_000);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { itemType: "contextCompaction" as const, outcome: "failed" as const },
     { itemType: "webSearch" as const, outcome: "completed" as const },

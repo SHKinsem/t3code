@@ -1503,6 +1503,252 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
   );
 
   it.effect(
+    "surfaces baton-pass contextSignal on taskStatus, readThread, and sendToThread for hot threads without blocking sends",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-context-guard-parent");
+        const hotChildThreadId = ThreadId.make("thread:mcp-context-guard-hot");
+        const freshChildThreadId = ThreadId.make("thread:mcp-context-guard-fresh");
+        const hotTaskId = NodeId.make("node:mcp-context-guard-hot-task");
+        const freshTaskId = NodeId.make("node:mcp-context-guard-fresh-task");
+        const parentRunId = RunId.make("run:mcp-context-guard-parent");
+        const hotPtId = ProviderThreadId.make("provider-thread:hot");
+        const freshPtId = ProviderThreadId.make("provider-thread:fresh");
+        const now = yield* DateTime.now;
+        const fortyFiveMinutesAgo = DateTime.subtract(now, { minutes: 45 });
+
+        const makeHotRuns = (): ReadonlyArray<OrchestrationV2Run> =>
+          Array.from({ length: 5 }, (_, index) =>
+            makeRun({
+              id: RunId.make(`run:hot-${index + 1}`),
+              threadId: hotChildThreadId,
+              ordinal: index + 1,
+              providerThreadId: hotPtId,
+              status: "completed",
+              requestedAt: fortyFiveMinutesAgo,
+              startedAt: fortyFiveMinutesAgo,
+              completedAt: fortyFiveMinutesAgo,
+            }),
+          );
+
+        const parentProjection = makeThreadProjection(parentThreadId, {
+          thread: { title: "[Coordinator] Main" },
+          runs: [makeRun({ id: parentRunId, threadId: parentThreadId, status: "running" })],
+          subagents: [
+            makeSubagent({
+              id: hotTaskId,
+              threadId: parentThreadId,
+              runId: parentRunId,
+              childThreadId: hotChildThreadId,
+              status: "completed",
+              result: "Round 5 done.",
+              completedAt: fortyFiveMinutesAgo,
+            }),
+            makeSubagent({
+              id: freshTaskId,
+              threadId: parentThreadId,
+              runId: parentRunId,
+              childThreadId: freshChildThreadId,
+              status: "completed",
+              result: "Round 1 done.",
+              completedAt: now,
+            }),
+          ],
+        });
+
+        const hotChildProjection = makeThreadProjection(hotChildThreadId, {
+          thread: {
+            title: "Hot worker",
+            activeProviderThreadId: hotPtId,
+            lineage: {
+              rootThreadId: parentThreadId,
+              parentThreadId,
+              relationshipToParent: "subagent",
+            },
+            forkedFrom: { type: "node", nodeId: hotTaskId },
+          },
+          runs: makeHotRuns(),
+          providerThreads: [
+            {
+              id: hotPtId,
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerSessionId: null,
+              appThreadId: hotChildThreadId,
+              ownerNodeId: null,
+              nativeThreadRef: null,
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 5,
+              handoffIds: [],
+              forkedFrom: null,
+              pendingBackgroundTasks: [],
+              contextUsage: { usedTokens: 130_000, maxTokens: 200_000 },
+              nativeMetadata: null,
+              goal: null,
+              createdAt: fortyFiveMinutesAgo,
+              updatedAt: fortyFiveMinutesAgo,
+            },
+          ],
+        });
+
+        const freshChildProjection = makeThreadProjection(freshChildThreadId, {
+          thread: {
+            title: "Fresh worker",
+            activeProviderThreadId: freshPtId,
+            lineage: {
+              rootThreadId: parentThreadId,
+              parentThreadId,
+              relationshipToParent: "subagent",
+            },
+            forkedFrom: { type: "node", nodeId: freshTaskId },
+          },
+          runs: [
+            makeRun({
+              id: RunId.make("run:fresh-1"),
+              threadId: freshChildThreadId,
+              ordinal: 1,
+              providerThreadId: freshPtId,
+              status: "completed",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+            }),
+          ],
+          providerThreads: [
+            {
+              id: freshPtId,
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerSessionId: null,
+              appThreadId: freshChildThreadId,
+              ownerNodeId: null,
+              nativeThreadRef: null,
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              forkedFrom: null,
+              pendingBackgroundTasks: [],
+              contextUsage: { usedTokens: 20_000, maxTokens: 200_000 },
+              nativeMetadata: null,
+              goal: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        });
+
+        const coordinatorScope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-context-guard"),
+          requestNamespace: "provider-session:mcp-context-guard",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-context-guard",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            coordinator: true,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          const freshStatus = yield* service.taskStatus(coordinatorScope, freshTaskId);
+          assert.equal(freshStatus.contextSignal?.runsOnSession, 1);
+          assert.equal(freshStatus.contextSignal?.usedTokens, 20_000);
+          assert.deepEqual(freshStatus.contextSignal?.rolloverReasons, []);
+          assert.isUndefined(freshStatus.contextSignal?.advisory);
+
+          const hotStatus = yield* service.taskStatus(coordinatorScope, hotTaskId);
+          assert.isDefined(hotStatus.contextSignal);
+          assert.isDefined(hotStatus.contextSignal?.advisory);
+          assert.equal(hotStatus.contextSignal?.runsOnSession, 5);
+          assert.equal(hotStatus.contextSignal?.usedTokens, 130_000);
+          assert.equal(hotStatus.contextSignal?.cacheState, "cold");
+          assert.include(hotStatus.contextSignal?.rolloverReasons ?? [], "hot_run_count");
+          assert.include(hotStatus.contextSignal?.rolloverReasons ?? [], "large_context");
+
+          const hotRead = yield* service.readThread(coordinatorScope, {
+            threadId: hotChildThreadId,
+          });
+          assert.isDefined(hotRead.thread.contextSignal?.advisory);
+
+          const hotSend = yield* service.sendToThread(coordinatorScope, {
+            threadId: hotChildThreadId,
+            message: "One more follow-up",
+          });
+          assert.equal(hotSend.delivery, "started");
+          assert.isDefined(hotSend.contextSignal?.advisory);
+          assert.equal(hotSend.contextSignal?.runsOnSession, 6);
+
+          const freshContextSend = yield* service.sendToThread(coordinatorScope, {
+            threadId: hotChildThreadId,
+            message: "Fresh baton pass",
+            freshContext: true,
+          });
+          assert.equal(freshContextSend.delivery, "started");
+          assert.isUndefined(freshContextSend.contextSignal);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection
+                        : threadId === hotChildThreadId
+                          ? hotChildProjection
+                          : freshChildProjection,
+                    ),
+                  getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+                  getRunCount: (threadId) => Effect.succeed(threadId === hotChildThreadId ? 5 : 1),
+                  getTimelinePage: () =>
+                    Effect.succeed({
+                      items: [],
+                      totalItems: 0,
+                      hasMore: false,
+                      hasEarlier: false,
+                    }),
+                  getProjectThreadRecords: (input) =>
+                    Effect.succeed(
+                      input.threadId === hotChildThreadId
+                        ? hotChildProjection
+                        : freshChildProjection,
+                    ),
+                  sendToThread: (input) =>
+                    Effect.succeed({
+                      dispatch: emptyDispatchResult,
+                      message: makeMessage({
+                        id: MessageId.make("message:mcp-context-guard-send"),
+                        threadId: input.threadId,
+                        runId: RunId.make("run:hot-6"),
+                        text: input.text,
+                      }),
+                      run: makeRun({
+                        id: RunId.make("run:hot-6"),
+                        threadId: input.threadId,
+                        ordinal: 6,
+                        status: "running",
+                      }),
+                      turnItem: null,
+                      delivery: "started",
+                    }),
+                  dispatch: () => Effect.succeed(emptyDispatchResult),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
     "does not wildcard-match legacy runId-less remote tasks when decorating structured-output or ambiguous remote waits",
     () =>
       Effect.gen(function* () {

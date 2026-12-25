@@ -1,4 +1,6 @@
 import {
+  DEFAULT_IDLE_COMPACTION_IDLE_MINUTES,
+  DEFAULT_IDLE_COMPACTION_MIN_TOKENS,
   isListedThreadLineage,
   type CoordinatorContextStatus,
   type OrchestrationV2ThreadProjection,
@@ -19,15 +21,18 @@ const MIN_CACHE_EXPIRY_CONTEXT_TOKENS = COMPACTION_SUGGESTION_MIN_TOKENS;
 // and send the compaction while the cache is still warm.
 const CACHE_EXPIRY_LEAD_MS = 2 * 60_000;
 
-// Providers without explicit prompt-cache TTL (Codex, Antigravity, etc.) compact once
-// idle long enough at high context, strictly before the runtime's idle timeout releases it.
-const IDLE_THRESHOLD_MIN_TOKENS = 150_000;
+// Providers without explicit prompt-cache TTL (Codex, Antigravity, etc.) — and medium-size
+// threads across providers — compact once idle long enough at high context, strictly before the
+// runtime's idle timeout releases the session.
+const IDLE_THRESHOLD_MIN_TOKENS = DEFAULT_IDLE_COMPACTION_MIN_TOKENS;
 const IDLE_THRESHOLD_CONTEXT_RATIO = 0.6;
 const IDLE_THRESHOLD_AUTOCOMPACT_RATIO = 0.75;
-const IDLE_THRESHOLD_DEFAULT_WAIT_MS = 5 * 60_000;
+const IDLE_THRESHOLD_DEFAULT_WAIT_MS = DEFAULT_IDLE_COMPACTION_IDLE_MINUTES * 60_000;
 const IDLE_THRESHOLD_PROCESS_LEAD_MS = 30_000;
 const DEFAULT_RESUMABLE_SESSION_IDLE_TIMEOUT_MS = 2 * 60_000;
-const ANTIGRAVITY_SESSION_IDLE_TIMEOUT_MS = 20 * 60_000;
+/** Shared with AntigravityAdapter so runtime release and idle-compact never drift apart. */
+export const ANTIGRAVITY_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
+const CROSS_PROVIDER_IDLE_FALLBACK_WINDOW_MS = 10 * 60_000;
 
 export type IdleCompactionRecords = Pick<
   OrchestrationV2ThreadProjection,
@@ -46,6 +51,10 @@ export interface IdleCompactionWindowOptions {
   readonly sessionIdleTimeoutMs?: number | undefined;
   readonly minThresholdTokens?: number | undefined;
   readonly minThresholdRatio?: number | undefined;
+  /** Idle wait duration before idle-threshold compaction fires (clamped below sessionIdleTimeoutMs). */
+  readonly idleWaitMs?: number | undefined;
+  /** Allows cache-TTL providers (e.g. Claude) at 50k–199k tokens to compact after idleWaitMs. */
+  readonly crossProviderIdleThreshold?: boolean | undefined;
 }
 
 export interface IdleCompactionWindow {
@@ -188,18 +197,52 @@ export function idleCompactionWindow(
   const usage = latestContextUsage(providerThread, providerTurns);
   if (usage.usedTokens === null) return null;
 
+  const completedMs = DateTime.toEpochMillis(latestRun.completedAt);
+  const configuredWaitMs =
+    options?.idleWaitMs !== undefined &&
+    Number.isFinite(options.idleWaitMs) &&
+    options.idleWaitMs > 0
+      ? options.idleWaitMs
+      : IDLE_THRESHOLD_DEFAULT_WAIT_MS;
+
   if (providerThread.driver === "claudeAgent" || usage.promptCacheExpiresAt !== null) {
-    if (usage.usedTokens < MIN_CACHE_EXPIRY_CONTEXT_TOKENS) return null;
-    // A request served fully from cache creates no cache entry and reports no
-    // TTL, but it still refreshes the cache. Treat it as unknown and skip.
     const expiresAt = usage.promptCacheExpiresAt;
     const endMs = expiresAt === null ? Number.NaN : Date.parse(expiresAt);
-    if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
+    const hasFutureExpiry = Number.isFinite(endMs) && nowMs < endMs;
+    if (usage.usedTokens >= MIN_CACHE_EXPIRY_CONTEXT_TOKENS) {
+      // A request served fully from cache creates no cache entry and reports no
+      // TTL, but it still refreshes the cache. Treat it as unknown unless cross-provider fallback is enabled.
+      if (hasFutureExpiry) {
+        return {
+          runId: latestRun.id,
+          startMs: endMs - CACHE_EXPIRY_LEAD_MS,
+          endMs,
+          reason: "beforeCacheExpires",
+        };
+      }
+      if (options?.crossProviderIdleThreshold !== true) return null;
+    } else if (options?.crossProviderIdleThreshold !== true) {
+      return null;
+    } else if (!exceedsIdleThreshold(usage, options)) {
+      return null;
+    } else if (hasFutureExpiry && endMs - completedMs >= configuredWaitMs) {
+      // Long prompt caches (e.g. 1h) stay warm past the idle wait; compact right before expiry.
+      return {
+        runId: latestRun.id,
+        startMs: endMs - CACHE_EXPIRY_LEAD_MS,
+        endMs,
+        reason: "beforeCacheExpires",
+      };
+    }
+
+    const startMs = completedMs + configuredWaitMs;
+    const fallbackEndMs = startMs + CROSS_PROVIDER_IDLE_FALLBACK_WINDOW_MS;
+    if (nowMs >= fallbackEndMs) return null;
     return {
       runId: latestRun.id,
-      startMs: endMs - CACHE_EXPIRY_LEAD_MS,
-      endMs,
-      reason: "beforeCacheExpires",
+      startMs,
+      endMs: fallbackEndMs,
+      reason: "idleThreshold",
     };
   }
 
@@ -208,11 +251,7 @@ export function idleCompactionWindow(
     options?.sessionIdleTimeoutMs ?? defaultSessionIdleTimeoutMs(providerThread.driver);
   if (!Number.isFinite(sessionIdleTimeoutMs) || sessionIdleTimeoutMs <= 0) return null;
   const leadMs = Math.min(IDLE_THRESHOLD_PROCESS_LEAD_MS, Math.floor(sessionIdleTimeoutMs / 4));
-  const waitMs = Math.min(
-    IDLE_THRESHOLD_DEFAULT_WAIT_MS,
-    Math.max(1, sessionIdleTimeoutMs - leadMs),
-  );
-  const completedMs = DateTime.toEpochMillis(latestRun.completedAt);
+  const waitMs = Math.min(configuredWaitMs, Math.max(1, sessionIdleTimeoutMs - leadMs));
   const startMs = completedMs + waitMs;
   const endMs = completedMs + sessionIdleTimeoutMs;
   if (nowMs >= endMs) return null;

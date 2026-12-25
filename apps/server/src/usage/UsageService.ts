@@ -39,6 +39,7 @@ import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
+import { ANTIGRAVITY_CACHE_FILE_NAME } from "../provider/Drivers/antigravityUsageReader.ts";
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -473,6 +474,8 @@ export const make = Effect.gen(function* () {
     Array<{ readonly scannedAtMs: number; readonly windowStartMs: number }>
   >();
   let lastScanReaderFreshAtMs = 0;
+  let scanReaderVersion = 0;
+  let lastScanReaderDigest = "";
   const coverageKey = (source: TranscriptSource) =>
     source.transcriptDirs.length === 1 && source.transcriptDirs[0] === source.dir
       ? `${source.provider}\0${source.dir}`
@@ -514,6 +517,7 @@ export const make = Effect.gen(function* () {
 
   const ratesCachePath = path.join(config.stateDir, "usage-model-rates.json");
   const scanCachePath = path.join(config.stateDir, SCAN_CACHE_FILE_NAME);
+  const antigravityCachePath = path.join(config.stateDir, ANTIGRAVITY_CACHE_FILE_NAME);
   const changesPath = `${scanCachePath}.changes`;
   const summaryCachePath = path.join(config.stateDir, SUMMARY_DISK_CACHE_FILE_NAME);
   const statFingerprint = (filePath: string) =>
@@ -1064,6 +1068,7 @@ export const make = Effect.gen(function* () {
     readonly summary: UsageSummary;
     readonly ratesVersion: number;
     readonly fileCacheVersion: number;
+    readonly scanReaderVersion: number;
     readonly fromDisk?: boolean;
   }
 
@@ -1072,13 +1077,16 @@ export const make = Effect.gen(function* () {
   let scanCacheChangedSinceBoot = false;
   let persistedFingerprint: string | undefined;
   const summaryFingerprint = Effect.gen(function* () {
-    const [scan, changes, rates] = yield* Effect.all([
+    const [scan, changes, rates, antigravity] = yield* Effect.all([
       statFingerprint(scanCachePath),
       statFingerprint(changesPath),
       statFingerprint(ratesCachePath),
+      statFingerprint(antigravityCachePath),
     ]);
-    return scan.size > 0
-      ? [scan, changes, rates].map(({ size, mtimeMs }) => `${size}:${mtimeMs}`).join("/")
+    return scan.size > 0 || antigravity.size > 0
+      ? [scan, changes, rates, antigravity]
+          .map(({ size, mtimeMs }) => `${size}:${mtimeMs}`)
+          .join("/")
       : undefined;
   });
 
@@ -1172,12 +1180,14 @@ export const make = Effect.gen(function* () {
     summary: UsageSummary,
     entryRatesVersion: number,
     entryFileCacheVersion: number,
+    entryScanReaderVersion: number,
   ) => {
     if (persistedSummaries.has(key)) persistedSummaries.delete(key);
     persistedSummaries.set(key, {
       summary,
       ratesVersion: entryRatesVersion,
       fileCacheVersion: entryFileCacheVersion,
+      scanReaderVersion: entryScanReaderVersion,
     });
     if (persistedSummaries.size > PERSISTED_SUMMARY_LIMIT) {
       const oldest = persistedSummaries.keys().next().value;
@@ -1199,6 +1209,7 @@ export const make = Effect.gen(function* () {
             summary: entry.summary,
             ratesVersion: -1,
             fileCacheVersion: -1,
+            scanReaderVersion: -1,
             fromDisk: true,
           });
         }
@@ -1281,6 +1292,15 @@ export const make = Effect.gen(function* () {
       persistedFileCacheVersion === fileCacheVersion &&
       persistedRatesVersion === ratesVersion
     ) {
+      // Flush scan-reader caches (e.g. Antigravity) first so summaryFingerprint matches disk.
+      yield* Effect.forEach(
+        scanReaders,
+        ({ reader }) =>
+          reader.awaitPersisted === undefined
+            ? Effect.void
+            : reader.awaitPersisted(config.stateDir).pipe(Effect.provideContext(readerContext)),
+        { concurrency: "unbounded", discard: true },
+      ).pipe(Effect.ignoreCause);
       const fingerprint = yield* summaryFingerprint;
       // Keep summaryCacheDirty set if the scan cache snapshot is not on disk yet or drifted from
       // in-memory state, so the next flush writes both together.
@@ -1294,8 +1314,10 @@ export const make = Effect.gen(function* () {
         const matchingEntries: Array<{ readonly key: string; readonly summary: UsageSummary }> = [];
         for (const [key, entry] of persistedSummaries) {
           const matches = entry.fromDisk
-            ? !ratesFileUpdatedSinceBoot && !scanCacheChangedSinceBoot
-            : entry.ratesVersion === ratesVersion && entry.fileCacheVersion === fileCacheVersion;
+            ? !ratesFileUpdatedSinceBoot && !scanCacheChangedSinceBoot && scanReaderVersion === 0
+            : entry.ratesVersion === ratesVersion &&
+              entry.fileCacheVersion === fileCacheVersion &&
+              entry.scanReaderVersion === scanReaderVersion;
           if (matches) {
             matchingEntries.push({ key, summary: entry.summary });
           } else {
@@ -1819,6 +1841,26 @@ export const make = Effect.gen(function* () {
       )
     ) {
       lastScanReaderFreshAtMs = Math.max(lastScanReaderFreshAtMs, startedAtMs);
+      const digest = flattenedScanDirs
+        .map((source) => {
+          let recordCount = 0;
+          let tokenSum = 0;
+          for (const file of source.files ?? []) {
+            recordCount += file.records.length;
+            for (const record of file.records) {
+              tokenSum +=
+                record.totals.uncachedInputTokens +
+                record.totals.cachedInputTokens +
+                record.totals.outputTokens;
+            }
+          }
+          return `${source.provider}\0${source.dir}\0${source.files?.length ?? -1}\0${recordCount}\0${tokenSum}`;
+        })
+        .join("\u0001");
+      if (digest !== lastScanReaderDigest) {
+        lastScanReaderDigest = digest;
+        scanReaderVersion += 1;
+      }
     }
     const scanned: readonly ScannedDir[] = [...transcripts, ...pending, ...flattenedScanDirs];
     return { scanned, effectiveScannedAtMs: oldestReusedScanAtMs };
@@ -1834,6 +1876,7 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     ratesVer: number,
     cacheVer: number,
+    scanVer: number,
   ) =>
     JSON.stringify([
       input.timeZone,
@@ -1846,6 +1889,7 @@ export const make = Effect.gen(function* () {
       settings,
       ratesVer,
       cacheVer,
+      scanVer,
     ]);
 
   const rememberSummary = (key: string, summary: UsageSummary, scannedAtMs: number) => {
@@ -1952,7 +1996,7 @@ export const make = Effect.gen(function* () {
     if (maxStaleMs !== undefined && maxStaleMs > 0) {
       yield* loadSavedRates;
       const cachedSummary = summaryCache.get(
-        summaryCacheKey(input, settings, ratesVersion, fileCacheVersion),
+        summaryCacheKey(input, settings, ratesVersion, fileCacheVersion, scanReaderVersion),
       );
       if (cachedSummary !== undefined && startedAtMs - cachedSummary.scannedAtMs <= maxStaleMs) {
         return {
@@ -2214,6 +2258,7 @@ export const make = Effect.gen(function* () {
     const scanRates = rates;
     const scanRatesVersion = ratesVersion;
     const scanRollupRatesVersion = rollupRatesVersion;
+    const scanScanReaderVersion = scanReaderVersion;
     const summaryPricing = pricing();
     const rateModelResolver = (provider: UsageProviderKind, model: string) =>
       providerRateModels.get(provider)?.(model);
@@ -2573,6 +2618,7 @@ export const make = Effect.gen(function* () {
       !pricingSkipped &&
       !staleFileSnapshot &&
       scanFileCacheVersion === fileCacheVersion &&
+      scanScanReaderVersion === scanReaderVersion &&
       pendingAccessRequests.length === 0 &&
       !sources.some(
         (source) =>
@@ -2580,7 +2626,13 @@ export const make = Effect.gen(function* () {
       );
     if (isSettledSummary) {
       rememberSummary(
-        summaryCacheKey(input, settings, scanRatesVersion, scanFileCacheVersion),
+        summaryCacheKey(
+          input,
+          settings,
+          scanRatesVersion,
+          scanFileCacheVersion,
+          scanScanReaderVersion,
+        ),
         summary,
         effectiveScannedAtMs,
       );
@@ -2590,6 +2642,7 @@ export const make = Effect.gen(function* () {
           summary,
           scanRatesVersion,
           scanFileCacheVersion,
+          scanScanReaderVersion,
         );
       }
     }

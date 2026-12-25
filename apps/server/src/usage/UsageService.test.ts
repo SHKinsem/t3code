@@ -1640,6 +1640,38 @@ describe("UsageService", () => {
             .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
           7,
         );
+
+        // Regression (#57): writing a second Antigravity step must invalidate the persisted summary cache.
+        const secondDb = new NodeSqlite.DatabaseSync(NodePath.join(conversations, "profile-2.db"));
+        try {
+          secondDb.exec("CREATE TABLE steps (idx INTEGER, metadata BLOB)");
+          const metadata = new Uint8Array([
+            0x4a,
+            4,
+            0x10,
+            120,
+            0x18,
+            11,
+            ...Buffer.from("420608a087b7d306", "hex"),
+          ]);
+          secondDb.prepare("INSERT INTO steps VALUES (?, ?)").run(0, metadata);
+        } finally {
+          secondDb.close();
+        }
+        const refreshed = yield* service.readSummary(WINDOW);
+        assert.strictEqual(
+          refreshed.buckets
+            .filter((bucket) => bucket.provider === "antigravity" && bucket.sourcePath === root)
+            .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
+          18,
+        );
+        const restarted = yield* (yield* UsageService.make).readSummary(WINDOW);
+        assert.strictEqual(
+          restarted.buckets
+            .filter((bucket) => bucket.provider === "antigravity" && bucket.sourcePath === root)
+            .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
+          18,
+        );
       }).pipe(
         Effect.provide(
           layerService({ prefix, home, settings: withDefaultInstances(settings, "antigravity") }),

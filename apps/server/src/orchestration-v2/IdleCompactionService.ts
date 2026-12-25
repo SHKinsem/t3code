@@ -24,6 +24,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
+import { latestContextUsage } from "./ContextUsage.ts";
 import { evaluateCoordinatorContextStatus, isCoordinatorThread } from "./CoordinatorRollover.ts";
 import * as CoordinatorRolloverService from "./CoordinatorRolloverService.ts";
 import {
@@ -218,11 +219,15 @@ export const make = Effect.gen(function* () {
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const window = idleCompactionWindow(records, nowMs, {
           sessionIdleTimeoutMs: liveSession?.idleTimeoutMs,
+          minThresholdTokens: current.idleCompactionMinTokens,
+          idleWaitMs: current.idleCompactionIdleMinutes * 60_000,
+          crossProviderIdleThreshold: true,
         });
         if (window?.runId !== run.id) return;
-        // Avoid cold-starting an exited process solely to run threshold-based idle compaction.
+        // Avoid cold-starting an exited ACP/non-native process solely for threshold-based idle compaction.
         if (
           window.reason === "idleThreshold" &&
+          providerThread.driver !== "claudeAgent" &&
           Option.isSome(providerSessionsOpt) &&
           liveSession === undefined
         )
@@ -271,6 +276,16 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.timeoutOption(Duration.millis(window.endMs - nowMs)));
           if (Option.isNone(waited) || waited.value) continue;
         }
+        const usageSnapshot = latestContextUsage(providerThread, records.providerTurns);
+        yield* Effect.logInfo("idle compaction dispatched", {
+          threadId,
+          runId: run.id,
+          driver: providerThread.driver,
+          reason: window.reason,
+          usedTokens: usageSnapshot.usedTokens,
+          sessionIdleTimeoutMs: liveSession?.idleTimeoutMs ?? null,
+          compactNow,
+        });
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           // One compaction per completed run, even across duplicate events.

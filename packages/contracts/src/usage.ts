@@ -2,8 +2,12 @@ import * as Schema from "effect/Schema";
 
 import {
   ForwardCompatibleArray,
+  IsoDateTime,
   NonBlankString,
   NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -200,3 +204,78 @@ export class UsageReadError extends Schema.TaggedError<UsageReadError>()("UsageR
     return `Usage read failed (${this.reason}): ${this.detail}`;
   }
 }
+
+export const ThreadUsageRole = Schema.Literals(["coordinator", "worker", "standard"]);
+export type ThreadUsageRole = typeof ThreadUsageRole.Type;
+
+export const ThreadUsageTotals = Schema.Struct({
+  totalInputTokens: NonNegativeInt,
+  cachedInputTokens: NonNegativeInt,
+  uncachedInputTokens: NonNegativeInt,
+  cacheCreationTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  reasoningTokens: NonNegativeInt,
+  cacheHitRatio: Schema.NullOr(Schema.Number),
+  turns: NonNegativeInt,
+  zeroCacheTurns: NonNegativeInt,
+  compactions: NonNegativeInt,
+  compactionTokensSaved: NonNegativeInt,
+});
+export type ThreadUsageTotals = typeof ThreadUsageTotals.Type;
+
+export const ThreadUsageRoleBreakdown = Schema.Struct({
+  role: ThreadUsageRole,
+  threads: NonNegativeInt,
+  totals: ThreadUsageTotals,
+  humanMessages: NonNegativeInt,
+  callbackWakeMessages: NonNegativeInt,
+  idleCompactionMessages: NonNegativeInt,
+});
+export type ThreadUsageRoleBreakdown = typeof ThreadUsageRoleBreakdown.Type;
+
+export const ThreadUsageProviderModelBreakdown = Schema.Struct({
+  driver: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+  threads: NonNegativeInt,
+  totals: ThreadUsageTotals,
+});
+export type ThreadUsageProviderModelBreakdown = typeof ThreadUsageProviderModelBreakdown.Type;
+
+export const ThreadUsageSessionRow = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  title: Schema.String,
+  role: ThreadUsageRole,
+  driver: Schema.NullOr(TrimmedNonEmptyString),
+  model: TrimmedNonEmptyString,
+  runs: NonNegativeInt,
+  latestContextTokens: Schema.NullOr(NonNegativeInt),
+  totals: ThreadUsageTotals,
+  humanMessages: NonNegativeInt,
+  callbackWakeMessages: NonNegativeInt,
+  idleCompactionMessages: NonNegativeInt,
+  lastActiveAt: IsoDateTime,
+});
+export type ThreadUsageSessionRow = typeof ThreadUsageSessionRow.Type;
+
+export const ThreadUsageSummaryInput = Schema.Struct({
+  sinceAt: Schema.optional(IsoDateTime),
+  untilAt: Schema.optional(IsoDateTime),
+  projectId: Schema.optional(ProjectId),
+  role: Schema.optional(ThreadUsageRole),
+  driver: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(200))),
+});
+export type ThreadUsageSummaryInput = typeof ThreadUsageSummaryInput.Type;
+
+export const ThreadUsageSummary = Schema.Struct({
+  readAt: IsoDateTime,
+  sinceAt: Schema.NullOr(IsoDateTime),
+  untilAt: Schema.NullOr(IsoDateTime),
+  totals: ThreadUsageTotals,
+  byRole: Schema.Array(ThreadUsageRoleBreakdown),
+  byProviderModel: Schema.Array(ThreadUsageProviderModelBreakdown),
+  sessions: Schema.Array(ThreadUsageSessionRow),
+  totalSessions: NonNegativeInt,
+});
+export type ThreadUsageSummary = typeof ThreadUsageSummary.Type;

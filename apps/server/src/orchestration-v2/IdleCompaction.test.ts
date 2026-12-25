@@ -397,12 +397,13 @@ describe("idleCompactionWindow", () => {
     expect(idleCompactionWindow(codexSmallWindow, NOW_MS)?.reason).toBe("idleThreshold");
 
     // Antigravity/ACP reports usage on providerThread.contextUsage with no providerTurn.tokenUsage.
+    // Unified 30m session idle timeout + 20m idle wait, triggering above 50k tokens.
     const antigravity = records();
     antigravity.providerThreads = [
       {
         ...antigravity.providerThreads[0]!,
         driver: ProviderDriverKind.make("antigravity"),
-        contextUsage: { usedTokens: 160_000, maxTokens: 1_048_576 },
+        contextUsage: { usedTokens: 60_000, maxTokens: 1_048_576 },
       },
     ];
     antigravity.providerTurns = [
@@ -413,11 +414,48 @@ describe("idleCompactionWindow", () => {
     ];
     expect(idleCompactionWindow(antigravity, NOW_MS)).toEqual({
       runId,
-      startMs: NOW_MS + 5 * MINUTE_MS,
-      endMs: NOW_MS + 20 * MINUTE_MS,
+      startMs: NOW_MS + 20 * MINUTE_MS,
+      endMs: NOW_MS + 30 * MINUTE_MS,
       reason: "idleThreshold",
     });
-    expect(idleCompactionWindow(antigravity, NOW_MS + 20 * MINUTE_MS)).toBeNull();
+    expect(idleCompactionWindow(antigravity, NOW_MS + 30 * MINUTE_MS)).toBeNull();
+
+    // Below 50k tokens stays uncompacted.
+    const antigravitySmall = records();
+    antigravitySmall.providerThreads = [
+      {
+        ...antigravitySmall.providerThreads[0]!,
+        driver: ProviderDriverKind.make("antigravity"),
+        contextUsage: { usedTokens: 49_999, maxTokens: 1_048_576 },
+      },
+    ];
+    antigravitySmall.providerTurns = [
+      {
+        ...antigravitySmall.providerTurns[0]!,
+        tokenUsage: undefined,
+      },
+    ];
+    expect(idleCompactionWindow(antigravitySmall, NOW_MS)).toBeNull();
+
+    // Cross-provider fallback compacts 50k–199k Claude threads after idleWaitMs (or before 1h expiry).
+    const claudeMedium1h = records({ usedTokens: 95_000, cacheExpiresInMs: 60 * MINUTE_MS });
+    expect(
+      idleCompactionWindow(claudeMedium1h, NOW_MS, { crossProviderIdleThreshold: true }),
+    ).toEqual({
+      runId,
+      startMs: NOW_MS + 58 * MINUTE_MS,
+      endMs: NOW_MS + 60 * MINUTE_MS,
+      reason: "beforeCacheExpires",
+    });
+    const claudeMediumShortCache = records({ usedTokens: 95_000, cacheExpiresInMs: 5 * MINUTE_MS });
+    expect(
+      idleCompactionWindow(claudeMediumShortCache, NOW_MS, { crossProviderIdleThreshold: true }),
+    ).toEqual({
+      runId,
+      startMs: NOW_MS + 20 * MINUTE_MS,
+      endMs: NOW_MS + 30 * MINUTE_MS,
+      reason: "idleThreshold",
+    });
   });
 
   it("classifies background idle compaction reasons for busy-thread guard", () => {
@@ -896,7 +934,7 @@ describe("IdleCompactionService", () => {
           ...run,
           providerInstanceId: agInstanceId,
           modelSelection: { instanceId: agInstanceId, model: "gemini-4-neon" },
-          completedAt: at(-6 * MINUTE_MS),
+          completedAt: at(-21 * MINUTE_MS),
         })),
         providerThreads: [
           {
@@ -965,7 +1003,7 @@ describe("IdleCompactionService", () => {
                 Effect.succeed(
                   scenario.sessionAlive
                     ? Option.some({
-                        idleTimeoutMs: 20 * MINUTE_MS,
+                        idleTimeoutMs: 30 * MINUTE_MS,
                         compactThread: () => Effect.void,
                         canCompactThread: () => Effect.succeed(scenario.advertisedCompact),
                       } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime)

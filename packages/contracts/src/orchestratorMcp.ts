@@ -325,6 +325,30 @@ export type OrchestratorMcpIsolationFallbackCandidate =
 export const OrchestratorMcpIsolationFallback = OrchestrationV2IsolationFallback;
 export type OrchestratorMcpIsolationFallback = typeof OrchestratorMcpIsolationFallback.Type;
 
+export const ThreadContextCacheState = Schema.Literals(["warm", "cold", "unknown"]);
+export type ThreadContextCacheState = typeof ThreadContextCacheState.Type;
+
+export const ThreadContextRolloverReason = Schema.Literals([
+  "cold_large_context",
+  "large_context",
+  "hot_run_count",
+]);
+export type ThreadContextRolloverReason = typeof ThreadContextRolloverReason.Type;
+
+export const OrchestratorMcpThreadContextSignal = Schema.Struct({
+  /** Non-rolled-back runs executed on the current uncompacted provider session boundary. */
+  runsOnSession: NonNegativeInt,
+  /** Latest reported context token footprint on the active provider thread, or null if unknown. */
+  usedTokens: Schema.NullOr(NonNegativeInt),
+  /** Seconds since the latest completed run on this session, 0 while active, or null if none. */
+  idleSeconds: Schema.NullOr(NonNegativeInt),
+  cacheState: ThreadContextCacheState,
+  /** Soft baton-pass triggers hit (advisory only; never blocks calls). */
+  rolloverReasons: Schema.Array(ThreadContextRolloverReason),
+  advisory: Schema.optional(TrimmedNonEmptyString),
+});
+export type OrchestratorMcpThreadContextSignal = typeof OrchestratorMcpThreadContextSignal.Type;
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Present for local tasks; omitted for tasks running in a linked environment (see `remoteChild`). */
@@ -371,6 +395,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     description:
       "Notice emitted when delegation fell back from the configured default delegate target.",
   }),
+  contextSignal: Schema.optional(OrchestratorMcpThreadContextSignal),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 
@@ -636,6 +661,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
+  contextSignal: Schema.optional(OrchestratorMcpThreadContextSignal),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -727,6 +753,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
+  contextSignal: Schema.optional(OrchestratorMcpThreadContextSignal),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 

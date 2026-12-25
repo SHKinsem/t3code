@@ -1364,7 +1364,50 @@ describe("AcpAdapter", () => {
         .filter((i) => i.type === "compaction" && i.status === "completed");
       assert.lengthOf(compactions, 1);
       assert.equal(compactions[0]?.title, "Context compacted");
+      if (compactions[0]?.type === "compaction") {
+        assert.equal(compactions[0].beforeTokenCount, 1234);
+      }
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "records beforeTokenCount and backfills afterTokenCount on ACP compaction when usage_update follows",
+    () =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("compactionUsage.onPrompt")(
+              function* (_payload, _promptOptions, ctrl) {
+                yield* emit(
+                  ctrl,
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 140_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                  u.compact("compact-telemetry-1", "in_progress"),
+                  u.compact("compact-telemetry-1", "completed"),
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 24_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                );
+                return END_TURN;
+              },
+            ),
+          },
+        });
+        yield* acp.thread.turn("Run compaction with usage telemetry.");
+        const completed = acp.harness
+          .turnItems()
+          .filter((i) => i.type === "compaction" && i.status === "completed");
+        assert.lengthOf(completed, 1);
+        if (completed[0]?.type === "compaction") {
+          assert.equal(completed[0].beforeTokenCount, 140_000);
+          assert.equal(completed[0].afterTokenCount, 24_000);
+        }
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect.each([

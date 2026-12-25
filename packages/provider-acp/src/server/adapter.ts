@@ -444,6 +444,12 @@ function addAcpUsage(
  * Maps one per-turn `PromptResponse.usage` sample directly onto `TurnTokenUsage`:
  * the response's counters already cover exactly this prompt.
  */
+function nonNegativeFiniteInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : undefined;
+}
+
 export function acpPerTurnPromptUsage(
   usage: EffectAcpSchema.Usage | null | undefined,
   hasSubagents: boolean,
@@ -2158,6 +2164,14 @@ interface ActiveAcpTurn {
       }
     | undefined;
   contextUsage: ThreadTokenUsageSnapshot | null;
+  /** Context size when the turn started, kept so compaction items record beforeTokenCount. */
+  readonly initialContextUsedTokens: number | undefined;
+  /** True once a `usage_update` arrived during this turn. */
+  usageUpdatedDuringTurn: boolean;
+  /** Context size captured when each `acp-compaction:` item started running. */
+  readonly compactionBeforeTokens: Map<string, number>;
+  /** Completed compaction item awaiting a post-compaction `usage_update` for `afterTokenCount`. */
+  pendingCompactionAfterTokens: Extract<OrchestrationV2TurnItem, { type: "compaction" }> | null;
   nativeMetadata: OrchestrationV2ProviderThreadNativeMetadata | null;
   readonly tools: Map<string, AcpToolCallState>;
   /** Confirmed T3 MCP tool outputs keyed by `${toolCallId}\0${tool}\0${inputHash}`. */
@@ -6929,22 +6943,61 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const summary =
               (status === "failed" ? textFromUnknown(toolCall.data.compactionError) : undefined) ||
               textFromUnknown(rawOutput);
-            turnItem = {
+            const metaRecord = unknownRecord(toolCall.data._meta);
+            const explicitBefore =
+              nonNegativeFiniteInt(toolCall.data.beforeTokenCount) ??
+              nonNegativeFiniteInt(toolCall.data.tokensBefore) ??
+              nonNegativeFiniteInt(metaRecord?.beforeTokenCount) ??
+              nonNegativeFiniteInt(metaRecord?.tokensBefore);
+            const explicitAfter =
+              nonNegativeFiniteInt(toolCall.data.afterTokenCount) ??
+              nonNegativeFiniteInt(toolCall.data.tokensAfter) ??
+              nonNegativeFiniteInt(metaRecord?.afterTokenCount) ??
+              nonNegativeFiniteInt(metaRecord?.tokensAfter);
+            if (status === "running" && !context.compactionBeforeTokens.has(toolCall.toolCallId)) {
+              const capturedBefore =
+                explicitBefore ??
+                context.contextUsage?.usedTokens ??
+                context.initialContextUsedTokens;
+              if (capturedBefore !== undefined) {
+                context.compactionBeforeTokens.set(toolCall.toolCallId, capturedBefore);
+              }
+            }
+            const beforeTokenCount =
+              explicitBefore ??
+              context.compactionBeforeTokens.get(toolCall.toolCallId) ??
+              context.contextUsage?.usedTokens ??
+              context.initialContextUsedTokens;
+            const observedAfter =
+              explicitAfter ??
+              (status === "completed" &&
+              context.usageUpdatedDuringTurn &&
+              context.contextUsage?.usedTokens !== undefined &&
+              context.contextUsage.usedTokens !== beforeTokenCount
+                ? context.contextUsage.usedTokens
+                : undefined);
+            const compactionItem: Extract<OrchestrationV2TurnItem, { type: "compaction" }> = {
               ...base,
               type: "compaction",
               driver,
               ...(summary === undefined ? {} : { summary }),
-              ...(context.contextUsage?.usedTokens === undefined
-                ? {}
-                : { beforeTokenCount: context.contextUsage.usedTokens }),
+              ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
+              ...(observedAfter === undefined ? {} : { afterTokenCount: observedAfter }),
             };
+            turnItem = compactionItem;
             if (status === "completed") {
-              context.contextUsage = null;
-              yield* Ref.update(contextUsageBySessionId, (current) => {
-                const updated = new Map(current);
-                updated.delete(context.nativeThreadId);
-                return updated;
-              });
+              context.compactionBeforeTokens.delete(toolCall.toolCallId);
+              if (observedAfter === undefined) {
+                context.pendingCompactionAfterTokens = compactionItem;
+                context.contextUsage = null;
+                yield* Ref.update(contextUsageBySessionId, (current) => {
+                  const updated = new Map(current);
+                  updated.delete(context.nativeThreadId);
+                  return updated;
+                });
+              } else {
+                context.pendingCompactionAfterTokens = null;
+              }
               // A completion projected at turn end must not swallow the agent's later real one.
               yield* markSessionCompacted(
                 context.nativeThreadId,
@@ -8076,6 +8129,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               );
               if (context?.nativeThreadId === notification.sessionId) {
                 context.contextUsage = stateEvent.usage;
+                context.usageUpdatedDuringTurn = true;
+                const pendingCompaction = context.pendingCompactionAfterTokens;
+                if (pendingCompaction !== null) {
+                  context.pendingCompactionAfterTokens = null;
+                  const backfilled: Extract<OrchestrationV2TurnItem, { type: "compaction" }> = {
+                    ...pendingCompaction,
+                    afterTokenCount: stateEvent.usage.usedTokens,
+                    updatedAt: yield* DateTime.now,
+                  };
+                  yield* emitProviderEvent({
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: backfilled,
+                  });
+                }
               }
             } else {
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {
@@ -11022,12 +11090,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             settledStatus === "completed" &&
             !context.tools.keys().some((id) => id.startsWith("acp-compaction:"))
           ) {
-            context.contextUsage = null;
-            yield* Ref.update(contextUsageBySessionId, (current) => {
-              const updated = new Map(current);
-              updated.delete(context.nativeThreadId);
-              return updated;
-            });
+            const beforeTokenCount = context.initialContextUsedTokens;
+            const afterTokenCount =
+              context.usageUpdatedDuringTurn && context.contextUsage?.usedTokens !== undefined
+                ? context.contextUsage.usedTokens
+                : undefined;
+            if (afterTokenCount === undefined) {
+              context.contextUsage = null;
+              yield* Ref.update(contextUsageBySessionId, (current) => {
+                const updated = new Map(current);
+                updated.delete(context.nativeThreadId);
+                return updated;
+              });
+            }
             const nativeItemId = `${context.nativeTurnId}:compaction`;
             yield* emitProviderEvent({
               type: "turn_item.updated",
@@ -11046,6 +11121,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 driver,
                 status: "completed",
                 title: "Context compacted",
+                ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
+                ...(afterTokenCount === undefined ? {} : { afterTokenCount }),
                 startedAt: context.startedAt,
                 completedAt: now,
                 updatedAt: now,
@@ -12633,6 +12710,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   : undefined,
               closingAssistantSegments: [],
               contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
+              initialContextUsedTokens: (
+                rememberedContextUsage ?? turnInput.providerThread.contextUsage
+              )?.usedTokens,
+              usageUpdatedDuringTurn: false,
+              compactionBeforeTokens: new Map(),
+              pendingCompactionAfterTokens: null,
               nativeMetadata: initialNativeMetadata,
               tools: new Map(),
               claimedToolResults: new Map(),

@@ -1357,6 +1357,42 @@ describe("AntigravityAdapter workspace changes", () => {
       assert.equal(yield* read(primary.file), "from primary");
     }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "bounds oversized unbounded readTextFile responses with head, error highlights, tail, and line-range hint",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-huge-log-" });
+        const hugeFile = path.join(dir, "build.log");
+        const lines = Array.from({ length: 800 }, (_, index) => {
+          const lineNo = index + 1;
+          if (lineNo === 410) return "ERROR: compilation failed at src/index.ts:42";
+          return `log line ${lineNo} ${"x".repeat(48)}`;
+        });
+        yield* fileSystem.writeFileString(hugeFile, lines.join("\n"));
+
+        const agy = yield* openAgyHarness({
+          runtimePolicy: { cwd: dir },
+        });
+        const unbounded = yield* agy
+          .controller()
+          .readTextFile({ sessionId: SESSION_ID, path: hugeFile });
+        assert.include(unbounded.content, "Output truncated to protect context budget");
+        assert.include(unbounded.content, "L410: ERROR: compilation failed");
+        assert.include(
+          unbounded.content,
+          "Pass line (1-indexed) and limit to read specific slices",
+        );
+
+        const sliced = yield* agy
+          .controller()
+          .readTextFile({ sessionId: SESSION_ID, path: hugeFile, line: 409, limit: 3 });
+        assert.include(sliced.content, "ERROR: compilation failed at src/index.ts:42");
+        assert.notInclude(sliced.content, "Output truncated to protect context budget");
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapter silent prompts", () => {

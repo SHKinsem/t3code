@@ -1626,6 +1626,9 @@ interface ActiveCodexTurnContext extends CodexSteerState {
   readonly startedAt: DateTime.Utc;
   latestContextUsage?: ReturnType<typeof codexProviderTurnTokenUsage>;
   readonly compactionStartUsage: Map<string, { readonly usedTokens: number } | null>;
+  pendingCompactionAfterTokens?:
+    | Extract<OrchestrationV2TurnItem, { type: "compaction" }>
+    | undefined;
   readonly runningWebSearchItems: Map<string, CodexWebSearchItem>;
   readonly runningFileChangeItems: Map<
     string,
@@ -6289,11 +6292,25 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (context === undefined) {
               return;
             }
+            const now = yield* DateTime.now;
             const tokenUsage = codexProviderTurnTokenUsage(
               payload.tokenUsage,
-              DateTime.formatIso(yield* DateTime.now),
+              DateTime.formatIso(now),
             );
             context.latestContextUsage = tokenUsage;
+            if (context.pendingCompactionAfterTokens !== undefined) {
+              const pending = context.pendingCompactionAfterTokens;
+              context.pendingCompactionAfterTokens = undefined;
+              yield* emitProviderEvent({
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: {
+                  ...pending,
+                  afterTokenCount: tokenUsage.usedTokens,
+                  updatedAt: now,
+                },
+              });
+            }
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver: CODEX_PROVIDER,
@@ -6635,7 +6652,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             nativeItemId,
             updatedAt,
           );
-          // Codex reports the compacted size in a usage update just before item/completed.
+          // Codex reports the compacted size in a usage update just before (or right after) item/completed.
           const before = context.compactionStartUsage.get(nativeItemId);
           const latest = context.latestContextUsage;
           if (status === "running") {
@@ -6646,40 +6663,51 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           } else {
             context.compactionStartUsage.delete(nativeItemId);
           }
+          const beforeTokenCount =
+            status === "completed" && before != null ? before.usedTokens : undefined;
+          const afterTokenCount =
+            status === "completed" && latest != null && latest !== before
+              ? latest.usedTokens
+              : undefined;
+          const compactionTurnItem: Extract<OrchestrationV2TurnItem, { type: "compaction" }> = {
+            id: idAllocator.derive.turnItemFromProviderItem({
+              driver: CODEX_PROVIDER,
+              nativeItemId,
+            }),
+            threadId: context.projectionThreadId,
+            runId: context.projectionRunId,
+            nodeId: context.providerNodeId,
+            providerThreadId: context.providerThread.id,
+            providerTurnId: context.providerTurnId,
+            nativeItemRef: codexNativeItemRef(nativeItemId),
+            parentItemId: null,
+            ordinal,
+            type: "compaction",
+            driver: CODEX_PROVIDER,
+            status,
+            ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
+            ...(afterTokenCount === undefined ? {} : { afterTokenCount }),
+            title:
+              status === "running"
+                ? "Compacting context"
+                : status === "completed"
+                  ? "Context compacted"
+                  : status === "failed"
+                    ? "Context compaction failed"
+                    : "Context compaction stopped",
+            startedAt,
+            completedAt: status === "running" ? null : updatedAt,
+            updatedAt,
+          };
+          if (status === "completed" && afterTokenCount === undefined) {
+            context.pendingCompactionAfterTokens = compactionTurnItem;
+          } else if (status === "completed") {
+            context.pendingCompactionAfterTokens = undefined;
+          }
           yield* emitProviderEvent({
             type: "turn_item.updated",
             driver: CODEX_PROVIDER,
-            turnItem: {
-              id: idAllocator.derive.turnItemFromProviderItem({
-                driver: CODEX_PROVIDER,
-                nativeItemId,
-              }),
-              threadId: context.projectionThreadId,
-              runId: context.projectionRunId,
-              nodeId: context.providerNodeId,
-              providerThreadId: context.providerThread.id,
-              providerTurnId: context.providerTurnId,
-              nativeItemRef: codexNativeItemRef(nativeItemId),
-              parentItemId: null,
-              ordinal,
-              type: "compaction",
-              driver: CODEX_PROVIDER,
-              status,
-              ...(status === "completed" && before && latest && latest !== before
-                ? { beforeTokenCount: before.usedTokens, afterTokenCount: latest.usedTokens }
-                : {}),
-              title:
-                status === "running"
-                  ? "Compacting context"
-                  : status === "completed"
-                    ? "Context compacted"
-                    : status === "failed"
-                      ? "Context compaction failed"
-                      : "Context compaction stopped",
-              startedAt,
-              completedAt: status === "running" ? null : updatedAt,
-              updatedAt,
-            },
+            turnItem: compactionTurnItem,
           });
         });
 

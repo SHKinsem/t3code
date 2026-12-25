@@ -118,6 +118,10 @@ import {
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
+import {
+  evaluateThreadContextSignal,
+  formatThreadContextGuardrailNote,
+} from "./ThreadContextGuard.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
@@ -1183,15 +1187,17 @@ function delegatedCompletionWakeDetail(
         task === undefined
           ? `Delegated task ${taskId} reached a terminal state`
           : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})`;
+      const guardrailSuffix =
+        task?.contextGuardrailNote === undefined ? "" : `\n${task.contextGuardrailNote}`;
       if (task?.result != null) {
-        const detail = `${label}:\n${task.result}`;
+        const detail = `${label}:\n${task.result}${guardrailSuffix}`;
         const bytes = Buffer.byteLength(detail);
         if (bytes <= remainingBytes) {
           remainingBytes -= bytes;
           return detail;
         }
       }
-      return `${label}. Use task_status with taskId ${taskId} to read the result.`;
+      return `${label}. Use task_status with taskId ${taskId} to read the result.${guardrailSuffix}`;
     })
     .join("\n\n");
 }
@@ -18386,6 +18392,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const childContextGuardrailNote = formatThreadContextGuardrailNote(
+        evaluateThreadContextSignal({
+          thread: childControls.thread,
+          runs: childControls.runs,
+          providerThreads: childControls.providerThreads,
+          providerTurns: childProjection.providerTurns,
+          nowMs: DateTime.toEpochMillis(now),
+        }),
+      );
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -18401,6 +18416,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         result: result.text,
         completedAt: now,
         updatedAt: now,
+        ...(childContextGuardrailNote === undefined
+          ? {}
+          : { contextGuardrailNote: childContextGuardrailNote }),
         // The cancelling parent gets no wake, and the task records the run it settled from.
         ...(cancelled
           ? {

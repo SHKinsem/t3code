@@ -63,6 +63,7 @@ import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
+import { spillOversizedTextOutput, summarizeOversizedToolOutput } from "./ToolOutputGuard.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -1827,12 +1828,69 @@ const withoutUndeclaredToolSummary = (
   return rest;
 };
 
+const TOOL_CALL_MAX_INLINE_TEXT_BYTES = 32 * 1024;
+const TOOL_CALL_MAX_INLINE_TEXT_LINES = 300;
+
 /**
  * Runs a deferred T3 MCP tool by name for ACP harnesses that freeze their tool list
  * per turn. Registered directly on `McpServer` so image results pass through intact.
  */
 const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
   const server = yield* McpServer.McpServer;
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const fileSystemOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
+  const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+  const boundToolCallResult = Effect.fnUntraced(function* (
+    toolName: string,
+    result: McpSchema.CallToolResult,
+  ): Effect.fn.Return<McpSchema.CallToolResult> {
+    // Preserve structured JSON payloads; only spill oversized plain-text tool outputs.
+    if (result.structuredContent !== undefined) return result;
+    const hasOversizedText = result.content.some(
+      (block) =>
+        block.type === "text" &&
+        (Buffer.byteLength(block.text, "utf8") > TOOL_CALL_MAX_INLINE_TEXT_BYTES ||
+          block.text.split(/\r?\n/).length > TOOL_CALL_MAX_INLINE_TEXT_LINES),
+    );
+    if (!hasOversizedText) return result;
+    type ContentBlock = (typeof result.content)[number];
+    const boundedContent = yield* Effect.forEach(
+      result.content,
+      (block): Effect.Effect<ContentBlock> => {
+        if (block.type !== "text") return Effect.succeed(block);
+        if (
+          Option.isSome(serverConfigOpt) &&
+          Option.isSome(fileSystemOpt) &&
+          Option.isSome(pathOpt) &&
+          Option.isSome(randomOpt)
+        ) {
+          const spillDir = pathOpt.value.join(serverConfigOpt.value.stateDir, "tool-output-spill");
+          return spillOversizedTextOutput({
+            text: block.text,
+            spillDir,
+            prefix: toolName,
+            maxInlineBytes: TOOL_CALL_MAX_INLINE_TEXT_BYTES,
+            maxInlineLines: TOOL_CALL_MAX_INLINE_TEXT_LINES,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystemOpt.value),
+            Effect.provideService(Path.Path, pathOpt.value),
+            Effect.provideService(SecureRandom.SecureRandom, randomOpt.value),
+            Effect.map((bounded): ContentBlock => ({ ...block, text: bounded.text })),
+          );
+        }
+        const bounded = summarizeOversizedToolOutput(block.text, {
+          maxInlineBytes: TOOL_CALL_MAX_INLINE_TEXT_BYTES,
+          maxInlineLines: TOOL_CALL_MAX_INLINE_TEXT_LINES,
+        });
+        return Effect.succeed({ ...block, text: bounded.text });
+      },
+    );
+    return new McpSchema.CallToolResult({
+      ...result,
+      content: boundedContent,
+    });
+  });
   const annotations = Context.make(
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
@@ -1915,6 +1973,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             ),
           })
           .pipe(
+            Effect.flatMap((result) => boundToolCallResult(name, result)),
             Effect.provideService(McpSchema.McpServerClient, client),
             Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
             Effect.catch(

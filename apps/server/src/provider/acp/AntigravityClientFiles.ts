@@ -5,7 +5,12 @@ import type * as Path from "effect/Path";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
+import { boundExplicitLineSlice, summarizeOversizedToolOutput } from "../../mcp/ToolOutputGuard.ts";
+
 const CLIENT_FILE_MAX_BYTES = 8 * 1024 * 1024;
+const UNBOUNDED_READ_MAX_BYTES = 32 * 1024;
+const UNBOUNDED_READ_MAX_LINES = 400;
+const EXPLICIT_READ_MAX_BYTES = 128 * 1024;
 
 function isInsideRoot(path: Path.Path, root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
@@ -112,12 +117,26 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
     const line = input.request.line ?? undefined;
     const limit = input.request.limit ?? undefined;
     if (line === undefined && limit === undefined) {
-      return { content: text };
+      const bounded = summarizeOversizedToolOutput(text, {
+        maxInlineBytes: UNBOUNDED_READ_MAX_BYTES,
+        maxInlineLines: UNBOUNDED_READ_MAX_LINES,
+        filePath: filePath,
+        readHint: `Pass line (1-indexed) and limit to read specific slices of ${filePath} instead of loading the entire file.`,
+      });
+      return { content: bounded.text };
     }
     // ACP lines are 1-indexed. `limit` is a line count.
     const lines = text.split("\n");
     const start = Math.max(0, (line ?? 1) - 1);
     const end = limit === undefined ? lines.length : Math.min(lines.length, start + limit);
-    return { content: lines.slice(start, end).join("\n") };
+    const slice = lines.slice(start, end);
+    const bounded = boundExplicitLineSlice({
+      lines: slice,
+      startLine: start + 1,
+      totalFileLines: lines.length,
+      filePath,
+      maxBytes: EXPLICIT_READ_MAX_BYTES,
+    });
+    return { content: bounded.content };
   },
 );
