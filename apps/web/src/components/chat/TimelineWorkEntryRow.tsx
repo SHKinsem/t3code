@@ -1,3 +1,4 @@
+import { CoordinatorProfileHelp } from "./ThreadErrorBanner";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
@@ -522,6 +523,53 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       />
     );
   }
+  if (
+    item?.type === "system_notice" &&
+    !item.mcpSignIn &&
+    (item.level === "warning" || item.level === "error")
+  ) {
+    const skippedQuestion =
+      item.title === "Skipped empty question request" ||
+      item.title === "Skipped malformed question request" ||
+      item.title === "Skipped invalid question form";
+    return (
+      <div
+        data-v2-item-type="system_notice"
+        className={cn(
+          "my-1 flex items-start gap-2 rounded-lg border px-3 py-2 text-sm",
+          item.level === "error"
+            ? "border-destructive/35 bg-destructive/5"
+            : "border-warning/35 bg-warning/5",
+        )}
+      >
+        <CircleAlertIcon
+          aria-hidden
+          className={cn(
+            "mt-0.5 size-4 shrink-0",
+            item.level === "error" ? "text-destructive" : "text-warning",
+          )}
+        />
+        <div className="min-w-0 space-y-1 wrap-anywhere">
+          {item.title && item.title !== item.message ? (
+            <p className="font-medium">{item.title}</p>
+          ) : null}
+          <p dir="auto" className="whitespace-pre-wrap">
+            {item.message}
+          </p>
+          {skippedQuestion ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <T>You can keep typing. Ask the agent to send a new question with valid options.</T>
+              {ctx.onAskAgain ? (
+                <Button size="xs" variant="outline" onClick={ctx.onAskAgain}>
+                  <T>Ask again</T>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
   if (item?.type === "error" && item.status === "failed") {
     const warning = item.failure.class === "usage_limit";
     const resetAt = item.failure.resetAt;
@@ -576,6 +624,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             {item.failure.message}
           </p>
         ) : null}
+        <CoordinatorProfileHelp message={item.failure.message} />
         {verificationUrl !== undefined ? (
           <div className="ms-7.5 pb-1">
             <Button

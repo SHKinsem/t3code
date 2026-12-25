@@ -278,7 +278,7 @@ describe("resolveSnoozePresets", () => {
   const formatTime = (date: Date) =>
     `${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")}`;
   const menu = (now: Date, presets?: ReadonlyArray<SnoozePresetSetting>) =>
-    resolveSnoozePresets(now, { formatTime, ...(presets ? { presets } : {}) })
+    resolveSnoozePresets(now, { formatTime, locale: "en", ...(presets ? { presets } : {}) })
       .filter((preset) => preset.id !== "indefinite")
       .map((preset) => `${preset.label} ${preset.whenLabel}`);
 

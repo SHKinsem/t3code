@@ -248,7 +248,10 @@ export function useConnectLinkedEnvironment(
     void navigate({ to: "/settings/connections" });
   };
   /** `unasked` leaves a pairing code to the notice's button instead of opening Settings. */
-  const connect = async (options?: { readonly unasked?: boolean }) => {
+  const connect = async (options?: {
+    readonly unasked?: boolean;
+    readonly stayOnPage?: boolean;
+  }) => {
     setState({ phase: "connecting" });
     const startedOn = router.state.location.href;
     let tabClosed = false;
@@ -297,7 +300,7 @@ export function useConnectLinkedEnvironment(
     }
     if (outcome.type === "connected") {
       setState({ phase: "idle" });
-      if (tabClosed) return outcome;
+      if (tabClosed || options?.stayOnPage) return outcome;
       const shouldNavigate = stayed();
       // The thread opens where every thread on a connected environment does, so its tab is done.
       if (panelRef !== null) useRightPanelStore.getState().closeSurface(panelRef, surface.id);

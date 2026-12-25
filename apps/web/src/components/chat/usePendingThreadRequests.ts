@@ -28,6 +28,7 @@ import {
   type DraftId,
   useComposerDraftStore,
 } from "../../composerDraftStore";
+import { getUserQueuedThreadRuns } from "@t3tools/client-runtime/state/thread-workflows";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   getUploadedAttachments,
@@ -346,7 +347,23 @@ export function usePendingThreadRequests(input: {
     pendingRequests.userInputs.length === 0
       ? NO_PENDING_USER_INPUTS
       : derivePendingUserInputs(pendingRequests.userInputs);
-  const activePendingUserInput = pendingUserInputs[0] ?? null;
+  const [selectedRequestKey, setSelectedRequestKey] = useState<string | null>(null);
+  const activeIndex = Math.max(
+    0,
+    pendingUserInputs.findIndex(
+      (request) =>
+        userInputDraftKey(environmentId, activeThreadId, request.requestId) === selectedRequestKey,
+    ),
+  );
+  const activePendingUserInput = pendingUserInputs[activeIndex] ?? null;
+  const selectRequest = useStableCallback((requestId: RuntimeRequestId) => {
+    setSelectedRequestKey(userInputDraftKey(environmentId, activeThreadId, requestId));
+  });
+  const queuedBackgroundCount =
+    activePendingUserInput && serverProjection
+      ? serverProjection.runs.filter((run) => run.status === "queued").length -
+        getUserQueuedThreadRuns(serverProjection).length
+      : 0;
   const activePendingRequestKey = userInputDraftKey(
     environmentId,
     activeThreadId,
@@ -737,7 +754,6 @@ export function usePendingThreadRequests(input: {
     if (!activePendingProgress.canAdvance) return;
     setActivePendingUserInputQuestionIndex(activePendingProgress.questionIndex + 1);
   };
-  const onAdvanceActivePendingUserInputStable = useStableCallback(onAdvanceActivePendingUserInput);
 
   const onPreviousActivePendingUserInputQuestion = () => {
     const { activePendingProgress } = readPendingUserInputDraft(draftScope);
@@ -762,7 +778,7 @@ export function usePendingThreadRequests(input: {
     onSelectActivePendingUserInputOption: onSelectActivePendingUserInputOptionStable,
     onChangeActivePendingUserInputCustomAnswer,
     onAdvanceActivePendingUserInput,
-    onAdvanceActivePendingUserInputStable,
+    pendingInputNavigation: { activeIndex, selectRequest, queuedBackgroundCount },
     onPreviousActivePendingUserInputQuestion: onPreviousActivePendingUserInputQuestionStable,
   };
 }

@@ -1,3 +1,4 @@
+import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
@@ -891,6 +892,7 @@ export function deriveProjectWorkerCards(input: {
   readonly descendantSubagents: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly projectThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly allThreadShellByKey: ReadonlyMap<string, EnvironmentThreadShell>;
+  readonly linkedPending?: ReadonlyMap<string, PendingThreadRequests>;
   readonly hostEnvironmentId?: EnvironmentId | null | undefined;
   readonly ownEnvironmentsById?: ReadonlyMap<EnvironmentId, WorkerEnvironmentMeta> | undefined;
   readonly linkedEnvironmentLabels?: ReadonlyMap<EnvironmentId, string> | undefined;
@@ -946,7 +948,14 @@ export function deriveProjectWorkerCards(input: {
           : shellLive
             ? (childShell?.latestRun?.status ?? subagent.status)
             : subagent.status;
-      const attentionKind = shellLive ? resolveShellAttention(childShell) : null;
+      const linked = targetKey ? input.linkedPending?.get(targetKey) : undefined;
+      const attentionKind = shellLive
+        ? resolveShellAttention(childShell)
+        : linked?.approvals.length
+          ? "approval"
+          : linked?.userInputs.length
+            ? "user_input"
+            : null;
       const watchdogSource = shellLive
         ? childShell
         : subagent.watchdog != null

@@ -1,3 +1,10 @@
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
+import * as Equal from "effect/Equal";
+import {
+  derivePendingThreadRequests,
+  type PendingThreadRequests,
+} from "@t3tools/client-runtime/state/thread-requests";
 import { useCreateCoordinator, useCreatingCoordinator } from "./useCreateCoordinator";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -9,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   type OrchestrationV2DelegatedFrom,
@@ -62,7 +70,7 @@ import {
   useServerConfigs,
 } from "~/state/entities";
 import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
-import { useLinkedEnvironments } from "~/state/peerLinks";
+import { peerLinkEnvironment, useLinkedEnvironments } from "~/state/peerLinks";
 import { orchestrationEnvironment, useWakeCheckPermittedEnvironments } from "~/state/orchestration";
 import { useProjectContextSnapshot } from "~/state/projectContext";
 import { usePanelAnimationSettings } from "~/panelAnimations";
@@ -428,6 +436,50 @@ export function ProjectCoordinatorHubPage(props: {
     activeCoordinatorProviderEntry,
   );
 
+  // A callback only identifies the child. Read the live requests to discard resolved or replayed notices.
+  const canReadLinked = useEnvironmentScope(targetEnvironmentId, AuthOrchestrationReadScope);
+  const linkedTargets = new Map<string, ScopedThreadRef>();
+  if (canReadLinked && coordinatorProjection && linkedEnvironmentLabels.size) {
+    const notified = new Set(
+      coordinatorProjection.messages.flatMap(({ id, notification }) =>
+        (id.startsWith("message:remote-approval:") || id.startsWith("message:remote-question:")) &&
+        notification?.source.kind === "delegated_task"
+          ? notification.source.taskIds
+          : [],
+      ),
+    );
+    for (const task of coordinatorProjection.subagents) {
+      const remote = task.remoteChild;
+      if (
+        !remote ||
+        task.result !== null ||
+        !notified.has(task.id) ||
+        ownEnvironmentsById.has(remote.environmentId) ||
+        !linkedEnvironmentLabels.has(remote.environmentId)
+      )
+        continue;
+      const ref = scopeThreadRef(remote.environmentId, remote.threadId);
+      linkedTargets.set(scopedThreadKey(ref), ref);
+    }
+  }
+  const linkedPending = useAtomValue(
+    Atom.make((get) => {
+      const requests = new Map<string, PendingThreadRequests>();
+      if (!targetEnvironmentId) return requests;
+      for (const [key, input] of linkedTargets) {
+        const result = get(
+          peerLinkEnvironment.threadView({ environmentId: targetEnvironmentId, input }),
+        );
+        if (!AsyncResult.isSuccess(result) || result.value.error) continue;
+        const projection = result.value.thread.projection;
+        if (!projection) continue;
+        const pending = derivePendingThreadRequests(projection);
+        if (pending.approvals.length || pending.userInputs.length) requests.set(key, pending);
+      }
+      return requests;
+    }).pipe(Atom.withEquality(Equal.equals)),
+  );
+
   const dispatchedCards = deriveProjectWorkerCards({
     scope: "coordinator",
     coordinatorThread,
@@ -438,6 +490,7 @@ export function ProjectCoordinatorHubPage(props: {
     hostEnvironmentId: targetEnvironmentId,
     ownEnvironmentsById,
     linkedEnvironmentLabels,
+    linkedPending,
     reopenedRemoteTaskIds,
   });
   const workerModels = new Map<string, string | null>();
@@ -460,6 +513,7 @@ export function ProjectCoordinatorHubPage(props: {
     hostEnvironmentId: targetEnvironmentId,
     ownEnvironmentsById,
     linkedEnvironmentLabels,
+    linkedPending,
     reopenedRemoteTaskIds,
   });
 
@@ -720,6 +774,22 @@ export function ProjectCoordinatorHubPage(props: {
     for (const thread of projectThreads) consider(thread);
     for (const card of dispatchedCards) {
       if (card.childShell !== null) consider(card.childShell);
+      if (!card.threadRef || !targetEnvironmentId) continue;
+      const key = scopedThreadKey(card.threadRef);
+      const pending = linkedPending.get(key);
+      if (pending) {
+        byKey.set(key, {
+          thread: card.threadRef,
+          title: card.title,
+          hasPendingApprovals: pending.approvals.length > 0,
+          hasPendingUserInput: pending.userInputs.length > 0,
+          linked: {
+            via: targetEnvironmentId,
+            label: card.remoteEnvironmentLabel ?? card.threadRef.environmentId,
+            pending,
+          },
+        });
+      }
     }
     return [...byKey.values()];
   })();

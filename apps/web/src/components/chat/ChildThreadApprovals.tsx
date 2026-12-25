@@ -1,12 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { Atom } from "effect/reactivity";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
+import type {
+  ChildThreadApproval,
+  ChildThreadUserInput,
+} from "@t3tools/client-runtime/state/thread-requests";
 import {
   fullAccessOverrideExplanation,
   PUSH_HOOKS_APPROVAL_QUESTION,
@@ -15,20 +18,29 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { T, useGT, useMessages, Var } from "gt-react";
-import { ArrowUpRightIcon, ServerIcon } from "lucide-react";
+import { T, useGT, useMessages } from "gt-react";
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  MessageCircleQuestionIcon,
+  PinIcon,
+  ShieldCheckIcon,
+} from "lucide-react";
 import { useState } from "react";
+import { linkedThreadSurface } from "~/linkedThreadSurface";
+import { useConnectLinkedEnvironment } from "~/state/linkedThreadView";
 import { useEnvironment } from "../../state/environments";
 import { useEnvironmentScope } from "../../state/session";
 import {
   childThreadApprovalsAtom,
+  childThreadUserInputsAtom,
   environmentThreadDetails,
   threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 import { ApprovalText } from "./ApprovalText";
-import type { ChildPendingThreadSource } from "./ChildThreadUserInputs";
+import { ChildUserInputCard, type ChildPendingThreadSource } from "./ChildThreadUserInputs";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 
@@ -36,18 +48,13 @@ const EMPTY_EXTRA_PENDING_THREADS: ReadonlyArray<ChildPendingThreadSource> = [];
 
 function ChildApproval({
   entry,
-  parentEnvironmentId,
   onInspectThread,
   onOpenThread,
 }: {
   entry: ChildThreadApproval;
-  parentEnvironmentId: EnvironmentId | null;
   onInspectThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
 }) {
-  const isRemote =
-    parentEnvironmentId !== null && entry.thread.environmentId !== parentEnvironmentId;
-  const remoteEnvironment = useEnvironment(isRemote ? entry.thread.environmentId : null);
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const gt = useGT();
@@ -55,39 +62,8 @@ function ChildApproval({
   const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { approval } = entry;
-  const childLink = onOpenThread ? (
-    <InlineButton onClick={() => onOpenThread(entry.thread.threadId, entry.thread.environmentId)}>
-      {entry.title}
-    </InlineButton>
-  ) : (
-    entry.title
-  );
   return (
-    <section
-      aria-label={gt`Approval from ${{ title: entry.title }}`}
-      className="rounded-lg border border-border bg-background p-3 text-xs"
-    >
-      <div className="mb-2 flex items-center gap-2">
-        <p className="min-w-0 flex-1 truncate font-medium">
-          <T>
-            Approval needed from <Var>{childLink}</Var>
-          </T>
-        </p>
-        {isRemote ? (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-info/10 px-1.5 py-0.5 text-3xs font-medium text-info-foreground">
-            <ServerIcon aria-hidden className="size-2.5 shrink-0" />
-            <span className="max-w-24 truncate">
-              {remoteEnvironment?.label ?? entry.thread.environmentId}
-            </span>
-          </span>
-        ) : null}
-        {onInspectThread ? (
-          <Button size="micro" variant="ghost-muted" onClick={() => onInspectThread(entry.thread)}>
-            <T>View thread</T>
-            <ArrowUpRightIcon aria-hidden />
-          </Button>
-        ) : null}
-      </div>
+    <section aria-label={gt`Approval from ${{ title: entry.title }}`} className="px-3 pb-3 text-xs">
       {approval.pushHooks ? (
         <>
           <p className="mb-1">{messages(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
@@ -117,7 +93,7 @@ function ChildApproval({
           disabled={!canRespond}
           options={approval.options}
           onRespondToApproval={async (requestId, decision) => {
-            if (!canRespond || responding) return;
+            if (!canRespond || responding || approval.responseCapability !== "live") return;
             setResponding(true);
             setError(null);
             const result = await respond({
@@ -132,10 +108,24 @@ function ChildApproval({
                   : gt`Failed to submit approval decision.`,
               );
             }
-            setResponding(false);
+            if (result._tag === "Failure") setResponding(false);
             return result;
           }}
         />
+        {onInspectThread || onOpenThread ? (
+          <Button
+            size="micro"
+            variant="ghost-muted"
+            onClick={() =>
+              onInspectThread
+                ? onInspectThread(entry.thread)
+                : onOpenThread?.(entry.thread.threadId, entry.thread.environmentId)
+            }
+          >
+            <T>View thread</T>
+            <ArrowUpRightIcon aria-hidden />
+          </Button>
+        ) : null}
       </div>
       {error !== null ? (
         <p role="alert" className="mt-2 text-destructive">
@@ -146,85 +136,184 @@ function ChildApproval({
   );
 }
 
-function ExtraThreadApprovalLoader({
-  source,
-  parentEnvironmentId,
-  onInspectThread,
-  onOpenThread,
+type ChildRequest = (ChildThreadApproval | ChildThreadUserInput) &
+  Pick<ChildPendingThreadSource, "linked">;
+
+function ConnectWorker({
+  entry,
+  linked,
 }: {
-  readonly source: ChildPendingThreadSource;
-  readonly parentEnvironmentId: EnvironmentId | null;
-  readonly onInspectThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
-  readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+  entry: ChildRequest;
+  linked: NonNullable<ChildPendingThreadSource["linked"]>;
 }) {
-  const pending = useAtomValue(environmentThreadDetails.pendingRequestsAtom(source.thread));
-  const approvals = pending?.approvals ?? [];
-  if (approvals.length === 0) return null;
+  const { state, connect } = useConnectLinkedEnvironment(
+    null,
+    linkedThreadSurface({
+      ...entry.thread,
+      title: entry.title,
+      label: linked.label,
+      viaEnvironmentId: linked.via,
+    }),
+  );
   return (
-    <>
-      {approvals.map((approval) => (
-        <ChildApproval
-          key={JSON.stringify([
-            source.thread.environmentId,
-            source.thread.threadId,
-            approval.requestId,
-          ])}
-          entry={{
-            thread: source.thread,
-            title: source.title,
-            approval,
-          }}
-          parentEnvironmentId={parentEnvironmentId}
-          onInspectThread={onInspectThread}
-          onOpenThread={onOpenThread}
-        />
-      ))}
-    </>
+    <div className="flex items-center gap-2 px-3 pb-2 text-xs">
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={state.phase === "connecting"}
+        onClick={() => void connect({ stayOnPage: true })}
+      >
+        <T>Connect to respond</T>
+      </Button>
+      {state.phase === "unreachable" ? (
+        <span role="alert">
+          <T>Environment unavailable</T>
+        </span>
+      ) : null}
+    </div>
   );
 }
 
-export function ChildThreadApprovals({
+function pendingChildRequests(
+  threadRef: ScopedThreadRef,
+  extraPendingThreads: ReadonlyArray<ChildPendingThreadSource>,
+) {
+  return Atom.make((get) => {
+    const entries = new Map<string, ChildRequest>();
+    function add(entry: ChildRequest) {
+      const id = "approval" in entry ? entry.approval.requestId : entry.userInput.requestId;
+      const key = JSON.stringify([entry.thread.environmentId, entry.thread.threadId, id]);
+      if (!entries.has(key)) entries.set(key, entry);
+    }
+    for (const entry of get(childThreadApprovalsAtom(threadRef))) add(entry);
+    for (const entry of get(childThreadUserInputsAtom(threadRef))) add(entry);
+    for (const {
+      thread,
+      title,
+      hasPendingApprovals,
+      hasPendingUserInput,
+      linked,
+    } of extraPendingThreads) {
+      if (!hasPendingApprovals && !hasPendingUserInput) continue;
+      const pending = linked?.pending ?? get(environmentThreadDetails.pendingRequestsAtom(thread));
+      if (!pending) continue;
+      if (hasPendingApprovals) {
+        for (const approval of pending.approvals)
+          add({ thread, title, approval, ...(linked ? { linked } : {}) });
+      }
+      if (hasPendingUserInput) {
+        for (const userInput of pending.userInputs)
+          add({ thread, title, userInput, ...(linked ? { linked } : {}) });
+      }
+    }
+    return [...entries];
+  });
+}
+
+function ChildRequestRow({
+  entry,
+  expanded,
+  toggle,
+  onInspectThread,
+  onOpenThread,
+}: {
+  entry: ChildRequest;
+  expanded: boolean;
+  toggle: () => void;
+  onInspectThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+}) {
+  const environment = useEnvironment(entry.thread.environmentId);
+  const approval = "approval" in entry;
+  const Icon = approval ? ShieldCheckIcon : MessageCircleQuestionIcon;
+  return (
+    <div className="border-t border-border/60">
+      <button
+        type="button"
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent/50"
+        aria-expanded={expanded}
+        onClick={toggle}
+      >
+        <Icon aria-hidden className="size-3.5 shrink-0 text-warning" />
+        <strong className="min-w-0 truncate font-medium">{entry.title}</strong>
+        <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-2xs text-warning-foreground">
+          {approval ? (
+            <T>Needs approval</T>
+          ) : entry.userInput.responseMode === "message" ? (
+            <T>Optional reply</T>
+          ) : (
+            <T>Needs input</T>
+          )}
+        </span>
+        <span className="ml-auto max-w-36 truncate text-2xs text-muted-foreground">
+          {environment?.label ?? entry.linked?.label ?? entry.thread.environmentId}
+        </span>
+        <ChevronDownIcon
+          aria-hidden
+          className={expanded ? "size-3.5 shrink-0 rotate-180" : "size-3.5 shrink-0"}
+        />
+      </button>
+      <div hidden={!expanded}>
+        {expanded && entry.linked ? <ConnectWorker entry={entry} linked={entry.linked} /> : null}
+        {approval ? (
+          <ChildApproval
+            entry={entry}
+            onInspectThread={onInspectThread}
+            onOpenThread={onOpenThread}
+          />
+        ) : (
+          <ChildUserInputCard entry={entry} onInspectThread={onInspectThread} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ChildThreadRequests({
   threadRef,
   extraPendingThreads = EMPTY_EXTRA_PENDING_THREADS,
   onInspectThread,
   onOpenThread,
 }: {
-  threadRef: ScopedThreadRef | null;
+  threadRef: ScopedThreadRef;
   extraPendingThreads?: ReadonlyArray<ChildPendingThreadSource> | undefined;
   onInspectThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
 }) {
-  const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
-  const coveredThreadKeys = new Set(approvals.map((entry) => scopedThreadKey(entry.thread)));
-  const extraApprovalSources = extraPendingThreads.filter(
-    (source) =>
-      source.hasPendingApprovals && !coveredThreadKeys.has(scopedThreadKey(source.thread)),
-  );
-  if (approvals.length === 0 && extraApprovalSources.length === 0) return null;
+  const requests = useAtomValue(pendingChildRequests(threadRef, extraPendingThreads));
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const gt = useGT();
+  if (requests.length === 0) return null;
   return (
-    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
-      {approvals.map((entry) => (
-        <ChildApproval
-          key={JSON.stringify([
-            entry.thread.environmentId,
-            entry.thread.threadId,
-            entry.approval.requestId,
-          ])}
-          entry={entry}
-          parentEnvironmentId={threadRef?.environmentId ?? null}
-          onInspectThread={onInspectThread}
-          onOpenThread={onOpenThread}
-        />
-      ))}
-      {extraApprovalSources.map((source) => (
-        <ExtraThreadApprovalLoader
-          key={scopedThreadKey(source.thread)}
-          source={source}
-          parentEnvironmentId={threadRef?.environmentId ?? null}
-          onInspectThread={onInspectThread}
-          onOpenThread={onOpenThread}
-        />
-      ))}
+    <div className="mx-auto w-full max-w-(--chat-content-max-width) shrink-0 px-3 py-1">
+      <section className="max-h-[min(42dvh,26rem)] overflow-y-auto rounded-xl border border-warning/35 bg-card shadow-xs">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed(!collapsed)}
+          className="sticky top-0 z-10 flex w-full items-center gap-2 bg-card px-3 py-2 text-xs font-medium hover:bg-accent"
+        >
+          <PinIcon aria-hidden className="size-3.5 text-warning" />
+          {gt`Needs your attention · ${{ count: requests.length }}`}
+          <ChevronDownIcon
+            aria-hidden
+            className={collapsed ? "ml-auto size-3.5 -rotate-90" : "ml-auto size-3.5"}
+          />
+        </button>
+        <div hidden={collapsed}>
+          {requests.map(([key, entry]) => (
+            <ChildRequestRow
+              key={key}
+              entry={entry}
+              expanded={key === expanded}
+              toggle={() => setExpanded(key === expanded ? null : key)}
+              onInspectThread={onInspectThread}
+              onOpenThread={onOpenThread}
+            />
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

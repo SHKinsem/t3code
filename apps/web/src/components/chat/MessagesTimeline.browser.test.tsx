@@ -294,6 +294,33 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
   environmentQuery.data = { tasks: scheduledTasks };
 }
 
+it("keeps policy and empty-question warnings readable in Zen and only requests a new question on click", async () => {
+  setup();
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, toolCallVisibility: "zen" });
+  onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
+  const onAskAgain = vi.fn();
+  const warning = (id: string, title: string, message: string) =>
+    work(id, {
+      itemType: "system_notice",
+      label: title,
+      tone: "info",
+      projectedItem: v2Item("system_notice", { id, title, message, level: "warning" }),
+    });
+  await using screen = await renderTimeline(
+    [
+      warning("policy", "Blocked tool: docs.read", "This coordinator is read-only."),
+      warning("question", "Skipped empty question request", "No questions were provided."),
+    ],
+    { onAskAgain },
+  );
+  await expect.element(screen.getByText("Blocked tool: docs.read")).toBeVisible();
+  await expect.element(screen.getByText("This coordinator is read-only.")).toBeVisible();
+  await expect.element(screen.getByText("No questions were provided.")).toBeVisible();
+  expect(onAskAgain).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Ask again" }).click();
+  expect(onAskAgain).toHaveBeenCalledOnce();
+});
+
 const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 

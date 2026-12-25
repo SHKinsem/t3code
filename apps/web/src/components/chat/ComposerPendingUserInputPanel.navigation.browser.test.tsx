@@ -220,37 +220,37 @@ function PanelProbe(props: ProbeProps) {
         answers={state.activePendingDraftAnswers}
         questionIndex={state.activePendingQuestionIndex}
         onToggleOption={state.onSelectActivePendingUserInputOption}
-        onAdvance={state.onAdvanceActivePendingUserInput}
+        navigation={state.pendingInputNavigation}
         onDismiss={() => {}}
       />
     </>
   );
 }
 
-it("keeps keyboard focus on the options when an answer moves to the next question", async () => {
+it("keeps a single choice unsubmitted and isolated while switching pending requests", async () => {
+  const environmentId = EnvironmentId.make("focus-environment");
+  const projection = questionProjection(threadRef.threadId);
   await using screen = await render(
-    <PanelProbe
-      environmentId={EnvironmentId.make("focus-environment")}
-      projection={questionProjection(threadRef.threadId)}
-    />,
+    <PanelProbe environmentId={environmentId} projection={projection} />,
   );
   using _timers = fakeTimers();
   const option = screen.getByRole("button", { name: /Incremental/ });
   option.element().focus();
   await userEvent.keyboard("{Enter}");
-  await act(() => vi.advanceTimersByTime(200));
-  await expect.element(screen.getByText("Choose for question 2")).toBeVisible();
-  await expect.element(option).toHaveFocus();
-  await expect
-    .element(screen.getByRole("group", { name: "Choose for question 2" }))
-    .toContainElement(option.element() as HTMLElement);
-
-  const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
-  elsewhere.element().focus();
-  await userEvent.keyboard("1");
-  await act(() => vi.advanceTimersByTime(200));
-  await expect.element(screen.getByText("Choose for question 3")).toBeVisible();
-  await expect.element(elsewhere).toHaveFocus();
+  await act(() => vi.advanceTimersByTime(250));
+  await expect.element(screen.getByText("Choose for question 1")).toBeVisible();
+  await expect.element(option).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Next request" }));
+  await expect.element(option).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(screen.getByRole("button", { name: "Previous request" }));
+  await expect.element(option).toHaveAttribute("aria-pressed", "true");
+  await screen.rerender(
+    <PanelProbe
+      environmentId={environmentId}
+      projection={questionProjection(threadRef.threadId, ["second"])}
+    />,
+  );
+  await expect.element(option).toHaveAttribute("aria-pressed", "false");
 });
 
 it("isolates drafts by environment, thread and request and discards only resolved requests", async () => {

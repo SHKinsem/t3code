@@ -7,8 +7,9 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
-import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
-import { ChildThreadUserInputs, type ChildPendingThreadSource } from "./chat/ChildThreadUserInputs";
+import { RemoteThreadActivity } from "./chat/RemoteThreadActivity";
+import { ChildThreadRequests } from "./chat/ChildThreadApprovals";
+import type { ChildPendingThreadSource } from "./chat/ChildThreadUserInputs";
 import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
@@ -1825,7 +1826,7 @@ export default function ChatView(props: ChatViewProps) {
     onSelectActivePendingUserInputOption: onSelectActivePendingUserInputOptionStable,
     onChangeActivePendingUserInputCustomAnswer,
     onAdvanceActivePendingUserInput,
-    onAdvanceActivePendingUserInputStable,
+    pendingInputNavigation,
     onPreviousActivePendingUserInputQuestion: onPreviousActivePendingUserInputQuestionStable,
   } = usePendingThreadRequests({
     environmentId,
@@ -4068,6 +4069,27 @@ export default function ChatView(props: ChatViewProps) {
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
   const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
+  const canDraftFollowUp =
+    canOperateThread &&
+    !queuedRunEdit.isEditing &&
+    !activePendingUserInput &&
+    !activePendingApproval;
+  const draftWakeRetry = useStableCallback((target: EnvironmentId) => {
+    if (canDraftFollowUp) {
+      composerRef.current?.insertTextAtEnd(
+        gt`Retry the connection to ${{ target }} with t3_thread_list. Do not repeat the previous operation.`,
+        { ensureLeadingBoundary: true },
+      );
+    }
+  });
+  const askAgain = useStableCallback(() => {
+    if (canDraftFollowUp) {
+      composerRef.current?.insertTextAtEnd(
+        gt`Please ask again using a question card with valid options.`,
+        { ensureLeadingBoundary: true },
+      );
+    }
+  });
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
@@ -4392,6 +4414,24 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
+        {!backgroundThread && serverProjection && serverActivityRun ? (
+          <RemoteThreadActivity
+            key={serverActivityRun.runId}
+            items={serverProjection.turnItems}
+            host={environmentId}
+            runId={serverActivityRun.runId}
+            onRetry={canDraftFollowUp ? draftWakeRetry : null}
+          />
+        ) : null}
+        {isServerThread && activeThreadRef ? (
+          <ChildThreadRequests
+            key={scopedThreadKey(activeThreadRef)}
+            threadRef={activeThreadRef}
+            extraPendingThreads={extraBubbledThreads}
+            onInspectThread={onInspectChildThread}
+            onOpenThread={onOpenRelatedThreadStable}
+          />
+        ) : null}
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
             findOptions={{
@@ -4497,6 +4537,7 @@ export default function ChatView(props: ChatViewProps) {
                   worktreeSetup={worktreeSetup}
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
+                  onAskAgain={canDraftFollowUp ? askAgain : undefined}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
@@ -4635,17 +4676,6 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
-                    <ChildThreadApprovals
-                      threadRef={activeThreadRef}
-                      extraPendingThreads={extraBubbledThreads}
-                      onInspectThread={onInspectChildThread}
-                      onOpenThread={onOpenRelatedThreadStable}
-                    />
-                    <ChildThreadUserInputs
-                      threadRef={activeThreadRef}
-                      extraPendingThreads={extraBubbledThreads}
-                      onInspectThread={onInspectChildThread}
-                    />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -4817,9 +4847,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onSelectActivePendingUserInputOption={
                                   onSelectActivePendingUserInputOptionStable
                                 }
-                                onAdvanceActivePendingUserInput={
-                                  onAdvanceActivePendingUserInputStable
-                                }
+                                pendingInputNavigation={pendingInputNavigation}
                                 onDismissActivePendingUserInput={onDismissUserInputStable}
                                 onPreviousActivePendingUserInputQuestion={
                                   onPreviousActivePendingUserInputQuestionStable

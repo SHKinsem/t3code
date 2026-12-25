@@ -6,6 +6,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  RuntimeRequestId,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts";
 import {
@@ -906,8 +907,26 @@ describe("coordinatorHub.logic", () => {
       hostEnvironmentId: ENV,
       ownEnvironmentsById: new Map([[ENV, { label: "Laptop", connected: true }]]),
       linkedEnvironmentLabels: new Map([[remoteEnv, "GCP-DevBox"]]),
+      linkedPending: new Map([
+        [
+          `${remoteEnv}:${remoteShell.id}`,
+          {
+            approvals: [
+              {
+                requestId: RuntimeRequestId.make("review"),
+                requestKind: "command",
+                detail: "Run compiler",
+                createdAt: "2026-11-01T00:00:00.000Z",
+                responseCapability: "live",
+              },
+            ],
+            userInputs: [],
+          },
+        ],
+      ]),
     });
     expect(linkedOnly).toHaveLength(1);
+    expect(linkedOnly[0]).toMatchObject({ column: "needs_attention", attentionKind: "approval" });
     expect(linkedOnly[0]?.remoteConnectionState).toBe("linked");
     expect(linkedOnly[0]?.hasDiffTarget).toBe(false);
   });

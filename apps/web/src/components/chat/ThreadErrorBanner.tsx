@@ -84,6 +84,23 @@ export function isThreadErrorBannerDismissedForSession(bannerKey: string | null)
   return bannerKey !== null && sessionDismissedThreadErrorBannerKeys.has(bannerKey);
 }
 
+export function CoordinatorProfileHelp({ message }: { message: string }) {
+  if (
+    !/Antigravity Coordinator (?:credential|config|MCP|plugin)|AcpTransportError.*(?:credential|managed profile|managed config)/i.test(
+      message,
+    )
+  )
+    return null;
+  return (
+    <p className="font-medium">
+      <T>
+        Check your provider sign-in and the permissions on the managed profile directory, then
+        retry.
+      </T>
+    </p>
+  );
+}
+
 export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   error,
   onDismiss,
@@ -121,7 +138,10 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               ) : null}
             </div>
           ) : (
-            <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
+            <>
+              <CoordinatorProfileHelp message={error} />
+              <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
+            </>
           )}
         </AlertDescription>
         {(chatGptLimit || onDismiss) && (

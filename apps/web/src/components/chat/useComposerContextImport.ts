@@ -109,7 +109,7 @@ export function useComposerContextImport(input: {
   readonly attachmentDraftTarget: ChatComposerProps["composerDraftTarget"];
   readonly attachmentTargetKey: string;
   readonly questionAttachmentTarget: DraftId | null;
-  readonly pendingUserInputs: ReadonlyArray<PendingUserInput>;
+  readonly questionRequest: PendingUserInput | null;
   readonly composerContextRecords: ComposerDraftContextRecords;
   readonly composerImages: ReadonlyArray<ComposerImageAttachment>;
   readonly pendingThreadImportsRef: RefObject<Map<string, number>>;
@@ -132,7 +132,7 @@ export function useComposerContextImport(input: {
     attachmentDraftTarget,
     attachmentTargetKey,
     questionAttachmentTarget,
-    pendingUserInputs,
+    questionRequest,
     composerContextRecords,
     composerImages,
     pendingThreadImportsRef,
@@ -158,7 +158,6 @@ export function useComposerContextImport(input: {
     reportFailure: false,
   });
   const countReservedAttachments = () => {
-    const questionRequest = pendingUserInputs[0];
     const otherQuestionKeys =
       questionAttachmentTarget && questionRequest && activeThreadId
         ? questionRequest.questions
