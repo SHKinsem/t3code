@@ -37,9 +37,19 @@ import * as ServerSettings from "../serverSettings.ts";
 
 const DEFAULT_SESSION_LIMIT = 50;
 const MAX_SESSION_LIMIT = 200;
+export const MAX_PROVIDER_MODEL_BREAKDOWN = 50;
 const ANTIGRAVITY_ENRICH_MAX_STALE_MS = 30_000;
 const ROLE_ORDER: ReadonlyArray<ThreadUsageRole> = ["coordinator", "worker", "standard"];
 const decodeAntigravitySettings = Schema.decodeUnknownOption(AntigravitySettings);
+const encodeStringArrayJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+export interface ThreadUsageReadOptions {
+  /**
+   * Server-resolved allow-list of project IDs visible to the caller.
+   * When provided, both explicit `projectId` and omitted `projectId` are strictly restricted to this set.
+   */
+  readonly visibleProjectIds?: ReadonlyArray<ProjectId> | undefined;
+}
 
 interface MutableTotals {
   totalInputTokens: number;
@@ -117,6 +127,21 @@ function toNullableNonNegInt(value: unknown): number | null {
     : null;
 }
 
+function resolveDriverForInstance(
+  settings: ServerSettingsValue,
+  instanceId: string | null | undefined,
+  explicitDriver?: string | null,
+): string {
+  const trimmedDriver = explicitDriver?.trim();
+  if (trimmedDriver) return trimmedDriver;
+  const trimmedInstance = instanceId?.trim();
+  if (trimmedInstance && Object.hasOwn(settings.providerInstances, trimmedInstance)) {
+    const configured = settings.providerInstances[ProviderInstanceId.make(trimmedInstance)];
+    if (configured?.driver) return configured.driver;
+  }
+  return trimmedInstance || "unknown";
+}
+
 function classifyThreadRole(input: {
   readonly title: string;
   readonly instanceId: string;
@@ -167,34 +192,43 @@ interface ThreadRow {
 interface ProviderThreadRow {
   readonly providerThreadId: string;
   readonly threadId: string;
+  readonly providerInstanceId: string | null;
   readonly driver: string | null;
   readonly nativeId: string | null;
   readonly contextUsedTokens: number | null;
+  readonly updatedAt: string;
 }
 
 interface RunStatsRow {
   readonly threadId: string;
+  readonly provider: string | null;
+  readonly ptDriver: string | null;
   readonly runCount: number;
   readonly lastActiveAt: string | null;
 }
 
-interface ProviderTurnRow {
-  readonly threadId: string;
+interface AggregatedTurnRow {
   readonly providerThreadId: string;
-  readonly driver: string | null;
-  readonly model: string | null;
-  readonly usageStatus: string | null;
-  readonly inputTokens: number | null;
-  readonly cachedInputTokens: number | null;
-  readonly cacheCreationTokens: number | null;
-  readonly outputTokens: number | null;
-  readonly reasoningTokens: number | null;
-  readonly turnModel: string | null;
-  readonly effectiveAt: string | null;
+  readonly model: string;
+  readonly totalInputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly uncachedInputTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens: number;
+  readonly turns: number;
+  readonly zeroCacheTurns: number;
+}
+
+interface LatestTurnContextRow {
+  readonly providerThreadId: string;
+  readonly usedTokens: number | null;
 }
 
 interface MessageStatsRow {
   readonly threadId: string;
+  readonly runProvider: string | null;
+  readonly ptDriver: string | null;
   readonly humanMessages: number;
   readonly callbackWakeMessages: number;
   readonly idleCompactionMessages: number;
@@ -202,6 +236,9 @@ interface MessageStatsRow {
 
 interface CompactionStatsRow {
   readonly threadId: string;
+  readonly providerThreadId: string | null;
+  readonly ptDriver: string | null;
+  readonly ptProvider: string | null;
   readonly compactions: number;
   readonly tokensSaved: number;
 }
@@ -211,6 +248,7 @@ export class ThreadUsageService extends Context.Service<
   {
     readonly readSummary: (
       input: ThreadUsageSummaryInput,
+      options?: ThreadUsageReadOptions,
     ) => Effect.Effect<ThreadUsageSummary, UsageReadError>;
   }
 >()("t3/usage/ThreadUsageService") {}
@@ -227,6 +265,7 @@ const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     sinceMs: number | null,
     untilMs: number | null,
+    retentionCutoffMs: number,
   ): Effect.fn.Return<ReadonlyMap<string, ReadonlyArray<UsageRecord>>> {
     if (Option.isNone(antigravityUsageOpt)) return new Map();
     const hostEnvironment = Option.getOrElse(hostEnvironmentOpt, (): NodeJS.ProcessEnv => ({}));
@@ -261,8 +300,8 @@ const make = Effect.gen(function* () {
       .scan({
         instances: allowed,
         unreadInstanceIds,
-        windowStartMs: sinceMs ?? 0,
-        retentionCutoffMs: 0,
+        windowStartMs: sinceMs ?? retentionCutoffMs,
+        retentionCutoffMs,
         maxStaleMs: ANTIGRAVITY_ENRICH_MAX_STALE_MS,
       })
       .pipe(Effect.orElseSucceed(() => []));
@@ -271,6 +310,11 @@ const make = Effect.gen(function* () {
     for (const scan of scans) {
       for (const file of scan.files ?? []) {
         for (const record of file.records) {
+          if (record.sessionId.length > 0 && !bySession.has(record.sessionId)) {
+            // Preserve presence of the session in AG DB even when 0 records fall inside [sinceMs, untilMs),
+            // so duplicate/stale projection turns never act as a fallback for an AG-tracked session.
+            bySession.set(record.sessionId, []);
+          }
           if (sinceMs !== null && record.timestampMs < sinceMs) continue;
           if (untilMs !== null && record.timestampMs >= untilMs) continue;
           if (record.dedupeKey !== null) {
@@ -278,18 +322,33 @@ const make = Effect.gen(function* () {
             seenDedupeKeys.add(record.dedupeKey);
           }
           if (record.sessionId.length === 0) continue;
-          const bucket = bySession.get(record.sessionId);
-          if (bucket === undefined) bySession.set(record.sessionId, [record]);
-          else bucket.push(record);
+          bySession.get(record.sessionId)!.push(record);
         }
       }
     }
     return bySession;
   });
 
+  const emptySummaryResponse = Effect.fnUntraced(function* (
+    sinceIso: string | null,
+    untilIso: string | null,
+  ) {
+    const readAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    return {
+      readAt,
+      sinceAt: sinceIso === null ? null : IsoDateTime.make(sinceIso),
+      untilAt: untilIso === null ? null : IsoDateTime.make(untilIso),
+      totals: finalizeTotals(emptyTotals()),
+      byRole: [],
+      byProviderModel: [],
+      sessions: [],
+      totalSessions: NonNegativeInt.make(0),
+    } satisfies ThreadUsageSummary;
+  });
+
   const readSummary: ThreadUsageService["Service"]["readSummary"] = Effect.fn(
     "ThreadUsageService.readSummary",
-  )(function* (input) {
+  )(function* (input, options) {
     const sinceMs = input.sinceAt === undefined ? null : Date.parse(input.sinceAt);
     const untilMs = input.untilAt === undefined ? null : Date.parse(input.untilAt);
     if (
@@ -303,6 +362,28 @@ const make = Effect.gen(function* () {
       });
     }
 
+    const sinceIso = sinceMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(sinceMs));
+    const untilIso = untilMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(untilMs));
+
+    // Enforce server-side caller project visibility before querying any table.
+    let allowedProjectIds: ReadonlyArray<ProjectId> | null = null;
+    if (options?.visibleProjectIds !== undefined) {
+      const visibleSet = new Set(options.visibleProjectIds);
+      if (input.projectId !== undefined) {
+        if (!visibleSet.has(input.projectId)) {
+          return yield* emptySummaryResponse(sinceIso, untilIso);
+        }
+        allowedProjectIds = [input.projectId];
+      } else {
+        if (visibleSet.size === 0) {
+          return yield* emptySummaryResponse(sinceIso, untilIso);
+        }
+        allowedProjectIds = [...visibleSet];
+      }
+    } else if (input.projectId !== undefined) {
+      allowedProjectIds = [input.projectId];
+    }
+
     const settings = yield* settingsService.getSettings.pipe(
       Effect.catchCause(
         (cause) =>
@@ -314,177 +395,325 @@ const make = Effect.gen(function* () {
       ),
     );
 
-    const sinceIso = input.sinceAt ?? null;
-    const untilIso = input.untilAt ?? null;
-    const projectFilter = input.projectId ?? null;
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const retentionCutoffMs =
+      settings.usageHistoryRetentionDays === "unlimited"
+        ? 0
+        : Math.max(0, nowMs - settings.usageHistoryRetentionDays * 24 * 60 * 60 * 1000);
+    const effectiveSinceMs =
+      sinceMs === null
+        ? retentionCutoffMs > 0
+          ? retentionCutoffMs
+          : null
+        : retentionCutoffMs > 0
+          ? Math.max(sinceMs, retentionCutoffMs)
+          : sinceMs;
+    if (effectiveSinceMs !== null && untilMs !== null && effectiveSinceMs >= untilMs) {
+      return yield* emptySummaryResponse(sinceIso, untilIso);
+    }
+
+    const allowedProjectIdsJson =
+      allowedProjectIds === null ? null : encodeStringArrayJson(allowedProjectIds);
     const limit = Math.min(MAX_SESSION_LIMIT, Math.max(1, input.limit ?? DEFAULT_SESSION_LIMIT));
+    const driverFilter = input.driver?.trim() || undefined;
 
     const querySql = <A>(effect: Effect.Effect<A, SqlError.SqlError>, detail: string) =>
       effect.pipe(
         Effect.mapError((cause) => new UsageReadError({ reason: "scanFailed", detail, cause })),
       );
 
-    const [
+    // Execute all SQL filtering and aggregation inside one consistent read snapshot transaction.
+    const snapshot = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const threadRows = yield* sql<ThreadRow>`
+            SELECT
+              t.thread_id AS "threadId",
+              t.project_id AS "projectId",
+              json_extract(t.payload_json, '$.title') AS "title",
+              json_extract(t.payload_json, '$.modelSelection.instanceId') AS "instanceId",
+              json_extract(t.payload_json, '$.modelSelection.model') AS "model",
+              json_extract(t.payload_json, '$.lineage.parentThreadId') AS "parentThreadId",
+              json_extract(t.payload_json, '$.lineage.relationshipToParent') AS "relationshipToParent",
+              CASE WHEN json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL THEN 1 ELSE 0 END AS "hasDelegatedFrom",
+              json_extract(t.payload_json, '$.activeProviderThreadId') AS "activeProviderThreadId",
+              t.created_at AS "createdAt",
+              t.updated_at AS "updatedAt"
+            FROM orchestration_v2_projection_threads t
+            INNER JOIN projection_projects p ON p.project_id = t.project_id
+            WHERE p.deleted_at IS NULL
+              AND t.deleted_at IS NULL
+              AND (
+                ${allowedProjectIdsJson} IS NULL
+                OR t.project_id IN (SELECT value FROM json_each(${allowedProjectIdsJson}))
+              )
+          `;
+          const providerThreadRows = yield* sql<ProviderThreadRow>`
+            SELECT
+              pt.provider_thread_id AS "providerThreadId",
+              pt.thread_id AS "threadId",
+              COALESCE(
+                NULLIF(trim(json_extract(pt.payload_json, '$.providerInstanceId')), ''),
+                pt.provider
+              ) AS "providerInstanceId",
+              json_extract(pt.payload_json, '$.driver') AS "driver",
+              json_extract(pt.payload_json, '$.nativeThreadRef.nativeId') AS "nativeId",
+              json_extract(pt.payload_json, '$.contextUsage.usedTokens') AS "contextUsedTokens",
+              pt.updated_at AS "updatedAt"
+            FROM orchestration_v2_projection_provider_threads pt
+            INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+            INNER JOIN projection_projects p ON p.project_id = t.project_id
+            WHERE p.deleted_at IS NULL
+              AND t.deleted_at IS NULL
+              AND (
+                ${allowedProjectIdsJson} IS NULL
+                OR t.project_id IN (SELECT value FROM json_each(${allowedProjectIdsJson}))
+              )
+          `;
+          const runStatsRows = yield* sql<RunStatsRow>`
+            SELECT
+              r.thread_id AS "threadId",
+              r.provider AS "provider",
+              json_extract(pt.payload_json, '$.driver') AS "ptDriver",
+              COUNT(*) AS "runCount",
+              MAX(COALESCE(r.completed_at, r.requested_at)) AS "lastActiveAt"
+            FROM orchestration_v2_projection_runs r
+            INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+            INNER JOIN projection_projects p ON p.project_id = t.project_id
+            LEFT JOIN orchestration_v2_projection_provider_threads pt
+              ON pt.provider_thread_id = r.provider_thread_id
+            WHERE p.deleted_at IS NULL
+              AND t.deleted_at IS NULL
+              AND r.status != 'rolled_back'
+              AND (
+                ${allowedProjectIdsJson} IS NULL
+                OR t.project_id IN (SELECT value FROM json_each(${allowedProjectIdsJson}))
+              )
+              AND (
+                ${effectiveSinceMs} IS NULL
+                OR CAST(round(unixepoch(COALESCE(r.completed_at, r.requested_at), 'subsec') * 1000) AS INTEGER) >= ${effectiveSinceMs}
+              )
+              AND (
+                ${untilMs} IS NULL
+                OR CAST(round(unixepoch(COALESCE(r.completed_at, r.requested_at), 'subsec') * 1000) AS INTEGER) < ${untilMs}
+              )
+            GROUP BY r.thread_id, r.provider, json_extract(pt.payload_json, '$.driver')
+          `;
+          // Aggregate provider turns in SQL per (provider_thread_id, model) with UTC epoch ms filtering.
+          const aggregatedTurnRows = yield* sql<AggregatedTurnRow>`
+            WITH normalized_turns AS (
+              SELECT
+                turn.provider_thread_id AS providerThreadId,
+                COALESCE(
+                  NULLIF(trim(json_extract(turn.payload_json, '$.turnTokenUsage.models[0]')), ''),
+                  NULLIF(trim(json_extract(turn.payload_json, '$.model')), ''),
+                  ''
+                ) AS model,
+                MAX(0, CAST(COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.inputTokens'), 0) AS INTEGER)) AS totalInput,
+                MAX(0, CAST(COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.cachedInputTokens'), 0) AS INTEGER)) AS rawCached,
+                MAX(0, CAST(COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.cacheCreationTokens'), 0) AS INTEGER)) AS rawCacheCreation,
+                MAX(0, CAST(COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens'), 0) AS INTEGER)) AS outputTokens,
+                MAX(0, CAST(COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.reasoningTokens'), 0) AS INTEGER)) AS rawReasoning
+              FROM orchestration_v2_projection_provider_turns turn
+              INNER JOIN orchestration_v2_projection_provider_threads pt
+                ON pt.provider_thread_id = turn.provider_thread_id
+              INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+              INNER JOIN projection_projects p ON p.project_id = t.project_id
+              WHERE p.deleted_at IS NULL
+                AND t.deleted_at IS NULL
+                AND (
+                  ${allowedProjectIdsJson} IS NULL
+                  OR t.project_id IN (SELECT value FROM json_each(${allowedProjectIdsJson}))
+                )
+                AND json_extract(turn.payload_json, '$.turnTokenUsage') IS NOT NULL
+                AND COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus'), '') != 'unavailable'
+                AND (
+                  ${effectiveSinceMs} IS NULL
+                  OR CAST(round(unixepoch(COALESCE(
+                    json_extract(turn.payload_json, '$.completedAt'),
+                    json_extract(turn.payload_json, '$.startedAt'),
+                    json_extract(turn.payload_json, '$.tokenUsage.updatedAt'),
+                    turn.completed_at,
+                    turn.started_at
+                  ), 'subsec') * 1000) AS INTEGER) >= ${effectiveSinceMs}
+                )
+                AND (
+                  ${untilMs} IS NULL
+                  OR CAST(round(unixepoch(COALESCE(
+                    json_extract(turn.payload_json, '$.completedAt'),
+                    json_extract(turn.payload_json, '$.startedAt'),
+                    json_extract(turn.payload_json, '$.tokenUsage.updatedAt'),
+                    turn.completed_at,
+                    turn.started_at
+                  ), 'subsec') * 1000) AS INTEGER) < ${untilMs}
+                )
+            ),
+            clamped AS (
+              SELECT
+                providerThreadId,
+                model,
+                totalInput,
+                MIN(totalInput, rawCached) AS cachedInput,
+                MIN(MAX(0, totalInput - MIN(totalInput, rawCached)), rawCacheCreation) AS cacheCreation,
+                outputTokens,
+                MIN(outputTokens, rawReasoning) AS reasoningTokens
+              FROM normalized_turns
+              WHERE totalInput > 0 OR outputTokens > 0
+            )
+            SELECT
+              providerThreadId AS "providerThreadId",
+              model AS "model",
+              SUM(totalInput) AS "totalInputTokens",
+              SUM(cachedInput) AS "cachedInputTokens",
+              SUM(cacheCreation) AS "cacheCreationTokens",
+              SUM(MAX(0, totalInput - cachedInput - cacheCreation)) AS "uncachedInputTokens",
+              SUM(outputTokens) AS "outputTokens",
+              SUM(reasoningTokens) AS "reasoningTokens",
+              COUNT(*) AS "turns",
+              SUM(CASE WHEN totalInput > 0 AND cachedInput = 0 THEN 1 ELSE 0 END) AS "zeroCacheTurns"
+            FROM clamped
+            GROUP BY providerThreadId, model
+          `;
+          // Latest per-turn tokenUsage.usedTokens per provider_thread (Claude & Codex report context here).
+          const latestTurnContextRows = yield* sql<LatestTurnContextRow>`
+            WITH ranked AS (
+              SELECT
+                turn.provider_thread_id AS providerThreadId,
+                json_extract(turn.payload_json, '$.tokenUsage.usedTokens') AS usedTokens,
+                ROW_NUMBER() OVER (
+                  PARTITION BY turn.provider_thread_id
+                  ORDER BY
+                    CAST(round(unixepoch(COALESCE(
+                      json_extract(turn.payload_json, '$.tokenUsage.updatedAt'),
+                      json_extract(turn.payload_json, '$.completedAt'),
+                      json_extract(turn.payload_json, '$.startedAt'),
+                      turn.completed_at,
+                      turn.started_at
+                    ), 'subsec') * 1000) AS INTEGER) DESC,
+                    turn.ordinal DESC
+                ) AS rn
+              FROM orchestration_v2_projection_provider_turns turn
+              INNER JOIN orchestration_v2_projection_provider_threads pt
+                ON pt.provider_thread_id = turn.provider_thread_id
+              INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+              INNER JOIN projection_projects p ON p.project_id = t.project_id
+              WHERE p.deleted_at IS NULL
+                AND t.deleted_at IS NULL
+                AND (
+                  ${allowedProjectIdsJson} IS NULL
+                  OR t.project_id IN (SELECT value FROM json_each(${allowedProjectIdsJson}))
+                )
+                AND json_extract(turn.payload_json, '$.tokenUsage.usedTokens') IS NOT NULL
+            )
+            SELECT
+              providerThreadId AS "providerThreadId",
+              usedTokens AS "usedTokens"
+            FROM ranked
+            WHERE rn = 1
+          `;
+          const messageStatsRows = yield* sql<MessageStatsRow>`
+            SELECT
+              m.thread_id AS "threadId",
+              r.provider AS "runProvider",
+              json_extract(pt.payload_json, '$.driver') AS "ptDriver",
+              SUM(CASE WHEN json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END) AS "humanMessages",
+              SUM(
+                CASE
+                  WHEN json_extract(m.payload_json, '$.idleCompaction') IS NULL
+                    AND (
+                      json_extract(m.payload_json, '$.delegatedCompletion') IS NOT NULL
+                      OR json_extract(m.payload_json, '$.senderThreadId') IS NOT NULL
+                      OR json_extract(m.payload_json, '$.createdBy') = 'system'
+                    )
+                  THEN 1
+                  ELSE 0
+                END
+              ) AS "callbackWakeMessages",
+              SUM(CASE WHEN json_extract(m.payload_json, '$.idleCompaction') IS NOT NULL THEN 1 ELSE 0 END) AS "idleCompactionMessages"
+            FROM orchestration_v2_projection_messages m
+            INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
+            INNER JOIN projection_projects p ON p.project_id = t.project_id
+            LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
+            LEFT JOIN orchestration_v2_projection_provider_threads pt
+              ON pt.provider_thread_id = r.provider_thread_id
+            WHERE p.deleted_at IS NULL
+              AND t.deleted_at IS NULL
+              AND m.role = 'user'
+              AND (
+                ${allowedProjectIdsJson} IS NULL
+                OR t.project_id IN (SELECT value FROM json_each(${allowedProjectIdsJson}))
+              )
+              AND (
+                ${effectiveSinceMs} IS NULL
+                OR CAST(round(unixepoch(m.created_at, 'subsec') * 1000) AS INTEGER) >= ${effectiveSinceMs}
+              )
+              AND (
+                ${untilMs} IS NULL
+                OR CAST(round(unixepoch(m.created_at, 'subsec') * 1000) AS INTEGER) < ${untilMs}
+              )
+            GROUP BY m.thread_id, r.provider, json_extract(pt.payload_json, '$.driver')
+          `;
+          const compactionStatsRows = yield* sql<CompactionStatsRow>`
+            SELECT
+              i.thread_id AS "threadId",
+              i.provider_thread_id AS "providerThreadId",
+              json_extract(pt.payload_json, '$.driver') AS "ptDriver",
+              pt.provider AS "ptProvider",
+              COUNT(*) AS "compactions",
+              SUM(
+                CASE
+                  WHEN json_extract(i.payload_json, '$.beforeTokenCount') IS NOT NULL
+                    AND json_extract(i.payload_json, '$.afterTokenCount') IS NOT NULL
+                    AND json_extract(i.payload_json, '$.beforeTokenCount') > json_extract(i.payload_json, '$.afterTokenCount')
+                  THEN json_extract(i.payload_json, '$.beforeTokenCount') - json_extract(i.payload_json, '$.afterTokenCount')
+                  ELSE 0
+                END
+              ) AS "tokensSaved"
+            FROM orchestration_v2_projection_turn_items i
+            INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+            INNER JOIN projection_projects p ON p.project_id = t.project_id
+            LEFT JOIN orchestration_v2_projection_provider_threads pt
+              ON pt.provider_thread_id = i.provider_thread_id
+            WHERE p.deleted_at IS NULL
+              AND t.deleted_at IS NULL
+              AND i.type = 'compaction'
+              AND i.status = 'completed'
+              AND (
+                ${allowedProjectIdsJson} IS NULL
+                OR t.project_id IN (SELECT value FROM json_each(${allowedProjectIdsJson}))
+              )
+              AND (
+                ${effectiveSinceMs} IS NULL
+                OR CAST(round(unixepoch(i.updated_at, 'subsec') * 1000) AS INTEGER) >= ${effectiveSinceMs}
+              )
+              AND (
+                ${untilMs} IS NULL
+                OR CAST(round(unixepoch(i.updated_at, 'subsec') * 1000) AS INTEGER) < ${untilMs}
+              )
+            GROUP BY i.thread_id, i.provider_thread_id, json_extract(pt.payload_json, '$.driver'), pt.provider
+          `;
+          return {
+            threadRows,
+            providerThreadRows,
+            runStatsRows,
+            aggregatedTurnRows,
+            latestTurnContextRows,
+            messageStatsRows,
+            compactionStatsRows,
+          };
+        }),
+      )
+      .pipe((effect) => querySql(effect, "Failed to read thread usage snapshot."));
+
+    const {
       threadRows,
       providerThreadRows,
       runStatsRows,
-      turnRows,
+      aggregatedTurnRows,
+      latestTurnContextRows,
       messageStatsRows,
       compactionStatsRows,
-      antigravityBySession,
-    ] = yield* Effect.all([
-      querySql(
-        sql<ThreadRow>`
-          SELECT
-            thread_id AS "threadId",
-            project_id AS "projectId",
-            json_extract(payload_json, '$.title') AS "title",
-            json_extract(payload_json, '$.modelSelection.instanceId') AS "instanceId",
-            json_extract(payload_json, '$.modelSelection.model') AS "model",
-            json_extract(payload_json, '$.lineage.parentThreadId') AS "parentThreadId",
-            json_extract(payload_json, '$.lineage.relationshipToParent') AS "relationshipToParent",
-            CASE WHEN json_extract(payload_json, '$.delegatedFrom') IS NOT NULL THEN 1 ELSE 0 END AS "hasDelegatedFrom",
-            json_extract(payload_json, '$.activeProviderThreadId') AS "activeProviderThreadId",
-            created_at AS "createdAt",
-            updated_at AS "updatedAt"
-          FROM orchestration_v2_projection_threads
-          WHERE deleted_at IS NULL
-            AND (${projectFilter} IS NULL OR project_id = ${projectFilter})
-        `,
-        "Failed to read thread metadata for usage summary.",
-      ),
-      querySql(
-        sql<ProviderThreadRow>`
-          SELECT
-            pt.provider_thread_id AS "providerThreadId",
-            pt.thread_id AS "threadId",
-            json_extract(pt.payload_json, '$.driver') AS "driver",
-            json_extract(pt.payload_json, '$.nativeThreadRef.nativeId') AS "nativeId",
-            json_extract(pt.payload_json, '$.contextUsage.usedTokens') AS "contextUsedTokens"
-          FROM orchestration_v2_projection_provider_threads pt
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
-          WHERE t.deleted_at IS NULL
-            AND (${projectFilter} IS NULL OR t.project_id = ${projectFilter})
-        `,
-        "Failed to read provider threads for usage summary.",
-      ),
-      querySql(
-        sql<RunStatsRow>`
-          SELECT
-            r.thread_id AS "threadId",
-            COUNT(*) AS "runCount",
-            MAX(COALESCE(r.completed_at, r.requested_at)) AS "lastActiveAt"
-          FROM orchestration_v2_projection_runs r
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
-          WHERE t.deleted_at IS NULL
-            AND r.status != 'rolled_back'
-            AND (${projectFilter} IS NULL OR t.project_id = ${projectFilter})
-            AND (${sinceIso} IS NULL OR COALESCE(r.completed_at, r.requested_at) >= ${sinceIso})
-            AND (${untilIso} IS NULL OR COALESCE(r.completed_at, r.requested_at) < ${untilIso})
-          GROUP BY r.thread_id
-        `,
-        "Failed to read run statistics for usage summary.",
-      ),
-      querySql(
-        sql<ProviderTurnRow>`
-          SELECT
-            pt.thread_id AS "threadId",
-            turn.provider_thread_id AS "providerThreadId",
-            json_extract(pt.payload_json, '$.driver') AS "driver",
-            json_extract(turn.payload_json, '$.model') AS "model",
-            json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') AS "usageStatus",
-            json_extract(turn.payload_json, '$.turnTokenUsage.inputTokens') AS "inputTokens",
-            json_extract(turn.payload_json, '$.turnTokenUsage.cachedInputTokens') AS "cachedInputTokens",
-            json_extract(turn.payload_json, '$.turnTokenUsage.cacheCreationTokens') AS "cacheCreationTokens",
-            json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens') AS "outputTokens",
-            json_extract(turn.payload_json, '$.turnTokenUsage.reasoningTokens') AS "reasoningTokens",
-            json_extract(turn.payload_json, '$.turnTokenUsage.models[0]') AS "turnModel",
-            COALESCE(
-              json_extract(turn.payload_json, '$.completedAt'),
-              json_extract(turn.payload_json, '$.startedAt'),
-              json_extract(turn.payload_json, '$.tokenUsage.updatedAt')
-            ) AS "effectiveAt"
-          FROM orchestration_v2_projection_provider_turns turn
-          JOIN orchestration_v2_projection_provider_threads pt
-            ON pt.provider_thread_id = turn.provider_thread_id
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
-          WHERE t.deleted_at IS NULL
-            AND (${projectFilter} IS NULL OR t.project_id = ${projectFilter})
-            AND json_extract(turn.payload_json, '$.turnTokenUsage') IS NOT NULL
-            AND (
-              ${sinceIso} IS NULL OR COALESCE(
-                json_extract(turn.payload_json, '$.completedAt'),
-                json_extract(turn.payload_json, '$.startedAt'),
-                json_extract(turn.payload_json, '$.tokenUsage.updatedAt')
-              ) >= ${sinceIso}
-            )
-            AND (
-              ${untilIso} IS NULL OR COALESCE(
-                json_extract(turn.payload_json, '$.completedAt'),
-                json_extract(turn.payload_json, '$.startedAt'),
-                json_extract(turn.payload_json, '$.tokenUsage.updatedAt')
-              ) < ${untilIso}
-            )
-        `,
-        "Failed to read provider turn usage for usage summary.",
-      ),
-      querySql(
-        sql<MessageStatsRow>`
-          SELECT
-            m.thread_id AS "threadId",
-            SUM(CASE WHEN json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END) AS "humanMessages",
-            SUM(
-              CASE
-                WHEN json_extract(m.payload_json, '$.idleCompaction') IS NULL
-                  AND (
-                    json_extract(m.payload_json, '$.delegatedCompletion') IS NOT NULL
-                    OR json_extract(m.payload_json, '$.senderThreadId') IS NOT NULL
-                    OR json_extract(m.payload_json, '$.createdBy') = 'system'
-                  )
-                THEN 1
-                ELSE 0
-              END
-            ) AS "callbackWakeMessages",
-            SUM(CASE WHEN json_extract(m.payload_json, '$.idleCompaction') IS NOT NULL THEN 1 ELSE 0 END) AS "idleCompactionMessages"
-          FROM orchestration_v2_projection_messages m
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
-          WHERE t.deleted_at IS NULL
-            AND m.role = 'user'
-            AND (${projectFilter} IS NULL OR t.project_id = ${projectFilter})
-            AND (${sinceIso} IS NULL OR m.created_at >= ${sinceIso})
-            AND (${untilIso} IS NULL OR m.created_at < ${untilIso})
-          GROUP BY m.thread_id
-        `,
-        "Failed to read message wake counts for usage summary.",
-      ),
-      querySql(
-        sql<CompactionStatsRow>`
-          SELECT
-            i.thread_id AS "threadId",
-            COUNT(*) AS "compactions",
-            SUM(
-              CASE
-                WHEN json_extract(i.payload_json, '$.beforeTokenCount') IS NOT NULL
-                  AND json_extract(i.payload_json, '$.afterTokenCount') IS NOT NULL
-                  AND json_extract(i.payload_json, '$.beforeTokenCount') > json_extract(i.payload_json, '$.afterTokenCount')
-                THEN json_extract(i.payload_json, '$.beforeTokenCount') - json_extract(i.payload_json, '$.afterTokenCount')
-                ELSE 0
-              END
-            ) AS "tokensSaved"
-          FROM orchestration_v2_projection_turn_items i
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
-          WHERE t.deleted_at IS NULL
-            AND i.type = 'compaction'
-            AND i.status = 'completed'
-            AND (${projectFilter} IS NULL OR t.project_id = ${projectFilter})
-            AND (${sinceIso} IS NULL OR i.updated_at >= ${sinceIso})
-            AND (${untilIso} IS NULL OR i.updated_at < ${untilIso})
-          GROUP BY i.thread_id
-        `,
-        "Failed to read compaction telemetry for usage summary.",
-      ),
-      loadAntigravityRecordsBySession(settings, sinceMs, untilMs),
-    ]);
+    } = snapshot;
 
     const providerThreadsByThread = new Map<string, Array<ProviderThreadRow>>();
     for (const row of providerThreadRows) {
@@ -493,21 +722,109 @@ const make = Effect.gen(function* () {
       else list.push(row);
     }
 
-    const runsByThread = new Map(runStatsRows.map((row) => [row.threadId, row] as const));
-    const messagesByThread = new Map(messageStatsRows.map((row) => [row.threadId, row] as const));
-    const compactionsByThread = new Map(
-      compactionStatsRows.map((row) => [row.threadId, row] as const),
-    );
-
-    const turnsByProviderThread = new Map<string, Array<ProviderTurnRow>>();
-    for (const turn of turnRows) {
-      const list = turnsByProviderThread.get(turn.providerThreadId);
-      if (list === undefined) turnsByProviderThread.set(turn.providerThreadId, [turn]);
-      else list.push(turn);
+    const turnsByProviderThread = new Map<string, Array<AggregatedTurnRow>>();
+    for (const row of aggregatedTurnRows) {
+      const list = turnsByProviderThread.get(row.providerThreadId);
+      if (list === undefined) turnsByProviderThread.set(row.providerThreadId, [row]);
+      else list.push(row);
     }
 
-    // Assign each Antigravity conversation sessionId to at most one thread to prevent double counting.
-    const claimedAgSessions = new Set<string>();
+    const latestTurnContextByPt = new Map<string, number>();
+    for (const row of latestTurnContextRows) {
+      const tokens = toNullableNonNegInt(row.usedTokens);
+      if (tokens !== null) latestTurnContextByPt.set(row.providerThreadId, tokens);
+    }
+
+    const runsByThread = new Map<string, Array<RunStatsRow>>();
+    for (const row of runStatsRows) {
+      const list = runsByThread.get(row.threadId);
+      if (list === undefined) runsByThread.set(row.threadId, [row]);
+      else list.push(row);
+    }
+
+    const messagesByThread = new Map<string, Array<MessageStatsRow>>();
+    for (const row of messageStatsRows) {
+      const list = messagesByThread.get(row.threadId);
+      if (list === undefined) messagesByThread.set(row.threadId, [row]);
+      else list.push(row);
+    }
+
+    const compactionsByThread = new Map<string, Array<CompactionStatsRow>>();
+    for (const row of compactionStatsRows) {
+      const list = compactionsByThread.get(row.threadId);
+      if (list === undefined) compactionsByThread.set(row.threadId, [row]);
+      else list.push(row);
+    }
+
+    // Pre-classify candidate threads by role to avoid scanning Antigravity unless needed.
+    const candidateThreads: Array<{
+      readonly thread: ThreadRow;
+      readonly role: ThreadUsageRole;
+      readonly instanceId: string;
+      readonly defaultModel: string;
+      readonly defaultDriver: string;
+      readonly pts: ReadonlyArray<ProviderThreadRow>;
+    }> = [];
+    let needsAntigravityScan = false;
+
+    for (const thread of threadRows) {
+      const instanceId = thread.instanceId?.trim() || "unknown";
+      const defaultModel = thread.model?.trim() || "unknown";
+      const providerConfig = Object.hasOwn(settings.providerInstances, instanceId)
+        ? settings.providerInstances[ProviderInstanceId.make(instanceId)]
+        : undefined;
+      const role = classifyThreadRole({
+        title: thread.title ?? "",
+        instanceId,
+        model: defaultModel,
+        parentThreadId: thread.parentThreadId,
+        relationshipToParent: thread.relationshipToParent,
+        hasDelegatedFrom: thread.hasDelegatedFrom !== 0,
+        providerDisplayName: providerConfig?.displayName,
+      });
+      if (input.role !== undefined && role !== input.role) continue;
+
+      const pts = providerThreadsByThread.get(thread.threadId) ?? [];
+      const activePt =
+        thread.activeProviderThreadId === null
+          ? pts.at(-1)
+          : (pts.find((pt) => pt.providerThreadId === thread.activeProviderThreadId) ?? pts.at(-1));
+      const defaultDriver = resolveDriverForInstance(settings, instanceId, activePt?.driver);
+
+      if (driverFilter === undefined || driverFilter === "antigravity") {
+        for (const pt of pts) {
+          const ptDriver = resolveDriverForInstance(settings, pt.providerInstanceId, pt.driver);
+          if (ptDriver === "antigravity" && (pt.nativeId?.trim().length ?? 0) > 0) {
+            needsAntigravityScan = true;
+            break;
+          }
+        }
+      }
+
+      candidateThreads.push({
+        thread,
+        role,
+        instanceId,
+        defaultModel,
+        defaultDriver,
+        pts,
+      });
+    }
+
+    // Trigger Antigravity DB scanning ONLY when the query scope actually includes Antigravity sessions.
+    const antigravityBySession = needsAntigravityScan
+      ? yield* loadAntigravityRecordsBySession(
+          settings,
+          effectiveSinceMs,
+          untilMs,
+          retentionCutoffMs,
+        )
+      : new Map<string, ReadonlyArray<UsageRecord>>();
+
+    // Deduplicate native sessions strictly by `(instanceId, nativeSessionId)` across all provider threads
+    // so a duplicate provider_thread never falls through to projection turns and double-counts.
+    const claimedNativeSessions = new Set<string>();
+    const claimedAgNativeIds = new Set<string>();
     const overallTotals = emptyTotals();
     const roleAccumulators = new Map<
       ThreadUsageRole,
@@ -554,83 +871,168 @@ const make = Effect.gen(function* () {
 
     const sessions: Array<ThreadUsageSessionRow> = [];
 
-    for (const thread of threadRows) {
-      const instanceId = thread.instanceId?.trim() || "unknown";
-      const defaultModel = thread.model?.trim() || "unknown";
-      const providerConfig = Object.hasOwn(settings.providerInstances, instanceId)
-        ? settings.providerInstances[ProviderInstanceId.make(instanceId)]
-        : undefined;
-      const role = classifyThreadRole({
-        title: thread.title ?? "",
-        instanceId,
-        model: defaultModel,
-        parentThreadId: thread.parentThreadId,
-        relationshipToParent: thread.relationshipToParent,
-        hasDelegatedFrom: thread.hasDelegatedFrom !== 0,
-        providerDisplayName: providerConfig?.displayName,
-      });
-      if (input.role !== undefined && role !== input.role) continue;
+    for (const candidate of candidateThreads) {
+      const { thread, role, defaultModel, defaultDriver, pts } = candidate;
 
-      const pts = providerThreadsByThread.get(thread.threadId) ?? [];
-      const activePt =
-        thread.activeProviderThreadId === null
-          ? pts.at(-1)
-          : (pts.find((pt) => pt.providerThreadId === thread.activeProviderThreadId) ?? pts.at(-1));
-      const threadDriver = activePt?.driver?.trim() || providerConfig?.driver || null;
-      if (input.driver !== undefined && threadDriver !== input.driver) continue;
+      // Filter provider threads strictly by record-attributed driver (not thread's current active driver).
+      const attributedPts = pts
+        .map((pt) => ({
+          pt,
+          driver: resolveDriverForInstance(settings, pt.providerInstanceId, pt.driver),
+          instanceId: pt.providerInstanceId?.trim() || candidate.instanceId,
+          nativeId: pt.nativeId?.trim() || null,
+        }))
+        .filter((entry) => driverFilter === undefined || entry.driver === driverFilter);
+
+      // Prefer the active provider thread, then ones with projection turns, then most recently updated,
+      // so canonical `(instanceId, nativeSessionId)` ownership is deterministic and never drops real turns.
+      attributedPts.sort((left, right) => {
+        const leftActive = left.pt.providerThreadId === thread.activeProviderThreadId ? 1 : 0;
+        const rightActive = right.pt.providerThreadId === thread.activeProviderThreadId ? 1 : 0;
+        if (leftActive !== rightActive) return rightActive - leftActive;
+        const leftHasTurns =
+          (turnsByProviderThread.get(left.pt.providerThreadId)?.length ?? 0) > 0 ? 1 : 0;
+        const rightHasTurns =
+          (turnsByProviderThread.get(right.pt.providerThreadId)?.length ?? 0) > 0 ? 1 : 0;
+        if (leftHasTurns !== rightHasTurns) return rightHasTurns - leftHasTurns;
+        return (
+          right.pt.updatedAt.localeCompare(left.pt.updatedAt) ||
+          left.pt.providerThreadId.localeCompare(right.pt.providerThreadId)
+        );
+      });
+
+      // Filter runs by actual run/provider_thread driver attribution.
+      const matchingRunRows = (runsByThread.get(thread.threadId) ?? []).filter((row) => {
+        if (driverFilter === undefined) return true;
+        const runDriver = resolveDriverForInstance(settings, row.provider, row.ptDriver);
+        return runDriver === driverFilter;
+      });
+      let runCount = 0;
+      let latestRunActiveMs: number | null = null;
+      let latestRunActiveIso: string | null = null;
+      for (const row of matchingRunRows) {
+        runCount += toNonNegInt(row.runCount);
+        if (row.lastActiveAt !== null) {
+          const ms = Date.parse(row.lastActiveAt);
+          if (Number.isFinite(ms) && (latestRunActiveMs === null || ms > latestRunActiveMs)) {
+            latestRunActiveMs = ms;
+            latestRunActiveIso = row.lastActiveAt;
+          }
+        }
+      }
+
+      // Filter compactions by actual provider_thread driver attribution.
+      const matchingCompactionRows = (compactionsByThread.get(thread.threadId) ?? []).filter(
+        (row) => {
+          if (driverFilter === undefined) return true;
+          const compDriver = resolveDriverForInstance(
+            settings,
+            row.ptProvider ?? candidate.instanceId,
+            row.ptDriver,
+          );
+          return compDriver === driverFilter;
+        },
+      );
+
+      // Filter messages by their run's driver attribution when driverFilter is set.
+      const matchingMessageRows = (messagesByThread.get(thread.threadId) ?? []).filter((row) => {
+        if (driverFilter === undefined) return true;
+        const msgDriver =
+          row.ptDriver !== null || row.runProvider !== null
+            ? resolveDriverForInstance(settings, row.runProvider, row.ptDriver)
+            : defaultDriver;
+        return msgDriver === driverFilter;
+      });
+      let humanMessages = 0;
+      let callbackWakeMessages = 0;
+      let idleCompactionMessages = 0;
+      for (const row of matchingMessageRows) {
+        humanMessages += toNonNegInt(row.humanMessages);
+        callbackWakeMessages += toNonNegInt(row.callbackWakeMessages);
+        idleCompactionMessages += toNonNegInt(row.idleCompactionMessages);
+      }
+
+      if (
+        driverFilter !== undefined &&
+        attributedPts.length === 0 &&
+        runCount === 0 &&
+        matchingCompactionRows.length === 0
+      ) {
+        continue;
+      }
 
       const sessionTotals = emptyTotals();
       let observedModel = defaultModel;
-      let latestContextTokens: number | null = toNullableNonNegInt(activePt?.contextUsedTokens);
+      const modelByProviderThread = new Map<string, string>();
 
-      for (const pt of pts) {
-        const ptDriver = pt.driver?.trim() || threadDriver || "unknown";
-        const nativeId = pt.nativeId?.trim() || null;
-        const agRecords =
-          ptDriver === "antigravity" && nativeId !== null && !claimedAgSessions.has(nativeId)
-            ? antigravityBySession.get(nativeId)
-            : undefined;
-        if (agRecords !== undefined && agRecords.length > 0 && nativeId !== null) {
-          claimedAgSessions.add(nativeId);
-          for (const record of agRecords) {
-            const uncached = toNonNegInt(record.totals.uncachedInputTokens);
-            const cached = toNonNegInt(record.totals.cachedInputTokens);
-            const cacheCreation = toNonNegInt(record.totals.cacheCreationTokens);
-            const totalInput = uncached + cached + cacheCreation;
-            const output = toNonNegInt(record.totals.outputTokens);
-            const reasoning = toNonNegInt(record.totals.reasoningTokens);
-            const delta: MutableTotals = {
-              totalInputTokens: totalInput,
-              cachedInputTokens: cached,
-              uncachedInputTokens: uncached,
-              cacheCreationTokens: cacheCreation,
-              outputTokens: output,
-              reasoningTokens: reasoning,
-              turns: 1,
-              zeroCacheTurns: totalInput > 0 && cached === 0 ? 1 : 0,
-              compactions: 0,
-              compactionTokensSaved: 0,
-            };
-            const modelName = record.model.trim() || defaultModel;
-            observedModel = modelName;
-            addTotals(sessionTotals, delta);
-            addProviderModelDelta(ptDriver, modelName, thread.threadId, delta);
+      // Resolve latest context tokens across both per-turn tokenUsage (Claude/Codex) and
+      // providerThread.contextUsage (Antigravity/ACP), restricted to matching driver when filtered.
+      const preferredContextPt =
+        attributedPts.find(
+          (entry) => entry.pt.providerThreadId === thread.activeProviderThreadId,
+        ) ?? attributedPts[0];
+      const latestContextTokens =
+        preferredContextPt === undefined
+          ? null
+          : (latestTurnContextByPt.get(preferredContextPt.pt.providerThreadId) ??
+            toNullableNonNegInt(preferredContextPt.pt.contextUsedTokens));
+
+      for (const entry of attributedPts) {
+        const { pt, driver: ptDriver, instanceId: ptInstanceId, nativeId } = entry;
+        if (nativeId !== null) {
+          const nativeSessionKey = `${ptInstanceId}\0${nativeId}`;
+          if (claimedNativeSessions.has(nativeSessionKey)) {
+            continue;
           }
-          continue;
+          if (ptDriver === "antigravity" && claimedAgNativeIds.has(nativeId)) {
+            claimedNativeSessions.add(nativeSessionKey);
+            continue;
+          }
+          claimedNativeSessions.add(nativeSessionKey);
+
+          // When Antigravity DB has this session, it is the sole authoritative data source (no projection fallback).
+          if (ptDriver === "antigravity" && antigravityBySession.has(nativeId)) {
+            claimedAgNativeIds.add(nativeId);
+            const agRecords = antigravityBySession.get(nativeId) ?? [];
+            for (const record of agRecords) {
+              const uncached = toNonNegInt(record.totals.uncachedInputTokens);
+              const cached = toNonNegInt(record.totals.cachedInputTokens);
+              const cacheCreation = toNonNegInt(record.totals.cacheCreationTokens);
+              const totalInput = uncached + cached + cacheCreation;
+              const output = toNonNegInt(record.totals.outputTokens);
+              const reasoning = toNonNegInt(record.totals.reasoningTokens);
+              const delta: MutableTotals = {
+                totalInputTokens: totalInput,
+                cachedInputTokens: cached,
+                uncachedInputTokens: uncached,
+                cacheCreationTokens: cacheCreation,
+                outputTokens: output,
+                reasoningTokens: reasoning,
+                turns: 1,
+                zeroCacheTurns: totalInput > 0 && cached === 0 ? 1 : 0,
+                compactions: 0,
+                compactionTokensSaved: 0,
+              };
+              const modelName = record.model.trim() || defaultModel;
+              observedModel = modelName;
+              modelByProviderThread.set(pt.providerThreadId, modelName);
+              addTotals(sessionTotals, delta);
+              addProviderModelDelta(ptDriver, modelName, thread.threadId, delta);
+            }
+            continue;
+          }
         }
 
-        const turns = turnsByProviderThread.get(pt.providerThreadId) ?? [];
-        for (const turn of turns) {
-          if (turn.usageStatus === "unavailable") continue;
-          const totalInput = toNonNegInt(turn.inputTokens);
-          const cached = Math.min(totalInput, toNonNegInt(turn.cachedInputTokens));
-          const cacheCreation = Math.min(
-            Math.max(0, totalInput - cached),
-            toNonNegInt(turn.cacheCreationTokens),
-          );
-          const uncached = Math.max(0, totalInput - cached - cacheCreation);
-          const output = toNonNegInt(turn.outputTokens);
-          const reasoning = Math.min(output, toNonNegInt(turn.reasoningTokens));
+        const aggregatedTurns = turnsByProviderThread.get(pt.providerThreadId) ?? [];
+        for (const row of aggregatedTurns) {
+          const totalInput = toNonNegInt(row.totalInputTokens);
+          const cached = toNonNegInt(row.cachedInputTokens);
+          const cacheCreation = toNonNegInt(row.cacheCreationTokens);
+          const uncached = toNonNegInt(row.uncachedInputTokens);
+          const output = toNonNegInt(row.outputTokens);
+          const reasoning = toNonNegInt(row.reasoningTokens);
+          const turns = toNonNegInt(row.turns);
+          const zeroCacheTurns = toNonNegInt(row.zeroCacheTurns);
           if (totalInput === 0 && output === 0) continue;
           const delta: MutableTotals = {
             totalInputTokens: totalInput,
@@ -639,43 +1041,45 @@ const make = Effect.gen(function* () {
             cacheCreationTokens: cacheCreation,
             outputTokens: output,
             reasoningTokens: reasoning,
-            turns: 1,
-            zeroCacheTurns: totalInput > 0 && cached === 0 ? 1 : 0,
+            turns,
+            zeroCacheTurns,
             compactions: 0,
             compactionTokensSaved: 0,
           };
-          const modelName = turn.turnModel?.trim() || turn.model?.trim() || defaultModel;
+          const modelName = row.model.trim() || defaultModel;
           observedModel = modelName;
+          modelByProviderThread.set(pt.providerThreadId, modelName);
           addTotals(sessionTotals, delta);
           addProviderModelDelta(ptDriver, modelName, thread.threadId, delta);
         }
       }
 
-      const compactions = compactionsByThread.get(thread.threadId);
-      if (compactions !== undefined) {
-        const compactionCount = toNonNegInt(compactions.compactions);
-        const tokensSaved = toNonNegInt(compactions.tokensSaved);
-        sessionTotals.compactions = compactionCount;
-        sessionTotals.compactionTokensSaved = tokensSaved;
-        if (compactionCount > 0) {
-          addProviderModelDelta(threadDriver ?? "unknown", observedModel, thread.threadId, {
-            ...emptyTotals(),
-            compactions: compactionCount,
-            compactionTokensSaved: tokensSaved,
-          });
-        }
+      for (const comp of matchingCompactionRows) {
+        const compactionCount = toNonNegInt(comp.compactions);
+        const tokensSaved = toNonNegInt(comp.tokensSaved);
+        if (compactionCount === 0 && tokensSaved === 0) continue;
+        sessionTotals.compactions += compactionCount;
+        sessionTotals.compactionTokensSaved += tokensSaved;
+        const compDriver = resolveDriverForInstance(
+          settings,
+          comp.ptProvider ?? candidate.instanceId,
+          comp.ptDriver,
+        );
+        const compModel =
+          (comp.providerThreadId === null
+            ? undefined
+            : modelByProviderThread.get(comp.providerThreadId)) ?? observedModel;
+        addProviderModelDelta(compDriver, compModel, thread.threadId, {
+          ...emptyTotals(),
+          compactions: compactionCount,
+          compactionTokensSaved: tokensSaved,
+        });
       }
 
-      const runStats = runsByThread.get(thread.threadId);
-      const runCount = toNonNegInt(runStats?.runCount);
-      const msgStats = messagesByThread.get(thread.threadId);
-      const humanMessages = toNonNegInt(msgStats?.humanMessages);
-      const callbackWakeMessages = toNonNegInt(msgStats?.callbackWakeMessages);
-      const idleCompactionMessages = toNonNegInt(msgStats?.idleCompactionMessages);
-
-      // When a time window is specified, omit threads with zero activity in that window.
+      // Omit threads with zero in-window activity when a time/retention filter is active,
+      // or with zero attributed activity under a driver filter.
       if (
-        (sinceIso !== null || untilIso !== null) &&
+        (effectiveSinceMs !== null || untilMs !== null || driverFilter !== undefined) &&
         sessionTotals.turns === 0 &&
         runCount === 0 &&
         sessionTotals.compactions === 0 &&
@@ -705,13 +1109,17 @@ const make = Effect.gen(function* () {
       roleBucket.callbackWakeMessages += callbackWakeMessages;
       roleBucket.idleCompactionMessages += idleCompactionMessages;
 
-      const lastActiveIso = runStats?.lastActiveAt ?? thread.updatedAt ?? thread.createdAt;
+      const sessionDriver =
+        driverFilter ??
+        preferredContextPt?.driver ??
+        (defaultDriver === "unknown" ? null : defaultDriver);
+      const lastActiveIso = latestRunActiveIso ?? thread.updatedAt ?? thread.createdAt;
       sessions.push({
         threadId: ThreadId.make(thread.threadId),
         projectId: ProjectId.make(thread.projectId),
         title: thread.title ?? "",
         role,
-        driver: threadDriver,
+        driver: sessionDriver,
         model: observedModel,
         runs: NonNegativeInt.make(runCount),
         latestContextTokens:
@@ -728,7 +1136,7 @@ const make = Effect.gen(function* () {
       (left, right) =>
         right.totals.totalInputTokens - left.totals.totalInputTokens ||
         right.totals.uncachedInputTokens - left.totals.uncachedInputTokens ||
-        right.lastActiveAt.localeCompare(left.lastActiveAt),
+        Date.parse(right.lastActiveAt) - Date.parse(left.lastActiveAt),
     );
 
     const byRole: Array<ThreadUsageRoleBreakdown> = ROLE_ORDER.flatMap((role) => {
@@ -747,16 +1155,49 @@ const make = Effect.gen(function* () {
           ];
     });
 
-    const byProviderModel: Array<ThreadUsageProviderModelBreakdown> = [
-      ...providerModelAccumulators.values(),
-    ]
-      .toSorted((left, right) => right.totals.totalInputTokens - left.totals.totalInputTokens)
-      .map((entry) => ({
+    // Cap `byProviderModel` response payload size by folding tail models into a single summary bucket.
+    const sortedProviderModels = [...providerModelAccumulators.values()].toSorted(
+      (left, right) =>
+        right.totals.totalInputTokens - left.totals.totalInputTokens ||
+        right.totals.uncachedInputTokens - left.totals.uncachedInputTokens ||
+        left.driver.localeCompare(right.driver) ||
+        left.model.localeCompare(right.model),
+    );
+    let byProviderModel: Array<ThreadUsageProviderModelBreakdown>;
+    if (sortedProviderModels.length <= MAX_PROVIDER_MODEL_BREAKDOWN) {
+      byProviderModel = sortedProviderModels.map((entry) => ({
         driver: entry.driver,
         model: entry.model,
         threads: NonNegativeInt.make(entry.threadIds.size),
         totals: finalizeTotals(entry.totals),
       }));
+    } else {
+      const kept = sortedProviderModels.slice(0, MAX_PROVIDER_MODEL_BREAKDOWN - 1);
+      const overflow = sortedProviderModels.slice(MAX_PROVIDER_MODEL_BREAKDOWN - 1);
+      const overflowTotals = emptyTotals();
+      const overflowThreads = new Set<string>();
+      const overflowDrivers = new Set<string>();
+      for (const entry of overflow) {
+        addTotals(overflowTotals, entry.totals);
+        for (const threadId of entry.threadIds) overflowThreads.add(threadId);
+        overflowDrivers.add(entry.driver);
+      }
+      const overflowDriver = overflowDrivers.size === 1 ? [...overflowDrivers][0]! : "other";
+      byProviderModel = [
+        ...kept.map((entry) => ({
+          driver: entry.driver,
+          model: entry.model,
+          threads: NonNegativeInt.make(entry.threadIds.size),
+          totals: finalizeTotals(entry.totals),
+        })),
+        {
+          driver: overflowDriver,
+          model: `other (${overflow.length} models)`,
+          threads: NonNegativeInt.make(overflowThreads.size),
+          totals: finalizeTotals(overflowTotals),
+        },
+      ];
+    }
 
     const readAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
 

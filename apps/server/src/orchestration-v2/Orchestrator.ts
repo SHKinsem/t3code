@@ -87,6 +87,7 @@ import {
   ProviderRequestKind,
   isRuntimeModeAbove,
   resolveProviderInstanceEnabled,
+  resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
   type ProviderThreadId,
@@ -121,6 +122,7 @@ import { outputRequestProblem } from "./runOutput.ts";
 import {
   evaluateThreadContextSignal,
   formatThreadContextGuardrailNote,
+  shouldSurfaceThreadContextSignal,
 } from "./ThreadContextGuard.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -182,7 +184,11 @@ import {
   unattendedSteerAllowed,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
-import { idleCompactionWindow } from "./IdleCompaction.ts";
+import {
+  driverSupportsNativeCompactionFallback,
+  idleCompactionOptionsFromSettings,
+  idleCompactionWindow,
+} from "./IdleCompaction.ts";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -282,7 +288,7 @@ import {
 } from "./ThreadForkService.ts";
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -1169,37 +1175,50 @@ function legacyPullRequestLink(
   );
 }
 
-const DELEGATED_RESULT_INLINE_BYTES = 16_000;
+export const DELEGATED_RESULT_INLINE_BYTES = 16_000;
+const DELEGATED_WAKE_ENTRY_SEPARATOR = "\n\n";
+const DELEGATED_WAKE_ENTRY_SEPARATOR_BYTES = Buffer.byteLength(
+  DELEGATED_WAKE_ENTRY_SEPARATOR,
+  "utf8",
+);
 const QUEUED_TURN_STEER_WINDOW_MS = 5 * 60_000;
 
-function delegatedCompletionWakeDetail(
+export function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ): string {
-  let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
-  return taskIds
-    .map((taskId) => {
-      const task = tasks.find((candidate) => candidate.id === taskId);
-      // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
-      const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
-      const title = task?.title?.replace(/\s+/g, " ").trim();
-      const label =
-        task === undefined
-          ? `Delegated task ${taskId} reached a terminal state`
-          : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})`;
-      const guardrailSuffix =
-        task?.contextGuardrailNote === undefined ? "" : `\n${task.contextGuardrailNote}`;
-      if (task?.result != null) {
-        const detail = `${label}:\n${task.result}${guardrailSuffix}`;
-        const bytes = Buffer.byteLength(detail);
-        if (bytes <= remainingBytes) {
-          remainingBytes -= bytes;
-          return detail;
+  const entries = taskIds.map((taskId) => {
+    const task = tasks.find((candidate) => candidate.id === taskId);
+    // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
+    const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
+    const title = task?.title?.replace(/\s+/g, " ").trim();
+    const label =
+      task === undefined
+        ? `Delegated task ${taskId} reached a terminal state`
+        : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})`;
+    const guardrailSuffix =
+      task?.contextGuardrailNote === undefined ? "" : `\n${task.contextGuardrailNote}`;
+    const fallback = `${label}. Use task_status with taskId ${taskId} to read the result.${guardrailSuffix}`;
+    const fallbackBytes = Buffer.byteLength(fallback, "utf8");
+    const detail = task?.result != null ? `${label}:\n${task.result}${guardrailSuffix}` : undefined;
+    const detailBytes = detail === undefined ? undefined : Buffer.byteLength(detail, "utf8");
+    return { fallback, fallbackBytes, detail, detailBytes };
+  });
+  const separatorBytes = Math.max(0, entries.length - 1) * DELEGATED_WAKE_ENTRY_SEPARATOR_BYTES;
+  const baseBytes = separatorBytes + entries.reduce((sum, entry) => sum + entry.fallbackBytes, 0);
+  let remainingInlineBytes = Math.max(0, DELEGATED_RESULT_INLINE_BYTES - baseBytes);
+  return entries
+    .map((entry) => {
+      if (entry.detail !== undefined && entry.detailBytes !== undefined) {
+        const extraBytes = Math.max(0, entry.detailBytes - entry.fallbackBytes);
+        if (extraBytes <= remainingInlineBytes) {
+          remainingInlineBytes -= extraBytes;
+          return entry.detail;
         }
       }
-      return `${label}. Use task_status with taskId ${taskId} to read the result.${guardrailSuffix}`;
+      return entry.fallback;
     })
-    .join("\n\n");
+    .join(DELEGATED_WAKE_ENTRY_SEPARATOR);
 }
 
 // Startup recovery settles whatever is still missed after this window.
@@ -8885,36 +8904,87 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
-    // The service checked eligibility on an earlier snapshot. Recheck it here so a Snooze, Settle,
-    // selection change or cache expiry that committed since drops the /compact instead of being
-    // undone; a run or a delegated result that landed since makes the thread busy.
-    if (
-      isBackgroundIdleCompaction(command.idleCompaction) &&
-      (projection.thread.archivedAt !== null ||
+    // The service checked eligibility on an earlier snapshot. Recheck the full shared policy under
+    // the thread dispatch lock for both `beforeCacheExpires` and `idleThreshold`, verifying run,
+    // session, pending questions/approvals, settings, and thread state before creating a run.
+    if (isBackgroundIdleCompaction(command.idleCompaction)) {
+      const idleSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const activeProviderThread = projection.providerThreads.find(
+        (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+      );
+      const liveSession =
+        activeProviderThread !== undefined && activeProviderThread.providerSessionId !== null
+          ? Option.getOrUndefined(
+              yield* providerSessions
+                .get(activeProviderThread.providerSessionId, { touchActivity: false })
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            )
+          : undefined;
+      const canCompactLive =
+        liveSession === undefined || activeProviderThread === undefined
+          ? true
+          : yield* ProviderAdapter.sessionCanCompactThread(liveSession, activeProviderThread).pipe(
+              Effect.orElseSucceed(() => false),
+            );
+      const idleWindow = idleCompactionWindow(
+        projection,
+        nowMs,
+        idleCompactionOptionsFromSettings(idleSettings, {
+          sessionIdleTimeoutMs: liveSession?.idleTimeoutMs,
+        }),
+      );
+      const targetRunPrefix = `idle-compact:${command.threadId}:`;
+      const targetRunId = command.messageId.startsWith(targetRunPrefix)
+        ? command.messageId.slice(targetRunPrefix.length)
+        : undefined;
+      const hasBusyRunOrPendingDelivery = projection.runs.some(
+        (run) =>
+          run.status === "queued" ||
+          isActiveRun(run) ||
+          (run.delegatedCompletion?.disposition === "open" &&
+            run.delegatedCompletion.delivery !== null &&
+            !projection.messages.some(
+              (message) => message.id === run.delegatedCompletion?.delivery?.messageId,
+            )),
+      );
+      const disabledBySettings =
+        resolveIdleCompaction(idleSettings, projection.thread.providerInstanceId) === "off" ||
+        !resolveProjectProviderInstanceEnabled(
+          idleSettings,
+          projection.thread.projectId,
+          projection.thread.providerInstanceId,
+        );
+      const missingLiveAcpSession =
+        command.idleCompaction === "idleThreshold" &&
+        activeProviderThread !== undefined &&
+        !driverSupportsNativeCompactionFallback(activeProviderThread.driver) &&
+        liveSession === undefined;
+      const staleTargetRun =
+        targetRunId !== undefined && idleWindow !== null && idleWindow.runId !== targetRunId;
+      if (
+        projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (command.idleCompaction === "beforeCacheExpires" &&
-          idleCompactionWindow(projection, DateTime.toEpochMillis(yield* DateTime.now)) === null) ||
-        projection.runs.some(
-          (run) =>
-            run.status === "queued" ||
-            isActiveRun(run) ||
-            (run.delegatedCompletion?.disposition === "open" &&
-              run.delegatedCompletion.delivery !== null &&
-              !projection.messages.some(
-                (message) => message.id === run.delegatedCompletion?.delivery?.messageId,
-              )),
-        ))
-    ) {
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "thread.metadata-updated",
-        threadId: command.threadId,
-        occurredAt: yield* DateTime.now,
-        payload: projection.thread,
-      });
-      return;
+        disabledBySettings ||
+        activeProviderThread === undefined ||
+        !canCompactLive ||
+        missingLiveAcpSession ||
+        hasBusyRunOrPendingDelivery ||
+        idleWindow === null ||
+        idleWindow.reason !== command.idleCompaction ||
+        staleTargetRun
+      ) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: command.threadId,
+          occurredAt: yield* DateTime.now,
+          payload: projection.thread,
+        });
+        return;
+      }
     }
 
     if (projection.thread.deletedAt !== null || projection.thread.archivedAt !== null) {
@@ -12811,6 +12881,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : {}),
       ...(command.executedModel === undefined ? {} : { executedModel: command.executedModel }),
+      ...(command.contextSignal === undefined ? {} : { contextSignal: command.contextSignal }),
+      ...(() => {
+        const note =
+          command.contextGuardrailNote ??
+          (command.contextSignal === undefined
+            ? undefined
+            : formatThreadContextGuardrailNote(command.contextSignal));
+        return note === undefined ? {} : { contextGuardrailNote: note };
+      })(),
       completedAt: now,
       updatedAt: now,
     };
@@ -18392,15 +18471,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
-      const childContextGuardrailNote = formatThreadContextGuardrailNote(
-        evaluateThreadContextSignal({
-          thread: childControls.thread,
-          runs: childControls.runs,
-          providerThreads: childControls.providerThreads,
-          providerTurns: childProjection.providerTurns,
-          nowMs: DateTime.toEpochMillis(now),
-        }),
+      // Read full runs + compaction items so completion wake counts match full/tail reads after compaction.
+      const activeChildPtId = childControls.thread.activeProviderThreadId;
+      const childGuardRecords = yield* projectionStore.getThreadRecords(
+        childThreadId,
+        activeChildPtId === null ? ["runs", "turnItems"] : ["runs", "turnItems", "providerTurns"],
+        {
+          turnItemTypes: ["compaction"],
+          ...(activeChildPtId === null
+            ? {}
+            : { providerTurnThreadIds: [activeChildPtId], latestProviderTurnUsageOnly: true }),
+        },
       );
+      const childContextSignal = evaluateThreadContextSignal({
+        thread: childControls.thread,
+        runs: childGuardRecords.runs,
+        providerThreads: childControls.providerThreads,
+        providerTurns:
+          childGuardRecords.providerTurns.length > 0
+            ? childGuardRecords.providerTurns
+            : childProjection.providerTurns,
+        turnItems: childGuardRecords.turnItems,
+        nowMs: DateTime.toEpochMillis(now),
+      });
+      const childContextGuardrailNote = formatThreadContextGuardrailNote(childContextSignal);
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -18416,6 +18510,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         result: result.text,
         completedAt: now,
         updatedAt: now,
+        ...(shouldSurfaceThreadContextSignal(childContextSignal)
+          ? { contextSignal: childContextSignal }
+          : {}),
         ...(childContextGuardrailNote === undefined
           ? {}
           : { contextGuardrailNote: childContextGuardrailNote }),

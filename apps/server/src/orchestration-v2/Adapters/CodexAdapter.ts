@@ -1625,10 +1625,19 @@ interface ActiveCodexTurnContext extends CodexSteerState {
   readonly subagent: CodexSubagentThreadContext | null;
   readonly startedAt: DateTime.Utc;
   latestContextUsage?: ReturnType<typeof codexProviderTurnTokenUsage>;
-  readonly compactionStartUsage: Map<string, { readonly usedTokens: number } | null>;
-  pendingCompactionAfterTokens?:
-    | Extract<OrchestrationV2TurnItem, { type: "compaction" }>
-    | undefined;
+  usageUpdateSeq: number;
+  contextUsageValidForCompactionBefore: boolean;
+  readonly compactionStartState: Map<
+    string,
+    { readonly beforeTokenCount: number | undefined; readonly startUsageSeq: number }
+  >;
+  readonly pendingCompactionsAfterTokens: Map<
+    string,
+    {
+      readonly turnItem: Extract<OrchestrationV2TurnItem, { type: "compaction" }>;
+      readonly completedUsageSeq: number;
+    }
+  >;
   readonly runningWebSearchItems: Map<string, CodexWebSearchItem>;
   readonly runningFileChangeItems: Map<
     string,
@@ -3441,7 +3450,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             fileChangeKindsByItem: new Map(),
             messagePhases: new Map(),
             asyncMessageIds: new Set(),
-            compactionStartUsage: new Map(),
+            compactionStartState: new Map(),
+            pendingCompactionsAfterTokens: new Map(),
+            usageUpdateSeq: 0,
+            contextUsageValidForCompactionBefore:
+              input.turnInput.providerThread.contextUsage?.usedTokens !== undefined,
             runningWebSearchItems: new Map(),
             runningFileChangeItems: new Map(),
           };
@@ -4244,7 +4257,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               fileChangeKindsByItem: new Map(),
               messagePhases: new Map(),
               asyncMessageIds: new Set(),
-              compactionStartUsage: new Map(),
+              compactionStartState: new Map(),
+              pendingCompactionsAfterTokens: new Map(),
+              usageUpdateSeq: 0,
+              contextUsageValidForCompactionBefore:
+                subagent.providerThread.contextUsage?.usedTokens !== undefined,
               runningWebSearchItems: new Map(),
               runningFileChangeItems: new Map(),
             };
@@ -6298,18 +6315,27 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               DateTime.formatIso(now),
             );
             context.latestContextUsage = tokenUsage;
-            if (context.pendingCompactionAfterTokens !== undefined) {
-              const pending = context.pendingCompactionAfterTokens;
-              context.pendingCompactionAfterTokens = undefined;
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: {
-                  ...pending,
-                  afterTokenCount: tokenUsage.usedTokens,
-                  updatedAt: now,
-                },
-              });
+            context.usageUpdateSeq += 1;
+            context.contextUsageValidForCompactionBefore = true;
+            if (context.pendingCompactionsAfterTokens.size === 1) {
+              const firstPending = context.pendingCompactionsAfterTokens.entries().next().value;
+              if (firstPending !== undefined) {
+                const [pendingId, pending] = firstPending;
+                if (pending.completedUsageSeq < context.usageUpdateSeq) {
+                  context.pendingCompactionsAfterTokens.delete(pendingId);
+                  yield* emitProviderEvent({
+                    type: "turn_item.updated",
+                    driver: CODEX_PROVIDER,
+                    turnItem: {
+                      ...pending.turnItem,
+                      afterTokenCount: tokenUsage.usedTokens,
+                      updatedAt: now,
+                    },
+                  });
+                }
+              }
+            } else if (context.pendingCompactionsAfterTokens.size > 1) {
+              context.pendingCompactionsAfterTokens.clear();
             }
             yield* emitProviderEvent({
               type: "provider_turn.updated",
@@ -6653,22 +6679,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             updatedAt,
           );
           // Codex reports the compacted size in a usage update just before (or right after) item/completed.
-          const before = context.compactionStartUsage.get(nativeItemId);
           const latest = context.latestContextUsage;
           if (status === "running") {
-            context.compactionStartUsage.set(
-              nativeItemId,
-              latest ?? context.providerThread.contextUsage ?? null,
-            );
-          } else {
-            context.compactionStartUsage.delete(nativeItemId);
+            const capturedBefore = context.contextUsageValidForCompactionBefore
+              ? (latest?.usedTokens ?? context.providerThread.contextUsage?.usedTokens)
+              : undefined;
+            context.compactionStartState.set(nativeItemId, {
+              beforeTokenCount: capturedBefore,
+              startUsageSeq: context.usageUpdateSeq,
+            });
+          }
+          const startState = context.compactionStartState.get(nativeItemId);
+          if (status !== "running") {
+            context.compactionStartState.delete(nativeItemId);
           }
           const beforeTokenCount =
-            status === "completed" && before != null ? before.usedTokens : undefined;
-          const afterTokenCount =
-            status === "completed" && latest != null && latest !== before
-              ? latest.usedTokens
+            status === "completed" && startState !== undefined
+              ? startState.beforeTokenCount
               : undefined;
+          const hasPostStartUsageUpdate =
+            startState !== undefined &&
+            context.usageUpdateSeq > startState.startUsageSeq &&
+            latest !== undefined;
+          const afterTokenCount =
+            status === "completed" && hasPostStartUsageUpdate ? latest.usedTokens : undefined;
           const compactionTurnItem: Extract<OrchestrationV2TurnItem, { type: "compaction" }> = {
             id: idAllocator.derive.turnItemFromProviderItem({
               driver: CODEX_PROVIDER,
@@ -6699,10 +6733,33 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             completedAt: status === "running" ? null : updatedAt,
             updatedAt,
           };
-          if (status === "completed" && afterTokenCount === undefined) {
-            context.pendingCompactionAfterTokens = compactionTurnItem;
-          } else if (status === "completed") {
-            context.pendingCompactionAfterTokens = undefined;
+          if (status === "completed") {
+            if (afterTokenCount !== undefined) {
+              context.pendingCompactionsAfterTokens.clear();
+              context.contextUsageValidForCompactionBefore = true;
+            } else {
+              const hasAmbiguousOverlap = [...context.pendingCompactionsAfterTokens.entries()].some(
+                ([otherId, pending]) =>
+                  otherId !== nativeItemId && pending.completedUsageSeq === context.usageUpdateSeq,
+              );
+              if (hasAmbiguousOverlap) {
+                context.pendingCompactionsAfterTokens.clear();
+              } else {
+                for (const [otherId] of context.pendingCompactionsAfterTokens) {
+                  if (otherId !== nativeItemId) {
+                    context.pendingCompactionsAfterTokens.delete(otherId);
+                  }
+                }
+                context.pendingCompactionsAfterTokens.set(nativeItemId, {
+                  turnItem: compactionTurnItem,
+                  completedUsageSeq: context.usageUpdateSeq,
+                });
+              }
+              context.contextUsageValidForCompactionBefore = false;
+              delete context.latestContextUsage;
+            }
+          } else if (status === "failed" || status === "interrupted") {
+            context.pendingCompactionsAfterTokens.delete(nativeItemId);
           }
           yield* emitProviderEvent({
             type: "turn_item.updated",
@@ -8609,7 +8666,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 if (part.turnId === input.nativeTurnId) reasoningParts.delete(key);
               }
               // Failed compaction can end the turn without item/completed.
-              for (const nativeItemId of input.context.compactionStartUsage.keys()) {
+              for (const nativeItemId of input.context.compactionStartState.keys()) {
                 yield* emitCompactionItem(
                   input.context,
                   nativeItemId,
@@ -9210,7 +9267,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             fileChangeKindsByItem: new Map(),
             messagePhases: new Map(),
             asyncMessageIds: new Set(),
-            compactionStartUsage: new Map(),
+            compactionStartState: new Map(),
+            pendingCompactionsAfterTokens: new Map(),
+            usageUpdateSeq: 0,
+            contextUsageValidForCompactionBefore:
+              turnInput.providerThread.contextUsage?.usedTokens !== undefined,
             runningWebSearchItems: new Map(),
             runningFileChangeItems: new Map(),
           };

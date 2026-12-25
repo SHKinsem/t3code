@@ -11,8 +11,10 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  ProviderTurnId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -655,4 +657,292 @@ it.effect("keeps a remotely delegated worker open until its restart continuation
     yield* autoSettle("done");
     assert.isNotNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledAt);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "persists remote contextSignal and propagates contextGuardrailNote into parent wake detail while remaining backward-compatible when omitted",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seedLiveThread("remote-context-signal");
+      const recorded = yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make("command:remote-ctx-signal:req"),
+        parentThreadId: parent.threadId,
+        parentRunId: parent.runId,
+        parentNodeId: parent.rootNodeId,
+        task: "Check remote context signal.",
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild,
+        completionWake: "always",
+      });
+      const taskEvent = recorded.storedEvents.find(
+        (stored) => stored.event.type === "subagent.updated",
+      );
+      const taskId =
+        taskEvent?.event.type === "subagent.updated" ? taskEvent.event.payload.id : undefined;
+      assert.isDefined(taskId);
+
+      const signal = {
+        runsOnSession: 6 as never,
+        usedTokens: 165_000 as never,
+        idleSeconds: 420 as never,
+        cacheState: "cold" as const,
+        rolloverReasons: [
+          "cold_large_context" as const,
+          "large_context" as const,
+          "hot_run_count" as const,
+        ],
+        advisory: "Cold large context (~165k tokens, idle 7m, 6 runs on session).",
+      };
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make("command:remote-ctx-signal:complete"),
+        parentThreadId: parent.threadId,
+        taskId: taskId!,
+        status: "completed",
+        result: "Remote build green.",
+        stoppedThere: "ran-out",
+        contextSignal: signal,
+      });
+
+      const projection = yield* orchestrator.getThreadProjection(parent.threadId);
+      const completedTask = projection.subagents.find((task) => task.id === taskId);
+      assert.deepEqual(completedTask?.contextSignal, signal);
+      assert.include(completedTask?.contextGuardrailNote ?? "", "6 runs");
+      assert.include(completedTask?.contextGuardrailNote ?? "", "~165k ctx");
+
+      // Legacy peer omitting contextSignal still completes cleanly without guardrail note.
+      const legacyReq = yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make("command:remote-ctx-legacy:req"),
+        parentThreadId: parent.threadId,
+        parentRunId: parent.runId,
+        parentNodeId: parent.rootNodeId,
+        task: "Legacy peer task.",
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild: {
+          ...remoteChild,
+          threadId: ThreadId.make("thread:remote-legacy-peer"),
+        },
+        completionWake: "always",
+      });
+      const legacyEvent = legacyReq.storedEvents.find(
+        (stored) => stored.event.type === "subagent.updated",
+      );
+      const legacyTaskId =
+        legacyEvent?.event.type === "subagent.updated" ? legacyEvent.event.payload.id : undefined;
+      assert.isDefined(legacyTaskId);
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make("command:remote-ctx-legacy:complete"),
+        parentThreadId: parent.threadId,
+        taskId: legacyTaskId!,
+        status: "completed",
+        result: "Legacy result.",
+        stoppedThere: "ran-out",
+      });
+      const afterLegacy = yield* orchestrator.getThreadProjection(parent.threadId);
+      const legacyTask = afterLegacy.subagents.find((task) => task.id === legacyTaskId);
+      assert.isUndefined(legacyTask?.contextSignal);
+      assert.isUndefined(legacyTask?.contextGuardrailNote);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "local child completion callback counts post-compaction runs accurately after 6 runs with compaction on run 5",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const parent = yield* seedLiveThread("local-compaction-callback");
+
+      const spawnAndSeedChild = (label: string, usedTokens: number) =>
+        Effect.gen(function* () {
+          const req = yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            commandId: CommandId.make(`command:local-cb:req:${label}`),
+            parentThreadId: parent.threadId,
+            parentRunId: parent.runId,
+            parentNodeId: parent.rootNodeId,
+            task: `Run ${label}`,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            completionWake: "always",
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          const taskEvent = req.storedEvents.find(
+            (stored) => stored.event.type === "subagent.updated",
+          );
+          const task =
+            taskEvent?.event.type === "subagent.updated" ? taskEvent.event.payload : undefined;
+          assert.isDefined(task?.childThreadId);
+          const childThreadId = task!.childThreadId!;
+          const initialChild = yield* orchestrator.getThreadProjection(childThreadId);
+          const firstRun = initialChild.runs[0]!;
+          const childPtId = ProviderThreadId.make(`provider-thread:local-cb:${label}`);
+
+          const runEvents = Array.from({ length: 6 }, (_, index) => {
+            const ordinal = index + 1;
+            const runId =
+              ordinal === 1 ? firstRun.id : RunId.make(`run:local-cb:${label}:${ordinal}`);
+            const startedAt = DateTime.makeUnsafe(
+              DateTime.toEpochMillis(now) - (10 - ordinal) * 60_000,
+            );
+            const completedAt = DateTime.makeUnsafe(
+              DateTime.toEpochMillis(now) - (9 - ordinal) * 60_000,
+            );
+            return {
+              id: EventId.make(`event:local-cb:run:${label}:${ordinal}`),
+              type: "run.updated" as const,
+              threadId: childThreadId,
+              runId,
+              providerInstanceId: instanceId,
+              occurredAt: completedAt,
+              payload: {
+                ...(ordinal === 1
+                  ? firstRun
+                  : {
+                      id: runId,
+                      threadId: childThreadId,
+                      ordinal,
+                      providerInstanceId: instanceId,
+                      modelSelection,
+                      userMessageId: MessageId.make(`message:local-cb:user:${label}:${ordinal}`),
+                      rootNodeId: NodeId.make(`node:local-cb:${label}:${ordinal}`),
+                      activeAttemptId: null,
+                      requestedAt: startedAt,
+                      checkpointId: null,
+                      contextHandoffId: null,
+                    }),
+                providerThreadId: childPtId,
+                status: "completed" as const,
+                startedAt,
+                completedAt,
+              },
+            };
+          });
+
+          const run5Id = RunId.make(`run:local-cb:${label}:5`);
+          const run6Id = RunId.make(`run:local-cb:${label}:6`);
+
+          yield* sink.write({
+            commandId: CommandId.make(`command:local-cb:seed:${label}`),
+            events: [
+              {
+                id: EventId.make(`event:local-cb:pt:${label}`),
+                type: "provider-thread.updated",
+                threadId: childThreadId,
+                driver,
+                providerInstanceId: instanceId,
+                occurredAt: now,
+                payload: {
+                  id: childPtId,
+                  driver,
+                  providerInstanceId: instanceId,
+                  providerSessionId: null,
+                  appThreadId: childThreadId,
+                  ownerNodeId: null,
+                  nativeThreadRef: {
+                    driver,
+                    nativeId: `native:local-cb:${label}`,
+                    strength: "strong",
+                  },
+                  nativeConversationHeadRef: null,
+                  status: "active",
+                  firstRunOrdinal: 1,
+                  lastRunOrdinal: 6,
+                  handoffIds: [],
+                  forkedFrom: null,
+                  contextUsage: { usedTokens, maxTokens: 200_000 },
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+              ...runEvents,
+              {
+                id: EventId.make(`event:local-cb:compact:${label}`),
+                type: "turn-item.updated",
+                threadId: childThreadId,
+                runId: run5Id,
+                nodeId: NodeId.make(`node:local-cb:${label}:5`),
+                driver,
+                providerInstanceId: instanceId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`item:local-cb:compact:${label}`),
+                  threadId: childThreadId,
+                  runId: run5Id,
+                  nodeId: NodeId.make(`node:local-cb:${label}:5`),
+                  providerThreadId: childPtId,
+                  providerTurnId: ProviderTurnId.make(`turn:local-cb:${label}:5`),
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  type: "compaction",
+                  driver,
+                  status: "completed",
+                  title: "Context compacted",
+                  beforeTokenCount: 150_000,
+                  afterTokenCount: 25_000,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              },
+              {
+                id: EventId.make(`event:local-cb:reply:${label}`),
+                type: "message.updated",
+                threadId: childThreadId,
+                runId: run6Id,
+                providerInstanceId: instanceId,
+                occurredAt: now,
+                payload: {
+                  id: MessageId.make(`message:local-cb:assistant:${label}`),
+                  threadId: childThreadId,
+                  runId: run6Id,
+                  nodeId: NodeId.make(`node:local-cb:${label}:6`),
+                  role: "assistant",
+                  text: `Finished ${label}`,
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          return task!.id;
+        });
+
+      const calmTaskId = yield* spawnAndSeedChild("calm", 32_000);
+      const largeTaskId = yield* spawnAndSeedChild("large", 150_000);
+
+      // Recovery runs `finalizeAppOwnedSubagent` on terminal app-owned child threads.
+      yield* orchestrator.recoverDelegatedTasks;
+
+      const afterParent = yield* orchestrator.getThreadProjection(parent.threadId);
+      const calmTask = afterParent.subagents.find((task) => task.id === calmTaskId);
+      const largeTask = afterParent.subagents.find((task) => task.id === largeTaskId);
+
+      // 6 runs with compaction on run 5 => only 1 run since compaction (never falsely reports 6!).
+      assert.equal(calmTask?.status, "completed");
+      assert.equal(calmTask?.contextSignal?.runsOnSession, 1);
+      assert.deepEqual(calmTask?.contextSignal?.rolloverReasons, []);
+      assert.isUndefined(calmTask?.contextGuardrailNote);
+
+      assert.equal(largeTask?.status, "completed");
+      assert.equal(largeTask?.contextSignal?.runsOnSession, 1);
+      assert.notInclude(largeTask?.contextSignal?.rolloverReasons ?? [], "hot_run_count");
+      assert.include(largeTask?.contextSignal?.rolloverReasons ?? [], "large_context");
+      assert.include(largeTask?.contextGuardrailNote ?? "", "~150k ctx");
+      assert.notInclude(largeTask?.contextGuardrailNote ?? "", "6 runs");
+    }).pipe(Effect.provide(layerTest)),
 );

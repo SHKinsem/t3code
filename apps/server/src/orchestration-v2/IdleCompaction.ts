@@ -1,11 +1,12 @@
 import {
   DEFAULT_IDLE_COMPACTION_IDLE_MINUTES,
   DEFAULT_IDLE_COMPACTION_MIN_TOKENS,
-  isListedThreadLineage,
+  isProviderNativeSubagentThread,
   type CoordinatorContextStatus,
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
   type ServerProvider,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@t3tools/shared/claudeCompaction";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -21,18 +22,16 @@ const MIN_CACHE_EXPIRY_CONTEXT_TOKENS = COMPACTION_SUGGESTION_MIN_TOKENS;
 // and send the compaction while the cache is still warm.
 const CACHE_EXPIRY_LEAD_MS = 2 * 60_000;
 
-// Providers without explicit prompt-cache TTL (Codex, Antigravity, etc.) — and medium-size
-// threads across providers — compact once idle long enough at high context, strictly before the
-// runtime's idle timeout releases the session.
+// Idle-threshold compaction waits for the user/server configured idle duration
+// (`idleCompactionIdleMinutes`), strictly decoupled from process idle release timeouts.
 const IDLE_THRESHOLD_MIN_TOKENS = DEFAULT_IDLE_COMPACTION_MIN_TOKENS;
 const IDLE_THRESHOLD_CONTEXT_RATIO = 0.6;
 const IDLE_THRESHOLD_AUTOCOMPACT_RATIO = 0.75;
 const IDLE_THRESHOLD_DEFAULT_WAIT_MS = DEFAULT_IDLE_COMPACTION_IDLE_MINUTES * 60_000;
-const IDLE_THRESHOLD_PROCESS_LEAD_MS = 30_000;
 const DEFAULT_RESUMABLE_SESSION_IDLE_TIMEOUT_MS = 2 * 60_000;
 /** Shared with AntigravityAdapter so runtime release and idle-compact never drift apart. */
 export const ANTIGRAVITY_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
-const CROSS_PROVIDER_IDLE_FALLBACK_WINDOW_MS = 10 * 60_000;
+const IDLE_THRESHOLD_WINDOW_MS = 10 * 60_000;
 
 export type IdleCompactionRecords = Pick<
   OrchestrationV2ThreadProjection,
@@ -47,14 +46,32 @@ export type IdleCompactionRecords = Pick<
 >;
 
 export interface IdleCompactionWindowOptions {
-  /** Active runtime idle timeout; idle-threshold compaction fires before it expires. */
+  /**
+   * Active runtime idle timeout for non-native ACP processes (used only as an upper bound so
+   * we never cold-start an exited ACP process; never pulls the idle wait earlier).
+   */
   readonly sessionIdleTimeoutMs?: number | undefined;
   readonly minThresholdTokens?: number | undefined;
   readonly minThresholdRatio?: number | undefined;
-  /** Idle wait duration before idle-threshold compaction fires (clamped below sessionIdleTimeoutMs). */
+  /** Idle wait duration before idle-threshold compaction fires (decoupled from sessionIdleTimeoutMs). */
   readonly idleWaitMs?: number | undefined;
   /** Allows cache-TTL providers (e.g. Claude) at 50k–199k tokens to compact after idleWaitMs. */
   readonly crossProviderIdleThreshold?: boolean | undefined;
+}
+
+/** Shared options builder so IdleCompactionService and Orchestrator apply identical eligibility. */
+export function idleCompactionOptionsFromSettings(
+  settings: Pick<ServerSettings, "idleCompactionMinTokens" | "idleCompactionIdleMinutes">,
+  options?: { readonly sessionIdleTimeoutMs?: number | undefined },
+): IdleCompactionWindowOptions {
+  return {
+    ...(options?.sessionIdleTimeoutMs === undefined
+      ? {}
+      : { sessionIdleTimeoutMs: options.sessionIdleTimeoutMs }),
+    minThresholdTokens: settings.idleCompactionMinTokens,
+    idleWaitMs: settings.idleCompactionIdleMinutes * 60_000,
+    crossProviderIdleThreshold: true,
+  };
 }
 
 export interface IdleCompactionWindow {
@@ -106,22 +123,55 @@ export function shouldDeferIdleCompactionToRollover(
   );
 }
 
+/**
+ * Resolves the idle-threshold token floor: explicit `minThresholdTokens` takes priority over native
+ * `autoCompactThreshold`, optional `minThresholdRatio` can tighten it, and omitted config defaults
+ * to `DEFAULT_IDLE_COMPACTION_MIN_TOKENS` capped by smaller native limits.
+ */
+export function resolveIdleCompactionThresholdTokens(
+  usage: LatestContextUsage,
+  options?: IdleCompactionWindowOptions,
+): number {
+  const explicitMinTokens =
+    options?.minThresholdTokens !== undefined &&
+    Number.isFinite(options.minThresholdTokens) &&
+    options.minThresholdTokens > 0
+      ? Math.round(options.minThresholdTokens)
+      : undefined;
+  const explicitRatio =
+    options?.minThresholdRatio !== undefined &&
+    Number.isFinite(options.minThresholdRatio) &&
+    options.minThresholdRatio > 0
+      ? options.minThresholdRatio
+      : undefined;
+
+  if (explicitMinTokens !== undefined) {
+    if (explicitRatio !== undefined && usage.maxTokens !== null) {
+      return Math.min(explicitMinTokens, Math.floor(usage.maxTokens * explicitRatio));
+    }
+    return explicitMinTokens;
+  }
+
+  let threshold = IDLE_THRESHOLD_MIN_TOKENS;
+  if (usage.autoCompactThreshold !== null) {
+    threshold = Math.min(
+      threshold,
+      Math.floor(usage.autoCompactThreshold * IDLE_THRESHOLD_AUTOCOMPACT_RATIO),
+    );
+  }
+  const ratio = explicitRatio ?? IDLE_THRESHOLD_CONTEXT_RATIO;
+  if (usage.maxTokens !== null) {
+    threshold = Math.min(threshold, Math.floor(usage.maxTokens * ratio));
+  }
+  return threshold;
+}
+
 function exceedsIdleThreshold(
   usage: LatestContextUsage,
   options?: IdleCompactionWindowOptions,
 ): boolean {
   if (usage.usedTokens === null) return false;
-  if (usage.autoCompactThreshold !== null) {
-    return (
-      usage.usedTokens >= Math.floor(usage.autoCompactThreshold * IDLE_THRESHOLD_AUTOCOMPACT_RATIO)
-    );
-  }
-  const minTokens = options?.minThresholdTokens ?? IDLE_THRESHOLD_MIN_TOKENS;
-  const minRatio = options?.minThresholdRatio ?? IDLE_THRESHOLD_CONTEXT_RATIO;
-  if (usage.maxTokens !== null) {
-    return usage.usedTokens >= Math.min(minTokens, Math.floor(usage.maxTokens * minRatio));
-  }
-  return usage.usedTokens >= minTokens;
+  return usage.usedTokens >= resolveIdleCompactionThresholdTokens(usage, options);
 }
 
 /**
@@ -146,7 +196,12 @@ export function idleCompactionWindow(
   if (thread.settledAt !== null || thread.settledOverride === "settled") return null;
   if (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
     return null;
-  if (!isListedThreadLineage(thread.lineage)) return null;
+  if (
+    thread.lineage.sideChat === true ||
+    thread.lineage.workflowStep === true ||
+    isProviderNativeSubagentThread(thread)
+  )
+    return null;
   // A removed or steered queued message leaves a cancelled run that never started.
   const latestRun = runs
     .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
@@ -236,7 +291,7 @@ export function idleCompactionWindow(
     }
 
     const startMs = completedMs + configuredWaitMs;
-    const fallbackEndMs = startMs + CROSS_PROVIDER_IDLE_FALLBACK_WINDOW_MS;
+    const fallbackEndMs = startMs + IDLE_THRESHOLD_WINDOW_MS;
     if (nowMs >= fallbackEndMs) return null;
     return {
       runId: latestRun.id,
@@ -247,14 +302,26 @@ export function idleCompactionWindow(
   }
 
   if (!exceedsIdleThreshold(usage, options)) return null;
+  const startMs = completedMs + configuredWaitMs;
+  const defaultEndMs = startMs + IDLE_THRESHOLD_WINDOW_MS;
+  // Native resumable drivers (Claude, Codex) compact cleanly across process idle release, so
+  // their idle compaction wait is completely independent of process idle timeouts. Non-native
+  // ACP runtimes (e.g. Antigravity) still never pull `startMs` earlier, and cap `endMs` at the
+  // process idle timeout so an already-exited ACP process is never cold-started just to compact.
+  if (driverSupportsNativeCompactionFallback(providerThread.driver)) {
+    if (nowMs >= defaultEndMs) return null;
+    return {
+      runId: latestRun.id,
+      startMs,
+      endMs: defaultEndMs,
+      reason: "idleThreshold",
+    };
+  }
   const sessionIdleTimeoutMs =
     options?.sessionIdleTimeoutMs ?? defaultSessionIdleTimeoutMs(providerThread.driver);
   if (!Number.isFinite(sessionIdleTimeoutMs) || sessionIdleTimeoutMs <= 0) return null;
-  const leadMs = Math.min(IDLE_THRESHOLD_PROCESS_LEAD_MS, Math.floor(sessionIdleTimeoutMs / 4));
-  const waitMs = Math.min(configuredWaitMs, Math.max(1, sessionIdleTimeoutMs - leadMs));
-  const startMs = completedMs + waitMs;
-  const endMs = completedMs + sessionIdleTimeoutMs;
-  if (nowMs >= endMs) return null;
+  const endMs = Math.min(defaultEndMs, completedMs + sessionIdleTimeoutMs);
+  if (startMs >= endMs || nowMs >= endMs) return null;
   return {
     runId: latestRun.id,
     startMs,

@@ -1,5 +1,9 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -15,12 +19,14 @@ import * as Tracer from "effect/Tracer";
 import { parseRateTable, priceUsageWithCacheSavings } from "../../usage/usagePricing.ts";
 
 import {
+  ANTIGRAVITY_CACHE_FILE_NAME,
   decodeAntigravityUsageCache,
   encodeAntigravityUsageCache,
   makeAntigravityUsageCache,
   readAntigravityUsage,
   readAntigravityUsageFromCache,
 } from "./antigravityUsageReader.ts";
+import * as AntigravityUsage from "./AntigravityUsage.ts";
 
 const openDatabase = Effect.fn("openDatabase")(function* (filename: string) {
   const context = yield* Layer.build(NodeSqliteClient.layer({ filename }));
@@ -474,7 +480,7 @@ describe("readAntigravityUsage", () => {
         });
         assert.isFalse(corruptedDecoded.has(corruptedKey));
 
-        // Version 3 caches predate per-database candidate deduplication and must be rebuilt.
+        // Version 2 caches hold model-id maps learned before gemini-*-b priced at its base model.
         const staleModels = {
           ...encodedPayload.databases[corruptedKey],
           m: [[1532, null]],
@@ -482,7 +488,7 @@ describe("readAntigravityUsage", () => {
         assert.strictEqual(
           decodeAntigravityUsageCache({
             ...encodedPayload,
-            version: 3,
+            version: 2,
             databases: { ...encodedPayload.databases, [corruptedKey]: staleModels },
           }).size,
           0,
@@ -760,6 +766,270 @@ describe("readAntigravityUsage", () => {
         };
         assert.strictEqual(encoded.version, 4);
         assert.strictEqual(encoded.databases[file]?.c?.length, 1);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "migrates v3 cache to v4 without losing deleted retention-window databases while rescanning live databases",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.realPath(yield* tempDir);
+        const liveFile = path.join(dir, "live-session.db");
+        const deletedRetainedFile = path.join(dir, "deleted-retained.db");
+        const deletedExpiredFile = path.join(dir, "deleted-expired.db");
+
+        const retainedTimestampMs = 1_785_000_000_000;
+        const expiredTimestampMs = 1_700_000_000_000;
+        const retentionCutoffMs = 1_780_000_000_000;
+
+        // Seed live DB with fresh disk usage that differs from stale v3 cached numbers.
+        const liveStamp = protoNumber(1, Math.floor(retainedTimestampMs / 1000));
+        const liveUsage = [
+          ...protoNumber(2, 777),
+          ...protoNumber(3, 88),
+          ...protoNumber(5, 11),
+          ...protoText(11, "live-fresh-req"),
+        ];
+        const liveGen = protoBytes(1, [
+          ...protoBytes(4, liveUsage),
+          ...protoText(19, "Gemini 3 Pro"),
+          ...protoBytes(9, protoBytes(4, liveStamp)),
+        ]);
+        yield* seedDatabase(liveFile, (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [0, new Uint8Array(liveGen)]);
+          }),
+        );
+
+        // Capture live DB's exact on-disk fingerprint via an initial v4 scan so the v3 payload
+        // shares the exact same fingerprint (proving v3 forces a disk rescan anyway).
+        const probeCache = makeAntigravityUsageCache();
+        yield* readAntigravityUsage(dir, 0, probeCache, retentionCutoffMs);
+        const liveFingerprint = probeCache.databases.get(liveFile)?.fingerprint;
+        assert.isDefined(liveFingerprint);
+
+        // Construct a legacy v3 cache document containing:
+        // 1. Live DB with matching fingerprint but stale v3 token count (111 instead of 777)
+        // 2. Deleted DB inside retention window with duplicate step+gen candidates for same request
+        // 3. Deleted DB older than retention cutoff (must be pruned)
+        const v3Document = {
+          version: 3,
+          strings: ["gemini-3-pro", "live-session", "deleted-retained", "deleted-expired"],
+          databases: {
+            [liveFile]: {
+              f: liveFingerprint!,
+              m: [[1016, 0]],
+              c: [
+                [
+                  retainedTimestampMs,
+                  0,
+                  1,
+                  111,
+                  0,
+                  0,
+                  10,
+                  0,
+                  "antigravity:11:stale-live",
+                  1016,
+                  4,
+                  2,
+                  ["antigravity:11:stale-live"],
+                ],
+              ],
+            },
+            [deletedRetainedFile]: {
+              f: "100:100:100/-",
+              m: [[1016, 0]],
+              c: [
+                [
+                  retainedTimestampMs,
+                  0,
+                  2,
+                  500,
+                  200,
+                  0,
+                  50,
+                  10,
+                  "antigravity:11:deleted-req-1",
+                  1016,
+                  4,
+                  2,
+                  ["antigravity:11:deleted-req-1"],
+                ],
+                // Duplicate candidate in v3 cache for the same request must collapse on migration.
+                [
+                  retainedTimestampMs,
+                  0,
+                  2,
+                  500,
+                  200,
+                  0,
+                  50,
+                  10,
+                  "antigravity:11:deleted-req-1",
+                  1016,
+                  4,
+                  2,
+                  ["antigravity:11:deleted-req-1", "antigravity:12:deleted-alt-1"],
+                ],
+              ],
+            },
+            [deletedExpiredFile]: {
+              f: "100:100:100/-",
+              m: [[1016, 0]],
+              c: [
+                [
+                  expiredTimestampMs,
+                  0,
+                  3,
+                  999,
+                  0,
+                  0,
+                  10,
+                  0,
+                  "antigravity:11:expired-req",
+                  1016,
+                  4,
+                  2,
+                  ["antigravity:11:expired-req"],
+                ],
+              ],
+            },
+          },
+        };
+
+        const decoded = decodeAntigravityUsageCache(v3Document);
+        assert.strictEqual(decoded.size, 3);
+        assert.isTrue(decoded.get(liveFile)?.migratedFromV3);
+        assert.isTrue(decoded.get(deletedRetainedFile)?.migratedFromV3);
+        // Duplicate candidate in deleted v3 DB is already deduplicated on decode.
+        assert.strictEqual(decoded.get(deletedRetainedFile)?.data?.candidates.length, 1);
+
+        const migratedCache = makeAntigravityUsageCache();
+        for (const [key, entry] of decoded) migratedCache.databases.set(key, entry);
+
+        const scanResult = yield* readAntigravityUsage(dir, 0, migratedCache, retentionCutoffMs);
+        assert.isTrue(migratedCache.dirty);
+
+        const resultRecords = records(scanResult);
+        // Live DB was rescanned from disk (777 tokens, not stale 111), and deleted retention DB survived (500 tokens).
+        assert.deepStrictEqual(
+          resultRecords
+            .map((r) => [r.sessionId, r.dedupeKey, r.totals.uncachedInputTokens])
+            .toSorted((a, b) => String(a[0]).localeCompare(String(b[0]))),
+          [
+            ["deleted-retained", "antigravity:11:deleted-req-1", 500],
+            ["live-session", "antigravity:11:live-fresh-req", 777],
+          ],
+        );
+        // Expired deleted DB was pruned; retained deleted DB and live DB are clean v4 entries.
+        assert.isFalse(migratedCache.databases.has(deletedExpiredFile));
+        assert.isUndefined(migratedCache.databases.get(liveFile)?.migratedFromV3);
+        assert.isUndefined(migratedCache.databases.get(deletedRetainedFile)?.migratedFromV3);
+
+        const encodedV4 = JSON.parse(encodeAntigravityUsageCache(migratedCache)) as {
+          readonly version: number;
+          readonly databases: Record<string, { readonly c?: unknown[][] }>;
+        };
+        assert.strictEqual(encodedV4.version, 4);
+        assert.strictEqual(encodedV4.databases[deletedRetainedFile]?.c?.length, 1);
+        assert.strictEqual(encodedV4.databases[liveFile]?.c?.length, 1);
+        assert.isUndefined(encodedV4.databases[deletedExpiredFile]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "atomically persists migrated v4 cache on disk via AntigravityUsage without losing deleted v3 history",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.realPath(yield* tempDir);
+        const dataDir = yield* fs.realPath(yield* tempDir);
+        const deletedDb = path.join(dataDir, "deleted-history.db");
+        const cachePath = path.join(stateDir, ANTIGRAVITY_CACHE_FILE_NAME);
+        const retainedTimestampMs = 1_785_000_000_000;
+        const retentionCutoffMs = 1_780_000_000_000;
+
+        yield* fs.writeFileString(
+          cachePath,
+          JSON.stringify({
+            version: 3,
+            strings: ["gemini-4-neon", "deleted-history"],
+            databases: {
+              [deletedDb]: {
+                f: "200:200:200/-",
+                m: [[1532, 0]],
+                c: [
+                  [
+                    retainedTimestampMs,
+                    0,
+                    1,
+                    42_000,
+                    18_000,
+                    0,
+                    3_000,
+                    500,
+                    "antigravity:11:deleted-v3-only",
+                    1532,
+                    4,
+                    2,
+                    ["antigravity:11:deleted-v3-only"],
+                  ],
+                ],
+              },
+            },
+          }),
+        );
+
+        const hostLayer = Layer.succeed(ProviderHost.ProviderHost, {
+          paths: { stateDir },
+        } as unknown as ProviderHost.ProviderHost["Service"]);
+
+        const scans = yield* Effect.gen(function* () {
+          const usage = yield* AntigravityUsage.AntigravityUsage;
+          const result = yield* usage.scan({
+            instances: [
+              {
+                instanceId: ProviderInstanceId.make("antigravity"),
+                config: undefined,
+                environment: { ANTIGRAVITY_DATA_DIR: dataDir },
+                configured: true,
+              },
+            ],
+            unreadInstanceIds: [],
+            windowStartMs: 0,
+            retentionCutoffMs,
+          });
+          yield* usage.awaitPersisted;
+          return result;
+        }).pipe(
+          Effect.provide(
+            AntigravityUsage.layer.pipe(
+              Layer.provide(hostLayer),
+              Layer.provide(NodeCrypto.layer),
+              Layer.provide(Layer.succeed(HostProcess.HomeDirectory, stateDir)),
+            ),
+          ),
+        );
+
+        const allRecords = scans.flatMap((scan) =>
+          (scan.files ?? []).flatMap((file) => file.records),
+        );
+        assert.strictEqual(allRecords.length, 1);
+        assert.strictEqual(allRecords[0]?.dedupeKey, "antigravity:11:deleted-v3-only");
+        assert.strictEqual(allRecords[0]?.totals.uncachedInputTokens, 42_000);
+        assert.strictEqual(allRecords[0]?.totals.cachedInputTokens, 18_000);
+
+        const persisted = JSON.parse(yield* fs.readFileString(cachePath)) as {
+          readonly version: number;
+          readonly databases: Record<string, { readonly c?: unknown[][] }>;
+        };
+        assert.strictEqual(persisted.version, 4);
+        assert.strictEqual(persisted.databases[deletedDb]?.c?.length, 1);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

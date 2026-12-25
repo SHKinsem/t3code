@@ -12,6 +12,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  NonNegativeInt,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
@@ -39,6 +40,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -1739,6 +1741,387 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                       }),
                       turnItem: null,
                       delivery: "started",
+                    }),
+                  dispatch: () => Effect.succeed(emptyDispatchResult),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "reports consistent post-compaction run count across full read, tail-sliced read, steer, idempotent retry, waitForThread, and remote taskStatus",
+    () =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-06-21T00:00:00.000Z");
+        const parentThreadId = ThreadId.make("thread:mcp-p14-parent");
+        const compactedChildId = ThreadId.make("thread:mcp-p14-child");
+        const compactedPeerThreadId = ThreadId.make("thread:mcp-p14-peer");
+        const compactedPtId = ProviderThreadId.make("pt:mcp-p14-child");
+        const peerPtId = ProviderThreadId.make("pt:mcp-p14-peer");
+        const remoteTaskId = NodeId.make("node:mcp-p15-remote-done");
+        const remoteRunningTaskId = NodeId.make("node:mcp-p15-remote-live");
+        const remoteLegacyTaskId = NodeId.make("node:mcp-p15-remote-legacy");
+
+        const makeSixRunsWithCompactionOn5 = (threadId: ThreadId, ptId: ProviderThreadId) => ({
+          runs: [
+            ...Array.from({ length: 6 }, (_, index) =>
+              makeRun({
+                id: RunId.make(`run:${threadId}:${index + 1}`),
+                threadId,
+                ordinal: index + 1,
+                providerThreadId: ptId,
+                status: "completed",
+                startedAt: DateTime.makeUnsafe(DateTime.toEpochMillis(now) - (10 - index) * 60_000),
+                completedAt: DateTime.makeUnsafe(
+                  DateTime.toEpochMillis(now) - (10 - index) * 60_000,
+                ),
+              }),
+            ),
+            makeRun({
+              id: RunId.make(`run:${threadId}:7-rolled`),
+              threadId,
+              ordinal: 7,
+              providerThreadId: ptId,
+              status: "rolled_back",
+            }),
+            makeRun({
+              id: RunId.make(`run:${threadId}:8-cancelled`),
+              threadId,
+              ordinal: 8,
+              providerThreadId: ptId,
+              status: "cancelled",
+              startedAt: null,
+              completedAt: null,
+            }),
+          ],
+          turnItems: [
+            {
+              id: TurnItemId.make(`item:${threadId}:compact-5`),
+              threadId,
+              runId: RunId.make(`run:${threadId}:5`),
+              nodeId: NodeId.make(`node:${threadId}:5`),
+              providerThreadId: ptId,
+              providerTurnId: ProviderTurnId.make(`turn:${threadId}:5`),
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              type: "compaction" as const,
+              driver: ProviderDriverKind.make("codex"),
+              status: "completed" as const,
+              title: "Context compacted",
+              beforeTokenCount: 150_000,
+              afterTokenCount: 25_000,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          ],
+          providerThreads: [
+            {
+              id: ptId,
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerSessionId: null,
+              appThreadId: threadId,
+              ownerNodeId: null,
+              nativeThreadRef: null,
+              nativeConversationHeadRef: null,
+              status: "idle" as const,
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 6,
+              handoffIds: [],
+              forkedFrom: null,
+              pendingBackgroundTasks: [],
+              contextUsage: { usedTokens: 32_000, maxTokens: 200_000 },
+              nativeMetadata: null,
+              goal: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        });
+
+        const childHistory = makeSixRunsWithCompactionOn5(compactedChildId, compactedPtId);
+        const peerHistory = makeSixRunsWithCompactionOn5(compactedPeerThreadId, peerPtId);
+
+        const remoteDoneSignal = {
+          runsOnSession: NonNegativeInt.make(6),
+          usedTokens: NonNegativeInt.make(145_000),
+          idleSeconds: NonNegativeInt.make(10),
+          cacheState: "warm" as const,
+          rolloverReasons: ["large_context" as const, "hot_run_count" as const],
+          advisory: "Baton-pass suggested (6 runs on session, ~145k ctx).",
+        };
+        const remoteLiveSignal = {
+          runsOnSession: NonNegativeInt.make(5),
+          usedTokens: NonNegativeInt.make(125_000),
+          idleSeconds: NonNegativeInt.make(0),
+          cacheState: "warm" as const,
+          rolloverReasons: ["large_context" as const, "hot_run_count" as const],
+          advisory: "Baton-pass suggested (5 runs on session, ~125k ctx).",
+        };
+
+        const parentProjection = makeThreadProjection(parentThreadId, {
+          thread: { title: "Coordinator" },
+          runs: [
+            makeRun({
+              id: RunId.make("run:mcp-p14-parent-1"),
+              threadId: parentThreadId,
+              status: "running",
+            }),
+          ],
+          subagents: [
+            makeSubagent({
+              id: remoteTaskId,
+              threadId: parentThreadId,
+              runId: RunId.make("run:mcp-p14-parent-1"),
+              driver: ProviderDriverKind.make("remote"),
+              executedModel: "gpt-5.4",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+              remoteChild: {
+                environmentId: EnvironmentId.make("env:box"),
+                threadId: ThreadId.make("thread:remote-1"),
+                label: "Box",
+                runId: RunId.make("run:remote-1"),
+                stoppedThere: true,
+              },
+              title: "Remote hot worker",
+              prompt: "Do work",
+              status: "completed",
+              result: "Remote done",
+              contextSignal: remoteDoneSignal,
+              contextGuardrailNote: "[Context guardrail: 6 runs, ~145k ctx]",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            }),
+            makeSubagent({
+              id: remoteRunningTaskId,
+              threadId: parentThreadId,
+              runId: RunId.make("run:mcp-p14-parent-1"),
+              driver: ProviderDriverKind.make("remote"),
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+              remoteChild: {
+                environmentId: EnvironmentId.make("env:box"),
+                threadId: ThreadId.make("thread:remote-live"),
+                label: "Box",
+                runId: RunId.make("run:remote-live"),
+              },
+              title: "Remote running worker",
+              prompt: "Do live work",
+              status: "running",
+              result: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            }),
+            makeSubagent({
+              id: remoteLegacyTaskId,
+              threadId: parentThreadId,
+              runId: RunId.make("run:mcp-p14-parent-1"),
+              driver: ProviderDriverKind.make("remote"),
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+              remoteChild: {
+                environmentId: EnvironmentId.make("env:legacy-box"),
+                threadId: ThreadId.make("thread:remote-legacy"),
+                label: "Legacy Box",
+                runId: RunId.make("run:remote-legacy"),
+                stoppedThere: true,
+              },
+              title: "Legacy remote worker",
+              prompt: "Old peer work",
+              status: "completed",
+              result: "Legacy done",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            }),
+          ],
+        });
+
+        const childProjection = makeThreadProjection(compactedChildId, {
+          thread: {
+            title: "Compacted child",
+            activeProviderThreadId: compactedPtId,
+            lineage: {
+              rootThreadId: parentThreadId,
+              parentThreadId,
+              relationshipToParent: "subagent",
+            },
+          },
+          ...childHistory,
+        });
+
+        // Non-child peer thread takes the `runsSliced: true` tail-read path in `loadReadableThread`.
+        const peerProjection = makeThreadProjection(compactedPeerThreadId, {
+          thread: {
+            title: "Compacted peer thread",
+            activeProviderThreadId: peerPtId,
+          },
+          ...peerHistory,
+        });
+
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-p14"),
+          requestNamespace: "provider-session:mcp-p14",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-p14",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            coordinator: true,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        let sendModeToReturn: "steered" | "replayed" | "started" = "steered";
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          // 1. Full read (owned child path) reports 1 run after compaction on run 5.
+          const fullRead = yield* service.readThread(scope, { threadId: compactedChildId });
+          assert.equal(fullRead.thread.contextSignal?.runsOnSession, 1);
+          assert.deepEqual(fullRead.thread.contextSignal?.rolloverReasons, []);
+
+          // 2. Tail-sliced read (non-child thread with runLimit: 1!) STILL reports 1 (never 6!).
+          const tailRead = yield* service.readThread(scope, {
+            threadId: compactedPeerThreadId,
+            runLimit: 1,
+          });
+          assert.equal(tailRead.thread.contextSignal?.runsOnSession, 1);
+          assert.deepEqual(tailRead.thread.contextSignal?.rolloverReasons, []);
+
+          // 3. Steer does NOT increment runsOnSession (stays 1, not 2).
+          sendModeToReturn = "steered";
+          const steeredSend = yield* service.sendToThread(scope, {
+            threadId: compactedChildId,
+            message: "Adjust course mid-run",
+            mode: "steer",
+          });
+          assert.equal(steeredSend.delivery, "steered");
+          assert.equal(steeredSend.contextSignal?.runsOnSession, 1);
+
+          // 4. Idempotent retry (replayed: true) does NOT increment runsOnSession (stays 1, not 2).
+          sendModeToReturn = "replayed";
+          const replayedSend = yield* service.sendToThread(scope, {
+            threadId: compactedChildId,
+            message: "Duplicate request",
+            clientRequestId: "req-dup-1",
+          });
+          assert.equal(replayedSend.contextSignal?.runsOnSession, 1);
+
+          // 5. Genuinely new run DOES increment runsOnSession to 2.
+          sendModeToReturn = "started";
+          const freshRunSend = yield* service.sendToThread(scope, {
+            threadId: compactedChildId,
+            message: "Next turn",
+          });
+          assert.equal(freshRunSend.contextSignal?.runsOnSession, 2);
+
+          // 6. waitForThread computes and returns contextSignal on terminal completion.
+          const waited = yield* service.waitForThread(scope, {
+            threadId: compactedPeerThreadId,
+            runId: RunId.make(`run:${compactedPeerThreadId}:6`),
+          });
+          assert.equal(waited.contextSignal?.runsOnSession, 1);
+          assert.equal(waited.contextSignal?.usedTokens, 32_000);
+
+          // 7. Remote task_status surfaces persisted contextSignal, live snapshot contextSignal,
+          //    and stays backward-compatible (undefined) for legacy peers omitting it.
+          const doneRemoteStatus = yield* service.taskStatus(scope, remoteTaskId);
+          assert.deepEqual(doneRemoteStatus.contextSignal, remoteDoneSignal);
+
+          const liveRemoteStatus = yield* service.taskStatus(scope, remoteRunningTaskId);
+          assert.deepEqual(liveRemoteStatus.contextSignal, remoteLiveSignal);
+
+          const legacyRemoteStatus = yield* service.taskStatus(scope, remoteLegacyTaskId);
+          assert.isUndefined(legacyRemoteStatus.contextSignal);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapRemoteDelegation: (real) =>
+                RemoteDelegation.RemoteDelegation.of({
+                  ...real,
+                  runStatus: () => Effect.succeed("running"),
+                  runSnapshot: (_scope, task) =>
+                    Effect.succeed(
+                      task.id === remoteRunningTaskId
+                        ? { status: "running", contextSignal: remoteLiveSignal }
+                        : { status: "running", contextSignal: undefined },
+                    ),
+                }),
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection
+                        : threadId === compactedChildId
+                          ? childProjection
+                          : peerProjection,
+                    ),
+                  getThreadShell: (threadId) =>
+                    Effect.succeed({
+                      ...liveThreadShell(threadId),
+                      ...(threadId === parentThreadId
+                        ? parentProjection.thread
+                        : threadId === compactedChildId
+                          ? childProjection.thread
+                          : peerProjection.thread),
+                    }),
+                  getRunCount: () => Effect.succeed(8),
+                  getTimelinePage: () =>
+                    Effect.succeed({
+                      items: [],
+                      totalItems: 0,
+                      hasMore: false,
+                      hasEarlier: false,
+                    }),
+                  getProjectThreadRecords: (input, _fields, options) => {
+                    const base =
+                      input.threadId === compactedChildId ? childProjection : peerProjection;
+                    // Simulate tail-sliced projection when latestRunLimit is requested!
+                    const runs =
+                      options?.latestRunLimit !== undefined
+                        ? base.runs.slice(-options.latestRunLimit)
+                        : base.runs;
+                    return Effect.succeed({ ...base, runs });
+                  },
+                  sendToThread: (input) =>
+                    Effect.succeed({
+                      dispatch:
+                        sendModeToReturn === "replayed"
+                          ? { ...emptyDispatchResult, replayed: true }
+                          : emptyDispatchResult,
+                      message: makeMessage({
+                        id: MessageId.make("message:mcp-p14-send"),
+                        threadId: input.threadId,
+                        runId: RunId.make("run:mcp-p14-new"),
+                        text: input.text,
+                      }),
+                      run: makeRun({
+                        id:
+                          sendModeToReturn === "started"
+                            ? RunId.make("run:mcp-p14-new")
+                            : RunId.make(`run:${compactedChildId}:6`),
+                        threadId: input.threadId,
+                        ordinal: sendModeToReturn === "started" ? 9 : 6,
+                        providerThreadId: compactedPtId,
+                        status: "running",
+                      }),
+                      turnItem: null,
+                      delivery: sendModeToReturn === "steered" ? "steered" : "started",
+                    }),
+                  waitForThread: () =>
+                    Effect.succeed({
+                      threadId: compactedPeerThreadId,
+                      run: peerHistory.runs[5]!,
+                      timedOut: false,
                     }),
                   dispatch: () => Effect.succeed(emptyDispatchResult),
                 }),

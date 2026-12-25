@@ -45,11 +45,14 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2ThreadWatchdog,
+  OrchestrationV2ThreadContextSignal,
   OrchestrationV2FileOperation,
   OrchestrationV2IsolationFallback,
   OrchestrationV2IsolationFallbackCandidate,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
+  ThreadContextCacheState,
+  ThreadContextRolloverReason,
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
 } from "./orchestrationV2.ts";
@@ -325,29 +328,9 @@ export type OrchestratorMcpIsolationFallbackCandidate =
 export const OrchestratorMcpIsolationFallback = OrchestrationV2IsolationFallback;
 export type OrchestratorMcpIsolationFallback = typeof OrchestratorMcpIsolationFallback.Type;
 
-export const ThreadContextCacheState = Schema.Literals(["warm", "cold", "unknown"]);
-export type ThreadContextCacheState = typeof ThreadContextCacheState.Type;
-
-export const ThreadContextRolloverReason = Schema.Literals([
-  "cold_large_context",
-  "large_context",
-  "hot_run_count",
-]);
-export type ThreadContextRolloverReason = typeof ThreadContextRolloverReason.Type;
-
-export const OrchestratorMcpThreadContextSignal = Schema.Struct({
-  /** Non-rolled-back runs executed on the current uncompacted provider session boundary. */
-  runsOnSession: NonNegativeInt,
-  /** Latest reported context token footprint on the active provider thread, or null if unknown. */
-  usedTokens: Schema.NullOr(NonNegativeInt),
-  /** Seconds since the latest completed run on this session, 0 while active, or null if none. */
-  idleSeconds: Schema.NullOr(NonNegativeInt),
-  cacheState: ThreadContextCacheState,
-  /** Soft baton-pass triggers hit (advisory only; never blocks calls). */
-  rolloverReasons: Schema.Array(ThreadContextRolloverReason),
-  advisory: Schema.optional(TrimmedNonEmptyString),
-});
-export type OrchestratorMcpThreadContextSignal = typeof OrchestratorMcpThreadContextSignal.Type;
+export { ThreadContextCacheState, ThreadContextRolloverReason };
+export const OrchestratorMcpThreadContextSignal = OrchestrationV2ThreadContextSignal;
+export type OrchestratorMcpThreadContextSignal = OrchestrationV2ThreadContextSignal;
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
@@ -801,6 +784,8 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
   output: Schema.optional(Schema.Json),
+  /** Context-load signal computed on the executing peer when settled; omitted by older peers. */
+  contextSignal: Schema.optional(OrchestratorMcpThreadContextSignal),
 });
 export type OrchestratorMcpThreadWaitResult = typeof OrchestratorMcpThreadWaitResult.Type;
 

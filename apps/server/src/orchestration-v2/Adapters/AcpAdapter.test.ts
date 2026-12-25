@@ -1410,6 +1410,115 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "reads explicit beforeTokenCount and afterTokenCount from normalized ACP _meta on compaction",
+    () =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("compactionMeta.onPrompt")(
+              function* (_payload, _promptOptions, ctrl) {
+                yield* emit(
+                  ctrl,
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 99_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                  u.compact("compact-meta-1", "in_progress"),
+                  u.compact("compact-meta-1", "completed", {
+                    _meta: { beforeTokenCount: 120_000, afterTokenCount: 28_000 },
+                  }),
+                );
+                return END_TURN;
+              },
+            ),
+          },
+        });
+        yield* acp.thread.turn("Run compaction with explicit ACP _meta.");
+        const completed = acp.harness
+          .turnItems()
+          .filter((i) => i.type === "compaction" && i.status === "completed");
+        assert.lengthOf(completed, 1);
+        if (completed[0]?.type === "compaction") {
+          assert.equal(completed[0].beforeTokenCount, 120_000);
+          assert.equal(completed[0].afterTokenCount, 28_000);
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "correlates two ACP compactions in the same turn without overwriting and keeps ambiguous overlaps unknown",
+    () =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("dualCompaction.onPrompt")(
+              function* (_payload, _promptOptions, ctrl) {
+                yield* emit(
+                  ctrl,
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 140_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                  u.compact("compact-dual-1", "in_progress"),
+                  u.compact("compact-dual-1", "completed"),
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 35_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 115_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                  u.compact("compact-dual-2", "in_progress"),
+                  u.compact("compact-dual-2", "completed"),
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 22_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                  // Ambiguous back-to-back compactions with no intervening usage update.
+                  u.compact("compact-ambig-1", "in_progress"),
+                  u.compact("compact-ambig-1", "completed"),
+                  u.compact("compact-ambig-2", "in_progress"),
+                  u.compact("compact-ambig-2", "completed"),
+                  {
+                    sessionUpdate: "usage_update",
+                    used: 12_000,
+                    size: 200_000,
+                  } as EffectAcpSchema.SessionUpdate,
+                );
+                return END_TURN;
+              },
+            ),
+          },
+        });
+        yield* acp.thread.turn("Run multiple compactions in one turn.");
+        const byNativeId = new Map(
+          acp.harness
+            .turnItems()
+            .filter(
+              (i): i is Extract<typeof i, { type: "compaction" }> =>
+                i.type === "compaction" && i.status === "completed",
+            )
+            .map((item) => [item.nativeItemRef?.nativeId ?? item.id, item] as const),
+        );
+        assert.equal(byNativeId.get("acp-compaction:compact-dual-1")?.beforeTokenCount, 140_000);
+        assert.equal(byNativeId.get("acp-compaction:compact-dual-1")?.afterTokenCount, 35_000);
+        assert.equal(byNativeId.get("acp-compaction:compact-dual-2")?.beforeTokenCount, 115_000);
+        assert.equal(byNativeId.get("acp-compaction:compact-dual-2")?.afterTokenCount, 22_000);
+        // Back-to-back compactions without intervening usage_update leave afterTokenCount unknown.
+        assert.equal(byNativeId.get("acp-compaction:compact-ambig-1")?.beforeTokenCount, 22_000);
+        assert.isUndefined(byNativeId.get("acp-compaction:compact-ambig-1")?.afterTokenCount);
+        assert.isUndefined(byNativeId.get("acp-compaction:compact-ambig-2")?.beforeTokenCount);
+        assert.isUndefined(byNativeId.get("acp-compaction:compact-ambig-2")?.afterTokenCount);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { active: "plan", target: "compact", allowed: true },
     // regression: #39880 omp advertises a loaded session's commands shortly after session/load.

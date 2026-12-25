@@ -643,6 +643,8 @@ export type AntigravityDatabaseData = Effect.Success<ReturnType<typeof readDatab
 export interface CachedDatabase {
   readonly fingerprint: string;
   readonly data: AntigravityDatabaseData;
+  /** True for entries decoded from v3 cache: existing DBs rescan from disk; deleted DBs migrate cleanly. */
+  readonly migratedFromV3?: true;
 }
 
 export interface AntigravityUsageFile {
@@ -684,6 +686,7 @@ export const makeAntigravityUsageCache = (): AntigravityUsageCache => ({
 
 export const ANTIGRAVITY_CACHE_FILE_NAME = "usage-antigravity-cache-v1.json";
 const ANTIGRAVITY_CACHE_VERSION = 4 as const;
+const ANTIGRAVITY_MIGRATABLE_CACHE_VERSION = 3 as const;
 
 type SerializedCandidate = readonly [
   timestampMs: number,
@@ -765,8 +768,9 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     readonly databases?: unknown;
   };
   const strings = root.strings;
+  const isV3Migration = root.version === ANTIGRAVITY_MIGRATABLE_CACHE_VERSION;
   if (
-    root.version !== ANTIGRAVITY_CACHE_VERSION ||
+    (root.version !== ANTIGRAVITY_CACHE_VERSION && !isV3Migration) ||
     !Array.isArray(strings) ||
     !strings.every((value): value is string => typeof value === "string") ||
     typeof root.databases !== "object" ||
@@ -782,7 +786,11 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     const entry = raw as Partial<SerializedDatabaseEntry>;
     if (typeof entry.f !== "string") continue;
     if (entry.n === true) {
-      databases.set(canonical, { fingerprint: entry.f, data: null });
+      databases.set(canonical, {
+        fingerprint: entry.f,
+        data: null,
+        ...(isV3Migration ? { migratedFromV3: true as const } : {}),
+      });
       continue;
     }
     if (!Array.isArray(entry.m) || !Array.isArray(entry.c)) continue;
@@ -869,7 +877,12 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
       });
     }
     if (!valid) continue;
-    databases.set(canonical, { fingerprint: entry.f, data: { candidates, models } });
+    const normalizedCandidates = isV3Migration ? dedupeDatabaseCandidates(candidates) : candidates;
+    databases.set(canonical, {
+      fingerprint: entry.f,
+      data: { candidates: normalizedCandidates, models },
+      ...(isV3Migration ? { migratedFromV3: true as const } : {}),
+    });
   }
   return databases;
 }
@@ -1270,7 +1283,20 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
         root !== undefined &&
         entry.data?.candidates.some(({ record }) => record.timestampMs >= retentionCutoffMs)
       ) {
-        retained.push({ root, canonical, data: entry.data });
+        if (entry.migratedFromV3) {
+          const migratedData: NonNullable<AntigravityDatabaseData> = {
+            candidates: dedupeDatabaseCandidates(entry.data.candidates),
+            models: entry.data.models,
+          };
+          cache.databases.set(canonical, {
+            fingerprint: entry.fingerprint,
+            data: migratedData,
+          });
+          cache.dirty = true;
+          retained.push({ root, canonical, data: migratedData });
+        } else {
+          retained.push({ root, canonical, data: entry.data });
+        }
         continue;
       }
       cache.databases.delete(canonical);
@@ -1299,7 +1325,7 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
     }
     const cached = cache?.databases.get(item.canonical);
     let data: AntigravityDatabaseData;
-    if (cached?.fingerprint === item.fingerprint) {
+    if (cached !== undefined && !cached.migratedFromV3 && cached.fingerprint === item.fingerprint) {
       data = cached.data;
     } else {
       allCacheHit = false;

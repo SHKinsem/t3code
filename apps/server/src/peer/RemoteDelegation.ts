@@ -12,6 +12,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpThreadContextSignal,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
@@ -54,6 +55,7 @@ import {
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { formatThreadContextGuardrailNote } from "../orchestration-v2/ThreadContextGuard.ts";
 import {
   buildCoordinatorSilentAlertMessage,
   remoteWatchdogStateCommandId,
@@ -185,6 +187,18 @@ export class RemoteDelegation extends Context.Service<
       task: OrchestrationV2Subagent,
       options?: { readonly requireLatest?: boolean },
     ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
+    /**
+     * Live status + optional context signal for a remote task, read in one round-trip.
+     * Optional on service test doubles so older mocks keep working unchanged.
+     */
+    readonly runSnapshot?: (
+      scope: ThreadScope,
+      task: OrchestrationV2Subagent,
+      options?: { readonly requireLatest?: boolean },
+    ) => Effect.Effect<{
+      readonly status: OrchestratorMcpThreadRun["status"] | null;
+      readonly contextSignal: OrchestratorMcpThreadContextSignal | undefined;
+    }>;
     /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
@@ -961,8 +975,17 @@ const make = Effect.gen(function* () {
       readonly runId: RunId;
       readonly executedModel: string | undefined;
     },
+    context?: {
+      readonly contextSignal?: OrchestratorMcpThreadContextSignal | undefined;
+      readonly contextGuardrailNote?: string | undefined;
+    },
   ) {
     const attempt = yield* random.uuidV4();
+    const guardrailNote =
+      context?.contextGuardrailNote ??
+      (context?.contextSignal === undefined
+        ? undefined
+        : formatThreadContextGuardrailNote(context.contextSignal));
     yield* threads
       .dispatch({
         type: "delegated_task.remote.complete",
@@ -975,6 +998,8 @@ const make = Effect.gen(function* () {
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),
         ...(answer?.executedModel === undefined ? {} : { executedModel: answer.executedModel }),
+        ...(context?.contextSignal === undefined ? {} : { contextSignal: context.contextSignal }),
+        ...(guardrailNote === undefined ? {} : { contextGuardrailNote: guardrailNote }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -1640,6 +1665,9 @@ const make = Effect.gen(function* () {
         reply.text === undefined ? "failed" : "completed",
         reply.text ?? "The thread in the linked environment has no run to follow.",
         "ran-out",
+        undefined,
+        undefined,
+        waited.contextSignal === undefined ? undefined : { contextSignal: waited.contextSignal },
       );
       return yield* settled(parentThreadId, taskId);
     }
@@ -1689,6 +1717,11 @@ const make = Effect.gen(function* () {
           owner?.result == null
             ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
             : { text: owner.result, executedModel: owner.executedModel };
+        const contextSignal = waited.contextSignal ?? owner?.contextSignal;
+        const contextGuardrailNote =
+          (contextSignal === undefined
+            ? undefined
+            : formatThreadContextGuardrailNote(contextSignal)) ?? owner?.contextGuardrailNote;
         yield* complete(
           parentThreadId,
           taskId,
@@ -1697,6 +1730,9 @@ const make = Effect.gen(function* () {
           "ran-out",
           undefined,
           { runId, executedModel: reply.executedModel },
+          contextSignal === undefined && contextGuardrailNote === undefined
+            ? undefined
+            : { contextSignal, contextGuardrailNote },
         );
       }),
     );
@@ -1869,26 +1905,37 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const runStatus = Effect.fn("RemoteDelegation.runStatus")(
+  const runSnapshot = Effect.fn("RemoteDelegation.runSnapshot")(
     function* (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
       options?: { readonly requireLatest?: boolean },
     ) {
       const remote = task.remoteChild;
-      if (remote?.runId === undefined) return null;
+      if (remote?.runId === undefined) return { status: null, contextSignal: undefined };
       const read = yield* forwarding.readThread(
         followScope(scope.thread, remote),
         remote.environmentId,
         { threadId: remote.threadId, limit: 1, runLimit: 50 },
       );
       if (options?.requireLatest === true && read.thread.latestRunId !== remote.runId) {
-        return null;
+        return { status: null, contextSignal: read.thread.contextSignal };
       }
-      return read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null;
+      return {
+        status: read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null,
+        contextSignal: read.thread.contextSignal,
+      };
     },
-    Effect.orElseSucceed(() => null),
+    Effect.orElseSucceed(() => ({ status: null, contextSignal: undefined })),
   );
+
+  const runStatus = Effect.fn("RemoteDelegation.runStatus")(function* (
+    scope: ThreadScope,
+    task: OrchestrationV2Subagent,
+    options?: { readonly requireLatest?: boolean },
+  ) {
+    return (yield* runSnapshot(scope, task, options)).status;
+  });
 
   const reconcileOpenTasks = Effect.fn("RemoteDelegation.reconcileOpenTasks")(function* (
     recoveredParents: Set<ThreadId> | null,
@@ -2027,6 +2074,7 @@ const make = Effect.gen(function* () {
     followUp,
     cancel,
     runStatus,
+    runSnapshot,
     start,
   });
 });

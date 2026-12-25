@@ -167,6 +167,10 @@ const roleInstructions = {
   general: "按目标交付，核实关键结论，说明必要假设。",
 } satisfies Record<OrchestratorMcpTaskRole, string>;
 
+export const DELEGATED_WORKER_PROTOCOL = workerProtocol;
+export const DELEGATED_ROLE_INSTRUCTIONS: Readonly<Record<OrchestratorMcpTaskRole, string>> =
+  roleInstructions;
+
 // Keep all task-specific text after the shared and per-role cache prefixes.
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput, context = ""): string {
   // Providers run a native slash command only when the prompt starts with one.

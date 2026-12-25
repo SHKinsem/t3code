@@ -44,6 +44,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import { spillOversizedTextOutput } from "../../mcp/ToolOutputGuard.ts";
 import {
   compactDynamicToolOutput,
   htmlRenderFromToolItem,
@@ -1214,6 +1215,78 @@ describe("AntigravityAdapter client file system", () => {
         Exit.isFailure(yield* read(path.relative(workspace, outsideFile)).pipe(Effect.exit)),
       );
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "grants readTextFile access only to this session's own isolated (project, thread) spill directory",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const host = yield* ProviderHost.ProviderHost;
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-spill-ws-" });
+        const projectA = ProjectId.make("project:spill-alpha");
+        const projectB = ProjectId.make("project:spill-beta");
+        const threadA = ThreadId.make("thread:spill-a");
+        const threadB = ThreadId.make("thread:spill-b");
+
+        const payload = Array.from({ length: 300 }, (_, i) => `spill line ${i + 1}`).join("\n");
+        const ownSpill = yield* spillOversizedTextOutput({
+          text: payload,
+          stateDir: host.paths.stateDir,
+          projectId: projectA,
+          threadId: threadA,
+          toolName: "own_logs",
+          maxInlineLines: 50,
+          maxInlineBytes: 1_000,
+        });
+        const siblingThreadSpill = yield* spillOversizedTextOutput({
+          text: payload,
+          stateDir: host.paths.stateDir,
+          projectId: projectA,
+          threadId: threadB,
+          toolName: "sibling_logs",
+          maxInlineLines: 50,
+          maxInlineBytes: 1_000,
+        });
+        const otherProjectSpill = yield* spillOversizedTextOutput({
+          text: payload,
+          stateDir: host.paths.stateDir,
+          projectId: projectB,
+          threadId: threadA,
+          toolName: "other_proj_logs",
+          maxInlineLines: 50,
+          maxInlineBytes: 1_000,
+        });
+        assert.isDefined(ownSpill.spillPath);
+        assert.isDefined(siblingThreadSpill.spillPath);
+        assert.isDefined(otherProjectSpill.spillPath);
+
+        const agy = yield* openAgyHarness({
+          cwd: workspace,
+          threadId: threadA,
+          runtimePolicy: { projectId: projectA },
+        });
+        const read = (
+          filePath: string,
+          extra?: { readonly line?: number; readonly limit?: number },
+        ) => agy.controller().readTextFile({ sessionId: SESSION_ID, path: filePath, ...extra });
+
+        // Owning thread can read back its own spill file slice.
+        const ownSlice = yield* read(ownSpill.spillPath!, { line: 10, limit: 2 });
+        assert.equal(ownSlice.content, "spill line 10\nspill line 11");
+
+        // Same project, different thread's spill file is DENIED.
+        assert.isTrue(Exit.isFailure(yield* read(siblingThreadSpill.spillPath!).pipe(Effect.exit)));
+
+        // Different project's spill file is DENIED.
+        assert.isTrue(Exit.isFailure(yield* read(otherProjectSpill.spillPath!).pipe(Effect.exit)));
+
+        // Unrelated file directly inside stateDir is DENIED.
+        const unrelatedStateFile = path.join(host.paths.stateDir, "unrelated.json");
+        yield* fileSystem.writeFileString(unrelatedStateFile, '{"secret":true}');
+        assert.isTrue(Exit.isFailure(yield* read(unrelatedStateFile).pipe(Effect.exit)));
+      }).pipe(Effect.provide(layerSession)),
   );
 });
 

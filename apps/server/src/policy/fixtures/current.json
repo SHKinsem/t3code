@@ -23,9 +23,22 @@
     },
     "codexMcpToolApprovals": { "value": [], "locked": true },
     "continueThreadsAfterServerUpdate": { "value": true, "locked": true },
+    "coordinatorRollover": {
+      "value": {
+        "enabled": true,
+        "softThresholdTokens": 150000,
+        "hardThresholdRatio": 0.75,
+        "recentTurnsToKeep": 4,
+        "summaryModelSelection": null,
+        "cacheTtlMinutes": { "antigravity": 15, "codex": 15, "other": 5 }
+      },
+      "locked": true
+    },
     "defaultAppearance": { "value": "", "locked": true },
     "defaultAppearanceSetAt": { "value": "", "locked": true },
     "defaultAutoPull": { "value": false, "locked": true },
+    "defaultDelegateEnvironment": { "value": null, "locked": true },
+    "defaultDelegateModelSelection": { "value": null, "locked": true },
     "defaultModelSelection": { "value": null, "locked": true },
     "defaultProjectScripts": { "value": [], "locked": true },
     "defaultRuntimeMode": { "value": "approval-required", "locked": true },
@@ -60,11 +73,14 @@
     "hiddenThreadTags": { "value": [], "locked": true },
     "hideTaggedThreads": { "value": false, "locked": true },
     "idleCompaction": { "value": "off", "locked": true },
+    "idleCompactionIdleMinutes": { "value": 20, "locked": true },
+    "idleCompactionMinTokens": { "value": 50000, "locked": true },
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "mcpGatewayEnabled": { "value": false, "locked": true },
     "mcpServers": { "value": {}, "locked": true },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
+    "peerLinkWakeCommands": { "value": {}, "locked": true },
     "previousWorktreesDirectories": { "value": [], "locked": true },
     "projectSettingsFolded": { "value": false, "locked": true },
     "promptSuggestionsEnabled": { "value": true, "locked": true },
@@ -83,6 +99,10 @@
     "sidebarAutoSettleAfterDays": { "value": 7, "locked": true },
     "sidebarAutoSettleKeepPullRequests": { "value": false, "locked": true },
     "sidebarAutoSettleOnMerge": { "value": true, "locked": true },
+    "sidebarProjectSections": {
+      "value": { "sections": [], "projectSectionByKey": {} },
+      "locked": true
+    },
     "simlockDeviceHosts": { "value": [], "locked": true },
     "simlockDeviceHostsEnabled": { "value": false, "locked": true },
     "snoozeLimitedThreads": { "value": false, "locked": true },

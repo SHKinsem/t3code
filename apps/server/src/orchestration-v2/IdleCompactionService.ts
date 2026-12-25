@@ -29,6 +29,7 @@ import { evaluateCoordinatorContextStatus, isCoordinatorThread } from "./Coordin
 import * as CoordinatorRolloverService from "./CoordinatorRolloverService.ts";
 import {
   driverSupportsNativeCompactionFallback,
+  idleCompactionOptionsFromSettings,
   idleCompactionWindow,
   providerAdvertisesCompact,
   shouldDeferIdleCompactionToRollover,
@@ -217,17 +218,18 @@ export const make = Effect.gen(function* () {
             return;
         }
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        const window = idleCompactionWindow(records, nowMs, {
-          sessionIdleTimeoutMs: liveSession?.idleTimeoutMs,
-          minThresholdTokens: current.idleCompactionMinTokens,
-          idleWaitMs: current.idleCompactionIdleMinutes * 60_000,
-          crossProviderIdleThreshold: true,
-        });
+        const window = idleCompactionWindow(
+          records,
+          nowMs,
+          idleCompactionOptionsFromSettings(current, {
+            sessionIdleTimeoutMs: liveSession?.idleTimeoutMs,
+          }),
+        );
         if (window?.runId !== run.id) return;
-        // Avoid cold-starting an exited ACP/non-native process solely for threshold-based idle compaction.
+        // Avoid cold-starting an exited non-native ACP process solely for threshold-based idle compaction.
         if (
           window.reason === "idleThreshold" &&
-          providerThread.driver !== "claudeAgent" &&
+          !driverSupportsNativeCompactionFallback(providerThread.driver) &&
           Option.isSome(providerSessionsOpt) &&
           liveSession === undefined
         )
@@ -277,16 +279,7 @@ export const make = Effect.gen(function* () {
           if (Option.isNone(waited) || waited.value) continue;
         }
         const usageSnapshot = latestContextUsage(providerThread, records.providerTurns);
-        yield* Effect.logInfo("idle compaction dispatched", {
-          threadId,
-          runId: run.id,
-          driver: providerThread.driver,
-          reason: window.reason,
-          usedTokens: usageSnapshot.usedTokens,
-          sessionIdleTimeoutMs: liveSession?.idleTimeoutMs ?? null,
-          compactNow,
-        });
-        yield* orchestrator.dispatch({
+        const receipt = yield* orchestrator.dispatch({
           type: "message.dispatch",
           // One compaction per completed run, even across duplicate events.
           commandId: CommandId.make(`server:idle-compact:${threadId}:${run.id}`),
@@ -299,6 +292,28 @@ export const make = Effect.gen(function* () {
           idleCompaction: window.reason,
           dispatchMode: { type: "start_immediately" },
         });
+        const createdRun = receipt.storedEvents.some(
+          (stored) => stored.event.type === "run.created",
+        );
+        if (createdRun) {
+          yield* Effect.logInfo("idle compaction dispatched", {
+            threadId,
+            runId: run.id,
+            driver: providerThread.driver,
+            reason: window.reason,
+            usedTokens: usageSnapshot.usedTokens,
+            sessionIdleTimeoutMs: liveSession?.idleTimeoutMs ?? null,
+            compactNow,
+          });
+        } else {
+          yield* Effect.logDebug("idle compaction dropped at dispatch", {
+            threadId,
+            runId: run.id,
+            driver: providerThread.driver,
+            reason: window.reason,
+            usedTokens: usageSnapshot.usedTokens,
+          });
+        }
         return;
       }
     },

@@ -63,7 +63,13 @@ import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
-import { spillOversizedTextOutput, summarizeOversizedToolOutput } from "./ToolOutputGuard.ts";
+import {
+  boundMcpTextBlocks,
+  containsSensitiveToolOutput,
+  isSensitiveToolName,
+  redactSensitiveToolOutput,
+  summarizeOversizedToolOutput,
+} from "./ToolOutputGuard.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -1838,54 +1844,94 @@ const TOOL_CALL_MAX_INLINE_TEXT_LINES = 300;
 const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
   const server = yield* McpServer.McpServer;
   const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const projectionsOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const fileSystemOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathOpt = yield* Effect.serviceOption(Path.Path);
   const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
   const boundToolCallResult = Effect.fnUntraced(function* (
     toolName: string,
     result: McpSchema.CallToolResult,
+    threadId: ThreadId,
   ): Effect.fn.Return<McpSchema.CallToolResult> {
-    // Preserve structured JSON payloads; only spill oversized plain-text tool outputs.
+    // Preserve structured JSON payloads; bound oversized plain-text tool outputs across ALL blocks.
     if (result.structuredContent !== undefined) return result;
-    const hasOversizedText = result.content.some(
-      (block) =>
-        block.type === "text" &&
-        (Buffer.byteLength(block.text, "utf8") > TOOL_CALL_MAX_INLINE_TEXT_BYTES ||
-          block.text.split(/\r?\n/).length > TOOL_CALL_MAX_INLINE_TEXT_LINES),
-    );
-    if (!hasOversizedText) return result;
+    let totalTextBytes = 0;
+    let totalTextLines = 0;
+    for (const block of result.content) {
+      if (block.type === "text") {
+        totalTextBytes += Buffer.byteLength(block.text, "utf8");
+        totalTextLines += block.text.split(/\r?\n/).length;
+      }
+    }
+    if (
+      totalTextBytes <= TOOL_CALL_MAX_INLINE_TEXT_BYTES &&
+      totalTextLines <= TOOL_CALL_MAX_INLINE_TEXT_LINES
+    ) {
+      return result;
+    }
     type ContentBlock = (typeof result.content)[number];
-    const boundedContent = yield* Effect.forEach(
-      result.content,
-      (block): Effect.Effect<ContentBlock> => {
-        if (block.type !== "text") return Effect.succeed(block);
-        if (
-          Option.isSome(serverConfigOpt) &&
-          Option.isSome(fileSystemOpt) &&
-          Option.isSome(pathOpt) &&
-          Option.isSome(randomOpt)
-        ) {
-          const spillDir = pathOpt.value.join(serverConfigOpt.value.stateDir, "tool-output-spill");
-          return spillOversizedTextOutput({
-            text: block.text,
-            spillDir,
-            prefix: toolName,
-            maxInlineBytes: TOOL_CALL_MAX_INLINE_TEXT_BYTES,
-            maxInlineLines: TOOL_CALL_MAX_INLINE_TEXT_LINES,
-          }).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystemOpt.value),
-            Effect.provideService(Path.Path, pathOpt.value),
-            Effect.provideService(SecureRandom.SecureRandom, randomOpt.value),
-            Effect.map((bounded): ContentBlock => ({ ...block, text: bounded.text })),
-          );
-        }
-        const bounded = summarizeOversizedToolOutput(block.text, {
-          maxInlineBytes: TOOL_CALL_MAX_INLINE_TEXT_BYTES,
-          maxInlineLines: TOOL_CALL_MAX_INLINE_TEXT_LINES,
-        });
-        return Effect.succeed({ ...block, text: bounded.text });
+    if (Option.isSome(fileSystemOpt) && Option.isSome(pathOpt) && Option.isSome(randomOpt)) {
+      const projectId = Option.isSome(projectionsOpt)
+        ? yield* projectionsOpt.value.getThreadShell(threadId).pipe(
+            Effect.map((shell) => shell?.projectId),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
+      const bounded = yield* boundMcpTextBlocks({
+        blocks: result.content as ReadonlyArray<ContentBlock>,
+        maxTotalBytes: TOOL_CALL_MAX_INLINE_TEXT_BYTES,
+        maxTotalLines: TOOL_CALL_MAX_INLINE_TEXT_LINES,
+        toolName,
+        stateDir: Option.isSome(serverConfigOpt) ? serverConfigOpt.value.stateDir : undefined,
+        projectId,
+        threadId,
+        allowSpill: Option.isSome(serverConfigOpt) && projectId !== undefined,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystemOpt.value),
+        Effect.provideService(Path.Path, pathOpt.value),
+        Effect.provideService(SecureRandom.SecureRandom, randomOpt.value),
+      );
+      return new McpSchema.CallToolResult({
+        ...result,
+        content: [...bounded.blocks],
+      });
+    }
+    const textBlocks = result.content.filter((block) => block.type === "text");
+    const combinedText =
+      textBlocks.length === 1
+        ? textBlocks[0]!.text
+        : textBlocks
+            .map(
+              (block, index) =>
+                `--- [Text block ${index + 1}/${textBlocks.length}] ---\n${block.text}`,
+            )
+            .join("\n\n");
+    const sensitive = isSensitiveToolName(toolName) || containsSensitiveToolOutput(combinedText);
+    const bounded = summarizeOversizedToolOutput(
+      sensitive ? redactSensitiveToolOutput(combinedText) : combinedText,
+      {
+        maxInlineBytes: TOOL_CALL_MAX_INLINE_TEXT_BYTES,
+        maxInlineLines: TOOL_CALL_MAX_INLINE_TEXT_LINES,
+        ...(sensitive
+          ? {
+              readHint:
+                "Sensitive content detected: output was redacted and not persisted to disk.",
+            }
+          : {}),
       },
     );
+    let emittedText = false;
+    const boundedContent: Array<ContentBlock> = [];
+    for (const block of result.content) {
+      if (block.type === "text") {
+        if (!emittedText) {
+          boundedContent.push({ ...block, text: bounded.text });
+          emittedText = true;
+        }
+        continue;
+      }
+      boundedContent.push(block);
+    }
     return new McpSchema.CallToolResult({
       ...result,
       content: boundedContent,
@@ -1973,7 +2019,9 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             ),
           })
           .pipe(
-            Effect.flatMap((result) => boundToolCallResult(name, result)),
+            Effect.flatMap((result) =>
+              boundToolCallResult(name, result, invocation.thread!.threadId),
+            ),
             Effect.provideService(McpSchema.McpServerClient, client),
             Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
             Effect.catch(

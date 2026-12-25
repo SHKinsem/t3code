@@ -71,6 +71,7 @@ const make = Effect.gen(function* () {
       Effect.map((document) => {
         for (const [canonical, entry] of decodeAntigravityUsageCache(document)) {
           cache.databases.set(canonical, entry);
+          if (entry.migratedFromV3) cache.dirty = true;
         }
       }),
     ),

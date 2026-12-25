@@ -476,6 +476,8 @@ export const make = Effect.gen(function* () {
   let lastScanReaderFreshAtMs = 0;
   let scanReaderVersion = 0;
   let lastScanReaderDigest = "";
+  let nextScanReaderGeneration = 0;
+  let committedScanReaderGeneration = 0;
   const coverageKey = (source: TranscriptSource) =>
     source.transcriptDirs.length === 1 && source.transcriptDirs[0] === source.dir
       ? `${source.provider}\0${source.dir}`
@@ -1794,6 +1796,7 @@ export const make = Effect.gen(function* () {
       { concurrency: "unbounded" },
     );
 
+    const scanGeneration = ++nextScanReaderGeneration;
     // Scan independent transcript directories concurrently with bounded concurrency; Effect.forEach preserves order.
     const [transcripts, scanDirs] = yield* Effect.all(
       [
@@ -1832,6 +1835,7 @@ export const make = Effect.gen(function* () {
       { concurrency: "unbounded" },
     );
     const flattenedScanDirs = scanDirs.flat();
+    let staleScanReaderSnapshot = false;
     if (
       !scansFromMemory &&
       !scanReadersCouldReuse &&
@@ -1840,30 +1844,67 @@ export const make = Effect.gen(function* () {
           source.refreshing === true || source.status === "partial" || source.status === "failed",
       )
     ) {
-      lastScanReaderFreshAtMs = Math.max(lastScanReaderFreshAtMs, startedAtMs);
-      const digest = flattenedScanDirs
-        .map((source) => {
-          let recordCount = 0;
-          let tokenSum = 0;
-          for (const file of source.files ?? []) {
-            recordCount += file.records.length;
-            for (const record of file.records) {
-              tokenSum +=
-                record.totals.uncachedInputTokens +
-                record.totals.cachedInputTokens +
-                record.totals.outputTokens;
-            }
+      // Content-sensitive SHA-256 fingerprint covering every record field plus DB/WAL stat
+      // so model/timestamp/cache-split/cost mutations with unchanged sums always invalidate caches.
+      const dbPaths = [
+        ...new Set(
+          flattenedScanDirs.flatMap((source) =>
+            (source.files ?? [])
+              .filter((file) => file.path.endsWith(".db"))
+              .map((file) => file.path),
+          ),
+        ),
+      ];
+      const dbFingerprints = new Map(
+        yield* Effect.forEach(dbPaths, (dbPath) =>
+          Effect.all([statFingerprint(dbPath), statFingerprint(`${dbPath}-wal`)]).pipe(
+            Effect.map(
+              ([mainStat, walStat]) =>
+                [
+                  dbPath,
+                  `${mainStat.size}:${mainStat.mtimeMs}/${walStat.size > 0 ? `${walStat.size}:${walStat.mtimeMs}` : "-"}`,
+                ] as const,
+            ),
+          ),
+        ),
+      );
+      const hash = NodeCrypto.createHash("sha256");
+      for (const source of flattenedScanDirs) {
+        hash.update(
+          `${source.provider}\0${source.dir}\0${source.status ?? "ok"}\0${source.volumeId}\0${source.physicalSourceId ?? ""}\0${source.files?.length ?? -1}\u0001`,
+        );
+        for (const file of source.files ?? []) {
+          hash.update(
+            `${file.path}\0${dbFingerprints.get(file.path) ?? ""}\0${file.records.length}\u0002`,
+          );
+          for (const record of file.records) {
+            hash.update(
+              `${record.timestampMs}\0${record.model}\0${record.rateModel ?? ""}\0${record.sessionId}\0${record.dedupeKey ?? ""}\0${record.speed}\0${record.reportedCostUsd ?? ""}\0${record.totals.uncachedInputTokens}\0${record.totals.cachedInputTokens}\0${record.totals.cacheCreationTokens}\0${record.totals.outputTokens}\0${record.totals.reasoningTokens}\u0003`,
+            );
           }
-          return `${source.provider}\0${source.dir}\0${source.files?.length ?? -1}\0${recordCount}\0${tokenSum}`;
-        })
-        .join("\u0001");
-      if (digest !== lastScanReaderDigest) {
-        lastScanReaderDigest = digest;
-        scanReaderVersion += 1;
+        }
+      }
+      const digest = hash.digest("hex");
+      if (scanGeneration < committedScanReaderGeneration) {
+        // A newer scan already committed; refuse to roll back the cache digest/version.
+        staleScanReaderSnapshot = true;
+      } else {
+        committedScanReaderGeneration = scanGeneration;
+        lastScanReaderFreshAtMs = Math.max(lastScanReaderFreshAtMs, startedAtMs);
+        if (digest !== lastScanReaderDigest) {
+          lastScanReaderDigest = digest;
+          scanReaderVersion += 1;
+        }
       }
     }
     const scanned: readonly ScannedDir[] = [...transcripts, ...pending, ...flattenedScanDirs];
-    return { scanned, effectiveScannedAtMs: oldestReusedScanAtMs };
+    return {
+      scanned,
+      effectiveScannedAtMs: oldestReusedScanAtMs,
+      collectedScanReaderVersion: scanReaderVersion,
+      collectedFileCacheVersion: fileCacheVersion,
+      staleScanReaderSnapshot,
+    };
   });
 
   const summaryCache = new Map<
@@ -2077,14 +2118,26 @@ export const make = Effect.gen(function* () {
       return {
         scannedDirs: collected.scanned,
         effectiveScannedAtMs: collected.effectiveScannedAtMs,
+        collectedScanReaderVersion: collected.collectedScanReaderVersion,
+        collectedFileCacheVersion: collected.collectedFileCacheVersion,
+        staleScanReaderSnapshot: collected.staleScanReaderSnapshot,
         fromMemory,
         skipsPricing,
       };
     });
-    const [{ scannedDirs, effectiveScannedAtMs, fromMemory, skipsPricing }] = yield* Effect.all(
-      [collect, provisional ? Effect.void : ensureRates(false)],
-      { concurrency: 2 },
-    );
+    const [
+      {
+        scannedDirs,
+        effectiveScannedAtMs,
+        collectedScanReaderVersion,
+        collectedFileCacheVersion,
+        staleScanReaderSnapshot,
+        fromMemory,
+        skipsPricing,
+      },
+    ] = yield* Effect.all([collect, provisional ? Effect.void : ensureRates(false)], {
+      concurrency: 2,
+    });
 
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
@@ -2179,6 +2232,11 @@ export const make = Effect.gen(function* () {
         return kept;
       },
     );
+    // Carry versions captured at collection time (before async pricing refresh/tier resolution)
+    // so an older concurrent scan cannot adopt a newer version and overwrite newer cached summaries.
+    let scanFileCacheVersion = collectedFileCacheVersion;
+    const scanScanReaderVersion = collectedScanReaderVersion;
+
     // Usage two transcripts share counts in the first one, so saved files take the order an exact
     // scan reads them in: walked files in walk order, then the directory's deleted files.
     for (const { provider, dir, transcriptDirs, walked } of fromMemory ? [] : scannedDirs) {
@@ -2203,6 +2261,7 @@ export const make = Effect.gen(function* () {
       fileCache.clear();
       for (const filePath of ordered) fileCache.set(filePath, entries.get(filePath)!);
       fileCacheVersion += 1;
+      scanFileCacheVersion += 1;
       if (scanCacheLoaded) scanCacheChangedSinceBoot = true;
       cacheDirty = true;
     }
@@ -2240,9 +2299,6 @@ export const make = Effect.gen(function* () {
         for (const record of file.records) addRateModel(record.model, record.rateModel);
       }
     }
-    // Capture fileCacheVersion before refreshForUnlistedModels or resolveServiceTiers can yield
-    // to concurrent scans that replace collected file snapshots.
-    let scanFileCacheVersion = fileCacheVersion;
     let pricingSkipped = skipsPricing;
     if (
       pricingSkipped &&
@@ -2258,7 +2314,6 @@ export const make = Effect.gen(function* () {
     const scanRates = rates;
     const scanRatesVersion = ratesVersion;
     const scanRollupRatesVersion = rollupRatesVersion;
-    const scanScanReaderVersion = scanReaderVersion;
     const summaryPricing = pricing();
     const rateModelResolver = (provider: UsageProviderKind, model: string) =>
       providerRateModels.get(provider)?.(model);
@@ -2617,8 +2672,10 @@ export const make = Effect.gen(function* () {
       !fromMemory &&
       !pricingSkipped &&
       !staleFileSnapshot &&
+      !staleScanReaderSnapshot &&
       scanFileCacheVersion === fileCacheVersion &&
       scanScanReaderVersion === scanReaderVersion &&
+      scanRatesVersion === ratesVersion &&
       pendingAccessRequests.length === 0 &&
       !sources.some(
         (source) =>

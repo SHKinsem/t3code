@@ -255,4 +255,65 @@ describe("ThreadContextGuard", () => {
       "hot_run_count",
     ]);
   });
+
+  it("reports 1 run after 6 runs with compaction on run 5 across full, tail-sliced, and callback inputs while excluding rolled-back and unstarted cancelled runs", () => {
+    const runs = [
+      ...makeRuns(6, { completedOffsetMs: -30_000 }),
+      {
+        ...makeRuns(1, { startOrdinal: 7, completedOffsetMs: -20_000 })[0]!,
+        status: "rolled_back" as const,
+      },
+      {
+        ...makeRuns(1, { startOrdinal: 8, completedOffsetMs: -10_000 })[0]!,
+        status: "cancelled" as const,
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+    const compactionOnRun5: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("item-compact-5"),
+      threadId: THREAD_ID,
+      runId: RunId.make("run-5"),
+      nodeId: NodeId.make("node-5"),
+      providerThreadId: PROVIDER_THREAD_ID,
+      providerTurnId: ProviderTurnId.make("turn-5"),
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      type: "compaction",
+      driver: ProviderDriverKind.make("antigravity"),
+      status: "completed",
+      title: "Context compacted",
+      beforeTokenCount: 150_000,
+      afterTokenCount: 25_000,
+      startedAt: at(-2 * MINUTE_MS),
+      completedAt: at(-2 * MINUTE_MS),
+      updatedAt: at(-2 * MINUTE_MS),
+    };
+    const pt = makeProviderThread({ contextUsage: { usedTokens: 32_000 } });
+
+    const fullSignal = evaluateThreadContextSignal({
+      thread: { activeProviderThreadId: PROVIDER_THREAD_ID, providerInstanceId: INSTANCE_ID },
+      runs,
+      providerThreads: [pt],
+      providerTurns: [],
+      turnItems: [compactionOnRun5],
+      nowMs: NOW_MS,
+    });
+    expect(fullSignal.runsOnSession).toBe(1);
+    expect(fullSignal.rolloverReasons).toEqual([]);
+    expect(formatThreadContextGuardrailNote(fullSignal)).toBeUndefined();
+
+    // Tail slice containing only run 6..8 with authoritative lastCompactionRunOrdinal=5 also reports 1.
+    const tailSignal = evaluateThreadContextSignal({
+      thread: { activeProviderThreadId: PROVIDER_THREAD_ID, providerInstanceId: INSTANCE_ID },
+      runs: runs.slice(5),
+      providerThreads: [pt],
+      providerTurns: [],
+      lastCompactionRunOrdinal: 5,
+      nowMs: NOW_MS,
+    });
+    expect(tailSignal.runsOnSession).toBe(1);
+    expect(tailSignal.rolloverReasons).toEqual([]);
+  });
 });

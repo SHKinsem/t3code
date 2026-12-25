@@ -178,6 +178,11 @@ interface BoxThread {
       readonly release?: Deferred.Deferred<void>;
     }>
   >;
+  /** Optional context usage on the remote thread's active provider thread (for contextSignal tests). */
+  readonly contextUsage: Ref.Ref<{
+    readonly usedTokens: number;
+    readonly maxTokens: number;
+  } | null>;
 }
 
 const makeBoxThread = Effect.gen(function* () {
@@ -223,6 +228,10 @@ const makeBoxThread = Effect.gen(function* () {
         readonly release?: Deferred.Deferred<void>;
       }>
     >([]),
+    contextUsage: yield* Ref.make<{
+      readonly usedTokens: number;
+      readonly maxTokens: number;
+    } | null>(null),
   } satisfies BoxThread;
 });
 
@@ -354,16 +363,52 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
       const model = yield* Ref.get(thread.executedModel);
       const sent = yield* Ref.get(thread.sent);
       const laterEnded = yield* Deferred.isDone(thread.laterFinished);
+      const contextUsage = yield* Ref.get(thread.contextUsage);
+      const boxPtId = ProviderThreadId.make("provider-thread:box");
+      const effectiveShell =
+        contextUsage === null ? shell : { ...shell, activeProviderThreadId: boxPtId };
+      const withProviderThread = (run: OrchestrationV2Run): OrchestrationV2Run =>
+        contextUsage === null ? run : { ...run, providerThreadId: boxPtId };
       return {
-        ...idleThreadProjection(shell),
+        ...idleThreadProjection(effectiveShell),
         runs: runless
           ? []
           : [
-              runOf(status),
+              withProviderThread(runOf(status)),
               ...(sent.length === 0
                 ? []
-                : [runOf(laterEnded ? "completed" : "running", boxLaterRunId, 2)]),
+                : [
+                    withProviderThread(
+                      runOf(laterEnded ? "completed" : "running", boxLaterRunId, 2),
+                    ),
+                  ]),
             ],
+        providerThreads:
+          contextUsage === null
+            ? []
+            : [
+                {
+                  id: boxPtId,
+                  driver,
+                  providerInstanceId: instanceId,
+                  providerSessionId: null,
+                  appThreadId: threadId,
+                  ownerNodeId: null,
+                  nativeThreadRef: null,
+                  nativeConversationHeadRef: null,
+                  status: status === "running" ? ("active" as const) : ("idle" as const),
+                  firstRunOrdinal: 1,
+                  lastRunOrdinal: sent.length === 0 ? 1 : 2,
+                  handoffIds: [],
+                  forkedFrom: null,
+                  pendingBackgroundTasks: [],
+                  contextUsage,
+                  nativeMetadata: null,
+                  goal: null,
+                  createdAt: DateTime.makeUnsafe(0),
+                  updatedAt: DateTime.makeUnsafe(0),
+                },
+              ],
         providerTurns: model === null ? [] : [providerTurnOf(model)],
       };
     });
@@ -4840,3 +4885,76 @@ it("stamps ids on remote <project_context_expanded> blocks and aligns deduplicat
     "lib_xyz98765",
   ]);
 });
+
+it.effect(
+  "propagates remote contextSignal through live task_status, follower completion, and parent projection",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        yield* Ref.set(thread.contextUsage, { usedTokens: 165_000, maxTokens: 200_000 });
+        const target = {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+        };
+        const delegated = yield* a.call("delegate_task", {
+          task: "Heavy analysis on remote box.",
+          target,
+          clientRequestId: "remote-context-signal-e2e",
+        });
+        expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
+        const payload = JSON.parse((delegated.content[0] as { readonly text: string }).text) as {
+          readonly taskId: NodeId;
+        };
+
+        // While running, task_status fetches live remote contextSignal via runSnapshot -> t3_thread_read.
+        const runningStatus = yield* a.call("task_status", { taskId: payload.taskId });
+        expect(runningStatus.isError, JSON.stringify(runningStatus.content)).toBe(false);
+        const runningPayload = JSON.parse(
+          (runningStatus.content[0] as { readonly text: string }).text,
+        ) as {
+          readonly status: string;
+          readonly contextSignal?: {
+            readonly usedTokens?: number;
+            readonly rolloverReasons: ReadonlyArray<string>;
+          };
+        };
+        expect(runningPayload.status).toBe("running");
+        expect(runningPayload.contextSignal?.usedTokens).toBe(165_000);
+        expect(runningPayload.contextSignal?.rolloverReasons).toContain("large_context");
+
+        // Complete the remote run: Box's t3_thread_wait computes contextSignal, Laptop's follower
+        // persists it + contextGuardrailNote onto the parent subagent, and completed task_status returns it.
+        yield* Ref.set(thread.reply, "Remote heavy analysis complete.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+
+        const doneStatus = yield* taskResult(a, payload.taskId);
+        expect(doneStatus).toMatchObject({
+          status: "completed",
+          result: "Remote heavy analysis complete.",
+          contextSignal: {
+            usedTokens: 165_000,
+          },
+        });
+        const completedStatus = yield* a.call("task_status", { taskId: payload.taskId });
+        expect(completedStatus.isError, JSON.stringify(completedStatus.content)).toBe(false);
+        const completedPayload = JSON.parse(
+          (completedStatus.content[0] as { readonly text: string }).text,
+        ) as {
+          readonly status: string;
+          readonly summary?: string;
+          readonly contextSignal?: { readonly usedTokens?: number };
+        };
+        expect(completedPayload.status).toBe("completed");
+        expect(completedPayload.summary).toBe("Remote heavy analysis complete.");
+        expect(completedPayload.contextSignal?.usedTokens).toBe(165_000);
+
+        const parentRecords = yield* a.threads.getThreadRecords(parentThreadId, ["subagents"]);
+        const task = parentRecords.subagents.find((s) => s.id === payload.taskId);
+        expect(task?.contextSignal?.usedTokens).toBe(165_000);
+        expect(task?.contextGuardrailNote).toContain("~165k ctx");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

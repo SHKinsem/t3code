@@ -64,42 +64,56 @@ export interface ThreadContextGuardInput {
   readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem> | undefined;
-  /** Optional authoritative total run count when `runs` is a bounded tail slice. */
-  readonly totalRunCount?: number | undefined;
-  /** True when evaluating immediately before appending a new run to this session. */
+  /**
+   * Optional authoritative ordinal of the latest valid completed compaction run on the active
+   * provider session (used when `runs` is a tail slice that omits older runs).
+   */
+  readonly lastCompactionRunOrdinal?: number | undefined;
+  /**
+   * Optional authoritative count of executed, non-rolled-back runs on the active provider session
+   * after the latest valid compaction (takes precedence over counting `runs` directly).
+   */
+  readonly sessionRunCount?: number | undefined;
+  /** True ONLY when evaluating immediately for a genuinely new run (never for steer or retry). */
   readonly includeUpcomingRun?: boolean | undefined;
   readonly nowMs: number;
 }
 
 /**
- * Computes compact context-load and baton-pass signals for a thread's current uncompacted session.
- * Purely advisory: never blocks calls; guards against 15–20 run warm/cold prefix snowballing.
+ * Counts actual executed runs (excluding rolled-back and never-started cancelled runs) on the
+ * active provider session after the latest valid completed compaction.
  */
-export function evaluateThreadContextSignal(
-  input: ThreadContextGuardInput,
-): OrchestratorMcpThreadContextSignal {
-  const activeProviderThread =
-    input.thread.activeProviderThreadId === null
-      ? undefined
-      : input.providerThreads.find(
-          (candidate) => candidate.id === input.thread.activeProviderThreadId,
-        );
-
-  const sessionStartOrdinal = activeProviderThread?.firstRunOrdinal ?? 1;
+export function countRunsSinceLastCompaction(input: {
+  readonly activeProviderThread: OrchestrationV2ProviderThread | undefined;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem> | undefined;
+  readonly lastCompactionRunOrdinal?: number | undefined;
+}): {
+  readonly effectiveStartOrdinal: number;
+  readonly sessionRuns: ReadonlyArray<OrchestrationV2Run>;
+} {
+  const sessionStartOrdinal = input.activeProviderThread?.firstRunOrdinal ?? 1;
   const runOrdinalById = new Map<string, number>();
   for (const run of input.runs) {
-    if (run.status !== "rolled_back") {
+    if (run.status !== "rolled_back" && (run.status !== "cancelled" || run.startedAt !== null)) {
       runOrdinalById.set(run.id, run.ordinal);
     }
   }
 
-  let lastCompactionOrdinal = 0;
+  let lastCompactionOrdinal =
+    input.lastCompactionRunOrdinal !== undefined &&
+    input.lastCompactionRunOrdinal >= sessionStartOrdinal
+      ? input.lastCompactionRunOrdinal
+      : 0;
   if (input.turnItems !== undefined) {
     for (const item of input.turnItems) {
       if (item.type !== "compaction" || item.status !== "completed" || item.runId === null) {
         continue;
       }
-      if (activeProviderThread !== undefined && item.providerThreadId !== activeProviderThread.id) {
+      if (
+        input.activeProviderThread !== undefined &&
+        item.providerThreadId !== input.activeProviderThread.id
+      ) {
         continue;
       }
       const ordinal = runOrdinalById.get(item.runId);
@@ -121,15 +135,38 @@ export function evaluateThreadContextSignal(
       run.ordinal >= effectiveStartOrdinal &&
       run.status !== "rolled_back" &&
       (run.status !== "cancelled" || run.startedAt !== null) &&
-      (activeProviderThread === undefined ||
+      (input.activeProviderThread === undefined ||
         run.providerThreadId === null ||
-        run.providerThreadId === activeProviderThread.id),
+        run.providerThreadId === input.activeProviderThread.id),
   );
-  const slicedEstimate =
-    input.totalRunCount !== undefined && input.totalRunCount > input.runs.length
-      ? Math.max(0, input.totalRunCount - effectiveStartOrdinal + 1)
-      : 0;
-  const baseRunsOnSession = Math.max(sessionRuns.length, slicedEstimate);
+  return { effectiveStartOrdinal, sessionRuns };
+}
+
+/**
+ * Computes compact context-load and baton-pass signals for a thread's current uncompacted session.
+ * Purely advisory: never blocks calls; guards against 15–20 run warm/cold prefix snowballing.
+ */
+export function evaluateThreadContextSignal(
+  input: ThreadContextGuardInput,
+): OrchestratorMcpThreadContextSignal {
+  const activeProviderThread =
+    input.thread.activeProviderThreadId === null
+      ? undefined
+      : input.providerThreads.find(
+          (candidate) => candidate.id === input.thread.activeProviderThreadId,
+        );
+
+  const { sessionRuns } = countRunsSinceLastCompaction({
+    activeProviderThread,
+    runs: input.runs,
+    turnItems: input.turnItems,
+    lastCompactionRunOrdinal: input.lastCompactionRunOrdinal,
+  });
+
+  const baseRunsOnSession =
+    input.sessionRunCount !== undefined
+      ? Math.max(0, Math.round(input.sessionRunCount))
+      : sessionRuns.length;
   const runsOnSession = baseRunsOnSession + (input.includeUpcomingRun === true ? 1 : 0);
 
   const telemetry = latestContextUsage(activeProviderThread, input.providerTurns);

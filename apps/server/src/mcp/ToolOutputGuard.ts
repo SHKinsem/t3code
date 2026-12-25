@@ -1,17 +1,45 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Spill security requires synchronous SHA-256 segment hashing, lstat symlink verification, private permissions (0700/0600), and O_CREAT|O_EXCL|O_NOFOLLOW exclusive file creation.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
+import type * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 export const DEFAULT_TOOL_OUTPUT_MAX_INLINE_BYTES = 24 * 1024;
 export const DEFAULT_TOOL_OUTPUT_MAX_INLINE_LINES = 250;
+export const DEFAULT_SPILL_MAX_FILE_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_SPILL_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_SPILL_TTL_MS = 24 * 60 * 60 * 1000;
+export const TOOL_OUTPUT_SPILL_DIR_NAME = "tool-output-spill";
+
 const DEFAULT_HEAD_LINES = 40;
 const DEFAULT_TAIL_LINES = 60;
 const DEFAULT_MAX_ERROR_LINES = 25;
-const MAX_LINE_PREVIEW_CHARS = 400;
+const MAX_LINE_PREVIEW_CODE_POINTS = 400;
+const ELLIPSIS = "…";
+const ELLIPSIS_BYTES = Buffer.byteLength(ELLIPSIS, "utf8");
 
 const KEY_ERROR_LINE_PATTERN =
   /\b(?:error|err!|fail|failed|failure|exception|traceback|panic|fatal|assertionerror|syntaxerror|typeerror|referenceerror|unhandled|segfault|ts\d{4}|e[a-z]{3,})\b|^\s*(?:✗|×|✖|FAIL\s|ERROR\s|E\s{2,})/i;
+
+const SENSITIVE_TOOL_NAME_PATTERN =
+  /(?:^|[_.:-])(?:secret|secrets|credential|credentials|password|passwd|token|auth|keychain)(?:$|[_.:-])/i;
+
+const SENSITIVE_OUTPUT_PATTERNS: ReadonlyArray<RegExp> = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+  /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /(\bAuthorization\s*:\s*Bearer\s+)[^\s"'`]+/gi,
+  /(\b(?:Set-Cookie|Cookie)\s*:\s*)[^\r\n]+/gi,
+  /(\b[A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|PRIVATE_KEY|PASSWORD|CLIENT_SECRET)\s*[:=]\s*["']?)([^\s"'`,;]{8,})/gi,
+];
 
 export interface ToolOutputSummaryOptions {
   readonly maxInlineBytes?: number | undefined;
@@ -31,12 +59,124 @@ export interface SummarizedToolOutput {
   readonly totalLines: number;
   readonly totalBytes: number;
   readonly errorLinesExtracted: number;
+  readonly sensitiveRedacted?: boolean | undefined;
 }
 
-function clipLine(line: string): string {
-  return line.length <= MAX_LINE_PREVIEW_CHARS
-    ? line
-    : `${line.slice(0, MAX_LINE_PREVIEW_CHARS - 1)}…`;
+function utf8CodePointBytes(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+/** Slices at most `maxCodePoints` full Unicode code points without splitting UTF-16 surrogate pairs. */
+export function sliceCodePoints(text: string, maxCodePoints: number): string {
+  if (maxCodePoints <= 0) return "";
+  let index = 0;
+  let count = 0;
+  while (index < text.length && count < maxCodePoints) {
+    const codePoint = text.codePointAt(index)!;
+    index += codePoint > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  return index >= text.length ? text : text.slice(0, index);
+}
+
+/**
+ * Slices a prefix of `text` whose UTF-8 byte length is strictly <= `maxBytes`,
+ * always ending on a complete Unicode code-point boundary (never producing lone surrogates).
+ */
+export function sliceUtf8ByCodePoints(
+  text: string,
+  maxBytes: number,
+): { readonly text: string; readonly bytes: number; readonly truncated: boolean } {
+  if (maxBytes <= 0) {
+    return { text: "", bytes: 0, truncated: text.length > 0 };
+  }
+  const fullBytes = Buffer.byteLength(text, "utf8");
+  if (fullBytes <= maxBytes) {
+    return { text, bytes: fullBytes, truncated: false };
+  }
+  let index = 0;
+  let bytes = 0;
+  while (index < text.length) {
+    const codePoint = text.codePointAt(index)!;
+    const stepBytes = utf8CodePointBytes(codePoint);
+    if (bytes + stepBytes > maxBytes) break;
+    bytes += stepBytes;
+    index += codePoint > 0xffff ? 2 : 1;
+  }
+  return {
+    text: text.slice(0, index),
+    bytes,
+    truncated: index < text.length,
+  };
+}
+
+/**
+ * Slices `text` starting at or after `byteOffset` (aligned forward to a full Unicode code-point
+ * boundary) with a strict UTF-8 byte cap `maxBytes`.
+ */
+export function sliceUtf8FromByteOffset(
+  text: string,
+  byteOffset: number,
+  maxBytes: number,
+): {
+  readonly text: string;
+  readonly startByteOffset: number;
+  readonly endByteOffset: number;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+} {
+  const totalBytes = Buffer.byteLength(text, "utf8");
+  const targetStart = Math.max(0, Math.floor(byteOffset));
+  if (targetStart >= totalBytes || maxBytes <= 0) {
+    return {
+      text: "",
+      startByteOffset: Math.min(targetStart, totalBytes),
+      endByteOffset: Math.min(targetStart, totalBytes),
+      totalBytes,
+      truncated: targetStart < totalBytes,
+    };
+  }
+  let index = 0;
+  let currentBytes = 0;
+  while (index < text.length && currentBytes < targetStart) {
+    const codePoint = text.codePointAt(index)!;
+    currentBytes += utf8CodePointBytes(codePoint);
+    index += codePoint > 0xffff ? 2 : 1;
+  }
+  const startIndex = index;
+  const startByteOffset = currentBytes;
+  let sliceBytes = 0;
+  while (index < text.length) {
+    const codePoint = text.codePointAt(index)!;
+    const stepBytes = utf8CodePointBytes(codePoint);
+    if (sliceBytes + stepBytes > maxBytes) break;
+    sliceBytes += stepBytes;
+    index += codePoint > 0xffff ? 2 : 1;
+  }
+  const endByteOffset = startByteOffset + sliceBytes;
+  return {
+    text: text.slice(startIndex, index),
+    startByteOffset,
+    endByteOffset,
+    totalBytes,
+    truncated: endByteOffset < totalBytes,
+  };
+}
+
+function clipLine(line: string, maxBytes?: number): string {
+  const cpClipped = sliceCodePoints(line, MAX_LINE_PREVIEW_CODE_POINTS - 1);
+  let candidate = cpClipped.length < line.length ? `${cpClipped}${ELLIPSIS}` : line;
+  if (maxBytes === undefined) return candidate;
+  if (Buffer.byteLength(candidate, "utf8") <= maxBytes) return candidate;
+  if (maxBytes <= ELLIPSIS_BYTES) {
+    return sliceUtf8ByCodePoints(candidate, maxBytes).text;
+  }
+  const body = sliceUtf8ByCodePoints(line, maxBytes - ELLIPSIS_BYTES).text;
+  candidate = `${body}${ELLIPSIS}`;
+  return candidate;
 }
 
 function fitBudget(
@@ -47,12 +187,18 @@ function fitBudget(
   readonly rendered: string;
   readonly count: number;
 } {
+  if (budgetBytes <= 0 || lines.length === 0) return { rendered: "", count: 0 };
   const kept: Array<string> = [];
   let bytes = 0;
   for (let index = 0; index < lines.length; index += 1) {
-    const formatted = `L${startLineNumber + index}: ${clipLine(lines[index]!)}`;
-    const lineBytes = Buffer.byteLength(formatted, "utf8") + (kept.length > 0 ? 1 : 0);
-    if (kept.length > 0 && bytes + lineBytes > budgetBytes) break;
+    const prefix = `L${startLineNumber + index}: `;
+    const separatorBytes = kept.length > 0 ? 1 : 0;
+    const prefixBytes = Buffer.byteLength(prefix, "utf8");
+    const availableForLine = budgetBytes - bytes - separatorBytes - prefixBytes;
+    if (availableForLine <= 0) break;
+    const formatted = `${prefix}${clipLine(lines[index]!, availableForLine)}`;
+    const lineBytes = Buffer.byteLength(formatted, "utf8") + separatorBytes;
+    if (bytes + lineBytes > budgetBytes) break;
     kept.push(formatted);
     bytes += lineBytes;
   }
@@ -67,13 +213,19 @@ function fitTailBudget(
   readonly rendered: string;
   readonly startIndex: number;
 } {
+  if (budgetBytes <= 0 || lines.length === 0) return { rendered: "", startIndex: lines.length };
   const kept: Array<string> = [];
   let bytes = 0;
   let startIndex = lines.length;
   for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const formatted = `L${startLineNumber + index}: ${clipLine(lines[index]!)}`;
-    const lineBytes = Buffer.byteLength(formatted, "utf8") + (kept.length > 0 ? 1 : 0);
-    if (kept.length > 0 && bytes + lineBytes > budgetBytes) break;
+    const prefix = `L${startLineNumber + index}: `;
+    const separatorBytes = kept.length > 0 ? 1 : 0;
+    const prefixBytes = Buffer.byteLength(prefix, "utf8");
+    const availableForLine = budgetBytes - bytes - separatorBytes - prefixBytes;
+    if (availableForLine <= 0) break;
+    const formatted = `${prefix}${clipLine(lines[index]!, availableForLine)}`;
+    const lineBytes = Buffer.byteLength(formatted, "utf8") + separatorBytes;
+    if (bytes + lineBytes > budgetBytes) break;
     kept.unshift(formatted);
     bytes += lineBytes;
     startIndex = index;
@@ -81,17 +233,60 @@ function fitTailBudget(
   return { rendered: kept.join("\n"), startIndex };
 }
 
+/** True when a tool name indicates credential/secret retrieval that must never spill to disk. */
+export function isSensitiveToolName(toolName: string | undefined): boolean {
+  if (toolName === undefined || toolName.trim().length === 0) return false;
+  return SENSITIVE_TOOL_NAME_PATTERN.test(toolName.trim());
+}
+
+/** Detects high-confidence secret/credential material in tool output. */
+export function containsSensitiveToolOutput(text: string): boolean {
+  for (const pattern of SENSITIVE_OUTPUT_PATTERNS) {
+    pattern.lastIndex = 0;
+    if (pattern.test(text)) {
+      pattern.lastIndex = 0;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Redacts detected secret/credential patterns in-place for inline previews. */
+export function redactSensitiveToolOutput(text: string): string {
+  let redacted = text;
+  for (const pattern of SENSITIVE_OUTPUT_PATTERNS) {
+    pattern.lastIndex = 0;
+    redacted = redacted.replace(pattern, (match, group1?: string, group2?: string) => {
+      if (typeof group1 === "string" && typeof group2 === "string") {
+        return `${group1}[REDACTED]`;
+      }
+      if (typeof group1 === "string" && match.startsWith(group1) && group1.length < match.length) {
+        return `${group1}[REDACTED]`;
+      }
+      return "[REDACTED]";
+    });
+    pattern.lastIndex = 0;
+  }
+  return redacted;
+}
+
 /**
  * Keeps oversized logs, test runs, or large file reads from snowballing repeated prompt prefixes.
  * Returns text unchanged when within inline bounds; otherwise returns numbered head + key errors +
- * tail summary referencing the full file path and line numbers for targeted follow-up reads.
+ * tail summary strictly bounded to `maxInlineBytes` UTF-8 bytes on valid Unicode boundaries.
  */
 export function summarizeOversizedToolOutput(
   text: string,
   options: ToolOutputSummaryOptions = {},
 ): SummarizedToolOutput {
-  const maxInlineBytes = options.maxInlineBytes ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_BYTES;
-  const maxInlineLines = options.maxInlineLines ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_LINES;
+  const maxInlineBytes = Math.max(
+    64,
+    options.maxInlineBytes ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_BYTES,
+  );
+  const maxInlineLines = Math.max(
+    1,
+    options.maxInlineLines ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_LINES,
+  );
   const totalBytes = Buffer.byteLength(text, "utf8");
   const lines = text.split(/\r?\n/);
   const totalLines = lines.length;
@@ -106,13 +301,29 @@ export function summarizeOversizedToolOutput(
     };
   }
 
+  const header = `[Output truncated to protect context budget: ${totalLines} lines, ${totalBytes} bytes${
+    options.filePath === undefined ? "" : `, full output at ${options.filePath}`
+  }]`;
+  const footer =
+    options.readHint !== undefined
+      ? options.readHint
+      : options.filePath !== undefined
+        ? `Read specific line ranges from ${options.filePath} on demand instead of loading the entire output.`
+        : undefined;
+
+  const headerBytes = Buffer.byteLength(header, "utf8");
+  const footerBytes = footer === undefined ? 0 : Buffer.byteLength(footer, "utf8") + 2;
+  // Reserve space for section headers + separators so assembled output stays within `maxInlineBytes`.
+  const reservedFramingBytes = headerBytes + footerBytes + 256;
+  const bodyBudget = Math.max(0, maxInlineBytes - reservedFramingBytes);
+
   const headTarget = Math.min(options.headLines ?? DEFAULT_HEAD_LINES, totalLines);
   const tailTarget = Math.min(options.tailLines ?? DEFAULT_TAIL_LINES, totalLines);
   const maxErrorLines = options.maxErrorLines ?? DEFAULT_MAX_ERROR_LINES;
 
-  const headBudget = Math.max(1_024, Math.floor(maxInlineBytes * 0.35));
-  const tailBudget = Math.max(1_024, Math.floor(maxInlineBytes * 0.4));
-  const errorBudget = Math.max(1_024, Math.floor(maxInlineBytes * 0.2));
+  const headBudget = Math.floor(bodyBudget * 0.4);
+  const tailBudget = Math.floor(bodyBudget * 0.4);
+  const errorBudget = Math.max(0, bodyBudget - headBudget - tailBudget);
 
   const head = fitBudget(lines.slice(0, headTarget), 1, headBudget);
   const headEndExclusive = head.count;
@@ -130,20 +341,19 @@ export function summarizeOversizedToolOutput(
     const normalized = raw.trim().replace(/\s+/g, " ");
     if (normalized.length === 0 || seenErrors.has(normalized)) continue;
     seenErrors.add(normalized);
-    const formatted = `L${index + 1}: ${clipLine(raw)}`;
-    const nextBytes = Buffer.byteLength(formatted, "utf8") + (errorEntries.length > 0 ? 1 : 0);
-    if (errorEntries.length > 0 && errorBytes + nextBytes > errorBudget) break;
+    const prefix = `L${index + 1}: `;
+    const separatorBytes = errorEntries.length > 0 ? 1 : 0;
+    const available = errorBudget - errorBytes - separatorBytes - Buffer.byteLength(prefix, "utf8");
+    if (available <= 0) break;
+    const formatted = `${prefix}${clipLine(raw, available)}`;
+    const nextBytes = Buffer.byteLength(formatted, "utf8") + separatorBytes;
+    if (errorBytes + nextBytes > errorBudget) break;
     errorEntries.push(formatted);
     errorBytes += nextBytes;
   }
 
   const omittedMiddleCount = Math.max(0, tailStartIndex - headEndExclusive);
-  const sections: Array<string> = [
-    `[Output truncated to protect context budget: ${totalLines} lines, ${totalBytes} bytes${
-      options.filePath === undefined ? "" : `, full output at ${options.filePath}`
-    }]`,
-  ];
-
+  const sections: Array<string> = [header];
   if (head.count > 0) {
     sections.push(`--- Head (L1-L${head.count}) ---\n${head.rendered}`);
   }
@@ -159,16 +369,31 @@ export function summarizeOversizedToolOutput(
   if (tailStartIndex < totalLines && tail.rendered.length > 0) {
     sections.push(`--- Tail (L${tailStartIndex + 1}-L${totalLines}) ---\n${tail.rendered}`);
   }
-  if (options.readHint !== undefined) {
-    sections.push(options.readHint);
-  } else if (options.filePath !== undefined) {
-    sections.push(
-      `Read specific line ranges from ${options.filePath} on demand instead of loading the entire output.`,
-    );
+  if (footer !== undefined) {
+    sections.push(footer);
+  }
+
+  let rendered = sections.join("\n\n");
+  if (Buffer.byteLength(rendered, "utf8") > maxInlineBytes) {
+    // Hard cap guarantee: keep header + footer when possible, otherwise slice cleanly by code points.
+    if (footer !== undefined && headerBytes + footerBytes + 4 <= maxInlineBytes) {
+      const middleBudget = maxInlineBytes - headerBytes - footerBytes - 4;
+      const bodyOnly = sections.slice(1, -1).join("\n\n");
+      const trimmedBody =
+        middleBudget > ELLIPSIS_BYTES
+          ? `${sliceUtf8ByCodePoints(bodyOnly, middleBudget - ELLIPSIS_BYTES).text}${ELLIPSIS}`
+          : "";
+      rendered = trimmedBody
+        ? `${header}\n\n${trimmedBody}\n\n${footer}`
+        : `${header}\n\n${footer}`;
+    }
+    if (Buffer.byteLength(rendered, "utf8") > maxInlineBytes) {
+      rendered = sliceUtf8ByCodePoints(rendered, maxInlineBytes).text;
+    }
   }
 
   return {
-    text: sections.join("\n\n"),
+    text: rendered,
     truncated: true,
     totalLines,
     totalBytes,
@@ -176,46 +401,406 @@ export function summarizeOversizedToolOutput(
   };
 }
 
-/** Formats a bounded explicit line slice when a caller requested a huge range in one shot. */
+/**
+ * Bounds an explicit line slice strictly within `input.maxBytes` UTF-8 bytes (including line 1),
+ * never splits UTF-16 surrogate pairs, and emits accurate `byteOffset` continuation hints.
+ */
 export function boundExplicitLineSlice(input: {
   readonly lines: ReadonlyArray<string>;
   readonly startLine: number;
   readonly totalFileLines: number;
   readonly filePath: string;
   readonly maxBytes: number;
-}): { readonly content: string; readonly truncated: boolean } {
+  readonly byteOffset?: number | undefined;
+}): {
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly nextByteOffset?: number | undefined;
+} {
+  const maxBytes = Math.max(64, Math.floor(input.maxBytes));
+  const byteOffset =
+    input.byteOffset !== undefined && Number.isFinite(input.byteOffset) && input.byteOffset > 0
+      ? Math.floor(input.byteOffset)
+      : 0;
+
+  if (input.lines.length === 0) {
+    return { content: "", truncated: false };
+  }
+
+  // Offset-based continuation into a single oversized line.
+  if (byteOffset > 0) {
+    const firstLine = input.lines[0]!;
+    const lineTotalBytes = Buffer.byteLength(firstLine, "utf8");
+    const makeSingleLineNotice = (endOffset: number): string => {
+      const nextLineHint =
+        input.startLine < input.totalFileLines ? ` or line=${input.startLine + 1}` : "";
+      return `\n\n[Line ${input.startLine} truncated at byteOffset=${endOffset}/${lineTotalBytes} of ${input.totalFileLines} total line(s) in ${input.filePath}. Continue with line=${input.startLine}, byteOffset=${endOffset}${nextLineHint}.]`;
+    };
+    const probeNotice = makeSingleLineNotice(lineTotalBytes);
+    const probeNoticeBytes = Buffer.byteLength(probeNotice, "utf8");
+    const availableForContent = Math.max(0, maxBytes - probeNoticeBytes);
+    const sliced = sliceUtf8FromByteOffset(firstLine, byteOffset, availableForContent);
+    if (!sliced.truncated) {
+      return { content: sliced.text, truncated: false };
+    }
+    const notice = makeSingleLineNotice(sliced.endByteOffset);
+    const combined = `${sliced.text}${notice}`;
+    const finalContent =
+      Buffer.byteLength(combined, "utf8") <= maxBytes
+        ? combined
+        : sliceUtf8ByCodePoints(combined, maxBytes).text;
+    return {
+      content: finalContent,
+      truncated: true,
+      nextByteOffset: sliced.endByteOffset,
+    };
+  }
+
   const joined = input.lines.join("\n");
-  if (Buffer.byteLength(joined, "utf8") <= input.maxBytes) {
+  if (Buffer.byteLength(joined, "utf8") <= maxBytes) {
     return { content: joined, truncated: false };
   }
+
+  // First check whether line 0 itself exceeds available budget after reserving notice bytes.
+  const firstLine = input.lines[0]!;
+  const firstLineBytes = Buffer.byteLength(firstLine, "utf8");
+  const makeMultiLineNotice = (keptLines: number, keptBytes: number): string => {
+    const nextLine = input.startLine + keptLines;
+    const continuation =
+      nextLine <= input.totalFileLines
+        ? ` Continue with line=${nextLine} and a smaller limit.`
+        : "";
+    return `\n\n[Read slice truncated at ${keptLines} line(s) (${keptBytes} bytes) of ${input.totalFileLines} total line(s) in ${input.filePath}.${continuation}]`;
+  };
+  const maxMultiLineNoticeBytes = Buffer.byteLength(
+    makeMultiLineNotice(input.lines.length, maxBytes),
+    "utf8",
+  );
+
+  if (firstLineBytes + maxMultiLineNoticeBytes > maxBytes) {
+    const makeOversizedFirstLineNotice = (endOffset: number): string => {
+      const nextLineHint =
+        input.startLine < input.totalFileLines ? ` or line=${input.startLine + 1}` : "";
+      return `\n\n[Line ${input.startLine} truncated at ${endOffset}/${firstLineBytes} UTF-8 bytes of ${input.totalFileLines} total line(s) in ${input.filePath}. Continue with line=${input.startLine}, byteOffset=${endOffset}${nextLineHint}.]`;
+    };
+    const worstNoticeBytes = Buffer.byteLength(
+      makeOversizedFirstLineNotice(firstLineBytes),
+      "utf8",
+    );
+    const availableForLine = Math.max(0, maxBytes - worstNoticeBytes);
+    const sliced = sliceUtf8ByCodePoints(firstLine, availableForLine);
+    const notice = makeOversizedFirstLineNotice(sliced.bytes);
+    let combined = `${sliced.text}${notice}`;
+    if (Buffer.byteLength(combined, "utf8") > maxBytes) {
+      const exactBudget = Math.max(0, maxBytes - Buffer.byteLength(notice, "utf8"));
+      const resliced = sliceUtf8ByCodePoints(firstLine, exactBudget);
+      combined = `${resliced.text}${makeOversizedFirstLineNotice(resliced.bytes)}`;
+      if (Buffer.byteLength(combined, "utf8") > maxBytes) {
+        combined = sliceUtf8ByCodePoints(combined, maxBytes).text;
+      }
+      return { content: combined, truncated: true, nextByteOffset: resliced.bytes };
+    }
+    return { content: combined, truncated: true, nextByteOffset: sliced.bytes };
+  }
+
   const kept: Array<string> = [];
   let bytes = 0;
   for (let index = 0; index < input.lines.length; index += 1) {
     const line = input.lines[index]!;
-    const lineBytes = Buffer.byteLength(line, "utf8") + (kept.length > 0 ? 1 : 0);
-    if (kept.length > 0 && bytes + lineBytes > input.maxBytes - 256) break;
+    const separatorBytes = kept.length > 0 ? 1 : 0;
+    const lineBytes = Buffer.byteLength(line, "utf8") + separatorBytes;
+    const notice = makeMultiLineNotice(kept.length + 1, bytes + lineBytes);
+    const noticeBytes = Buffer.byteLength(notice, "utf8");
+    if (bytes + lineBytes + noticeBytes > maxBytes) break;
     kept.push(line);
     bytes += lineBytes;
   }
-  const nextLine = input.startLine + kept.length;
-  const notice = `\n\n[Read slice truncated at ${kept.length} lines (${bytes} bytes) of ${input.totalFileLines} total lines in ${input.filePath}. Continue with line=${nextLine} and a smaller limit.]`;
-  return { content: `${kept.join("\n")}${notice}`, truncated: true };
+
+  const notice = makeMultiLineNotice(kept.length, bytes);
+  let combined = `${kept.join("\n")}${notice}`;
+  if (Buffer.byteLength(combined, "utf8") > maxBytes) {
+    combined = sliceUtf8ByCodePoints(combined, maxBytes).text;
+  }
+  return { content: combined, truncated: true };
+}
+
+/** Produces a deterministic, collision-free, path-traversal-proof directory segment. */
+export function safeSpillSegment(id: string): string {
+  const cleanPrefix = id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "scope";
+  const digest = NodeCrypto.createHash("sha256").update(id).digest("hex").slice(0, 16);
+  return `${cleanPrefix}-${digest}`;
+}
+
+/** Computes the isolated spill root and per-(project, thread) directory path. */
+export function spillDirectoryForThread(input: {
+  readonly stateDir: string;
+  readonly projectId: string;
+  readonly threadId: string;
+  readonly path: Path.Path;
+}): {
+  readonly spillRoot: string;
+  readonly projectDir: string;
+  readonly threadDir: string;
+} {
+  const spillRoot = input.path.join(input.stateDir, TOOL_OUTPUT_SPILL_DIR_NAME);
+  const projectDir = input.path.join(spillRoot, safeSpillSegment(input.projectId));
+  const threadDir = input.path.join(projectDir, safeSpillSegment(input.threadId));
+  return { spillRoot, projectDir, threadDir };
+}
+
+/**
+ * Resolves the canonical thread-private spill directory ONLY if `spillRoot`, `projectDir`, and
+ * `threadDir` already exist as real, non-symlink directories contained within `spillRoot`.
+ * Never creates directories and never follows symlinks.
+ */
+export const resolveAuthorizedThreadSpillRoot = Effect.fn(
+  "ToolOutputGuard.resolveAuthorizedThreadSpillRoot",
+)(function* (input: {
+  readonly stateDir: string;
+  readonly projectId: string;
+  readonly threadId: string;
+  readonly path: Path.Path;
+}): Effect.fn.Return<string | undefined> {
+  const { spillRoot, projectDir, threadDir } = spillDirectoryForThread(input);
+  return yield* Effect.promise(async (): Promise<string | undefined> => {
+    try {
+      for (const dir of [spillRoot, projectDir, threadDir]) {
+        const stat = await NodeFSP.lstat(dir);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) return undefined;
+      }
+      const canonicalRoot = await NodeFSP.realpath(spillRoot);
+      const canonicalThread = await NodeFSP.realpath(threadDir);
+      return isInsideCanonicalDir(input.path, canonicalRoot, canonicalThread)
+        ? canonicalThread
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+});
+
+function isInsideCanonicalDir(path: Path.Path, root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return (
+    relative === "" ||
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
+/**
+ * Ensures every directory segment from `baseDir` down to `targetDir` exists with private `0o700`
+ * permissions and contains NO symbolic links or non-directory redirects.
+ */
+async function ensurePrivateNoSymlinkDirChain(
+  path: Path.Path,
+  baseDir: string,
+  segments: ReadonlyArray<string>,
+): Promise<string | null> {
+  const checkOrCreateDir = async (dirPath: string): Promise<boolean> => {
+    try {
+      const stat = await NodeFSP.lstat(dirPath);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+      await NodeFSP.chmod(dirPath, 0o700).catch(() => {});
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "ENOENT") return false;
+      try {
+        await NodeFSP.mkdir(dirPath, { mode: 0o700 });
+      } catch (mkdirError) {
+        const mkdirCode = (mkdirError as NodeJS.ErrnoException | null)?.code;
+        if (mkdirCode !== "EEXIST") return false;
+      }
+      try {
+        const created = await NodeFSP.lstat(dirPath);
+        if (created.isSymbolicLink() || !created.isDirectory()) return false;
+        await NodeFSP.chmod(dirPath, 0o700).catch(() => {});
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+
+  if (!(await checkOrCreateDir(baseDir))) return null;
+  let canonicalBase: string;
+  try {
+    canonicalBase = await NodeFSP.realpath(baseDir);
+  } catch {
+    return null;
+  }
+
+  let current = baseDir;
+  for (const segment of segments) {
+    if (segment.length === 0 || segment === "." || segment === ".." || segment.includes(path.sep)) {
+      return null;
+    }
+    current = path.join(current, segment);
+    if (!(await checkOrCreateDir(current))) return null;
+  }
+
+  try {
+    const canonicalTarget = await NodeFSP.realpath(current);
+    if (!isInsideCanonicalDir(path, canonicalBase, canonicalTarget)) return null;
+    return canonicalTarget;
+  } catch {
+    return null;
+  }
+}
+
+interface SpillFileEntry {
+  readonly filePath: string;
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+/**
+ * Walks `spillRoot` without following symlinks, removes expired files (older than `ttlMs`) and
+ * empty subdirectories, then evicts oldest files until `remainingBytes + incomingBytes <= maxTotalBytes`.
+ */
+export async function pruneSpillRoot(input: {
+  readonly spillRoot: string;
+  readonly incomingBytes: number;
+  readonly maxTotalBytes: number;
+  readonly ttlMs: number;
+  readonly nowMs: number;
+  readonly path: Path.Path;
+}): Promise<{
+  readonly allowed: boolean;
+  readonly remainingBytes: number;
+  readonly deletedCount: number;
+}> {
+  const entries: Array<SpillFileEntry> = [];
+  let deletedCount = 0;
+
+  const walk = async (dir: string, depth: number): Promise<boolean> => {
+    let dirents: Array<NodeFS.Dirent>;
+    try {
+      const stat = await NodeFSP.lstat(dir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+      dirents = await NodeFSP.readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    let hasLiveChild = false;
+    for (const dirent of dirents) {
+      if (dirent.isSymbolicLink()) continue;
+      const fullPath = input.path.join(dir, dirent.name);
+      try {
+        const stat = await NodeFSP.lstat(fullPath);
+        if (stat.isSymbolicLink()) continue;
+        if (stat.isDirectory()) {
+          const childLive = await walk(fullPath, depth + 1);
+          if (!childLive) {
+            await NodeFSP.rmdir(fullPath).catch(() => {});
+          } else {
+            hasLiveChild = true;
+          }
+        } else if (stat.isFile()) {
+          if (input.ttlMs > 0 && input.nowMs - stat.mtimeMs >= input.ttlMs) {
+            await NodeFSP.unlink(fullPath).catch(() => {});
+            deletedCount += 1;
+          } else {
+            entries.push({ filePath: fullPath, size: stat.size, mtimeMs: stat.mtimeMs });
+            hasLiveChild = true;
+          }
+        }
+      } catch {
+        // Ignore racing deletions.
+      }
+    }
+    return depth === 0 ? true : hasLiveChild;
+  };
+
+  await walk(input.spillRoot, 0);
+
+  let totalBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
+  if (input.incomingBytes > input.maxTotalBytes) {
+    return { allowed: false, remainingBytes: totalBytes, deletedCount };
+  }
+  if (totalBytes + input.incomingBytes > input.maxTotalBytes) {
+    entries.sort((left, right) => left.mtimeMs - right.mtimeMs);
+    for (const entry of entries) {
+      if (totalBytes + input.incomingBytes <= input.maxTotalBytes) break;
+      try {
+        await NodeFSP.unlink(entry.filePath);
+        totalBytes = Math.max(0, totalBytes - entry.size);
+        deletedCount += 1;
+      } catch {
+        // Ignore already-deleted files.
+      }
+    }
+  }
+
+  return {
+    allowed: totalBytes + input.incomingBytes <= input.maxTotalBytes,
+    remainingBytes: totalBytes,
+    deletedCount,
+  };
+}
+
+/** Exclusively creates and writes a private (`0o600`) spill file without following symlinks. */
+async function writeExclusivePrivateSpillFile(filePath: string, content: string): Promise<boolean> {
+  const flags =
+    NodeFS.constants.O_WRONLY |
+    NodeFS.constants.O_CREAT |
+    NodeFS.constants.O_EXCL |
+    (NodeFS.constants.O_NOFOLLOW ?? 0);
+  let handle: NodeFSP.FileHandle | undefined;
+  try {
+    handle = await NodeFSP.open(filePath, flags, 0o600);
+    await handle.writeFile(content, "utf8");
+    await handle.chmod(0o600).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (handle !== undefined) {
+      await handle.close().catch(() => {});
+    }
+  }
+}
+
+export interface SpillOversizedTextInput {
+  readonly text: string;
+  /** Legacy direct directory (still verified symlink-free + private). Prefer `stateDir` + `projectId` + `threadId`. */
+  readonly spillDir?: string | undefined;
+  /** Server state directory used with `projectId` + `threadId` for isolated spill storage. */
+  readonly stateDir?: string | undefined;
+  /** Optional explicit spill root override (defaults to `<stateDir>/tool-output-spill`). */
+  readonly spillRoot?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly prefix?: string | undefined;
+  readonly toolName?: string | undefined;
+  readonly maxInlineBytes?: number | undefined;
+  readonly maxInlineLines?: number | undefined;
+  readonly maxFileBytes?: number | undefined;
+  readonly maxTotalBytes?: number | undefined;
+  readonly ttlMs?: number | undefined;
+  readonly nowMs?: number | undefined;
 }
 
 export const spillOversizedTextOutput = Effect.fn("ToolOutputGuard.spillOversizedTextOutput")(
-  function* (input: {
-    readonly text: string;
-    readonly spillDir: string;
-    readonly prefix?: string | undefined;
-    readonly maxInlineBytes?: number | undefined;
-    readonly maxInlineLines?: number | undefined;
-  }): Effect.fn.Return<
+  function* (
+    input: SpillOversizedTextInput,
+  ): Effect.fn.Return<
     SummarizedToolOutput & { readonly spillPath?: string },
     never,
     FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
   > {
-    const maxInlineBytes = input.maxInlineBytes ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_BYTES;
-    const maxInlineLines = input.maxInlineLines ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_LINES;
+    const maxInlineBytes = Math.max(
+      64,
+      input.maxInlineBytes ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_BYTES,
+    );
+    const maxInlineLines = Math.max(
+      1,
+      input.maxInlineLines ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_LINES,
+    );
+    const maxFileBytes = input.maxFileBytes ?? DEFAULT_SPILL_MAX_FILE_BYTES;
+    const maxTotalBytes = input.maxTotalBytes ?? DEFAULT_SPILL_MAX_TOTAL_BYTES;
+    const ttlMs = input.ttlMs ?? DEFAULT_SPILL_TTL_MS;
+
     const totalBytes = Buffer.byteLength(input.text, "utf8");
     const lineCount = input.text.split(/\r?\n/).length;
     if (totalBytes <= maxInlineBytes && lineCount <= maxInlineLines) {
@@ -228,24 +813,306 @@ export const spillOversizedTextOutput = Effect.fn("ToolOutputGuard.spillOversize
       };
     }
 
-    const fs = yield* FileSystem.FileSystem;
+    // Sensitive content boundary: never persist credentials/secrets to disk; redact inline preview.
+    if (
+      isSensitiveToolName(input.toolName ?? input.prefix) ||
+      containsSensitiveToolOutput(input.text)
+    ) {
+      const redactedText = redactSensitiveToolOutput(input.text);
+      const summary = summarizeOversizedToolOutput(redactedText, {
+        maxInlineBytes,
+        maxInlineLines,
+        readHint: "Sensitive content detected: output was redacted and not persisted to disk.",
+      });
+      return { ...summary, sensitiveRedacted: true };
+    }
+
+    // Per-file quota check: never dump unbounded payloads to disk.
+    if (totalBytes > maxFileBytes) {
+      return summarizeOversizedToolOutput(input.text, {
+        maxInlineBytes,
+        maxInlineLines,
+        readHint: `Full output (${totalBytes} bytes) exceeded the per-file spill quota (${maxFileBytes} bytes) and was not saved to disk.`,
+      });
+    }
+
     const path = yield* Path.Path;
     const random = yield* SecureRandom.SecureRandom;
-    const id = yield* random.uuidV4();
-    const safePrefix = (input.prefix ?? "tool-output").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48);
-    const spillPath = path.join(input.spillDir, `${safePrefix}-${id}.log`);
+    const nowMs = input.nowMs ?? (yield* Clock.currentTimeMillis);
 
-    const written = yield* fs.makeDirectory(input.spillDir, { recursive: true }).pipe(
-      Effect.andThen(fs.writeFileString(spillPath, input.text)),
-      Effect.as(true),
-      Effect.catchCause(() => Effect.succeed(false)),
-    );
+    let spillRoot: string | undefined;
+    let relativeSegments: ReadonlyArray<string> = [];
+    if (input.projectId !== undefined && input.threadId !== undefined) {
+      spillRoot =
+        input.spillRoot ??
+        (input.stateDir !== undefined
+          ? path.join(input.stateDir, TOOL_OUTPUT_SPILL_DIR_NAME)
+          : undefined);
+      if (spillRoot !== undefined) {
+        relativeSegments = [safeSpillSegment(input.projectId), safeSpillSegment(input.threadId)];
+      }
+    } else if (input.spillDir !== undefined) {
+      spillRoot = input.spillRoot ?? input.spillDir;
+      if (input.spillRoot !== undefined && input.spillRoot !== input.spillDir) {
+        const rel = path.relative(input.spillRoot, input.spillDir);
+        if (rel === "" || rel === ".") {
+          relativeSegments = [];
+        } else if (rel.startsWith("..") || path.isAbsolute(rel)) {
+          spillRoot = undefined;
+        } else {
+          relativeSegments = rel.split(path.sep);
+        }
+      }
+    }
+
+    if (spillRoot === undefined) {
+      return summarizeOversizedToolOutput(input.text, {
+        maxInlineBytes,
+        maxInlineLines,
+      });
+    }
+
+    const id = yield* random.uuidV4();
+    const safePrefix = (input.prefix ?? input.toolName ?? "tool-output")
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 48);
+
+    const writtenPath = yield* Effect.promise(async (): Promise<string | undefined> => {
+      // Verify no symlink exists on any directory segment from spillRoot down to threadDir.
+      const canonicalTargetDir = await ensurePrivateNoSymlinkDirChain(
+        path,
+        spillRoot,
+        relativeSegments,
+      );
+      if (canonicalTargetDir === null) return undefined;
+
+      // Enforce TTL and global disk capacity quota across spillRoot before writing.
+      const pruneResult = await pruneSpillRoot({
+        spillRoot,
+        incomingBytes: totalBytes,
+        maxTotalBytes,
+        ttlMs,
+        nowMs,
+        path,
+      });
+      if (!pruneResult.allowed) return undefined;
+
+      // Re-ensure target directory in case pruning removed an empty leaf directory.
+      const recheckedDir = await ensurePrivateNoSymlinkDirChain(path, spillRoot, relativeSegments);
+      if (recheckedDir === null) return undefined;
+
+      const spillPath = path.join(recheckedDir, `${safePrefix}-${id}.log`);
+      const created = await writeExclusivePrivateSpillFile(spillPath, input.text);
+      return created ? spillPath : undefined;
+    }).pipe(Effect.catchCause(() => Effect.undefined));
 
     const summary = summarizeOversizedToolOutput(input.text, {
       maxInlineBytes,
       maxInlineLines,
-      ...(written ? { filePath: spillPath } : {}),
+      ...(writtenPath === undefined ? {} : { filePath: writtenPath }),
     });
-    return written ? { ...summary, spillPath } : summary;
+    return writtenPath === undefined ? summary : { ...summary, spillPath: writtenPath };
+  },
+);
+
+export type McpLikeContentBlock =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: string; readonly [key: string]: unknown };
+
+/**
+ * Enforces a combined UTF-8 byte cap and combined line cap across ALL text blocks of an MCP tool
+ * result (preventing multi-block responses from multiplying past the inline budget).
+ */
+export const boundMcpTextBlocks = Effect.fn("ToolOutputGuard.boundMcpTextBlocks")(function* <
+  Block extends McpLikeContentBlock,
+>(input: {
+  readonly blocks: ReadonlyArray<Block>;
+  readonly maxTotalBytes: number;
+  readonly maxTotalLines: number;
+  readonly toolName?: string | undefined;
+  readonly stateDir?: string | undefined;
+  readonly spillRoot?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly maxFileBytes?: number | undefined;
+  readonly maxTotalSpillBytes?: number | undefined;
+  readonly ttlMs?: number | undefined;
+  readonly allowSpill?: boolean | undefined;
+}): Effect.fn.Return<
+  {
+    readonly blocks: ReadonlyArray<Block>;
+    readonly truncated: boolean;
+    readonly spillPath?: string;
+  },
+  never,
+  FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+> {
+  const textBlocks: Array<{ readonly index: number; readonly text: string }> = [];
+  let totalBytes = 0;
+  let totalLines = 0;
+  for (let index = 0; index < input.blocks.length; index += 1) {
+    const block = input.blocks[index]!;
+    if (block.type === "text" && typeof block.text === "string") {
+      textBlocks.push({ index, text: block.text });
+      totalBytes += Buffer.byteLength(block.text, "utf8");
+      totalLines += block.text.split(/\r?\n/).length;
+    }
+  }
+
+  if (
+    textBlocks.length === 0 ||
+    (totalBytes <= input.maxTotalBytes && totalLines <= input.maxTotalLines)
+  ) {
+    return { blocks: input.blocks, truncated: false };
+  }
+
+  const combinedText =
+    textBlocks.length === 1
+      ? textBlocks[0]!.text
+      : textBlocks
+          .map((entry, i) => `--- [Text block ${i + 1}/${textBlocks.length}] ---\n${entry.text}`)
+          .join("\n\n");
+
+  const canSpill =
+    input.allowSpill !== false &&
+    input.projectId !== undefined &&
+    input.threadId !== undefined &&
+    (input.stateDir !== undefined || input.spillRoot !== undefined);
+
+  const bounded = canSpill
+    ? yield* spillOversizedTextOutput({
+        text: combinedText,
+        stateDir: input.stateDir,
+        spillRoot: input.spillRoot,
+        projectId: input.projectId,
+        threadId: input.threadId,
+        prefix: input.toolName,
+        toolName: input.toolName,
+        maxInlineBytes: input.maxTotalBytes,
+        maxInlineLines: input.maxTotalLines,
+        maxFileBytes: input.maxFileBytes,
+        maxTotalBytes: input.maxTotalSpillBytes,
+        ttlMs: input.ttlMs,
+      })
+    : (() => {
+        const sensitive =
+          isSensitiveToolName(input.toolName) || containsSensitiveToolOutput(combinedText);
+        const targetText = sensitive ? redactSensitiveToolOutput(combinedText) : combinedText;
+        return summarizeOversizedToolOutput(targetText, {
+          maxInlineBytes: input.maxTotalBytes,
+          maxInlineLines: input.maxTotalLines,
+          ...(sensitive
+            ? {
+                readHint:
+                  "Sensitive content detected: output was redacted and not persisted to disk.",
+              }
+            : {}),
+        });
+      })();
+
+  // Replace all text blocks with a single strictly bounded text block, keeping non-text blocks intact.
+  const firstTextIndex = textBlocks[0]!.index;
+  const nextBlocks: Array<Block> = [];
+  for (let index = 0; index < input.blocks.length; index += 1) {
+    const block = input.blocks[index]!;
+    if (block.type === "text") {
+      if (index === firstTextIndex) {
+        nextBlocks.push({ ...block, text: bounded.text });
+      }
+      continue;
+    }
+    nextBlocks.push(block);
+  }
+  const spillPath =
+    "spillPath" in bounded && typeof bounded.spillPath === "string" ? bounded.spillPath : undefined;
+  return {
+    blocks: nextBlocks,
+    truncated: true,
+    ...(spillPath === undefined ? {} : { spillPath }),
+  };
+});
+
+/**
+ * Controlled authorized read-back strictly confined to the caller's own `(projectId, threadId)`
+ * spill directory: rejects symlinks, path traversal, other threads/projects, and non-regular files.
+ */
+export const readAuthorizedSpillFile = Effect.fn("ToolOutputGuard.readAuthorizedSpillFile")(
+  function* (input: {
+    readonly stateDir: string;
+    readonly projectId: string;
+    readonly threadId: string;
+    readonly filePath: string;
+    readonly line?: number | undefined;
+    readonly limit?: number | undefined;
+    readonly byteOffset?: number | undefined;
+    readonly maxBytes?: number | undefined;
+  }): Effect.fn.Return<
+    | { readonly ok: true; readonly content: string; readonly truncated: boolean }
+    | { readonly ok: false; readonly reason: string },
+    never,
+    Path.Path
+  > {
+    const path = yield* Path.Path;
+    const { spillRoot, projectDir, threadDir } = spillDirectoryForThread({
+      stateDir: input.stateDir,
+      projectId: input.projectId,
+      threadId: input.threadId,
+      path,
+    });
+    const maxBytes = input.maxBytes ?? DEFAULT_TOOL_OUTPUT_MAX_INLINE_BYTES;
+    return yield* Effect.promise(async () => {
+      try {
+        for (const dir of [spillRoot, projectDir, threadDir]) {
+          const stat = await NodeFSP.lstat(dir);
+          if (stat.isSymbolicLink() || !stat.isDirectory()) {
+            return { ok: false as const, reason: "Spill directory chain is invalid." };
+          }
+        }
+        const canonicalThreadDir = await NodeFSP.realpath(threadDir);
+        const resolved = path.resolve(input.filePath);
+        if (!isInsideCanonicalDir(path, canonicalThreadDir, resolved)) {
+          return {
+            ok: false as const,
+            reason: "Requested file is outside this thread's spill scope.",
+          };
+        }
+        // Reject symlinks on every path component from threadDir to target file.
+        const rel = path.relative(canonicalThreadDir, resolved);
+        if (rel.length === 0 || rel.startsWith("..") || path.isAbsolute(rel)) {
+          return {
+            ok: false as const,
+            reason: "Requested file is outside this thread's spill scope.",
+          };
+        }
+        let cursor = canonicalThreadDir;
+        for (const segment of rel.split(path.sep)) {
+          cursor = path.join(cursor, segment);
+          const segStat = await NodeFSP.lstat(cursor);
+          if (segStat.isSymbolicLink()) {
+            return { ok: false as const, reason: "Symlinks are forbidden inside spill storage." };
+          }
+        }
+        const targetStat = await NodeFSP.lstat(resolved);
+        if (!targetStat.isFile()) {
+          return { ok: false as const, reason: "Target is not a regular spill file." };
+        }
+        const raw = await NodeFSP.readFile(resolved, "utf8");
+        const lines = raw.split(/\r?\n/);
+        const start = Math.max(0, (input.line ?? 1) - 1);
+        const end =
+          input.limit === undefined ? lines.length : Math.min(lines.length, start + input.limit);
+        const bounded = boundExplicitLineSlice({
+          lines: lines.slice(start, end),
+          startLine: start + 1,
+          totalFileLines: lines.length,
+          filePath: resolved,
+          maxBytes,
+          byteOffset: input.byteOffset,
+        });
+        return { ok: true as const, content: bounded.content, truncated: bounded.truncated };
+      } catch {
+        return { ok: false as const, reason: "Spill file could not be read." };
+      }
+    });
   },
 );

@@ -367,6 +367,10 @@ const requiredScopesForRpcCall = (
   if (method === WS_METHODS.serverRetryResourceTelemetry) {
     return [AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope];
   }
+  // Thread usage returns thread titles, project IDs, and thread IDs alongside diagnostics metrics.
+  if (method === WS_METHODS.serverGetThreadUsageSummary) {
+    return [AuthOrchestrationReadScope, AuthDiagnosticsReadScope];
+  }
   if (method === WS_METHODS.assetsCreateUrl) {
     const { resource } = decodeAssetCreateUrlInput(payload);
     return [
