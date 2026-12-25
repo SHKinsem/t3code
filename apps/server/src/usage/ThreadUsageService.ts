@@ -41,8 +41,25 @@ const MAX_SESSION_LIMIT = 200;
 export const MAX_PROVIDER_MODEL_BREAKDOWN = 50;
 const ANTIGRAVITY_ENRICH_MAX_STALE_MS = 30_000;
 const ROLE_ORDER: ReadonlyArray<ThreadUsageRole> = ["coordinator", "worker", "standard"];
+const SYNTHETIC_ORDINAL_NATIVE_TURN_ID_PATTERN = /:turn:\d+$/i;
 const decodeAntigravitySettings = Schema.decodeUnknownOption(AntigravitySettings);
 const encodeStringArrayJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+function normalizeTimestampKey(value: string | null): string {
+  if (value === null) return "";
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return "";
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? String(parsed) : trimmed;
+}
+
+function isStrongNativeTurnId(row: TurnUsageRow): boolean {
+  if (row.nativeTurnId === null || row.nativeTurnId.length === 0) return false;
+  if (row.nativeTurnStrength !== "strong") return false;
+  // Defense-in-depth: never treat per-provider-thread ordinal synthetic IDs as globally unique.
+  if (SYNTHETIC_ORDINAL_NATIVE_TURN_ID_PATTERN.test(row.nativeTurnId)) return false;
+  return true;
+}
 
 export interface ThreadUsageReadOptions {
   /**
@@ -213,7 +230,9 @@ interface TurnUsageRow {
   readonly providerThreadId: string;
   readonly nodeId: string;
   readonly runAttemptId: string | null;
+  readonly runId: string | null;
   readonly nativeTurnId: string | null;
+  readonly nativeTurnStrength: string | null;
   readonly ordinal: number;
   readonly startedAt: string | null;
   readonly completedAt: string | null;
@@ -516,7 +535,9 @@ const make = Effect.gen(function* () {
                 turn.provider_thread_id AS providerThreadId,
                 turn.node_id AS nodeId,
                 turn.run_attempt_id AS runAttemptId,
+                COALESCE(ra.run_id, n.run_id) AS runId,
                 NULLIF(trim(json_extract(turn.payload_json, '$.nativeTurnRef.nativeId')), '') AS nativeTurnId,
+                NULLIF(trim(json_extract(turn.payload_json, '$.nativeTurnRef.strength')), '') AS nativeTurnStrength,
                 turn.ordinal AS ordinal,
                 COALESCE(json_extract(turn.payload_json, '$.startedAt'), turn.started_at) AS startedAt,
                 COALESCE(
@@ -539,6 +560,10 @@ const make = Effect.gen(function* () {
                 ON pt.provider_thread_id = turn.provider_thread_id
               INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
               INNER JOIN projection_projects p ON p.project_id = t.project_id
+              LEFT JOIN orchestration_v2_projection_run_attempts ra
+                ON ra.attempt_id = turn.run_attempt_id
+              LEFT JOIN orchestration_v2_projection_nodes n
+                ON n.node_id = turn.node_id
               WHERE p.deleted_at IS NULL
                 AND t.deleted_at IS NULL
                 AND (
@@ -574,7 +599,9 @@ const make = Effect.gen(function* () {
                 providerThreadId,
                 nodeId,
                 runAttemptId,
+                runId,
                 nativeTurnId,
+                nativeTurnStrength,
                 ordinal,
                 startedAt,
                 completedAt,
@@ -592,7 +619,9 @@ const make = Effect.gen(function* () {
               providerThreadId AS "providerThreadId",
               nodeId AS "nodeId",
               runAttemptId AS "runAttemptId",
+              runId AS "runId",
               nativeTurnId AS "nativeTurnId",
+              nativeTurnStrength AS "nativeTurnStrength",
               ordinal AS "ordinal",
               startedAt AS "startedAt",
               completedAt AS "completedAt",
@@ -1055,18 +1084,22 @@ const make = Effect.gen(function* () {
           continue;
         }
 
-        let seenTurnsForSession: Set<string> | undefined;
+        let seenTurnsForScope: Set<string>;
         if (nativeId !== null) {
           const nativeSessionKey = `${ptInstanceId}\0${nativeId}`;
-          seenTurnsForSession = seenTurnsByNativeSession.get(nativeSessionKey);
-          if (seenTurnsForSession === undefined) {
-            seenTurnsForSession = new Set();
-            seenTurnsByNativeSession.set(nativeSessionKey, seenTurnsForSession);
+          let existing = seenTurnsByNativeSession.get(nativeSessionKey);
+          if (existing === undefined) {
+            existing = new Set();
+            seenTurnsByNativeSession.set(nativeSessionKey, existing);
           }
+          seenTurnsForScope = existing;
+        } else {
+          seenTurnsForScope = new Set();
         }
 
         // Per-provider-thread occurrence counter keeps repeated identical turns within one
-        // provider_thread distinct while deduplicating replayed copies across sibling provider_threads.
+        // provider_thread distinct when no native turn ID is present, while deduplicating
+        // replayed copies across sibling provider_threads.
         const occurrenceByFingerprint = new Map<string, number>();
         const turnRows = turnsByProviderThread.get(pt.providerThreadId) ?? [];
         for (const row of turnRows) {
@@ -1079,24 +1112,39 @@ const make = Effect.gen(function* () {
           const zeroCacheTurns = toNonNegInt(row.zeroCacheTurn);
           if (totalInput === 0 && output === 0) continue;
 
-          if (seenTurnsForSession !== undefined) {
-            let turnDedupeKey: string;
-            if (row.nativeTurnId !== null && row.nativeTurnId.length > 0) {
-              turnDedupeKey = `native:${row.nativeTurnId}`;
+          const startedKey = normalizeTimestampKey(row.startedAt);
+          const completedKey = normalizeTimestampKey(row.completedAt);
+          let turnDedupeKey: string;
+          if (isStrongNativeTurnId(row)) {
+            // Only reliable strong native turn IDs deduplicate directly across provider_threads.
+            turnDedupeKey = `native-strong:${row.nativeTurnId}`;
+          } else if (row.nativeTurnId !== null && row.nativeTurnId.length > 0) {
+            // Weak/synthetic native turn IDs (e.g. ACP `<sessionId>:turn:<ordinal>`) can collide
+            // across independent attempts or resumed provider_threads on the same native session.
+            // Scope deduplication by execution ownership and time boundary so distinct attempts
+            // are never merged while duplicate records of the same turn still deduplicate.
+            if (row.runAttemptId !== null && row.runAttemptId.length > 0) {
+              const timeBoundary = startedKey || completedKey;
+              turnDedupeKey = `native-weak:${row.nativeTurnId}\0run:${row.runId ?? ""}\0attempt:${row.runAttemptId}\0${timeBoundary}`;
+            } else if (row.runId !== null && row.runId.length > 0) {
+              turnDedupeKey = `native-weak:${row.nativeTurnId}\0run:${row.runId}\0node:${row.nodeId}\0${startedKey}\0${completedKey}`;
             } else {
-              const baseFingerprint =
-                row.runAttemptId !== null && row.runAttemptId.length > 0
-                  ? `attempt:${row.runAttemptId}\0${row.startedAt ?? ""}\0${row.completedAt ?? ""}\0${row.model}\0${totalInput}\0${cached}\0${cacheCreation}\0${output}\0${reasoning}`
-                  : `turn:${row.nodeId}\0${row.startedAt ?? ""}\0${row.completedAt ?? ""}\0${row.model}\0${totalInput}\0${cached}\0${cacheCreation}\0${output}\0${reasoning}`;
-              const occurrence = (occurrenceByFingerprint.get(baseFingerprint) ?? 0) + 1;
-              occurrenceByFingerprint.set(baseFingerprint, occurrence);
-              turnDedupeKey = `${baseFingerprint}#${occurrence}`;
+              turnDedupeKey = `native-weak:${row.nativeTurnId}\0node:${row.nodeId}\0${startedKey}\0${completedKey}\0${row.model}\0${totalInput}\0${cached}\0${cacheCreation}\0${output}\0${reasoning}`;
             }
-            if (seenTurnsForSession.has(turnDedupeKey)) {
-              continue;
-            }
-            seenTurnsForSession.add(turnDedupeKey);
+          } else {
+            const baseFingerprint =
+              row.runAttemptId !== null && row.runAttemptId.length > 0
+                ? `attempt:${row.runAttemptId}\0${startedKey}\0${completedKey}\0${row.model}\0${totalInput}\0${cached}\0${cacheCreation}\0${output}\0${reasoning}`
+                : `turn:${row.nodeId}\0${startedKey}\0${completedKey}\0${row.model}\0${totalInput}\0${cached}\0${cacheCreation}\0${output}\0${reasoning}`;
+            const occurrence = (occurrenceByFingerprint.get(baseFingerprint) ?? 0) + 1;
+            occurrenceByFingerprint.set(baseFingerprint, occurrence);
+            turnDedupeKey = `${baseFingerprint}#${occurrence}`;
           }
+
+          if (seenTurnsForScope.has(turnDedupeKey)) {
+            continue;
+          }
+          seenTurnsForScope.add(turnDedupeKey);
 
           const delta: MutableTotals = {
             totalInputTokens: totalInput,

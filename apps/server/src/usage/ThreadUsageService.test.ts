@@ -1261,4 +1261,357 @@ describe("ThreadUsageService", () => {
         }).pipe(Effect.provide(walLayer));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "preserves independent turns colliding on weak ACP nativeTurnId across attempts (150k + 120k = 270k) while deduplicating same-attempt duplicates and strong nativeTurnIds",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedProject(PROJECT_A, "Alpha");
+
+        // 1. Same native ACP session across two provider_threads, two distinct execution attempts
+        //    both carrying the same weak synthetic ACP nativeTurnId (`acp-shared-1:turn:1`):
+        //    attempt 1 (150,000) + duplicate record within attempt 1 (150,000 -> deduped!)
+        //    + attempt 2 (120,000) => MUST sum to 270,000 (2 turns), NOT 120,000 or 420,000.
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (
+            'thread:acp-weak-collision', ${PROJECT_A}, 'ACP weak id collision', 'gemini', 'full-access', 'default',
+            'pt:acp-active', '2026-08-01T09:00:00.000Z', '2026-08-01T09:50:00.000Z', NULL, NULL,
+            ${JSON.stringify({
+              title: "ACP weak id collision",
+              modelSelection: { instanceId: "gemini", model: "gemini-2.5-pro" },
+              lineage: {
+                rootThreadId: "thread:acp-weak-collision",
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              activeProviderThreadId: "pt:acp-active",
+            })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_threads (
+            provider_thread_id, thread_id, owner_node_id, provider, provider_session_id, status,
+            first_run_ordinal, last_run_ordinal, updated_at, payload_json
+          ) VALUES
+            ('pt:acp-hist', 'thread:acp-weak-collision', NULL, 'gemini', NULL, 'closed', 1, 1, '2026-08-01T09:15:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "gemini",
+                driver: "gemini",
+                nativeThreadRef: { nativeId: "acp-shared-1" },
+                contextUsage: { usedTokens: 150_000 },
+              })}),
+            ('pt:acp-active', 'thread:acp-weak-collision', NULL, 'gemini', NULL, 'idle', 2, 2, '2026-08-01T09:50:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "gemini",
+                driver: "gemini",
+                nativeThreadRef: { nativeId: "acp-shared-1" },
+                contextUsage: { usedTokens: 120_000 },
+              })})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_run_attempts (
+            attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider,
+            provider_thread_id, provider_turn_id, status, payload_json
+          ) VALUES
+            ('attempt:acp-1', 'thread:acp-weak-collision', 'run:acp-1', 1, 'node:acp-1', 'gemini', 'pt:acp-hist', 'turn:acp-1', 'completed', '{}'),
+            ('attempt:acp-2', 'thread:acp-weak-collision', 'run:acp-2', 1, 'node:acp-2', 'gemini', 'pt:acp-active', 'turn:acp-2', 'completed', '{}')
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_turns (
+            provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+            status, started_at, completed_at, payload_json
+          ) VALUES
+            ('turn:acp-1', 'thread:acp-weak-collision', 'pt:acp-hist', 'node:acp-1', 'attempt:acp-1', 1, 'completed',
+              '2026-08-01T09:10:00.000Z', '2026-08-01T09:15:00.000Z',
+              ${JSON.stringify({
+                model: "gemini-2.5-pro",
+                nativeTurnRef: {
+                  driver: "gemini",
+                  nativeId: "acp-shared-1:turn:1",
+                  strength: "weak",
+                },
+                startedAt: "2026-08-01T09:10:00.000Z",
+                completedAt: "2026-08-01T09:15:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 150_000,
+                  cachedInputTokens: 90_000,
+                  cacheCreationTokens: 0,
+                  outputTokens: 3_000,
+                  reasoningTokens: 0,
+                  models: ["gemini-2.5-pro"],
+                },
+              })}),
+            ('turn:acp-1-dup', 'thread:acp-weak-collision', 'pt:acp-hist', 'node:acp-1', 'attempt:acp-1', 2, 'completed',
+              '2026-08-01T09:10:00.000Z', '2026-08-01T09:15:00.000Z',
+              ${JSON.stringify({
+                model: "gemini-2.5-pro",
+                nativeTurnRef: {
+                  driver: "gemini",
+                  nativeId: "acp-shared-1:turn:1",
+                  strength: "weak",
+                },
+                startedAt: "2026-08-01T09:10:00.000Z",
+                completedAt: "2026-08-01T09:15:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 150_000,
+                  cachedInputTokens: 90_000,
+                  cacheCreationTokens: 0,
+                  outputTokens: 3_000,
+                  reasoningTokens: 0,
+                  models: ["gemini-2.5-pro"],
+                },
+              })}),
+            ('turn:acp-2', 'thread:acp-weak-collision', 'pt:acp-active', 'node:acp-2', 'attempt:acp-2', 1, 'completed',
+              '2026-08-01T09:40:00.000Z', '2026-08-01T09:50:00.000Z',
+              ${JSON.stringify({
+                model: "gemini-2.5-pro",
+                nativeTurnRef: {
+                  driver: "gemini",
+                  nativeId: "acp-shared-1:turn:1",
+                  strength: "weak",
+                },
+                startedAt: "2026-08-01T09:40:00.000Z",
+                completedAt: "2026-08-01T09:50:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 120_000,
+                  cachedInputTokens: 60_000,
+                  cacheCreationTokens: 0,
+                  outputTokens: 2_000,
+                  reasoningTokens: 0,
+                  models: ["gemini-2.5-pro"],
+                },
+              })})
+        `;
+
+        // 2. Same ACP weak nativeTurnId with NULL run_attempt_id across two distinct turns/time
+        //    boundaries (150k + 120k = 270k) plus a replayed duplicate of turn 1 -> still 270k (2 turns).
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (
+            'thread:acp-weak-null-attempt', ${PROJECT_A}, 'ACP weak id null attempt', 'gemini', 'full-access', 'default',
+            'pt:acp-null-2', '2026-08-01T09:00:00.000Z', '2026-08-01T09:50:00.000Z', NULL, NULL,
+            ${JSON.stringify({
+              title: "ACP weak id null attempt",
+              modelSelection: { instanceId: "gemini", model: "gemini-2.5-pro" },
+              lineage: {
+                rootThreadId: "thread:acp-weak-null-attempt",
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              activeProviderThreadId: "pt:acp-null-2",
+            })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_threads (
+            provider_thread_id, thread_id, owner_node_id, provider, provider_session_id, status,
+            first_run_ordinal, last_run_ordinal, updated_at, payload_json
+          ) VALUES
+            ('pt:acp-null-1', 'thread:acp-weak-null-attempt', NULL, 'gemini', NULL, 'closed', 1, 1, '2026-08-01T09:15:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "gemini",
+                driver: "gemini",
+                nativeThreadRef: { nativeId: "acp-null-shared" },
+                contextUsage: null,
+              })}),
+            ('pt:acp-null-2', 'thread:acp-weak-null-attempt', NULL, 'gemini', NULL, 'idle', 2, 2, '2026-08-01T09:50:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "gemini",
+                driver: "gemini",
+                nativeThreadRef: { nativeId: "acp-null-shared" },
+                contextUsage: null,
+              })})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_turns (
+            provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+            status, started_at, completed_at, payload_json
+          ) VALUES
+            ('turn:acp-null-1', 'thread:acp-weak-null-attempt', 'pt:acp-null-1', 'node:an1', NULL, 1, 'completed',
+              '2026-08-01T09:10:00.000Z', '2026-08-01T09:15:00.000Z',
+              ${JSON.stringify({
+                model: "gemini-2.5-pro",
+                nativeTurnRef: {
+                  driver: "gemini",
+                  nativeId: "acp-null-shared:turn:1",
+                  strength: "weak",
+                },
+                startedAt: "2026-08-01T09:10:00.000Z",
+                completedAt: "2026-08-01T09:15:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 150_000,
+                  cachedInputTokens: 0,
+                  cacheCreationTokens: 0,
+                  outputTokens: 3_000,
+                  reasoningTokens: 0,
+                  models: ["gemini-2.5-pro"],
+                },
+              })}),
+            ('turn:acp-null-1-dup', 'thread:acp-weak-null-attempt', 'pt:acp-null-2', 'node:an1', NULL, 1, 'completed',
+              '2026-08-01T09:10:00.000Z', '2026-08-01T09:15:00.000Z',
+              ${JSON.stringify({
+                model: "gemini-2.5-pro",
+                nativeTurnRef: {
+                  driver: "gemini",
+                  nativeId: "acp-null-shared:turn:1",
+                  strength: "weak",
+                },
+                startedAt: "2026-08-01T09:10:00.000Z",
+                completedAt: "2026-08-01T09:15:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 150_000,
+                  cachedInputTokens: 0,
+                  cacheCreationTokens: 0,
+                  outputTokens: 3_000,
+                  reasoningTokens: 0,
+                  models: ["gemini-2.5-pro"],
+                },
+              })}),
+            ('turn:acp-null-2', 'thread:acp-weak-null-attempt', 'pt:acp-null-2', 'node:an2', NULL, 2, 'completed',
+              '2026-08-01T09:40:00.000Z', '2026-08-01T09:50:00.000Z',
+              ${JSON.stringify({
+                model: "gemini-2.5-pro",
+                nativeTurnRef: {
+                  driver: "gemini",
+                  nativeId: "acp-null-shared:turn:1",
+                  strength: "weak",
+                },
+                startedAt: "2026-08-01T09:40:00.000Z",
+                completedAt: "2026-08-01T09:50:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 120_000,
+                  cachedInputTokens: 0,
+                  cacheCreationTokens: 0,
+                  outputTokens: 2_000,
+                  reasoningTokens: 0,
+                  models: ["gemini-2.5-pro"],
+                },
+              })})
+        `;
+
+        // 3. Strong nativeTurnId replayed across sibling provider_threads still deduplicates directly.
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (
+            'thread:codex-strong-dedupe', ${PROJECT_A}, 'Codex strong id dedupe', 'codex', 'full-access', 'default',
+            'pt:strong-2', '2026-08-01T10:00:00.000Z', '2026-08-01T10:20:00.000Z', NULL, NULL,
+            ${JSON.stringify({
+              title: "Codex strong id dedupe",
+              modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+              lineage: {
+                rootThreadId: "thread:codex-strong-dedupe",
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              activeProviderThreadId: "pt:strong-2",
+            })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_threads (
+            provider_thread_id, thread_id, owner_node_id, provider, provider_session_id, status,
+            first_run_ordinal, last_run_ordinal, updated_at, payload_json
+          ) VALUES
+            ('pt:strong-1', 'thread:codex-strong-dedupe', NULL, 'codex', NULL, 'closed', 1, 1, '2026-08-01T10:10:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "codex",
+                driver: "codex",
+                nativeThreadRef: { nativeId: "codex-strong-session" },
+                contextUsage: null,
+              })}),
+            ('pt:strong-2', 'thread:codex-strong-dedupe', NULL, 'codex', NULL, 'idle', 1, 1, '2026-08-01T10:20:00.000Z',
+              ${JSON.stringify({
+                providerInstanceId: "codex",
+                driver: "codex",
+                nativeThreadRef: { nativeId: "codex-strong-session" },
+                contextUsage: null,
+              })})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_turns (
+            provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+            status, started_at, completed_at, payload_json
+          ) VALUES
+            ('turn:strong-1', 'thread:codex-strong-dedupe', 'pt:strong-1', 'node:s1', 'attempt:s1', 1, 'completed',
+              '2026-08-01T10:05:00.000Z', '2026-08-01T10:10:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                nativeTurnRef: {
+                  driver: "codex",
+                  nativeId: "turn_01JSTRONGUNIQUE",
+                  strength: "strong",
+                },
+                startedAt: "2026-08-01T10:05:00.000Z",
+                completedAt: "2026-08-01T10:10:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 80_000,
+                  cachedInputTokens: 40_000,
+                  cacheCreationTokens: 0,
+                  outputTokens: 1_500,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })}),
+            ('turn:strong-2', 'thread:codex-strong-dedupe', 'pt:strong-2', 'node:s2', 'attempt:s2', 1, 'completed',
+              '2026-08-01T10:05:00.000Z', '2026-08-01T10:10:00.000Z',
+              ${JSON.stringify({
+                model: "gpt-5.4",
+                nativeTurnRef: {
+                  driver: "codex",
+                  nativeId: "turn_01JSTRONGUNIQUE",
+                  strength: "strong",
+                },
+                startedAt: "2026-08-01T10:05:00.000Z",
+                completedAt: "2026-08-01T10:10:00.000Z",
+                turnTokenUsage: {
+                  usageStatus: "complete",
+                  inputTokens: 80_000,
+                  cachedInputTokens: 40_000,
+                  cacheCreationTokens: 0,
+                  outputTokens: 1_500,
+                  reasoningTokens: 0,
+                  models: ["gpt-5.4"],
+                },
+              })})
+        `;
+
+        const service = yield* ThreadUsageService.ThreadUsageService;
+        const summary = yield* service.readSummary({});
+        const byThread = new Map(summary.sessions.map((s) => [s.threadId, s] as const));
+
+        const acpSession = byThread.get(ThreadId.make("thread:acp-weak-collision"));
+        assert.isDefined(acpSession);
+        // 150,000 (attempt 1, deduped once) + 120,000 (attempt 2) = 270,000 (2 turns).
+        assert.strictEqual(acpSession?.totals.totalInputTokens, 270_000);
+        assert.strictEqual(acpSession?.totals.turns, 2);
+
+        const acpNullSession = byThread.get(ThreadId.make("thread:acp-weak-null-attempt"));
+        assert.isDefined(acpNullSession);
+        assert.strictEqual(acpNullSession?.totals.totalInputTokens, 270_000);
+        assert.strictEqual(acpNullSession?.totals.turns, 2);
+
+        const strongSession = byThread.get(ThreadId.make("thread:codex-strong-dedupe"));
+        assert.isDefined(strongSession);
+        // Replayed strong turn deduplicates to 80,000 (1 turn).
+        assert.strictEqual(strongSession?.totals.totalInputTokens, 80_000);
+        assert.strictEqual(strongSession?.totals.turns, 1);
+
+        assert.strictEqual(summary.totals.totalInputTokens, 620_000);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
 });

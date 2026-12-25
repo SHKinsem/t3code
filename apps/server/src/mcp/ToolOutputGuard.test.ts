@@ -524,4 +524,169 @@ describe("ToolOutputGuard", () => {
         ).toBe(false);
       }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "blocks disk spill and redacts previews via boundMcpTextBlocks for plain token, dot-property, backtick, and unquoted JS secrets without false-positiving on LLM usage JSON",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const padding = Array.from({ length: 120 }, (_, i) => `log line ${i + 1}: ok`).join("\n");
+
+        const sensitiveCases: ReadonlyArray<{
+          readonly label: string;
+          readonly snippet: string;
+          readonly secret: string;
+        }> = [
+          {
+            label: "dot-property double-quoted token",
+            snippet: 'auth.token = "tok_dot_double_918273"',
+            secret: "tok_dot_double_918273",
+          },
+          {
+            label: "dot-property single-quoted token",
+            snippet: "auth.token = 'tok_dot_single_827364'",
+            secret: "tok_dot_single_827364",
+          },
+          {
+            label: "dot-property backtick token",
+            snippet: "auth.token = `tok_dot_backtick_736455`",
+            secret: "tok_dot_backtick_736455",
+          },
+          {
+            label: "dot-property unquoted assignment token",
+            snippet: "auth.token = tok_dot_unquoted_645546",
+            secret: "tok_dot_unquoted_645546",
+          },
+          {
+            label: "dot-property colon token",
+            snippet: "auth.token: tok_dot_colon_554637",
+            secret: "tok_dot_colon_554637",
+          },
+          {
+            label: "unquoted JS object single-quoted token",
+            snippet: "const cfg = { token: 'tok_js_obj_sq_463728' };",
+            secret: "tok_js_obj_sq_463728",
+          },
+          {
+            label: "nested JS object backtick token",
+            snippet: "const cfg = { auth: { token: `tok_nested_bt_372819` } };",
+            secret: "tok_nested_bt_372819",
+          },
+          {
+            label: "quoted JSON plain token",
+            snippet: '{"ok": true, "token": "tok_json_plain_281910"}',
+            secret: "tok_json_plain_281910",
+          },
+          {
+            label: "unquoted JS object secret",
+            snippet: "const creds = { secret: 'js_obj_secret_191021' };",
+            secret: "js_obj_secret_191021",
+          },
+          {
+            label: "unquoted JS object apiKey",
+            snippet: 'const creds = { apiKey: "js_obj_apikey_102132" };',
+            secret: "js_obj_apikey_102132",
+          },
+          {
+            label: "unquoted JS object password",
+            snippet: "const creds = { password: `js_obj_pass_213243` };",
+            secret: "js_obj_pass_213243",
+          },
+          {
+            label: "escaped JSON log containing dot-property token",
+            snippet: JSON.stringify({ stdout: 'auth.token = "tok_escaped_log_324354"' }),
+            secret: "tok_escaped_log_324354",
+          },
+        ];
+
+        for (const testCase of sensitiveCases) {
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-sec-" });
+          const payload = `${testCase.snippet}\n${padding}`;
+          expect(containsSensitiveToolOutput(payload), testCase.label).toBe(true);
+          expect(redactSensitiveToolOutput(payload), testCase.label).not.toContain(testCase.secret);
+
+          const bounded = yield* boundMcpTextBlocks({
+            blocks: [{ type: "text" as const, text: payload }],
+            maxTotalBytes: 1_024,
+            maxTotalLines: 20,
+            toolName: "inspect_output",
+            stateDir,
+            projectId: "proj:sec-p17",
+            threadId: "thread:sec-p17",
+          });
+
+          expect(bounded.truncated, testCase.label).toBe(true);
+          expect(bounded.spillPath, testCase.label).toBeUndefined();
+          // Confirm no spill directory or file was ever created on disk.
+          expect(yield* fs.readDirectory(stateDir), testCase.label).toEqual([]);
+
+          const preview = bounded.blocks
+            .filter(
+              (block): block is { readonly type: "text"; readonly text: string } =>
+                block.type === "text",
+            )
+            .map((block) => block.text)
+            .join("\n");
+          expect(preview, testCase.label).not.toContain(testCase.secret);
+          expect(preview, testCase.label).toContain("[REDACTED]");
+          expect(preview, testCase.label).toContain("not persisted to disk");
+        }
+
+        // Normal LLM usage / counting / metadata JSON and benign code must NOT false-positive.
+        const usageStateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-usage-" });
+        const benignUsagePayload = [
+          JSON.stringify({
+            ok: true,
+            tokens: 1200,
+            input_tokens: 500,
+            output_tokens: 300,
+            cached_tokens: 200,
+            total_tokens: 1000,
+            max_tokens: 4096,
+            tokenCount: 1000,
+            token_count: 1000,
+            token_type: "bearer",
+            tokenType: "Bearer",
+            inputTokens: 500,
+            outputTokens: 300,
+            cachedInputTokens: 200,
+            cacheCreationTokens: 50,
+            beforeTokenCount: 120_000,
+            afterTokenCount: 28_000,
+            token: 1200,
+            nullableToken: null,
+          }),
+          "const stats = { tokens: 1200, input_tokens: 500, token_count: 700, token_type: 'bearer', token: 0 };",
+          "interface AuthShape { readonly token: string | null; }",
+          'if (auth.token === "expected_shape") { /* compare only */ }',
+          padding,
+        ].join("\n");
+
+        expect(containsSensitiveToolOutput(benignUsagePayload)).toBe(false);
+        expect(redactSensitiveToolOutput(benignUsagePayload)).toBe(benignUsagePayload);
+
+        const usageBounded = yield* boundMcpTextBlocks({
+          blocks: [{ type: "text" as const, text: benignUsagePayload }],
+          maxTotalBytes: 1_024,
+          maxTotalLines: 20,
+          toolName: "thread_usage_summary",
+          stateDir: usageStateDir,
+          projectId: "proj:usage-p17",
+          threadId: "thread:usage-p17",
+        });
+
+        expect(usageBounded.truncated).toBe(true);
+        expect(usageBounded.spillPath).toBeDefined();
+        expect(yield* fs.exists(usageBounded.spillPath!)).toBe(true);
+        const usagePreview = usageBounded.blocks
+          .filter(
+            (block): block is { readonly type: "text"; readonly text: string } =>
+              block.type === "text",
+          )
+          .map((block) => block.text)
+          .join("\n");
+        expect(usagePreview).not.toContain("[REDACTED]");
+        expect(usagePreview).not.toContain("Sensitive content detected");
+      }).pipe(Effect.provide(testLayer)),
+  );
 });
