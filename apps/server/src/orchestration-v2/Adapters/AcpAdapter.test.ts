@@ -5486,4 +5486,202 @@ describe("AcpAdapter", () => {
         assert.notInclude(confirmedPrompts[1], "<t3_code_instructions>");
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect.each(["cancelled", "end_turn"] as const)(
+    "emits a warning system_notice on policy auto-deny, falls back to reject_always, and fails a zero-reply %s abort",
+    (stopReason) =>
+      Effect.gen(function* () {
+        let permissionResponse: EffectAcpSchema.RequestPermissionResponse | undefined;
+        const acp = yield* openAcpHarness({
+          flavor: {
+            permissionDisposition: () => "deny",
+            permissionDenialReason: () => ({
+              toolLabel: "notion.notion-fetch",
+              reason: "External MCP blocked; use delegate_task.",
+            }),
+          },
+          runtime: {
+            onPrompt: Effect.fn("policyDeny.onPrompt")(function* (_p, _o, ctrl) {
+              permissionResponse = yield* ctrl.requestPermission({
+                sessionId: SESSION_ID,
+                toolCall: {
+                  toolCallId: "deny-1",
+                  title: "MCP Tool notion-fetch",
+                  kind: "execute",
+                },
+                options: [
+                  { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+                  { optionId: "reject-always", name: "Always Reject", kind: "reject_always" },
+                ],
+              });
+              return { stopReason };
+            }),
+          },
+        });
+        const turn = yield* acp.thread.startTurn("Check Notion.");
+        const terminal = yield* turn.awaitTerminal();
+        assert.deepEqual(permissionResponse?.outcome, {
+          outcome: "selected",
+          optionId: "reject-always",
+        });
+        const warnings = acp
+          .items()
+          .flatMap((item) =>
+            item.type === "system_notice" && item.level === "warning" ? [item] : [],
+          );
+        assert.isAbove(warnings.length, 0);
+        assert.include(warnings[0]?.message ?? "", "notion.notion-fetch");
+        assert.include(warnings[0]?.message ?? "", "delegate_task");
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, "policy_denied");
+        assert.include(terminal.failure?.message ?? "", "notion.notion-fetch");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "associates PreToolUse hook denials with the active turn without any permission RPC, deduplicates warnings, and fails empty end_turn with policy_denied",
+    () =>
+      Effect.gen(function* () {
+        const hookDenials: Array<{
+          readonly dedupeKey?: string;
+          readonly toolCallId?: string;
+          readonly toolLabel: string;
+          readonly reason: string;
+        }> = [];
+        const acp = yield* openAcpHarness({
+          flavor: {
+            watchHookPolicyDenials: () =>
+              Effect.succeed({
+                read: Effect.sync(() => [...hookDenials]),
+              }),
+          },
+          runtime: {
+            onPrompt: Effect.fn("hookOnlyDeny.onPrompt")(function* (_p, _o, ctrl) {
+              const denialReason =
+                "Coordinator read-only lock blocked external MCP 'notion.notion-fetch'. 已拦截外部 MCP 调用。";
+              // Hook denies before any ACP permission RPC is issued.
+              hookDenials.push({
+                dedupeKey: "hook-line:0:1000",
+                toolCallId: "hook-tc-1",
+                toolLabel: "notion.notion-fetch",
+                reason: denialReason,
+              });
+              // Even if the provider also emits a failed tool_call carrying the same hook denial,
+              // the timeline warning must be deduplicated to a single warning notice.
+              yield* ctrl.emitSessionUpdate({
+                sessionUpdate: "tool_call",
+                toolCallId: "hook-tc-1",
+                title: "notion.notion-fetch",
+                kind: "execute",
+                status: "failed",
+                rawOutput: { error: denialReason },
+              });
+              return { stopReason: "end_turn" as const };
+            }),
+          },
+        });
+        const turn = yield* acp.thread.startTurn("Check Notion.", {
+          runtimePolicy: { coordinatorReadOnly: true },
+        });
+        const terminal = yield* turn.awaitTerminal();
+        const warnings = acp
+          .items()
+          .flatMap((item) =>
+            item.type === "system_notice" && item.level === "warning" ? [item] : [],
+          );
+        assert.equal(warnings.length, 1);
+        assert.include(warnings[0]?.message ?? "", "notion.notion-fetch");
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, "policy_denied");
+        assert.include(terminal.failure?.message ?? "", "notion.notion-fetch");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "records silent hook-only PreToolUse denial with no permission RPC and no tool_call update and still fails empty end_turn as policy_denied",
+    () =>
+      Effect.gen(function* () {
+        const hookDenials: Array<{
+          readonly dedupeKey?: string;
+          readonly toolLabel: string;
+          readonly reason: string;
+        }> = [];
+        const acp = yield* openAcpHarness({
+          flavor: {
+            watchHookPolicyDenials: () =>
+              Effect.succeed({
+                read: Effect.sync(() => [...hookDenials]),
+              }),
+          },
+          runtime: {
+            onPrompt: () =>
+              Effect.sync(() => {
+                hookDenials.push({
+                  dedupeKey: "hook-line:0:2000",
+                  toolLabel: "search_web",
+                  reason:
+                    "Coordinator read-only lock blocked web research tool 'search_web'. 请改用 delegate_task。",
+                });
+                return { stopReason: "end_turn" as const };
+              }),
+          },
+        });
+        const turn = yield* acp.thread.startTurn("Search the web.", {
+          runtimePolicy: { coordinatorReadOnly: true },
+        });
+        const terminal = yield* turn.awaitTerminal();
+        const warnings = acp
+          .items()
+          .flatMap((item) =>
+            item.type === "system_notice" && item.level === "warning" ? [item] : [],
+          );
+        assert.equal(warnings.length, 1);
+        assert.include(warnings[0]?.message ?? "", "search_web");
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, "policy_denied");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "does not misclassify an explicit user Stop as policy_denied after a PreToolUse hook denial",
+    () =>
+      Effect.gen(function* () {
+        const promptStarted = yield* Deferred.make<void>();
+        const releasePrompt = yield* Deferred.make<void>();
+        const hookDenials: Array<{
+          readonly dedupeKey?: string;
+          readonly toolLabel: string;
+          readonly reason: string;
+        }> = [];
+        const acp = yield* openAcpHarness({
+          flavor: {
+            watchHookPolicyDenials: () =>
+              Effect.succeed({
+                read: Effect.sync(() => [...hookDenials]),
+              }),
+          },
+          runtime: {
+            onPrompt: Effect.fn("hookDenyUserStop.onPrompt")(function* () {
+              hookDenials.push({
+                dedupeKey: "hook-line:0:3000",
+                toolLabel: "write_file",
+                reason: "Coordinator read-only lock blocked 'write_file'.",
+              });
+              yield* Deferred.succeed(promptStarted, undefined);
+              yield* Deferred.await(releasePrompt);
+              return { stopReason: "cancelled" as const };
+            }),
+            onCancel: () => Deferred.succeed(releasePrompt, undefined).pipe(Effect.asVoid),
+          },
+        });
+        const turn = yield* acp.thread.startTurn("Write file.", {
+          runtimePolicy: { coordinatorReadOnly: true },
+        });
+        yield* Deferred.await(promptStarted);
+        yield* turn.interrupt();
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "interrupted");
+        assert.isNull(terminal.failure);
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

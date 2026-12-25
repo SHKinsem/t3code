@@ -1836,10 +1836,8 @@ function deriveThreadFeedRunFolds(
       return total === null || spanMs === null ? null : total + spanMs;
     }, 0);
     const duration = elapsedMs === null ? null : formatDuration(elapsedMs, resolve);
-    const interrupted =
-      stopped ||
-      (latestRunMatches &&
-        (latestRun.status === "interrupted" || latestRun.status === "cancelled"));
+    // Only user-initiated Stop (`interrupted` or `run_interrupt_result`) says "You stopped".
+    const interrupted = stopped || (latestRunMatches && latestRun.status === "interrupted");
     const label = interrupted
       ? duration
         ? resolve(msg`You stopped after ${{ duration }}`)

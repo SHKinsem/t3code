@@ -1,8 +1,9 @@
 import {
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
   buildAntigravityCoordinatorHooksJson,
   renderAntigravityCoordinatorHookScript,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { nodeRuntimeUnavailableMessage, resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import * as Effect from "effect/Effect";
@@ -15,6 +16,9 @@ import * as AcpErrors from "effect-acp/errors";
 
 import {
   prepareAntigravityProfile,
+  verifyManagedDirectoryPath,
+  verifyManagedLeafFile,
+  writeManagedFileAtomically,
   type AntigravityAuthConfig,
   type AntigravityProfile,
 } from "./antigravityAuthSupport.ts";
@@ -31,6 +35,14 @@ const ANTIGRAVITY_OAUTH_TOKEN_FILES = [
 const ANTIGRAVITY_OAUTH_MARKER_FILES = ["antigravity-oauth-token-unified-session"] as const;
 
 const decodeJsonUnknown = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonUnknownEffect = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const encodePrettyJsonUnknownEffect = Schema.encodeUnknownEffect(
+  Schema.fromJsonString(Schema.Unknown, { space: 2 }),
+);
+
+function coordinatorProfileError(detail: string, cause?: unknown): AcpErrors.AcpTransportError {
+  return new AcpErrors.AcpTransportError({ detail, cause });
+}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -86,11 +98,47 @@ export function formatAntigravityCoordinatorHookCommand(input: {
   return `ELECTRON_RUN_AS_NODE=1 ${quotePosixShellArg(input.nodeExecutable)} ${quotePosixShellArg(input.scriptPath)}`;
 }
 
-const isSymlink = (fs: FileSystem.FileSystem, filePath: string) =>
-  fs.readLink(filePath).pipe(
-    Effect.as(true),
-    Effect.orElseSucceed(() => false),
-  );
+const COORDINATOR_PROFILE_LABEL = "Antigravity Coordinator";
+
+const verifyCoordinatorDirectoryPath = (input: {
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly platform: NodeJS.Platform;
+  readonly mainProfileDirectory?: string;
+  readonly coordinatorProfileDirectory: string;
+  readonly segments: ReadonlyArray<string>;
+  readonly createMissing: boolean;
+  readonly mode?: number;
+}) =>
+  verifyManagedDirectoryPath({
+    fs: input.fs,
+    path: input.path,
+    platform: input.platform,
+    rootDirectory: input.coordinatorProfileDirectory,
+    ...(input.mainProfileDirectory === undefined
+      ? {}
+      : {
+          expectedParentDirectory: input.mainProfileDirectory,
+          expectedBasename: ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR,
+        }),
+    segments: input.segments,
+    createMissing: input.createMissing,
+    ...(input.mode === undefined ? {} : { mode: input.mode }),
+    label: COORDINATOR_PROFILE_LABEL,
+  });
+
+const prepareManagedLeafFile = (input: {
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly platform: NodeJS.Platform;
+  readonly filePath: string;
+  readonly parentRealPath: string;
+  readonly unlinkConfirmedFileSymlink: boolean;
+}) =>
+  verifyManagedLeafFile({
+    ...input,
+    label: COORDINATOR_PROFILE_LABEL,
+  });
 
 const readOptionalString = (fs: FileSystem.FileSystem, filePath: string) =>
   fs.readFileString(filePath).pipe(
@@ -101,19 +149,30 @@ const readOptionalString = (fs: FileSystem.FileSystem, filePath: string) =>
 const statOptionalMtimeMs = (fs: FileSystem.FileSystem, filePath: string) =>
   fs.stat(filePath).pipe(
     Effect.map((info) => info.mtime.valueOrUndefined?.getTime()),
-    Effect.orElseSucceed(() => undefined),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
   );
 
-const writeSecretFileAtomically = Effect.fnUntraced(function* (
-  fs: FileSystem.FileSystem,
-  filePath: string,
-  contents: string,
-  platform: NodeJS.Platform,
-) {
-  yield* writeFileStringAtomically({ filePath, contents });
-  if (platform !== "win32") {
-    yield* fs.chmod(filePath, 0o600).pipe(Effect.ignore);
-  }
+const removeOptionalFile = (fs: FileSystem.FileSystem, filePath: string) =>
+  fs.remove(filePath).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void));
+
+const writeSecretFileAtomically = Effect.fnUntraced(function* (input: {
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly filePath: string;
+  readonly parentRealPath: string;
+  readonly contents: string;
+  readonly platform: NodeJS.Platform;
+}) {
+  yield* writeManagedFileAtomically({
+    fs: input.fs,
+    path: input.path,
+    platform: input.platform,
+    filePath: input.filePath,
+    parentRealPath: input.parentRealPath,
+    contents: input.contents,
+    mode: 0o600,
+    label: COORDINATOR_PROFILE_LABEL,
+  });
 });
 
 /**
@@ -126,25 +185,50 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
   readonly mainProfileDirectory: string;
   readonly coordinatorProfileDirectory: string;
   readonly platform?: NodeJS.Platform;
-}): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+}): Effect.fn.Return<void, AcpErrors.AcpTransportError, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = input.platform ?? (yield* HostProcess.Platform);
   const mainAcpDir = path.join(input.mainProfileDirectory, "antigravity-acp");
-  const coordAcpDir = path.join(input.coordinatorProfileDirectory, "antigravity-acp");
 
-  yield* fs.makeDirectory(coordAcpDir, { recursive: true, mode: 0o700 }).pipe(Effect.ignore);
+  const verifiedAcpDir = yield* verifyCoordinatorDirectoryPath({
+    fs,
+    path,
+    platform,
+    mainProfileDirectory: input.mainProfileDirectory,
+    coordinatorProfileDirectory: input.coordinatorProfileDirectory,
+    segments: ["antigravity-acp"],
+    createMissing: true,
+    mode: 0o700,
+  });
+  if (verifiedAcpDir === undefined) {
+    return yield* coordinatorProfileError(
+      "Could not verify Antigravity Coordinator credential directory.",
+    );
+  }
+  const coordAcpDir = verifiedAcpDir.path;
 
   for (const fileName of ANTIGRAVITY_OAUTH_TOKEN_FILES) {
     const sourcePath = path.join(mainAcpDir, fileName);
     const targetPath = path.join(coordAcpDir, fileName);
+    const targetKind = yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform,
+      filePath: targetPath,
+      parentRealPath: verifiedAcpDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
     yield* Effect.gen(function* () {
       const sourceText = yield* readOptionalString(fs, sourcePath);
       if (sourceText === undefined) {
-        yield* fs.remove(targetPath, { force: true }).pipe(Effect.ignore);
+        if (targetKind === "file") {
+          yield* removeOptionalFile(fs, targetPath);
+        }
         return;
       }
-      const targetText = yield* readOptionalString(fs, targetPath);
+      const targetText =
+        targetKind === "file" ? yield* readOptionalString(fs, targetPath) : undefined;
       if (targetText === sourceText) return;
       if (targetText !== undefined) {
         const sourceRefresh = extractOAuthRefreshToken(sourceText);
@@ -160,13 +244,22 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
           }
         }
       }
-      yield* writeSecretFileAtomically(fs, targetPath, sourceText, platform);
+      yield* writeSecretFileAtomically({
+        fs,
+        path,
+        filePath: targetPath,
+        parentRealPath: verifiedAcpDir.realPath,
+        contents: sourceText,
+        platform,
+      });
     }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not sync Antigravity Coordinator credential file.", {
-          fileName,
-          error,
-        }),
+      Effect.mapError((cause) =>
+        cause._tag === "AcpTransportError"
+          ? cause
+          : coordinatorProfileError(
+              `Could not sync Antigravity Coordinator credential file '${fileName}'.`,
+              cause,
+            ),
       ),
     );
   }
@@ -174,21 +267,41 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
   for (const fileName of ANTIGRAVITY_OAUTH_MARKER_FILES) {
     const sourcePath = path.join(mainAcpDir, fileName);
     const targetPath = path.join(coordAcpDir, fileName);
+    const targetKind = yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform,
+      filePath: targetPath,
+      parentRealPath: verifiedAcpDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
     yield* Effect.gen(function* () {
       const sourceText = yield* readOptionalString(fs, sourcePath);
       if (sourceText === undefined) {
-        yield* fs.remove(targetPath, { force: true }).pipe(Effect.ignore);
+        if (targetKind === "file") {
+          yield* removeOptionalFile(fs, targetPath);
+        }
         return;
       }
-      const targetText = yield* readOptionalString(fs, targetPath);
+      const targetText =
+        targetKind === "file" ? yield* readOptionalString(fs, targetPath) : undefined;
       if (targetText === sourceText) return;
-      yield* writeSecretFileAtomically(fs, targetPath, sourceText, platform);
+      yield* writeSecretFileAtomically({
+        fs,
+        path,
+        filePath: targetPath,
+        parentRealPath: verifiedAcpDir.realPath,
+        contents: sourceText,
+        platform,
+      });
     }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not sync Antigravity Coordinator credential marker.", {
-          fileName,
-          error,
-        }),
+      Effect.mapError((cause) =>
+        cause._tag === "AcpTransportError"
+          ? cause
+          : coordinatorProfileError(
+              `Could not sync Antigravity Coordinator credential marker '${fileName}'.`,
+              cause,
+            ),
       ),
     );
   }
@@ -202,39 +315,279 @@ export const clearAntigravityCoordinatorCredentials = Effect.fn(
 ): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const coordAcpDir = path.join(coordinatorProfileDirectory, "antigravity-acp");
+  const platform = yield* HostProcess.Platform;
+  const verifiedAcpDir = yield* verifyCoordinatorDirectoryPath({
+    fs,
+    path,
+    platform,
+    coordinatorProfileDirectory,
+    segments: ["antigravity-acp"],
+    createMissing: false,
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "Could not verify Antigravity Coordinator credential directory during sign-out.",
+        { error },
+      ).pipe(Effect.as(undefined)),
+    ),
+  );
+  if (verifiedAcpDir === undefined) return;
   for (const fileName of [...ANTIGRAVITY_OAUTH_TOKEN_FILES, ...ANTIGRAVITY_OAUTH_MARKER_FILES]) {
-    yield* fs.remove(path.join(coordAcpDir, fileName), { force: true }).pipe(Effect.ignore);
+    yield* removeOptionalFile(fs, path.join(verifiedAcpDir.path, fileName)).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "Could not remove Antigravity Coordinator credential file during sign-out.",
+          { fileName, error },
+        ),
+      ),
+    );
   }
 });
 
-/** Mirrors a profile-customized mcp_config.json (when not already linked from ~/.gemini) into the Coordinator sub-profile. */
-const syncAntigravityCoordinatorMcpConfig = Effect.fn("syncAntigravityCoordinatorMcpConfig")(
+const EMPTY_COORDINATOR_MCP_CONFIG = `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`;
+
+/**
+ * Keeps Coordinator sub-profiles free of external MCP servers (both `config/mcp_config.json` and
+ * any profile plugins under `config/plugins/`) without ever traversing a directory symlink or
+ * junction. Fails closed if isolation cannot be completed and verified.
+ */
+const isolateAntigravityCoordinatorMcpConfig = Effect.fn("isolateAntigravityCoordinatorMcpConfig")(
   function* (input: {
     readonly mainProfileDirectory: string;
     readonly coordinatorProfileDirectory: string;
-  }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+    readonly platform: NodeJS.Platform;
+  }): Effect.fn.Return<void, AcpErrors.AcpTransportError, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const mainMcpPath = path.join(input.mainProfileDirectory, "config", "mcp_config.json");
-    const coordMcpPath = path.join(input.coordinatorProfileDirectory, "config", "mcp_config.json");
-    yield* Effect.gen(function* () {
-      if (yield* isSymlink(fs, mainMcpPath)) return;
-      const mainContents = yield* readOptionalString(fs, mainMcpPath);
-      if (mainContents === undefined || mainContents.trim().length === 0) return;
-      if (yield* isSymlink(fs, coordMcpPath)) {
-        const linkedContents = yield* readOptionalString(fs, coordMcpPath);
-        if (linkedContents === mainContents) return;
-        yield* fs.remove(coordMcpPath, { force: true });
+    const verifiedConfigDir = yield* verifyCoordinatorDirectoryPath({
+      fs,
+      path,
+      platform: input.platform,
+      mainProfileDirectory: input.mainProfileDirectory,
+      coordinatorProfileDirectory: input.coordinatorProfileDirectory,
+      segments: ["config"],
+      createMissing: true,
+    });
+    if (verifiedConfigDir === undefined) {
+      return yield* coordinatorProfileError(
+        "Could not verify Antigravity Coordinator config directory.",
+      );
+    }
+
+    const coordMcpPath = path.join(verifiedConfigDir.path, "mcp_config.json");
+    const mcpKind = yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform: input.platform,
+      filePath: coordMcpPath,
+      parentRealPath: verifiedConfigDir.realPath,
+      unlinkConfirmedFileSymlink: true,
+    });
+    const currentMcp =
+      mcpKind === "file"
+        ? yield* readOptionalString(fs, coordMcpPath).pipe(
+            Effect.mapError((cause) =>
+              coordinatorProfileError(
+                "Could not read Antigravity Coordinator MCP configuration.",
+                cause,
+              ),
+            ),
+          )
+        : undefined;
+    if (currentMcp !== EMPTY_COORDINATOR_MCP_CONFIG) {
+      yield* writeManagedFileAtomically({
+        fs,
+        path,
+        platform: input.platform,
+        filePath: coordMcpPath,
+        parentRealPath: verifiedConfigDir.realPath,
+        contents: EMPTY_COORDINATOR_MCP_CONFIG,
+        label: COORDINATOR_PROFILE_LABEL,
+      }).pipe(
+        Effect.mapError((cause) =>
+          cause._tag === "AcpTransportError"
+            ? cause
+            : coordinatorProfileError(
+                "Could not write isolated Antigravity Coordinator MCP configuration.",
+                cause,
+              ),
+        ),
+      );
+    }
+    const verifiedMcpKind = yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform: input.platform,
+      filePath: coordMcpPath,
+      parentRealPath: verifiedConfigDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
+    if (verifiedMcpKind !== "file") {
+      return yield* coordinatorProfileError(
+        "Antigravity Coordinator MCP configuration could not be verified after isolation.",
+      );
+    }
+    const persistedMcp = yield* fs
+      .readFileString(coordMcpPath)
+      .pipe(
+        Effect.mapError((cause) =>
+          coordinatorProfileError(
+            "Could not verify Antigravity Coordinator MCP configuration.",
+            cause,
+          ),
+        ),
+      );
+    if (persistedMcp !== EMPTY_COORDINATOR_MCP_CONFIG) {
+      return yield* coordinatorProfileError(
+        "Antigravity Coordinator MCP configuration did not match the isolated empty config.",
+      );
+    }
+
+    // Profile plugins under config/plugins can independently mount external MCP servers.
+    const verifiedPluginsDir = yield* verifyCoordinatorDirectoryPath({
+      fs,
+      path,
+      platform: input.platform,
+      mainProfileDirectory: input.mainProfileDirectory,
+      coordinatorProfileDirectory: input.coordinatorProfileDirectory,
+      segments: ["config", "plugins"],
+      createMissing: false,
+    });
+    const pluginNames =
+      verifiedPluginsDir === undefined
+        ? []
+        : yield* fs.readDirectoryEntries(verifiedPluginsDir.path).pipe(
+            Effect.map((entries) => {
+              const names = new Set(directoryCandidateNames(entries));
+              for (const entry of entries) {
+                if (entry.type === "Unknown") names.add(entry.name);
+              }
+              return [...names].toSorted();
+            }),
+            Effect.mapError((cause) =>
+              coordinatorProfileError(
+                "Could not inspect Antigravity Coordinator plugins directory to isolate plugin MCP servers.",
+                cause,
+              ),
+            ),
+          );
+
+    const configJsonPath = path.join(verifiedConfigDir.path, "config.json");
+    const configJsonKind = yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform: input.platform,
+      filePath: configJsonPath,
+      parentRealPath: verifiedConfigDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
+
+    let configObject: Record<string, unknown> = {};
+    let existingPlugins: Record<string, unknown> = {};
+    if (configJsonKind === "file") {
+      const rawConfig = yield* fs
+        .readFileString(configJsonPath)
+        .pipe(
+          Effect.mapError((cause) =>
+            coordinatorProfileError(
+              "Could not read Antigravity Coordinator config.json to isolate plugins.",
+              cause,
+            ),
+          ),
+        );
+      if (rawConfig.trim().length > 0) {
+        const parsed = yield* decodeJsonUnknownEffect(rawConfig.replace(/^\uFEFF/, "")).pipe(
+          Effect.mapError((cause) =>
+            coordinatorProfileError(
+              "Antigravity Coordinator config.json is invalid JSON; refusing to start without confirming plugin MCP isolation.",
+              cause,
+            ),
+          ),
+        );
+        const record = asRecord(parsed);
+        if (record === undefined) {
+          return yield* coordinatorProfileError(
+            "Antigravity Coordinator config.json must be a JSON object.",
+          );
+        }
+        configObject = { ...record };
+        if (record.plugins !== undefined) {
+          const pluginsRecord = asRecord(record.plugins);
+          if (pluginsRecord === undefined) {
+            return yield* coordinatorProfileError(
+              "Antigravity Coordinator config.json has an invalid plugins section.",
+            );
+          }
+          existingPlugins = pluginsRecord;
+        }
       }
-      const current = yield* readOptionalString(fs, coordMcpPath);
-      if (current === mainContents) return;
-      yield* writeFileStringAtomically({ filePath: coordMcpPath, contents: mainContents });
+    }
+
+    const allPluginNames = [
+      ...new Set([...Object.keys(existingPlugins), ...pluginNames]),
+    ].toSorted();
+    if (allPluginNames.length === 0) return;
+
+    const disabledPlugins: Record<string, Record<string, unknown>> = {};
+    let needsUpdate = configJsonKind !== "file";
+    for (const pluginName of allPluginNames) {
+      const rawPreference = existingPlugins[pluginName];
+      const preferenceRecord = asRecord(rawPreference);
+      if (rawPreference !== undefined && preferenceRecord === undefined) {
+        return yield* coordinatorProfileError(
+          `Antigravity Coordinator config.json has an invalid plugin entry for '${pluginName}'.`,
+        );
+      }
+      if (preferenceRecord?.enabled !== false) {
+        needsUpdate = true;
+      }
+      disabledPlugins[pluginName] = { ...preferenceRecord, enabled: false };
+    }
+    if (!needsUpdate) return;
+
+    const encodedConfigJson = yield* encodePrettyJsonUnknownEffect({
+      ...configObject,
+      plugins: disabledPlugins,
     }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not sync Antigravity Coordinator MCP configuration.", { error }),
+      Effect.mapError((cause) =>
+        coordinatorProfileError(
+          "Could not serialize Antigravity Coordinator config.json to disable profile plugins.",
+          cause,
+        ),
       ),
     );
+    const nextConfigJson = `${encodedConfigJson}\n`;
+    yield* writeManagedFileAtomically({
+      fs,
+      path,
+      platform: input.platform,
+      filePath: configJsonPath,
+      parentRealPath: verifiedConfigDir.realPath,
+      contents: nextConfigJson,
+      label: COORDINATOR_PROFILE_LABEL,
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "AcpTransportError"
+          ? cause
+          : coordinatorProfileError(
+              "Could not write Antigravity Coordinator config.json to disable profile plugins.",
+              cause,
+            ),
+      ),
+    );
+    const verifiedConfigKind = yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform: input.platform,
+      filePath: configJsonPath,
+      parentRealPath: verifiedConfigDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
+    if (verifiedConfigKind !== "file") {
+      return yield* coordinatorProfileError(
+        "Antigravity Coordinator config.json could not be verified after plugin isolation.",
+      );
+    }
   },
 );
 
@@ -259,6 +612,86 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     input.mainProfileDirectory,
     path,
   );
+
+  // Fail closed before preparing the profile if any managed directory is a symlink, junction,
+  // redirected mount, or non-directory so host files under ~/.gemini are never modified.
+  for (const segments of [
+    [],
+    ["antigravity-acp"],
+    ["antigravity-acp", "log"],
+    ["antigravity-cli"],
+    ["config"],
+    ["config", "plugins"],
+  ] as const) {
+    yield* verifyCoordinatorDirectoryPath({
+      fs,
+      path,
+      platform,
+      mainProfileDirectory: input.mainProfileDirectory,
+      coordinatorProfileDirectory,
+      segments,
+      createMissing: false,
+    });
+  }
+  const existingCoordDir = yield* verifyCoordinatorDirectoryPath({
+    fs,
+    path,
+    platform,
+    mainProfileDirectory: input.mainProfileDirectory,
+    coordinatorProfileDirectory,
+    segments: [],
+    createMissing: false,
+  });
+  if (existingCoordDir !== undefined) {
+    yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform,
+      filePath: path.join(existingCoordDir.path, ".t3-rule-copies.json"),
+      parentRealPath: existingCoordDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
+    if (platform === "win32") {
+      for (const fileName of ["AGENTS.md", "GEMINI.md"] as const) {
+        yield* prepareManagedLeafFile({
+          fs,
+          path,
+          platform,
+          filePath: path.join(existingCoordDir.path, fileName),
+          parentRealPath: existingCoordDir.realPath,
+          unlinkConfirmedFileSymlink: false,
+        });
+      }
+    }
+  }
+  const existingAcpDir = yield* verifyCoordinatorDirectoryPath({
+    fs,
+    path,
+    platform,
+    mainProfileDirectory: input.mainProfileDirectory,
+    coordinatorProfileDirectory,
+    segments: ["antigravity-acp"],
+    createMissing: false,
+  });
+  if (existingAcpDir !== undefined) {
+    yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform,
+      filePath: path.join(existingAcpDir.path, "settings.json"),
+      parentRealPath: existingAcpDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
+    yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform,
+      filePath: path.join(existingAcpDir.path, ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME),
+      parentRealPath: existingAcpDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
+  }
+
   const nodeExecutable =
     input.runtimeExecutablePath ??
     (yield* resolveNodeExecutable("Antigravity sign-in", input.baseEnv).pipe(
@@ -278,6 +711,8 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     platform,
     ...(input.auth === undefined ? {} : { auth: input.auth }),
     ...(input.userHome === undefined ? {} : { userHome: input.userHome }),
+    excludeUserMcpConfig: true,
+    strictManagedProfile: true,
   });
 
   yield* syncAntigravityCoordinatorCredentials({
@@ -286,12 +721,27 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     platform,
   });
 
-  yield* syncAntigravityCoordinatorMcpConfig({
+  yield* isolateAntigravityCoordinatorMcpConfig({
     mainProfileDirectory: input.mainProfileDirectory,
     coordinatorProfileDirectory: profile.geminiHome,
+    platform,
   });
 
-  const configDirectory = path.join(profile.geminiHome, "config");
+  const verifiedConfigDir = yield* verifyCoordinatorDirectoryPath({
+    fs,
+    path,
+    platform,
+    mainProfileDirectory: input.mainProfileDirectory,
+    coordinatorProfileDirectory: profile.geminiHome,
+    segments: ["config"],
+    createMissing: true,
+  });
+  if (verifiedConfigDir === undefined) {
+    return yield* coordinatorProfileError(
+      "Could not verify Antigravity Coordinator config directory before installing hooks.",
+    );
+  }
+  const configDirectory = verifiedConfigDir.path;
   const scriptPath = path.join(configDirectory, ANTIGRAVITY_COORDINATOR_HOOK_FILENAME);
   const hooksPath = path.join(configDirectory, "hooks.json");
   const scriptContents = renderAntigravityCoordinatorHookScript();
@@ -302,23 +752,58 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
   });
   const hooksContents = buildAntigravityCoordinatorHooksJson(hookCommand);
 
+  const scriptKind = yield* prepareManagedLeafFile({
+    fs,
+    path,
+    platform,
+    filePath: scriptPath,
+    parentRealPath: verifiedConfigDir.realPath,
+    unlinkConfirmedFileSymlink: false,
+  });
+  const hooksKind = yield* prepareManagedLeafFile({
+    fs,
+    path,
+    platform,
+    filePath: hooksPath,
+    parentRealPath: verifiedConfigDir.realPath,
+    unlinkConfirmedFileSymlink: false,
+  });
+
   yield* Effect.gen(function* () {
-    yield* fs.makeDirectory(configDirectory, { recursive: true });
-    const existingScript = yield* readOptionalString(fs, scriptPath);
+    const existingScript =
+      scriptKind === "file" ? yield* readOptionalString(fs, scriptPath) : undefined;
     if (existingScript !== scriptContents) {
-      yield* writeFileStringAtomically({ filePath: scriptPath, contents: scriptContents });
+      yield* writeManagedFileAtomically({
+        fs,
+        path,
+        platform,
+        filePath: scriptPath,
+        parentRealPath: verifiedConfigDir.realPath,
+        contents: scriptContents,
+        label: COORDINATOR_PROFILE_LABEL,
+      });
     }
-    const existingHooks = yield* readOptionalString(fs, hooksPath);
+    const existingHooks =
+      hooksKind === "file" ? yield* readOptionalString(fs, hooksPath) : undefined;
     if (existingHooks !== hooksContents) {
-      yield* writeFileStringAtomically({ filePath: hooksPath, contents: hooksContents });
+      yield* writeManagedFileAtomically({
+        fs,
+        path,
+        platform,
+        filePath: hooksPath,
+        parentRealPath: verifiedConfigDir.realPath,
+        contents: hooksContents,
+        label: COORDINATOR_PROFILE_LABEL,
+      });
     }
   }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new AcpErrors.AcpTransportError({
-          detail: "The Antigravity Coordinator read-only hook could not be installed.",
-          cause,
-        }),
+    Effect.mapError((cause) =>
+      cause._tag === "AcpTransportError"
+        ? cause
+        : new AcpErrors.AcpTransportError({
+            detail: "The Antigravity Coordinator read-only hook could not be installed.",
+            cause,
+          }),
     ),
   );
 

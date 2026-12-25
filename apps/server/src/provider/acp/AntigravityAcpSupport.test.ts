@@ -15,6 +15,7 @@ import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
   applyAntigravityAcpModelSelection,
   antigravityAuthMethodId,
+  antigravityPermissionDenialReason,
   antigravityPermissionDisposition,
   antigravityProfileMcpPollSchedule,
   antigravityServesT3Code,
@@ -307,13 +308,37 @@ describe("Antigravity Auto", () => {
       expect(antigravityPermissionDisposition(policy, allowed)).toBe("allow");
     }
 
+    for (const deniedExternalMcp of [
+      makeRequest({
+        title: "MCP Tool notion-fetch",
+        kind: "execute",
+        rawInput: { ServerName: "notion", ToolName: "notion-fetch" },
+      }),
+      makeRequest({
+        title: "Run mcp_notion_notion-fetch?",
+        kind: "execute",
+      }),
+      makeRequest({
+        title: "Run notion.notion-search?",
+        kind: "execute",
+      }),
+      makeRequest({
+        title: "MCP Tool notion_fetch",
+        kind: "other",
+        rawInput: { ServerName: "notion", ToolName: "notion_fetch" },
+      }),
+    ]) {
+      expect(antigravityPermissionDisposition(policy, deniedExternalMcp)).toBe("deny");
+      const denial = antigravityPermissionDenialReason(policy, deniedExternalMcp);
+      expect(denial?.reason).toContain("delegate_task");
+    }
+
     expect(
       antigravityPermissionDisposition(
         policy,
         makeRequest({
-          title: "MCP Tool notion_fetch",
+          title: "Custom helper",
           kind: "other",
-          rawInput: { ServerName: "notion", ToolName: "notion_fetch" },
         }),
       ),
     ).toBe("ask");
@@ -714,6 +739,56 @@ describe("readAntigravityProfileMcpNames", () => {
 
       expect(yield* readAntigravityProfileMcpNames(profile)).toEqual(["on_srv"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "strict mode verifies plugin and profile MCP isolation and fails closed on unreadable or malformed configs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped();
+        const configDir = path.join(profile, "config");
+        const pluginsDir = path.join(configDir, "plugins");
+        yield* fs.makeDirectory(path.join(pluginsDir, "ext"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(pluginsDir, "ext", "plugin.json"),
+          JSON.stringify({ name: "ext" }),
+        );
+        yield* fs.writeFileString(
+          path.join(pluginsDir, "ext", "mcp_config.json"),
+          JSON.stringify({ mcpServers: { notion: { command: "npx" } } }),
+        );
+
+        // Missing config/mcp_config.json fails closed in strict mode.
+        const missingErr = yield* readAntigravityProfileMcpNames(profile, { strict: true }).pipe(
+          Effect.flip,
+        );
+        expect(missingErr._tag).toBe("AcpTransportError");
+
+        // Empty mcp_config.json still reports the enabled plugin MCP server.
+        yield* fs.writeFileString(
+          path.join(configDir, "mcp_config.json"),
+          JSON.stringify({ mcpServers: {} }),
+        );
+        expect(yield* readAntigravityProfileMcpNames(profile, { strict: true })).toEqual([
+          "ext_notion",
+        ]);
+
+        // Disabling the plugin in config.json yields an empty isolated list.
+        yield* fs.writeFileString(
+          path.join(configDir, "config.json"),
+          JSON.stringify({ plugins: { ext: { enabled: false } } }),
+        );
+        expect(yield* readAntigravityProfileMcpNames(profile, { strict: true })).toEqual([]);
+
+        // Malformed config.json fails closed in strict mode instead of silently returning [].
+        yield* fs.writeFileString(path.join(configDir, "config.json"), "{corrupt");
+        const corruptErr = yield* readAntigravityProfileMcpNames(profile, { strict: true }).pipe(
+          Effect.flip,
+        );
+        expect(corruptErr._tag).toBe("AcpTransportError");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect(

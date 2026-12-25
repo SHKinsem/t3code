@@ -40,6 +40,7 @@ import {
   resolveThreadListStatus,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
+import { isUnexpectedlyCancelledRun } from "@t3tools/client-runtime/state/thread-settled";
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
@@ -334,7 +335,12 @@ export function startThreadNotifications(
       }
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
       let status = resolveThreadListStatus(thread);
-      if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
+      if (
+        status === "ready" &&
+        (thread.latestRun?.status === "failed" || isUnexpectedlyCancelledRun(thread))
+      ) {
+        status = "failed";
+      }
       const needsAttention =
         status === "input" ||
         status === "action" ||

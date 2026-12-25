@@ -28,7 +28,12 @@ import {
   makeAntigravityStdoutTransform,
 } from "../antigravityAuthSupport.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { isCoordinatorToolDenied } from "@t3tools/provider-core/server/coordinatorReadOnly";
+import {
+  coordinatorDeniedExternalMcpReason,
+  coordinatorDeniedToolReason,
+  isCoordinatorExternalMcpToolName,
+  isCoordinatorToolDenied,
+} from "@t3tools/provider-core/server/coordinatorReadOnly";
 import {
   acpPermissionDisposition,
   unknownRecord,
@@ -247,7 +252,9 @@ const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_t3-code_(?<tool>[A-Za-z0-9_]+)\??$/;
 
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
-const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
+const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_.:-]+)\??$/;
+const ANTIGRAVITY_DOTTED_MCP_TOOL =
+  /^(?<server>[A-Za-z0-9][A-Za-z0-9_-]*)\.(?<tool>[A-Za-z0-9][A-Za-z0-9_:-]*)$/;
 
 const isAntigravityT3McpTool = (
   tool: string,
@@ -316,6 +323,84 @@ function isAntigravityCommandRequest(request: EffectAcpSchema.RequestPermissionR
   );
 }
 
+function antigravityExternalMcpTarget(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): string | undefined {
+  if (isAntigravityT3McpRequest(request)) return undefined;
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  const rawServer =
+    typeof rawInput?.ServerName === "string"
+      ? rawInput.ServerName.trim()
+      : typeof rawInput?.serverName === "string"
+        ? rawInput.serverName.trim()
+        : "";
+  const rawTool =
+    typeof rawInput?.ToolName === "string"
+      ? rawInput.ToolName.trim()
+      : typeof rawInput?.toolName === "string"
+        ? rawInput.toolName.trim()
+        : "";
+  if (rawServer.length > 0 && rawServer.toLowerCase() !== "t3-code") {
+    return rawTool.length > 0 ? `${rawServer}.${rawTool}` : rawServer;
+  }
+  const title = request.toolCall.title?.trim() ?? "";
+  const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
+  if (proxiedTool !== undefined) {
+    return rawServer.length > 0 ? `${rawServer}.${proxiedTool}` : proxiedTool;
+  }
+  const namedFromTitle = ANTIGRAVITY_NAMED_TOOL_TITLE.exec(title)?.groups?.tool;
+  for (const candidate of [
+    ...(namedFromTitle === undefined ? [] : [namedFromTitle]),
+    ...(rawTool.length > 0 ? [rawTool] : []),
+    ...antigravityRequestToolCandidates(request),
+  ]) {
+    if (isCoordinatorExternalMcpToolName(candidate)) return candidate;
+  }
+  // Only match `<server>.<tool>` on extracted tool names (never bare file-read titles like "package.json").
+  for (const toolName of [
+    ...(namedFromTitle === undefined ? [] : [namedFromTitle]),
+    ...(rawTool.length > 0 ? [rawTool] : []),
+    ...(typeof rawInput?.name === "string" && rawInput.name.trim().length > 0
+      ? [rawInput.name.trim()]
+      : []),
+    ...(typeof rawInput?.tool === "string" && rawInput.tool.trim().length > 0
+      ? [rawInput.tool.trim()]
+      : []),
+  ]) {
+    const dotted = ANTIGRAVITY_DOTTED_MCP_TOOL.exec(toolName);
+    if (dotted?.groups?.server && dotted.groups.server.toLowerCase() !== "t3-code") {
+      return toolName;
+    }
+  }
+  return undefined;
+}
+
+export function antigravityPermissionDenialReason(
+  policy: AcpRuntimePolicy,
+  request: EffectAcpSchema.RequestPermissionRequest,
+): { readonly toolLabel: string; readonly reason: string } | undefined {
+  if (policy.coordinatorReadOnly !== true) return undefined;
+  const externalMcp = antigravityExternalMcpTarget(request);
+  if (externalMcp !== undefined) {
+    return {
+      toolLabel: externalMcp,
+      reason: coordinatorDeniedExternalMcpReason(externalMcp),
+    };
+  }
+  const deniedCandidate = antigravityRequestToolCandidates(request).find(isCoordinatorToolDenied);
+  if (deniedCandidate !== undefined) {
+    return {
+      toolLabel: deniedCandidate,
+      reason: coordinatorDeniedToolReason(deniedCandidate),
+    };
+  }
+  const title = request.toolCall.title?.trim() || request.toolCall.kind || "tool";
+  return {
+    toolLabel: title,
+    reason: coordinatorDeniedToolReason(title),
+  };
+}
+
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
@@ -323,6 +408,7 @@ export function antigravityPermissionDisposition(
   if (policy.coordinatorReadOnly === true) {
     if (isAntigravityT3McpRequest(request)) return "allow";
     if (
+      antigravityExternalMcpTarget(request) !== undefined ||
       isAntigravityCommandRequest(request) ||
       antigravityRequestToolCandidates(request).some(isCoordinatorToolDenied)
     ) {
@@ -700,60 +786,216 @@ const decodeAntigravityPluginManifest = Schema.decodeEffect(
 const isAntigravityPluginLoaded = Effect.fn("isAntigravityPluginLoaded")(function* (
   pluginDirectory: string,
   enabled: boolean | undefined,
-) {
+  strict = false,
+): Effect.fn.Return<boolean, EffectAcpErrors.AcpTransportError, FileSystem.FileSystem | Path.Path> {
   if (enabled === false) return false;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   for (const segments of ANTIGRAVITY_PLUGIN_MANIFEST_PATHS) {
-    const raw = yield* fs
-      .readFileString(path.join(pluginDirectory, ...segments))
-      .pipe(Effect.option);
-    if (Option.isNone(raw)) continue;
-    const manifest = yield* decodeAntigravityPluginManifest(raw.value.replace(/^\uFEFF/, "")).pipe(
-      Effect.option,
+    const manifestPath = path.join(pluginDirectory, ...segments);
+    if (!strict) {
+      const raw = yield* fs.readFileString(manifestPath).pipe(Effect.option);
+      if (Option.isNone(raw)) continue;
+      const manifest = yield* decodeAntigravityPluginManifest(
+        raw.value.replace(/^\uFEFF/, ""),
+      ).pipe(Effect.option);
+      return Option.isSome(manifest) && (manifest.value.disabled !== true || enabled === true);
+    }
+    const raw = yield* fs.readFileString(manifestPath).pipe(
+      Effect.map((text): string | undefined => text),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+      Effect.mapError(
+        (cause) =>
+          new EffectAcpErrors.AcpTransportError({
+            detail: `Could not read Antigravity plugin manifest at '${manifestPath}'.`,
+            cause,
+          }),
+      ),
     );
-    return Option.isSome(manifest) && (manifest.value.disabled !== true || enabled === true);
+    if (raw === undefined) continue;
+    const manifest = yield* decodeAntigravityPluginManifest(raw.replace(/^\uFEFF/, "")).pipe(
+      Effect.mapError(
+        (cause) =>
+          new EffectAcpErrors.AcpTransportError({
+            detail: `Could not parse Antigravity plugin manifest at '${manifestPath}'.`,
+            cause,
+          }),
+      ),
+    );
+    return manifest.disabled !== true || enabled === true;
   }
   return false;
 });
 
-const readEnabledMcpNames = Effect.fn("readEnabledMcpNames")(function* (configFile: string) {
+const readEnabledMcpNames = Effect.fn("readEnabledMcpNames")(function* (
+  configFile: string,
+  options?: { readonly strict?: boolean; readonly required?: boolean },
+): Effect.fn.Return<Array<string>, EffectAcpErrors.AcpTransportError, FileSystem.FileSystem> {
   const fs = yield* FileSystem.FileSystem;
-  const config = yield* fs
-    .readFileString(configFile)
-    .pipe(Effect.flatMap(decodeAntigravityMcpConfig), Effect.option);
-  if (Option.isNone(config)) return [];
-  return Object.entries(config.value.mcpServers)
+  if (options?.strict !== true) {
+    const config = yield* fs
+      .readFileString(configFile)
+      .pipe(Effect.flatMap(decodeAntigravityMcpConfig), Effect.option);
+    if (Option.isNone(config)) return [];
+    return Object.entries(config.value.mcpServers)
+      .filter(([, server]) => server.disabled !== true)
+      .map(([name]) => name);
+  }
+  const raw = yield* fs.readFileString(configFile).pipe(
+    Effect.map((text): string | undefined => text),
+    Effect.catchReason("PlatformError", "NotFound", () =>
+      options.required === true
+        ? Effect.fail(
+            new EffectAcpErrors.AcpTransportError({
+              detail: `Expected Antigravity MCP config at '${configFile}' was not found.`,
+              cause: undefined,
+            }),
+          )
+        : Effect.undefined,
+    ),
+    Effect.mapError((cause) =>
+      cause._tag === "AcpTransportError"
+        ? cause
+        : new EffectAcpErrors.AcpTransportError({
+            detail: `Could not read Antigravity MCP config at '${configFile}'.`,
+            cause,
+          }),
+    ),
+  );
+  if (raw === undefined) return [];
+  const config = yield* decodeAntigravityMcpConfig(raw.replace(/^\uFEFF/, "")).pipe(
+    Effect.mapError(
+      (cause) =>
+        new EffectAcpErrors.AcpTransportError({
+          detail: `Could not parse Antigravity MCP config at '${configFile}'.`,
+          cause,
+        }),
+    ),
+  );
+  return Object.entries(config.mcpServers)
     .filter(([, server]) => server.disabled !== true)
     .map(([name]) => name);
 });
 
 export const readAntigravityProfileMcpNames = Effect.fn("readAntigravityProfileMcpNames")(
-  function* (profileDirectory: string) {
+  function* (
+    profileDirectory: string,
+    options?: { readonly strict?: boolean },
+  ): Effect.fn.Return<
+    Array<string>,
+    EffectAcpErrors.AcpTransportError,
+    FileSystem.FileSystem | Path.Path
+  > {
+    const strict = options?.strict === true;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const configDirectory = path.join(profileDirectory, "config");
-    const names = yield* readEnabledMcpNames(path.join(configDirectory, "mcp_config.json"));
+    const names = yield* readEnabledMcpNames(path.join(configDirectory, "mcp_config.json"), {
+      strict,
+      required: strict,
+    });
 
     const pluginsDirectory = path.join(configDirectory, "plugins");
-    const plugins = yield* fs.readDirectoryEntries(pluginsDirectory).pipe(
-      Effect.map(directoryCandidateNames),
-      Effect.orElseSucceed((): ReadonlyArray<string> => []),
-    );
+    let plugins: ReadonlyArray<string>;
+    if (strict) {
+      const stat = yield* fs.lstat(pluginsDirectory).pipe(
+        Effect.map((info): FileSystem.File.Info | undefined => info),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+        Effect.mapError(
+          (cause) =>
+            new EffectAcpErrors.AcpTransportError({
+              detail: `Could not inspect Antigravity plugins directory at '${pluginsDirectory}'.`,
+              cause,
+            }),
+        ),
+      );
+      if (stat === undefined) {
+        plugins = [];
+      } else {
+        const linked = yield* fs.readLink(pluginsDirectory).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (linked || stat.type !== "Directory") {
+          return yield* new EffectAcpErrors.AcpTransportError({
+            detail: `Antigravity Coordinator plugins directory '${pluginsDirectory}' must be a real directory, not a symlink or junction.`,
+            cause: undefined,
+          });
+        }
+        const entries = yield* fs.readDirectoryEntries(pluginsDirectory).pipe(
+          Effect.mapError(
+            (cause) =>
+              new EffectAcpErrors.AcpTransportError({
+                detail: `Could not read Antigravity plugins directory at '${pluginsDirectory}'.`,
+                cause,
+              }),
+          ),
+        );
+        const candidateNames = new Set(directoryCandidateNames(entries));
+        for (const entry of entries) {
+          if (entry.type === "Unknown") candidateNames.add(entry.name);
+        }
+        plugins = [...candidateNames];
+      }
+    } else {
+      plugins = yield* fs.readDirectoryEntries(pluginsDirectory).pipe(
+        Effect.map(directoryCandidateNames),
+        Effect.orElseSucceed((): ReadonlyArray<string> => []),
+      );
+    }
     if (plugins.length === 0) return names;
-    const preferences = yield* fs
-      .readFileString(path.join(configDirectory, "config.json"))
-      .pipe(Effect.flatMap(decodeAntigravityPluginPreferences), Effect.option);
-    const pluginPreferences = Option.isSome(preferences) ? preferences.value.plugins : undefined;
+
+    const configJsonPath = path.join(configDirectory, "config.json");
+    const pluginPreferences = strict
+      ? yield* fs.readFileString(configJsonPath).pipe(
+          Effect.map((text): string | undefined => text),
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+          Effect.mapError(
+            (cause) =>
+              new EffectAcpErrors.AcpTransportError({
+                detail: `Could not read Antigravity config.json at '${configJsonPath}'.`,
+                cause,
+              }),
+          ),
+          Effect.flatMap((raw) =>
+            raw === undefined
+              ? Effect.undefined
+              : decodeAntigravityPluginPreferences(raw.replace(/^\uFEFF/, "")).pipe(
+                  Effect.map((parsed) => parsed.plugins),
+                  Effect.mapError(
+                    (cause) =>
+                      new EffectAcpErrors.AcpTransportError({
+                        detail: `Could not parse Antigravity config.json at '${configJsonPath}'.`,
+                        cause,
+                      }),
+                  ),
+                ),
+          ),
+        )
+      : Option.getOrUndefined(
+          yield* fs
+            .readFileString(configJsonPath)
+            .pipe(Effect.flatMap(decodeAntigravityPluginPreferences), Effect.option),
+        )?.plugins;
+
     for (const plugin of plugins.toSorted()) {
       const pluginDirectory = path.join(pluginsDirectory, plugin);
       if (
-        !(yield* isAntigravityPluginLoaded(pluginDirectory, pluginPreferences?.[plugin]?.enabled))
+        !(yield* isAntigravityPluginLoaded(
+          pluginDirectory,
+          pluginPreferences?.[plugin]?.enabled,
+          strict,
+        ))
       ) {
         continue;
       }
       // agy reports a plugin's server as `<plugin>_<server>` in GetMcpServerStates.
-      const pluginNames = yield* readEnabledMcpNames(path.join(pluginDirectory, "mcp_config.json"));
+      const pluginNames = yield* readEnabledMcpNames(
+        path.join(pluginDirectory, "mcp_config.json"),
+        {
+          strict,
+        },
+      );
       names.push(...pluginNames.map((name) => `${plugin}_${name}`));
     }
     return names;
@@ -802,7 +1044,9 @@ export const antigravityProfileMcpPollSchedule = Schedule.spaced(
 export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravityProfileMcpServers")(
   function* (profileDirectory: string, logFile: string) {
     const fs = yield* FileSystem.FileSystem;
-    const names = yield* readAntigravityProfileMcpNames(profileDirectory);
+    const names = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    );
     if (names.length === 0) return;
 
     const log = yield* fs.readFileString(logFile).pipe(Effect.option);

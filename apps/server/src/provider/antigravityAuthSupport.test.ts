@@ -785,4 +785,108 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
     }),
   );
+
+  it.effect(
+    "fails closed when settings.json, .t3-rule-copies.json, or Windows copied rule files are shared hard links (nlink > 1) or symlinked/redirected without modifying host files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(root, "home");
+        yield* fs.makeDirectory(path.join(userHome, ".gemini", "config"), { recursive: true });
+        yield* fs.writeFileString(path.join(userHome, ".gemini", "AGENTS.md"), "global agents");
+
+        // Case 1: settings.json is a shared hard link (nlink > 1) to a host file
+        const hostSettings = path.join(root, "host-settings.json");
+        const hostSettingsPayload = '{"host":"untouched"}\n';
+        yield* fs.writeFileString(hostSettings, hostSettingsPayload);
+        const profile1 = path.join(root, "profile-settings-hardlink");
+        yield* fs.makeDirectory(path.join(profile1, "antigravity-acp"), { recursive: true });
+        yield* fs.link(hostSettings, path.join(profile1, "antigravity-acp", "settings.json"));
+        const err1 = yield* prepareAntigravityProfile({
+          profileDirectory: profile1,
+          userHome,
+        }).pipe(Effect.flip);
+        expect(err1._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostSettings)).toBe(hostSettingsPayload);
+
+        // Case 2: Windows .t3-rule-copies.json is a shared hard link (nlink > 1), even with excludeUserMcpConfig
+        const hostManifest = path.join(root, "host-manifest.json");
+        const hostManifestPayload = '{"sensitive":true}\n';
+        yield* fs.writeFileString(hostManifest, hostManifestPayload);
+        const profile2 = path.join(root, "profile-manifest-hardlink");
+        yield* fs.makeDirectory(profile2, { recursive: true });
+        yield* fs.link(hostManifest, path.join(profile2, ".t3-rule-copies.json"));
+        const err2 = yield* prepareAntigravityProfile({
+          profileDirectory: profile2,
+          userHome,
+          platform: "win32",
+          excludeUserMcpConfig: true,
+        }).pipe(Effect.flip);
+        expect(err2._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostManifest)).toBe(hostManifestPayload);
+
+        // Case 3: Windows copied AGENTS.md is a shared hard link (nlink > 1) to a host file
+        const hostAgents = path.join(root, "host-agents.md");
+        yield* fs.writeFileString(hostAgents, "");
+        const profile3 = path.join(root, "profile-agents-hardlink");
+        yield* fs.makeDirectory(profile3, { recursive: true });
+        yield* fs.link(hostAgents, path.join(profile3, "AGENTS.md"));
+        const err3 = yield* prepareAntigravityProfile({
+          profileDirectory: profile3,
+          userHome,
+          platform: "win32",
+        }).pipe(Effect.flip);
+        expect(err3._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostAgents)).toBe("");
+
+        // Case 4: Redirected antigravity-acp directory fails closed without writing settings.json
+        const hostAcpDir = path.join(root, "host-acp");
+        yield* fs.makeDirectory(hostAcpDir, { recursive: true });
+        const profile4 = path.join(root, "profile-redirected-acp");
+        const redirectedAcpDir = path.join(profile4, "antigravity-acp");
+        yield* fs.makeDirectory(redirectedAcpDir, { recursive: true });
+        const redirectedFs: FileSystem.FileSystem = {
+          ...fs,
+          realPath: (target) =>
+            path.resolve(target) === path.resolve(redirectedAcpDir)
+              ? fs.realPath(hostAcpDir)
+              : fs.realPath(target),
+        };
+        const err4 = yield* prepareAntigravityProfile({
+          profileDirectory: profile4,
+          userHome,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, redirectedFs), Effect.flip);
+        expect(err4._tag).toBe("AcpTransportError");
+        expect(yield* fs.exists(path.join(hostAcpDir, "settings.json"))).toBe(false);
+
+        if (symlinksSupported) {
+          // Case 5: Windows .t3-rule-copies.json is a file symlink -> fails closed without modifying target
+          const profile5 = path.join(root, "profile-manifest-symlink");
+          yield* fs.makeDirectory(profile5, { recursive: true });
+          yield* fs.symlink(hostManifest, path.join(profile5, ".t3-rule-copies.json"));
+          const err5 = yield* prepareAntigravityProfile({
+            profileDirectory: profile5,
+            userHome,
+            platform: "win32",
+            excludeUserMcpConfig: true,
+          }).pipe(Effect.flip);
+          expect(err5._tag).toBe("AcpTransportError");
+          expect(yield* fs.readFileString(hostManifest)).toBe(hostManifestPayload);
+
+          // Case 6: settings.json is a file symlink -> fails closed without modifying target
+          const profile6 = path.join(root, "profile-settings-symlink");
+          yield* fs.makeDirectory(path.join(profile6, "antigravity-acp"), { recursive: true });
+          yield* fs.symlink(hostSettings, path.join(profile6, "antigravity-acp", "settings.json"));
+          const err6 = yield* prepareAntigravityProfile({
+            profileDirectory: profile6,
+            userHome,
+            platform: "win32",
+          }).pipe(Effect.flip);
+          expect(err6._tag).toBe("AcpTransportError");
+          expect(yield* fs.readFileString(hostSettings)).toBe(hostSettingsPayload);
+        }
+      }),
+  );
 });

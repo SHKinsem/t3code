@@ -402,11 +402,11 @@ describe("CodexAdapter runtime policy", () => {
   );
 
   it.effect(
-    "auto-declines command, file-change, and permission approval requests on Codex Coordinator threads",
+    "auto-declines command, file-change, permissions, and external MCP requests on Codex Coordinator threads with visible warning notices",
     () =>
       Effect.gen(function* () {
         const decisions: Array<unknown> = [];
-        const { thread } = yield* openCodexHarness({
+        const { harness, thread } = yield* openCodexHarness({
           scenario: "coordinator-auto-decline",
           runtimePolicy: {
             runtimeMode: "full-access",
@@ -445,6 +445,28 @@ describe("CodexAdapter runtime policy", () => {
                     permissions: { fileSystem: { write: ["/workspace"] } },
                   }),
                 );
+                decisions.push(
+                  yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                    threadId,
+                    turnId,
+                    serverName: "notion",
+                    mode: "form",
+                    message: 'Allow the notion MCP server to run tool "notion-fetch"?',
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "notion-fetch" },
+                    requestedSchema: { type: "object", properties: {} },
+                  }),
+                );
+                decisions.push(
+                  yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                    threadId,
+                    turnId,
+                    serverName: "notion",
+                    mode: "url",
+                    elicitationId: "elicit-url-1",
+                    url: "https://example.com/oauth",
+                    message: "Sign in to Notion",
+                  }),
+                );
                 yield* controller.completeTurn({ threadId, turnId, status: "completed" });
               }),
           },
@@ -455,20 +477,67 @@ describe("CodexAdapter runtime policy", () => {
           { decision: "decline" },
           { decision: "decline" },
           { permissions: {}, scope: "turn" },
+          { action: "decline" },
+          { action: "cancel" },
         ]);
+        const warnings = harness
+          .turnItems()
+          .flatMap((item) =>
+            item.type === "system_notice" && item.level === "warning" ? [item.message] : [],
+          );
+        assert.isTrue(warnings.some((m) => m.includes("Blocked command")));
+        assert.isTrue(warnings.some((m) => m.includes("Blocked file change")));
+        assert.isTrue(warnings.some((m) => m.includes("Blocked permissions request")));
+        assert.isTrue(warnings.some((m) => m.includes("notion.notion-fetch")));
+        assert.isTrue(warnings.some((m) => m.includes("Cancelled unsupported MCP request")));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect(
-    "disables built-in web_search in thread config for Codex Coordinator threads and reloads when coordinatorReadOnly changes",
+    "disables built-in web_search and external MCP servers in thread config for Codex Coordinator threads and reloads when coordinatorReadOnly changes",
     () =>
       Effect.gen(function* () {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const coordScenario = "coordinator-web-search-disabled";
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make(`thread-${coordScenario}`),
+          providerSessionId: `provider-session-${coordScenario}`,
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: false,
+          tools: {
+            servers: [
+              {
+                name: "gmail",
+                transport: { type: "http", url: "https://gmail.example/mcp", headers: [] },
+              },
+            ],
+            disabledSkills: [],
+            fingerprint: "coord-mcp",
+          },
+        });
         const coordinatorHarness = yield* openCodexHarness({
-          scenario: "coordinator-web-search-disabled",
+          scenario: coordScenario,
           runtimePolicy: {
             runtimeMode: "full-access",
             interactionMode: "default",
             coordinatorReadOnly: true,
+          },
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "config/read"
+                ? Effect.succeed({
+                    config: {
+                      mcp_servers: {
+                        notion: { command: "npx", args: ["-y", "notion-mcp"] },
+                        context7: { url: "https://context7.example/mcp" },
+                      },
+                    },
+                    origins: {},
+                  })
+                : fallback(),
           },
         });
         const coordStart = coordinatorHarness.controller
@@ -477,6 +546,11 @@ describe("CodexAdapter runtime policy", () => {
           readonly config?: Record<string, unknown>;
         };
         assert.equal(coordStart.config?.["web_search"], "disabled");
+        assert.equal(coordStart.config?.["mcp_servers.notion.enabled"], false);
+        assert.equal(coordStart.config?.["mcp_servers.context7.enabled"], false);
+        assert.isUndefined(coordStart.config?.["mcp_servers.gmail"]);
+        assert.isUndefined(coordStart.config?.["mcp_servers.notion.env.T3CODE_MCP_SERVER"]);
+        assert.isDefined(coordStart.config?.["mcp_servers.t3-code"]);
 
         // Regular thread starts without web_search disabled; switching it to Coordinator
         // must unsubscribe and reload via thread/resume with web_search: "disabled".
@@ -526,6 +600,156 @@ describe("CodexAdapter runtime policy", () => {
           readonly config?: Record<string, unknown>;
         };
         assert.isUndefined(resumeBackParams.config?.["web_search"]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "TOML-quotes dotted external MCP server names and fails closed when config/read fails on a Codex Coordinator thread",
+    () =>
+      Effect.gen(function* () {
+        const dottedHarness = yield* openCodexHarness({
+          scenario: "coordinator-dotted-mcp-names",
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            coordinatorReadOnly: true,
+          },
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "config/read"
+                ? Effect.succeed({
+                    config: {
+                      mcp_servers: {
+                        notion: { command: "npx", args: ["-y", "notion-mcp"] },
+                        "corp.notion": { url: "https://corp.notion.example/mcp" },
+                        'team."quoted"': { command: "node", args: ["server.js"] },
+                      },
+                    },
+                    origins: {},
+                  })
+                : fallback(),
+          },
+        });
+        const dottedStart = dottedHarness.controller
+          .requests()
+          .find((r) => r.method === "thread/start")?.params as {
+          readonly config?: Record<string, unknown>;
+        };
+        assert.equal(dottedStart.config?.["mcp_servers.notion.enabled"], false);
+        assert.equal(dottedStart.config?.['mcp_servers."corp.notion".enabled'], false);
+        assert.equal(dottedStart.config?.['mcp_servers."team.\\"quoted\\"".enabled'], false);
+
+        // Failing config/read on a Coordinator thread must fail closed instead of allowing empty fallback.
+        const ensureFailure = yield* openCodexHarness({
+          scenario: "coordinator-config-read-fail-closed",
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            coordinatorReadOnly: true,
+          },
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "config/read"
+                ? Effect.fail(codexRpcError(method, -32001, "Config unreadable"))
+                : fallback(),
+          },
+        }).pipe(Effect.flip);
+        assert.equal(ensureFailure._tag, "ProviderAdapterEnsureThreadError");
+
+        // Failing config/read on turn start of an already-loaded Coordinator thread must also fail closed.
+        let failTurnConfigRead = false;
+        const turnHarness = yield* openCodexHarness({
+          scenario: "coordinator-turn-config-read-fail-closed",
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            coordinatorReadOnly: true,
+          },
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "config/read" && failTurnConfigRead
+                ? Effect.fail(codexRpcError(method, -32001, "Config temporarily unreadable"))
+                : fallback(),
+          },
+        });
+        failTurnConfigRead = true;
+        const turnFailure = yield* turnHarness.thread.startTurn("Check status.").pipe(Effect.flip);
+        assert.equal(turnFailure._tag, "ProviderAdapterTurnStartError");
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "generates collision-free per-turn nativeItemIds for Codex denial and unsupported-elicitation notices without embedding raw form text",
+    () =>
+      Effect.gen(function* () {
+        const SECRET_FORM_TEXT = "RAW_SECRET_FORM_PAYLOAD_DO_NOT_PUT_IN_ID";
+        const { harness, thread: threadA } = yield* openCodexHarness({
+          scenario: "codex-notice-id-collision-guard",
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            coordinatorReadOnly: true,
+          },
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                // Two denials of the exact same external MCP tool in one turn.
+                for (let index = 0; index < 2; index++) {
+                  yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                    threadId,
+                    turnId,
+                    serverName: "notion",
+                    mode: "form",
+                    message: 'Allow the notion MCP server to run tool "notion-fetch"?',
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "notion-fetch" },
+                    requestedSchema: { type: "object", properties: {} },
+                  });
+                }
+                // Unsupported form elicitation whose raw message must never be embedded in nativeItemId.
+                yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                  threadId,
+                  turnId,
+                  serverName: "notion",
+                  mode: "form",
+                  message: SECRET_FORM_TEXT,
+                  requestedSchema: {
+                    type: "object",
+                    properties: { apiKey: { type: "string" } },
+                    required: ["apiKey"],
+                  },
+                });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+
+        const threadB = yield* harness.ensureThread({
+          threadId: ThreadId.make("thread-codex-notice-id-collision-guard-b"),
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            coordinatorReadOnly: true,
+          },
+        });
+
+        const turnA = yield* threadA.startTurn("First thread");
+        yield* turnA.awaitTerminal();
+        const turnB = yield* threadB.startTurn("Second thread");
+        yield* turnB.awaitTerminal();
+
+        const notices = harness
+          .turnItems()
+          .filter((item) => item.type === "system_notice" && item.level === "warning");
+        assert.equal(notices.length, 6);
+        const ids = notices.map((item) => item.id);
+        const nativeIds = notices.map((item) => item.nativeItemRef?.nativeId ?? "");
+        assert.equal(new Set(ids).size, 6);
+        assert.equal(new Set(nativeIds).size, 6);
+        for (const notice of notices) {
+          assert.notInclude(String(notice.id), SECRET_FORM_TEXT);
+          assert.notInclude(notice.nativeItemRef?.nativeId ?? "", SECRET_FORM_TEXT);
+          assert.include(notice.nativeItemRef?.nativeId ?? "", String(notice.providerTurnId));
+        }
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });

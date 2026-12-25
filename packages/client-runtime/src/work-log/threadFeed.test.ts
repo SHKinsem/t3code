@@ -4083,3 +4083,26 @@ it("names the running command while a Read sent with it waits its turn", () => {
     summary: "Running vp",
   });
 });
+
+it("does not mislabel an unexpectedly cancelled run as You stopped", () => {
+  const feed = buildThreadFeed(
+    [userMessage("2026-06-20T00:00:01.000Z"), command()].map((item, position) =>
+      projected(item, position),
+    ),
+  );
+  const cancelled = deriveThreadFeedPresentation(
+    feed,
+    {
+      runId,
+      status: "cancelled",
+      startedAt: "2026-06-20T00:00:01.000Z",
+      completedAt: "2026-06-20T00:00:04.000Z",
+    },
+    new Set(),
+    new Set(),
+    null,
+  );
+  const fold = cancelled.find((entry) => entry.type === "run-fold");
+  expect(fold?.label).toBe("Worked for 3s");
+  expect(fold?.label).not.toContain("You stopped");
+});

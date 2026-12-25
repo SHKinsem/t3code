@@ -193,6 +193,38 @@ describe("hasUnseenRunFailure", () => {
     expect(
       hasUnseenRunFailure({ latestRun: undated, lastVisitedAt: "2026-04-10T09:00:30.000Z" }),
     ).toBe(true);
+
+    // Unexpected provider cancellation of a started run counts as an unseen failure until visited,
+    // unlike a queued cancellation (`startedAt: null`) or user-requested Stop.
+    const unexpectedCancel = { ...run, status: "cancelled" as const };
+    expect(
+      hasUnseenRunFailure({
+        latestRun: unexpectedCancel,
+        lastVisitedAt: null,
+        source: { latestRunStopRequested: false },
+      }),
+    ).toBe(true);
+    expect(
+      hasUnseenRunFailure({
+        latestRun: unexpectedCancel,
+        lastVisitedAt: visitedAt,
+        source: { latestRunStopRequested: false },
+      }),
+    ).toBe(false);
+    expect(
+      hasUnseenRunFailure({
+        latestRun: unexpectedCancel,
+        lastVisitedAt: null,
+        source: { latestRunStopRequested: true },
+      }),
+    ).toBe(false);
+    expect(
+      hasUnseenRunFailure({
+        latestRun: { ...unexpectedCancel, startedAt: null },
+        lastVisitedAt: null,
+        source: { latestRunStopRequested: false },
+      }),
+    ).toBe(false);
   });
 });
 

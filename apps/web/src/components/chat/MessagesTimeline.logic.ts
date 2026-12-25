@@ -1501,6 +1501,15 @@ function deriveTurnFolds(input: {
       if (timelineEntryFailedItem(entry) !== null) continue;
       if (
         entry.kind === "work" &&
+        entry.entry.itemType === "system_notice" &&
+        entry.entry.projectedItem?.item.type === "system_notice" &&
+        (entry.entry.projectedItem.item.level === "warning" ||
+          entry.entry.projectedItem.item.level === "error")
+      ) {
+        continue;
+      }
+      if (
+        entry.kind === "work" &&
         entry.entry.itemType === "notification" &&
         entry.entry.runId === runId
       ) {
@@ -1863,7 +1872,8 @@ function workShownAsFinalAnswerOnly(
     timelineEntryStartsResponse(entry) ||
     work.tone === "error" ||
     work.sourceActivityKind === "runtime.error" ||
-    (work.itemType === "error" && work.toolLifecycleStatus !== "completed")
+    (work.itemType === "error" && work.toolLifecycleStatus !== "completed") ||
+    (item?.type === "system_notice" && (item.level === "warning" || item.level === "error"))
   );
 }
 

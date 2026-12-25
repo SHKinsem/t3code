@@ -706,12 +706,28 @@ export const AntigravityDriver: ProviderDriver<
         ),
       );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
+      // Coordinator mode verifies isolation strictly and refuses to launch if any external MCP server remains.
       const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
-      const profileMcpNames = yield* readAntigravityProfileMcpNames(profile.geminiHome).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.orElseSucceed((): ReadonlyArray<string> => []),
-      );
+      const profileMcpNames = coordinatorReadOnly
+        ? yield* readAntigravityProfileMcpNames(profile.geminiHome, { strict: true }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.flatMap((names) =>
+              names.length === 0
+                ? Effect.succeed(names as ReadonlyArray<string>)
+                : Effect.fail(
+                    new AcpErrors.AcpTransportError({
+                      detail: `Antigravity Coordinator profile still exposes external MCP servers: ${names.join(", ")}.`,
+                      cause: undefined,
+                    }),
+                  ),
+            ),
+          )
+        : yield* readAntigravityProfileMcpNames(profile.geminiHome).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          );
       const logFile =
         profileMcpLogFile === undefined
           ? undefined

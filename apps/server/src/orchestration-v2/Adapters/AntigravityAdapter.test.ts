@@ -30,6 +30,9 @@ import {
   type FakeAcpRuntimeOptions,
 } from "@t3tools/provider-acp/testing";
 import {
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV,
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+  ANTIGRAVITY_COORDINATOR_RUN_ID_ENV,
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
   COORDINATOR_SESSION_PROMPT,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
@@ -4503,6 +4506,264 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
         assert.notInclude(unconfirmedPrompts[0], "ACP fallback:");
         assert.include(unconfirmedPrompts[1], "<t3_code_instructions>");
         assert.include(unconfirmedPrompts[1], "ACP fallback:");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "isolates PreToolUse hook denials without conversationId across concurrent Coordinator sessions sharing one profile",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sharedProfileDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-agy-coord-concurrent-",
+        });
+        const coordProfileDir = resolveAntigravityCoordinatorProfileDirectory(
+          sharedProfileDir,
+          path,
+        );
+        const sharedDenialLog = path.join(
+          coordProfileDir,
+          "antigravity-acp",
+          ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+        );
+        yield* fs.makeDirectory(path.join(coordProfileDir, "antigravity-acp", "log"), {
+          recursive: true,
+        });
+
+        const promptAEntered = yield* Deferred.make<void>();
+        const promptBEntered = yield* Deferred.make<void>();
+        const releaseTurns = yield* Deferred.make<void>();
+        let envA: NodeJS.ProcessEnv | undefined;
+        let envB: NodeJS.ProcessEnv | undefined;
+
+        const coordinatorPolicy: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy> = {
+          coordinatorReadOnly: true,
+        };
+
+        const agyA = yield* openAgyHarness({
+          instanceId: ProviderInstanceId.make("agy-coord-concurrent-a"),
+          threadId: ThreadId.make("thread-coord-concurrent-a"),
+          profileDirectory: sharedProfileDir,
+          runtimePolicy: coordinatorPolicy,
+          runtime: (_index, input) => {
+            envA = input.processEnvironment;
+            return {
+              sessionId: "coord-sess-a",
+              onPrompt: Effect.fn("coordConcurrentA.onPrompt")(function* () {
+                const denialLogA = envA?.[ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV];
+                const runIdA = envA?.[ANTIGRAVITY_COORDINATOR_RUN_ID_ENV];
+                assert.isDefined(denialLogA);
+                assert.isDefined(runIdA);
+                yield* fs
+                  .makeDirectory(path.dirname(denialLogA!), { recursive: true })
+                  .pipe(Effect.orDie);
+                // Hook fires PreToolUse denial with NO conversationId in payload.
+                yield* fs
+                  .writeFileString(
+                    denialLogA!,
+                    `${JSON.stringify({
+                      timestampMs: 1_700_000_001,
+                      runId: runIdA,
+                      toolLabel: "search_web",
+                      reason:
+                        "Coordinator read-only lock blocked web research tool 'search_web'. 请改用 delegate_task。",
+                    })}\n`,
+                  )
+                  .pipe(Effect.orDie);
+                // Even if an unattributed "default" record lands in the shared profile log,
+                // it must never contaminate innocent concurrent session B.
+                yield* fs
+                  .writeFileString(
+                    sharedDenialLog,
+                    `${JSON.stringify({
+                      timestampMs: 1_700_000_002,
+                      conversationId: "default",
+                      toolLabel: "write_file",
+                      reason: "Coordinator read-only lock blocked 'write_file'.",
+                    })}\n`,
+                  )
+                  .pipe(Effect.orDie);
+                yield* Deferred.succeed(promptAEntered, undefined);
+                yield* Deferred.await(releaseTurns);
+                return END_TURN;
+              }),
+            };
+          },
+        });
+
+        const agyB = yield* openAgyHarness({
+          instanceId: ProviderInstanceId.make("agy-coord-concurrent-b"),
+          threadId: ThreadId.make("thread-coord-concurrent-b"),
+          profileDirectory: sharedProfileDir,
+          runtimePolicy: coordinatorPolicy,
+          runtime: (_index, input) => {
+            envB = input.processEnvironment;
+            return {
+              sessionId: "coord-sess-b",
+              onPrompt: Effect.fn("coordConcurrentB.onPrompt")(function* () {
+                yield* Deferred.succeed(promptBEntered, undefined);
+                yield* Deferred.await(releaseTurns);
+                // Session B returns a normal empty reply without triggering any hook denial.
+                return END_TURN;
+              }),
+            };
+          },
+        });
+
+        assert.isDefined(envA?.[ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV]);
+        assert.isDefined(envB?.[ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV]);
+        assert.notEqual(
+          envA?.[ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV],
+          envB?.[ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV],
+        );
+        assert.notEqual(
+          envA?.[ANTIGRAVITY_COORDINATOR_RUN_ID_ENV],
+          envB?.[ANTIGRAVITY_COORDINATOR_RUN_ID_ENV],
+        );
+
+        const turnA = yield* agyA.thread.startTurn("Try searching the web.", {
+          runtimePolicy: { coordinatorReadOnly: true },
+        });
+        const turnB = yield* agyB.thread.startTurn("Normal turn with empty reply.", {
+          runtimePolicy: { coordinatorReadOnly: true },
+        });
+        yield* Deferred.await(promptAEntered);
+        yield* Deferred.await(promptBEntered);
+        yield* Deferred.succeed(releaseTurns, undefined);
+
+        const [terminalA, terminalB] = yield* Effect.all([
+          turnA.awaitTerminal(),
+          turnB.awaitTerminal(),
+        ]);
+
+        // Only Session A escalates to policy_denied with a warning notice.
+        assert.equal(terminalA.status, "failed");
+        assert.equal(terminalA.failure?.code, "policy_denied");
+        assert.include(terminalA.failure?.message ?? "", "search_web");
+        const warningsA = agyA.harness
+          .turnItems()
+          .flatMap((item) =>
+            item.type === "system_notice" && item.level === "warning" ? [item] : [],
+          );
+        assert.equal(warningsA.length, 1);
+        assert.include(warningsA[0]?.message ?? "", "search_web");
+
+        // Session B remains completely unaffected.
+        assert.equal(terminalB.status, "completed");
+        assert.isNull(terminalB.failure);
+        const warningsB = agyB.harness
+          .turnItems()
+          .flatMap((item) =>
+            item.type === "system_notice" && item.level === "warning" ? [item] : [],
+          );
+        assert.equal(warningsB.length, 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "advances watchHookPolicyDenials startLine incrementally after complete lines, waits for incomplete trailing lines, and resets on file truncation",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-agy-coord-cursor-",
+        });
+        const sharedDenialLog = path.join(
+          profileDir,
+          "antigravity-acp",
+          ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+        );
+        yield* fs.makeDirectory(path.dirname(sharedDenialLog), { recursive: true });
+
+        // Pre-existing record before the watcher starts must be skipped.
+        const preExisting = `${JSON.stringify({
+          timestampMs: 100,
+          conversationId: "sess-cursor",
+          toolLabel: "write_file",
+          reason: "Coordinator read-only lock blocked 'write_file'.",
+        })}\n`;
+        yield* fs.writeFileString(sharedDenialLog, preExisting);
+
+        const flavor = makeAntigravityAcpAdapterFlavor({
+          instanceId: ProviderInstanceId.make("agy-cursor-test"),
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: () => Effect.die("unused"),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+          profileDirectory: profileDir,
+          random: yield* SecureRandom.SecureRandom,
+          fileSystem: fs,
+          path,
+          host: yield* ProviderHost.ProviderHost,
+        });
+        assert.isDefined(flavor.watchHookPolicyDenials);
+        const watcher = yield* flavor.watchHookPolicyDenials!("sess-cursor");
+
+        // Nothing new yet.
+        assert.deepEqual(yield* watcher.read, []);
+
+        // Append one unattributed "default" line (ignored) and one attributed line for sess-cursor.
+        const defaultLine = `${JSON.stringify({
+          timestampMs: 200,
+          conversationId: "default",
+          toolLabel: "bash",
+          reason: "Coordinator read-only lock blocked 'bash'.",
+        })}\n`;
+        const firstLine = `${JSON.stringify({
+          timestampMs: 201,
+          conversationId: "sess-cursor",
+          toolCallId: "tc-1",
+          toolLabel: "search_web",
+          reason: "Coordinator read-only lock blocked web research tool 'search_web'.",
+        })}\n`;
+        let contents = preExisting + defaultLine + firstLine;
+        yield* fs.writeFileString(sharedDenialLog, contents);
+
+        const batch1 = yield* watcher.read;
+        assert.equal(batch1.length, 1);
+        assert.equal(batch1[0]?.toolLabel, "search_web");
+        assert.equal(batch1[0]?.toolCallId, "tc-1");
+
+        // Second read without new writes returns [] because startLine advanced.
+        assert.deepEqual(yield* watcher.read, []);
+
+        // Partial trailing line without newline does not advance startLine past it.
+        const secondLineFull = `${JSON.stringify({
+          timestampMs: 300,
+          conversationId: "sess-cursor",
+          toolCallId: "tc-2",
+          toolLabel: "notion.notion-fetch",
+          reason: "Coordinator read-only lock blocked external MCP 'notion.notion-fetch'.",
+        })}\n`;
+        const splitPoint = Math.floor(secondLineFull.length / 2);
+        yield* fs.writeFileString(sharedDenialLog, contents + secondLineFull.slice(0, splitPoint));
+        assert.deepEqual(yield* watcher.read, []);
+
+        // Completing the line yields only the new record on the next read.
+        contents += secondLineFull;
+        yield* fs.writeFileString(sharedDenialLog, contents);
+        const batch2 = yield* watcher.read;
+        assert.equal(batch2.length, 1);
+        assert.equal(batch2[0]?.toolLabel, "notion.notion-fetch");
+        assert.equal(batch2[0]?.toolCallId, "tc-2");
+        assert.deepEqual(yield* watcher.read, []);
+
+        // Truncating/shortening the file resets startLine to 0 and reads the fresh entry once.
+        const postTruncateLine = `${JSON.stringify({
+          timestampMs: 400,
+          conversationId: "sess-cursor",
+          toolCallId: "tc-3",
+          toolLabel: "edit_file",
+          reason: "Coordinator read-only lock blocked 'edit_file'.",
+        })}\n`;
+        yield* fs.writeFileString(sharedDenialLog, postTruncateLine);
+        const batch3 = yield* watcher.read;
+        assert.equal(batch3.length, 1);
+        assert.equal(batch3[0]?.toolLabel, "edit_file");
+        assert.equal(batch3[0]?.toolCallId, "tc-3");
+        assert.deepEqual(yield* watcher.read, []);
       }).pipe(Effect.provide(layerSession)),
   );
 });

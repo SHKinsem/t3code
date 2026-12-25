@@ -6,13 +6,20 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV,
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+  ANTIGRAVITY_COORDINATOR_RUN_ID_ENV,
   buildAntigravityCoordinatorHooksJson,
   buildCoordinatorBridgeAnchorNote,
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
   COORDINATOR_SESSION_PROMPT,
+  coordinatorDeniedExternalMcpReason,
   coordinatorDeniedToolReason,
+  isCoordinatorExternalMcpToolName,
   isCoordinatorT3McpToolName,
   isCoordinatorToolDenied,
+  parseCoordinatorHookDenialLine,
+  parseCoordinatorPolicyDenialText,
   renderAntigravityCoordinatorHookScript,
   splitCoordinatorPromptSections,
 } from "./coordinatorReadOnly.ts";
@@ -35,6 +42,8 @@ describe("coordinatorReadOnly", () => {
     expect(COORDINATOR_SESSION_PROMPT).toContain("orchestrator_capabilities");
     expect(COORDINATOR_SESSION_PROMPT).toContain("defaultDelegateTarget");
     expect(COORDINATOR_SESSION_PROMPT).toContain("delegated child threads on a regular shared");
+    expect(COORDINATOR_SESSION_PROMPT).toContain("External MCP servers are NOT mounted");
+    expect(COORDINATOR_SESSION_PROMPT).not.toContain("read Notion");
     expect(COORDINATOR_SESSION_PROMPT).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
     expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
   });
@@ -67,6 +76,9 @@ describe("coordinatorReadOnly", () => {
       "swarm",
       "Agent",
       "Task",
+      "mcp_notion_notion-fetch",
+      "mcp__notion__notion-search",
+      "mcp__context7__query-docs",
     ]) {
       expect(isCoordinatorToolDenied(toolName)).toBe(true);
       const reason = coordinatorDeniedToolReason(toolName);
@@ -74,6 +86,14 @@ describe("coordinatorReadOnly", () => {
       expect(reason).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
     }
     expect(coordinatorDeniedToolReason("search_web")).toContain('delegate_task(role="research")');
+    expect(coordinatorDeniedToolReason("mcp_notion_notion-fetch")).toBe(
+      coordinatorDeniedExternalMcpReason("mcp_notion_notion-fetch"),
+    );
+    expect(isCoordinatorExternalMcpToolName("mcp_notion_notion-fetch")).toBe(true);
+    expect(isCoordinatorExternalMcpToolName("mcp__notion__notion-search")).toBe(true);
+    expect(isCoordinatorExternalMcpToolName("mcp_t3-code_delegate_task")).toBe(false);
+    expect(isCoordinatorExternalMcpToolName("mcp__t3-code__delegate_task")).toBe(false);
+    expect(isCoordinatorExternalMcpToolName("package.json")).toBe(false);
 
     for (const toolName of [
       "read_file",
@@ -140,6 +160,46 @@ describe("coordinatorReadOnly", () => {
         runHook({ hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent" } }),
       ).toEqual(expect.objectContaining({ decision: "deny" }));
       expect(
+        runHook({
+          hookEventName: "PreToolUse",
+          toolCall: { name: "mcp_notion_notion-fetch" },
+        }),
+      ).toEqual(
+        expect.objectContaining({
+          decision: "deny",
+          reason: expect.stringContaining("delegate_task"),
+        }),
+      );
+      expect(
+        runHook({
+          hookEventName: "PreToolUse",
+          toolCall: { name: "notion.notion-search" },
+        }),
+      ).toEqual(expect.objectContaining({ decision: "deny" }));
+      expect(
+        runHook({
+          hookEventName: "PreToolUse",
+          toolCall: {
+            name: "call_mcp_tool",
+            args: { ServerName: "notion", ToolName: "notion-fetch" },
+          },
+        }),
+      ).toEqual(
+        expect.objectContaining({
+          decision: "deny",
+          reason: expect.stringContaining("notion.notion-fetch"),
+        }),
+      );
+      expect(
+        runHook({
+          hookEventName: "PreToolUse",
+          toolCall: {
+            name: "call_mcp_tool",
+            args: { ServerName: "t3-code", ToolName: "delegate_task" },
+          },
+        }),
+      ).toEqual({ decision: "allow" });
+      expect(
         runHook({ hookEventName: "PreToolUse", toolCall: { name: "mcp_t3-code_delegate_task" } }),
       ).toEqual({ decision: "allow" });
       expect(runHook({ hookEventName: "PreToolUse", toolCall: { name: "read_file" } })).toEqual({
@@ -200,6 +260,68 @@ describe("coordinatorReadOnly", () => {
         ],
       });
       expect(hooks["t3-coordinator-readonly"]?.SessionStart).toBeUndefined();
+
+      // PreToolUse denials append structured JSONL records for the ACP adapter to associate with the turn.
+      const customDenialLogPath = NodePath.join(dir, ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME);
+      const deniedRaw = NodeChildProcess.execFileSync(process.execPath, [scriptPath], {
+        input: JSON.stringify({
+          hookEventName: "PreToolUse",
+          conversationId: "conv-deny-log",
+          toolCall: {
+            id: "tc-hook-1",
+            name: "notion.notion-fetch",
+            args: { id: "page-1" },
+          },
+        }),
+        encoding: "utf8",
+        env: { ...process.env, T3_COORDINATOR_DENIAL_LOG: customDenialLogPath },
+      });
+      const deniedResult = JSON.parse(deniedRaw) as { decision?: string; reason?: string };
+      expect(deniedResult.decision).toBe("deny");
+      expect(parseCoordinatorPolicyDenialText(deniedResult.reason ?? "")).toMatchObject({
+        toolLabel: "notion.notion-fetch",
+      });
+      const loggedLines = (await NodeFSP.readFile(customDenialLogPath, "utf8")).trim().split("\n");
+      expect(loggedLines).toHaveLength(1);
+      expect(parseCoordinatorHookDenialLine(loggedLines[0]!)).toMatchObject({
+        conversationId: "conv-deny-log",
+        toolCallId: "tc-hook-1",
+        toolLabel: "notion.notion-fetch",
+      });
+
+      // Missing conversationId omits conversationId (never fabricates "default") and records runId when provided.
+      const isolatedLogPath = NodePath.join(dir, "coordinator-denials-run-a.jsonl");
+      NodeChildProcess.execFileSync(process.execPath, [scriptPath], {
+        input: JSON.stringify({
+          hookEventName: "PreToolUse",
+          toolCall: { name: "search_web" },
+        }),
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          [ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV]: isolatedLogPath,
+          [ANTIGRAVITY_COORDINATOR_RUN_ID_ENV]: "run-isolated-a",
+        },
+      });
+      const isolatedLines = (await NodeFSP.readFile(isolatedLogPath, "utf8")).trim().split("\n");
+      expect(isolatedLines).toHaveLength(1);
+      const parsedIsolated = parseCoordinatorHookDenialLine(isolatedLines[0]!);
+      expect(parsedIsolated).toMatchObject({
+        runId: "run-isolated-a",
+        toolLabel: "search_web",
+      });
+      expect(parsedIsolated?.conversationId).toBeUndefined();
+      // Legacy "default" conversationId is treated as unattributed (undefined).
+      const legacyDefault = parseCoordinatorHookDenialLine(
+        JSON.stringify({
+          timestampMs: 123,
+          conversationId: "default",
+          toolLabel: "write_file",
+          reason: "blocked",
+        }),
+      );
+      expect(legacyDefault?.conversationId).toBeUndefined();
+      expect(legacyDefault?.runId).toBeUndefined();
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }

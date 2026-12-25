@@ -38,6 +38,19 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
 
+export interface PeerForwardingCallOptions {
+  /**
+   * When true, automatically triggers the peer's configured wake command if initial
+   * reachability fails. Defaults to `false` so background recovery, periodic retries,
+   * and passive probes never wake sleeping environments unattended.
+   */
+  readonly wakeIfUnreachable?: boolean | undefined;
+}
+
+export interface PeerForwardingWaitOptions extends PeerForwardingCallOptions {
+  readonly questionCursor?: string | undefined;
+}
+
 /**
  * Runs T3 MCP tools in a linked environment for an agent here. The tool's own
  * declaration checks the agent here first; the linked environment then holds
@@ -56,25 +69,28 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
+      options?: PeerForwardingCallOptions,
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadReadInput,
+      options?: PeerForwardingCallOptions,
     ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
     /** `t3_thread_interrupt` there. */
     readonly interruptThread: (
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadInterruptInput,
+      options?: PeerForwardingCallOptions,
     ) => Effect.Effect<OrchestratorMcpThreadInterruptResult, OrchestratorMcpFailure>;
     /** `t3_thread_wait` there, bounded like a local wait. */
     readonly waitForThread: (
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
-      questionCursor?: string,
+      options?: PeerForwardingWaitOptions,
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -94,6 +110,17 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
 const WAIT_RESPONSE_GRACE_MS = 30_000;
 /** Client-side budget for short follower/control calls (`readThread`, `interruptThread`) so a half-open TCP stream cannot stall forever. */
 const SHORT_CALL_TIMEOUT_MS = 60_000;
+/**
+ * Passive remote capability/status probes that must never trigger `peerLinkWakeCommands`
+ * (otherwise probing linked machines to inspect models or host load would wake sleeping VMs).
+ */
+const PASSIVE_PROBE_TOOLS: ReadonlySet<string> = new Set([
+  "orchestrator_capabilities",
+  "t3_environment_read",
+]);
+
+/** Passive remote capability/status probes that must never trigger auto-wake commands. */
+export const isPassiveProbeTool = (toolName: string): boolean => PASSIVE_PROBE_TOOLS.has(toolName);
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 
@@ -182,6 +209,7 @@ const make = Effect.gen(function* () {
     options?: {
       readonly questionCursor?: string | undefined;
       readonly requestTimeout?: Duration.Duration | undefined;
+      readonly wakeIfUnreachable?: boolean | undefined;
     },
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
@@ -214,6 +242,7 @@ const make = Effect.gen(function* () {
       tool: toolName,
       questionCursor: options?.questionCursor,
       requestTimeout: options?.requestTimeout,
+      wakeIfUnreachable: options?.wakeIfUnreachable,
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
@@ -221,7 +250,12 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>
+  const readThread: PeerForwarding["Service"]["readThread"] = (
+    scope,
+    environmentId,
+    input,
+    options,
+  ) =>
     forward<OrchestratorMcpThreadReadResult>(
       scope,
       "t3_thread_read",
@@ -229,13 +263,17 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadReadResult,
       environmentId,
       input,
-      { requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS) },
+      {
+        requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS),
+        wakeIfUnreachable: options?.wakeIfUnreachable === true,
+      },
     );
 
   const interruptThread: PeerForwarding["Service"]["interruptThread"] = (
     scope,
     environmentId,
     input,
+    options,
   ) =>
     forward<OrchestratorMcpThreadInterruptResult>(
       scope,
@@ -244,14 +282,17 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadInterruptResult,
       environmentId,
       input,
-      { requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS) },
+      {
+        requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS),
+        wakeIfUnreachable: options?.wakeIfUnreachable === true,
+      },
     );
 
   const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
     scope,
     environmentId,
     input,
-    questionCursor,
+    options,
   ) => {
     const timeoutMs = Math.min(
       MAX_WAIT_TIMEOUT_MS,
@@ -268,8 +309,9 @@ const make = Effect.gen(function* () {
         timeoutMs,
       },
       {
-        questionCursor,
+        questionCursor: options?.questionCursor,
         requestTimeout: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
+        wakeIfUnreachable: options?.wakeIfUnreachable === true,
       },
     );
   };
@@ -288,35 +330,42 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+  const call: PeerForwarding["Service"]["call"] = Effect.fn("PeerForwarding.call")(function* <
+    T extends Tool.Any,
+  >(
+    scope: Scope,
+    tool: T,
+    environmentId: EnvironmentId,
+    params: Tool.Parameters<T>,
+    options?: PeerForwardingCallOptions,
+  ) {
+    yield* requireEnabled;
     const requestTimeout =
       tool.name === "t3_thread_read" || tool.name === "t3_thread_interrupt"
         ? Duration.millis(SHORT_CALL_TIMEOUT_MS)
         : undefined;
-    const forwardTool = (
-      args: unknown,
-    ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
+    const wakeIfUnreachable =
+      options?.wakeIfUnreachable === true && !PASSIVE_PROBE_TOOLS.has(tool.name);
+    const forwardTool = (args: unknown): Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure> =>
       forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args, {
         requestTimeout,
+        wakeIfUnreachable,
       });
+    if (tool.name === "t3_thread_wait") {
+      const waitInput = params as OrchestratorMcpThreadWaitInput;
+      const timeoutMs = yield* validateThreadWaitTimeoutMs(waitInput.timeoutMs);
+      return (yield* waitForThread(
+        scope,
+        environmentId,
+        { ...waitInput, timeoutMs },
+        { wakeIfUnreachable },
+      )) as Tool.Success<T>;
+    }
     const newest = newestPage(tool.name, params);
-    const forwarded: Effect.Effect<
-      Tool.Success<typeof tool>,
-      OrchestratorMcpFailure
-    > = tool.name === "t3_thread_wait"
-      ? (validateThreadWaitTimeoutMs((params as OrchestratorMcpThreadWaitInput).timeoutMs).pipe(
-          Effect.flatMap((timeoutMs) =>
-            waitForThread(scope, environmentId, {
-              ...(params as OrchestratorMcpThreadWaitInput),
-              timeoutMs,
-            }),
-          ),
-        ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
-      : newest === undefined
-        ? forwardTool(params)
-        : readNewestOrRetry(forwardTool, newest, params);
-    return Effect.andThen(requireEnabled, forwarded);
-  };
+    return newest === undefined
+      ? yield* forwardTool(params)
+      : yield* readNewestOrRetry(forwardTool, newest, params);
+  });
 
   /**
    * The next step for an agent whose machine is not linked: without it, an
@@ -339,6 +388,7 @@ const make = Effect.gen(function* () {
           access: link.access,
           expiresAt: DateTime.formatIso(link.expiresAt),
           lastError: link.lastError,
+          hasWakeCommand: link.hasWakeCommand === true,
         })),
         notListed: NOT_LISTED,
       };

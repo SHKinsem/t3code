@@ -949,6 +949,8 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 
         const opened = h.claude.openedInputs().at(-1);
         assert.equal(opened?.options.permissionMode, "default");
+        assert.equal(opened?.options.strictMcpConfig, true);
+        assert.equal(opened?.options.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
         assert.deepEqual(opened?.options.disallowedTools, [...CLAUDE_COORDINATOR_DISALLOWED_TOOLS]);
         const append =
           typeof opened?.options.systemPrompt === "object" &&
@@ -970,10 +972,19 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
           { toolName: "WebSearch", toolInput: { query: "test" } },
           { toolName: "WebFetch", toolInput: { url: "https://example.com" } },
           { toolName: "Agent", toolInput: { prompt: "subagent" } },
+          { toolName: "mcp__notion__notion-fetch", toolInput: { id: "page-1" } },
+          { toolName: "ReadMcpResourceTool", toolInput: { server: "notion", uri: "notion://1" } },
         ]) {
           const result = yield* h.claude.requestToolPermission(denied);
           assert.equal(result?.behavior, "deny");
         }
+        yield* h.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) =>
+            e.turnItem.type === "system_notice" &&
+            e.turnItem.level === "warning" &&
+            e.turnItem.message.includes("mcp__notion__notion-fetch"),
+        );
 
         for (const allowed of [
           { toolName: "Read", toolInput: { file_path: "/workspace/README.md" } },
@@ -983,9 +994,49 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
           assert.equal(result?.behavior, "allow");
         }
 
+        // External MCP elicitation in Coordinator mode is declined with a visible warning notice.
+        assert.deepEqual(
+          yield* h.claude.requestElicitation({
+            serverName: "notion",
+            message: "Allow Notion read?",
+            mode: "form",
+            requestedSchema: { type: "object", properties: {} },
+          }),
+          { action: "decline" },
+        );
+        yield* h.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) =>
+            e.turnItem.type === "system_notice" &&
+            e.turnItem.level === "warning" &&
+            e.turnItem.message.includes("Blocked external MCP request: notion"),
+        );
+
         yield* h.finishTurn("Coordinated.");
       }).pipe(Effect.provide(layerAdapterTest)),
   );
+
+  it("strips --mcp-config and strict-MCP override launchArgs and keeps strictMcpConfig even when managedMcpConfig is present", () => {
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-thread-claude-coord-args",
+      resume: false,
+      cwd: "/workspace",
+      coordinatorReadOnly: true,
+      managedMcpConfig: true,
+      settings: {
+        ...AUTO_COMPACT_CLAUDE_SETTINGS,
+        launchArgs:
+          "--mcp-config /tmp/ext.json --mcp-config=/tmp/ext2.json --mcpConfig /tmp/ext3.json --mcp_config=/tmp/ext4.json --strict-mcp-config=false --no-strict-mcp-config --verbose",
+      },
+      mcpServers: { ...T3_MCP_SERVERS },
+    });
+    assert.equal(options.strictMcpConfig, true);
+    assert.deepEqual(options.extraArgs, {
+      "thinking-display": "summarized",
+      verbose: null,
+    });
+  });
 
   const T3_MCP_SERVERS = {
     "t3-code": {
@@ -1149,6 +1200,17 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }),
     );
     assert.notEqual(clearedKey, initialKey);
+    // Coordinator mode strips external user MCP servers while keeping t3-code and skill switches.
+    const coordinatorOverrides = ClaudeAdapter.claudeMcpQueryOverrides({
+      mcpSession,
+      readOnlySandbox: false,
+      coordinatorReadOnly: true,
+    });
+    assert.deepEqual<unknown>(coordinatorOverrides, {
+      allowedTools: [ClaudeAdapter.CLAUDE_T3_MCP_TOOL_WILDCARD],
+      mcpServers: { ...T3_MCP_SERVERS },
+      sdkSettings: { skillOverrides: { "grill-me": "off" } },
+    });
   });
 
   it("redacts MCP credentials and --settings values in logged query options", () => {
@@ -5800,6 +5862,23 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
             assert.deepEqual(yield* h.claude.requestElicitation(unsupported), { action: "cancel" });
           }
           assert.equal(h.harness.requests().length, countBeforeUnsupported);
+          yield* h.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) =>
+              e.turnItem.type === "system_notice" &&
+              e.turnItem.level === "warning" &&
+              e.turnItem.message.includes("MCP form elicitation from 'deploys'"),
+          );
+          const unsupportedNotices = h.harness
+            .eventsOf("turn_item.updated")
+            .flatMap((e) =>
+              e.turnItem.type === "system_notice" &&
+              e.turnItem.level === "warning" &&
+              e.turnItem.message.includes("Cancelled unsupported MCP request: deploys")
+                ? [e.turnItem]
+                : [],
+            );
+          assert.equal(unsupportedNotices.length, 2);
 
           // SDK abort withdraws open card
           // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- simulating SDK cancellation
