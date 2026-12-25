@@ -1,9 +1,12 @@
 const BRIDGE_ANCHOR_HEADER = "[Coordinator Bridge Anchor]";
 export const ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME = "coordinator-denials.jsonl";
+export const ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV = "T3_COORDINATOR_DENIAL_LOG";
+export const ANTIGRAVITY_COORDINATOR_RUN_ID_ENV = "T3_COORDINATOR_RUN_ID";
 
 export interface CoordinatorHookDenialRecord {
   readonly timestampMs: number;
-  readonly conversationId: string;
+  readonly conversationId?: string;
+  readonly runId?: string;
   readonly toolCallId?: string;
   readonly toolLabel: string;
   readonly reason: string;
@@ -47,10 +50,12 @@ export function parseCoordinatorHookDenialLine(
     typeof record.timestampMs === "number" && Number.isFinite(record.timestampMs)
       ? record.timestampMs
       : 0;
+  const rawConversationId =
+    typeof record.conversationId === "string" ? record.conversationId.trim() : "";
   const conversationId =
-    typeof record.conversationId === "string" && record.conversationId.trim().length > 0
-      ? record.conversationId.trim()
-      : "default";
+    rawConversationId.length > 0 && rawConversationId !== "default" ? rawConversationId : undefined;
+  const rawRunId = typeof record.runId === "string" ? record.runId.trim() : "";
+  const runId = rawRunId.length > 0 ? rawRunId : undefined;
   const toolLabel =
     typeof record.toolLabel === "string" && record.toolLabel.trim().length > 0
       ? record.toolLabel.trim()
@@ -66,7 +71,8 @@ export function parseCoordinatorHookDenialLine(
       : undefined;
   return {
     timestampMs,
-    conversationId,
+    ...(conversationId === undefined ? {} : { conversationId }),
+    ...(runId === undefined ? {} : { runId }),
     ...(toolCallId === undefined ? {} : { toolCallId }),
     toolLabel,
     reason,
@@ -334,12 +340,18 @@ function logDecision(eventName, toolName, decision) {
   } catch {}
 }
 
-function recordHookDenial(payload, conversationId, toolLabel, reason) {
+function recordHookDenial(payload, toolLabel, reason) {
   const denialPath =
-    process.env.T3_COORDINATOR_DENIAL_LOG ||
+    process.env.${ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV} ||
     path.resolve(__dirname, "..", "antigravity-acp", DENIAL_LOG_FILENAME);
   try {
     fs.mkdirSync(path.dirname(denialPath), { recursive: true });
+    try {
+      const existing = fs.lstatSync(denialPath);
+      if (existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1) return;
+    } catch (err) {
+      if (!err || err.code !== "ENOENT") return;
+    }
     const toolCall =
       payload && payload.toolCall && typeof payload.toolCall === "object"
         ? payload.toolCall
@@ -351,12 +363,18 @@ function recordHookDenial(payload, conversationId, toolLabel, reason) {
           ? toolCall.id
           : "";
     const toolCallId = rawToolCallId.trim();
+    const rawConversationId =
+      typeof payload?.conversationId === "string" ? payload.conversationId.trim() : "";
+    const explicitConversationId =
+      rawConversationId && rawConversationId !== "default" ? rawConversationId : "";
+    const rawRunId =
+      typeof process.env.${ANTIGRAVITY_COORDINATOR_RUN_ID_ENV} === "string"
+        ? process.env.${ANTIGRAVITY_COORDINATOR_RUN_ID_ENV}.trim()
+        : "";
     const record = {
       timestampMs: Date.now(),
-      conversationId:
-        typeof payload?.conversationId === "string" && payload.conversationId.trim()
-          ? payload.conversationId.trim()
-          : conversationId,
+      ...(explicitConversationId ? { conversationId: explicitConversationId } : {}),
+      ...(rawRunId ? { runId: rawRunId } : {}),
       ...(toolCallId ? { toolCallId } : {}),
       toolLabel: String(toolLabel || "tool"),
       reason: String(reason || ""),
@@ -513,7 +531,7 @@ function handlePayload(payload) {
     if (externalMcpTarget) {
       const reason = \`Coordinator read-only lock blocked external MCP '\${externalMcpTarget}'. \${EXTERNAL_MCP_DENY_SUFFIX}\`;
       logDecision(eventName, externalMcpTarget, "deny");
-      recordHookDenial(payload, conversationId, externalMcpTarget, reason);
+      recordHookDenial(payload, externalMcpTarget, reason);
       return {
         decision: "deny",
         reason,
@@ -522,7 +540,7 @@ function handlePayload(payload) {
     if (isWebResearchToolDenied(toolName)) {
       const reason = \`Coordinator read-only lock blocked web research tool '\${toolName}'. \${WEB_RESEARCH_DENY_SUFFIX}\`;
       logDecision(eventName, toolName, "deny");
-      recordHookDenial(payload, conversationId, toolName, reason);
+      recordHookDenial(payload, toolName, reason);
       return {
         decision: "deny",
         reason,
@@ -531,7 +549,7 @@ function handlePayload(payload) {
     if (isToolDenied(toolName)) {
       const reason = \`Coordinator read-only lock blocked '\${toolName}'. \${MUTATION_DENY_SUFFIX}\`;
       logDecision(eventName, toolName, "deny");
-      recordHookDenial(payload, conversationId, toolName, reason);
+      recordHookDenial(payload, toolName, reason);
       return {
         decision: "deny",
         reason,

@@ -2,7 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 
 import type { AntigravityAuthMethod, ProviderInstanceId } from "@t3tools/contracts";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { ATOMIC_WRITE_TEMP_PREFIX, isWindowsRenameLock } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import * as Digest from "effect/crypto/Digest";
@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -359,6 +360,465 @@ const isSymlink = (fs: FileSystem.FileSystem, filePath: string) =>
     Effect.orElseSucceed(() => false),
   );
 
+const MANAGED_RENAME_RETRIES = 20;
+const MANAGED_RENAME_RETRY_DELAY = "100 millis";
+
+export type ManagedPathEntry =
+  | { readonly _tag: "Missing" }
+  | { readonly _tag: "Symlink"; readonly target: string }
+  | { readonly _tag: "Directory" }
+  | { readonly _tag: "File"; readonly nlink: bigint | undefined }
+  | { readonly _tag: "Other"; readonly fileType: FileSystem.File.Type };
+
+export interface VerifiedManagedDirectory {
+  readonly path: string;
+  readonly realPath: string;
+}
+
+function isNotSymlinkReadLinkError(error: PlatformError.PlatformError): boolean {
+  if (error.reason._tag === "BadArgument") return true;
+  const cause = error.reason.cause;
+  return (
+    error.reason._tag === "Unknown" &&
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    cause.code === "EINVAL"
+  );
+}
+
+export function canonicalManagedPathKey(
+  filePath: string,
+  path: Pick<Path.Path, "resolve">,
+  platform: NodeJS.Platform,
+): string {
+  const resolved = path.resolve(filePath);
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+export const inspectManagedPathEntry = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  targetPath: string,
+  label = "Antigravity profile",
+): Effect.fn.Return<ManagedPathEntry, AcpErrors.AcpTransportError> {
+  const info = yield* fs.lstat(targetPath).pipe(
+    Effect.map((stat): FileSystem.File.Info | undefined => stat),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+    Effect.mapError((cause) =>
+      authSupportError(`Could not inspect ${label} path '${targetPath}'.`, cause),
+    ),
+  );
+  if (info === undefined) return { _tag: "Missing" } as const;
+
+  const linkTarget = yield* fs.readLink(targetPath).pipe(
+    Effect.map((target): string | undefined => target),
+    Effect.catchTags({
+      PlatformError: (cause) => {
+        if (cause.reason._tag === "NotFound" || isNotSymlinkReadLinkError(cause)) {
+          return Effect.undefined;
+        }
+        return Effect.fail(
+          authSupportError(
+            `Could not inspect link state for ${label} path '${targetPath}'.`,
+            cause,
+          ),
+        );
+      },
+    }),
+  );
+  if (linkTarget !== undefined || info.type === "SymbolicLink") {
+    return { _tag: "Symlink", target: linkTarget ?? "" } as const;
+  }
+  if (info.type === "Directory") return { _tag: "Directory" } as const;
+  if (info.type === "File") {
+    return { _tag: "File", nlink: Option.getOrUndefined(info.nlink) } as const;
+  }
+  return { _tag: "Other", fileType: info.type } as const;
+});
+
+/**
+ * Verifies every directory from a managed profile root down to `segments` is a real directory
+ * resolving strictly beneath the managed root, rejecting symlinks, junctions, non-directories,
+ * and realPath redirections before any read or write touches children.
+ */
+export const verifyManagedDirectoryPath = Effect.fn("verifyManagedDirectoryPath")(
+  function* (input: {
+    readonly fs: FileSystem.FileSystem;
+    readonly path: Path.Path;
+    readonly platform: NodeJS.Platform;
+    readonly rootDirectory: string;
+    readonly expectedParentDirectory?: string;
+    readonly expectedBasename?: string;
+    readonly segments: ReadonlyArray<string>;
+    readonly createMissing: boolean;
+    readonly mode?: number;
+    readonly label?: string;
+  }): Effect.fn.Return<VerifiedManagedDirectory | undefined, AcpErrors.AcpTransportError> {
+    const { fs, path, platform } = input;
+    const label = input.label ?? "Antigravity profile";
+    const resolvedRoot = path.resolve(input.rootDirectory);
+    const resolvedParent =
+      input.expectedParentDirectory !== undefined
+        ? path.resolve(input.expectedParentDirectory)
+        : path.dirname(resolvedRoot);
+
+    if (
+      canonicalManagedPathKey(path.dirname(resolvedRoot), path, platform) !==
+      canonicalManagedPathKey(resolvedParent, path, platform)
+    ) {
+      return yield* authSupportError(
+        `${label} directory must live directly under its managed parent directory.`,
+      );
+    }
+    if (
+      input.expectedBasename !== undefined &&
+      path.basename(resolvedRoot) !== input.expectedBasename
+    ) {
+      return yield* authSupportError(
+        `${label} directory must be named '${input.expectedBasename}'.`,
+      );
+    }
+
+    let parentEntry = yield* inspectManagedPathEntry(fs, resolvedParent, label);
+    if (input.expectedParentDirectory !== undefined && parentEntry._tag === "Symlink") {
+      return yield* authSupportError(
+        `${label} parent directory must not be a symlink or junction.`,
+      );
+    }
+    if (parentEntry._tag === "File" || parentEntry._tag === "Other") {
+      return yield* authSupportError(`${label} parent path is not a directory.`);
+    }
+    if (parentEntry._tag === "Missing") {
+      if (!input.createMissing) return undefined;
+      yield* fs
+        .makeDirectory(resolvedParent, { recursive: true, mode: 0o700 })
+        .pipe(
+          Effect.mapError((cause) =>
+            authSupportError(`Could not create the ${label} parent directory.`, cause),
+          ),
+        );
+      parentEntry = yield* inspectManagedPathEntry(fs, resolvedParent, label);
+      if (
+        parentEntry._tag !== "Directory" &&
+        !(input.expectedParentDirectory === undefined && parentEntry._tag === "Symlink")
+      ) {
+        return yield* authSupportError(`${label} parent path is not a managed directory.`);
+      }
+    }
+    const realParent = yield* fs
+      .realPath(resolvedParent)
+      .pipe(
+        Effect.mapError((cause) =>
+          authSupportError(`Could not resolve real path for ${label} parent directory.`, cause),
+        ),
+      );
+
+    let rootEntry = yield* inspectManagedPathEntry(fs, resolvedRoot, label);
+    if (rootEntry._tag === "Symlink") {
+      return yield* authSupportError(`${label} directory must not be a symlink or junction.`);
+    }
+    if (rootEntry._tag === "File" || rootEntry._tag === "Other") {
+      return yield* authSupportError(`${label} path is not a directory.`);
+    }
+    if (rootEntry._tag === "Missing") {
+      if (!input.createMissing) return undefined;
+      yield* fs
+        .makeDirectory(resolvedRoot, {
+          recursive: false,
+          ...(input.mode === undefined ? {} : { mode: input.mode }),
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            authSupportError(`Could not create the ${label} directory.`, cause),
+          ),
+        );
+      rootEntry = yield* inspectManagedPathEntry(fs, resolvedRoot, label);
+      if (rootEntry._tag !== "Directory") {
+        return yield* authSupportError(`${label} path is not a managed directory.`);
+      }
+    }
+    const realRoot = yield* fs
+      .realPath(resolvedRoot)
+      .pipe(
+        Effect.mapError((cause) =>
+          authSupportError(`Could not resolve real path for ${label} directory.`, cause),
+        ),
+      );
+    const expectedRealRoot = path.join(realParent, path.basename(resolvedRoot));
+    if (
+      canonicalManagedPathKey(realRoot, path, platform) !==
+      canonicalManagedPathKey(expectedRealRoot, path, platform)
+    ) {
+      return yield* authSupportError(
+        `${label} directory resolves outside its managed parent directory.`,
+      );
+    }
+
+    let current = resolvedRoot;
+    let currentReal = realRoot;
+    for (const segment of input.segments) {
+      const next = path.join(current, segment);
+      const expectedNextReal = path.join(currentReal, segment);
+      let entry = yield* inspectManagedPathEntry(fs, next, label);
+      if (entry._tag === "Symlink") {
+        return yield* authSupportError(
+          `${label} directory '${segment}' must not be a symlink or junction.`,
+        );
+      }
+      if (entry._tag === "File" || entry._tag === "Other") {
+        return yield* authSupportError(`${label} path '${segment}' is not a directory.`);
+      }
+      if (entry._tag === "Missing") {
+        if (!input.createMissing) return undefined;
+        yield* fs
+          .makeDirectory(next, {
+            recursive: false,
+            ...(input.mode === undefined ? {} : { mode: input.mode }),
+          })
+          .pipe(
+            Effect.mapError((cause) =>
+              authSupportError(`Could not create ${label} directory '${segment}'.`, cause),
+            ),
+          );
+        entry = yield* inspectManagedPathEntry(fs, next, label);
+        if (entry._tag !== "Directory") {
+          return yield* authSupportError(`${label} path '${segment}' is not a managed directory.`);
+        }
+      }
+      const realNext = yield* fs
+        .realPath(next)
+        .pipe(
+          Effect.mapError((cause) =>
+            authSupportError(
+              `Could not resolve real path for ${label} directory '${segment}'.`,
+              cause,
+            ),
+          ),
+        );
+      if (
+        canonicalManagedPathKey(realNext, path, platform) !==
+        canonicalManagedPathKey(expectedNextReal, path, platform)
+      ) {
+        return yield* authSupportError(
+          `${label} directory '${segment}' resolves outside the managed profile root.`,
+        );
+      }
+      current = next;
+      currentReal = realNext;
+    }
+
+    return { path: current, realPath: currentReal };
+  },
+);
+
+/**
+ * Validates a leaf file inside an already-verified managed directory. Rejects shared hard links
+ * (`nlink > 1`), directories, non-regular files, and escaping realPaths; optionally unlinks a
+ * confirmed leaf file symlink when migrating legacy managed links.
+ */
+export const verifyManagedLeafFile = Effect.fnUntraced(function* (input: {
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly platform: NodeJS.Platform;
+  readonly filePath: string;
+  readonly parentRealPath: string;
+  readonly unlinkConfirmedFileSymlink: boolean;
+  readonly label?: string;
+}): Effect.fn.Return<"missing" | "file" | "unlinked-symlink", AcpErrors.AcpTransportError> {
+  const { fs, path, platform, filePath, parentRealPath } = input;
+  const label = input.label ?? "Antigravity profile";
+  const fileName = path.basename(filePath);
+  const currentParentReal = yield* fs
+    .realPath(path.dirname(filePath))
+    .pipe(
+      Effect.mapError((cause) =>
+        authSupportError(`Could not re-verify parent directory for '${fileName}'.`, cause),
+      ),
+    );
+  if (
+    canonicalManagedPathKey(currentParentReal, path, platform) !==
+    canonicalManagedPathKey(parentRealPath, path, platform)
+  ) {
+    return yield* authSupportError(
+      `Parent directory for ${label} file '${fileName}' resolves outside the managed profile.`,
+    );
+  }
+
+  const entry = yield* inspectManagedPathEntry(fs, filePath, label);
+  if (entry._tag === "Missing") return "missing" as const;
+  if (entry._tag === "Directory" || entry._tag === "Other") {
+    return yield* authSupportError(`${label} managed file '${fileName}' is not a regular file.`);
+  }
+  if (entry._tag === "File") {
+    if (entry.nlink !== undefined && entry.nlink > 1n) {
+      return yield* authSupportError(
+        `${label} managed file '${fileName}' must not be a shared hard link.`,
+      );
+    }
+    const realFile = yield* fs
+      .realPath(filePath)
+      .pipe(
+        Effect.mapError((cause) =>
+          authSupportError(`Could not resolve real path for ${label} file '${fileName}'.`, cause),
+        ),
+      );
+    const expectedRealFile = path.join(parentRealPath, fileName);
+    if (
+      canonicalManagedPathKey(realFile, path, platform) !==
+      canonicalManagedPathKey(expectedRealFile, path, platform)
+    ) {
+      return yield* authSupportError(
+        `${label} file '${fileName}' resolves outside the managed profile.`,
+      );
+    }
+    return "file" as const;
+  }
+
+  if (!input.unlinkConfirmedFileSymlink) {
+    return yield* authSupportError(`${label} managed file '${fileName}' must not be a symlink.`);
+  }
+  // Confirm the link does not target a directory/junction before unlinking.
+  const targetStat = yield* fs.stat(filePath).pipe(
+    Effect.map((info): FileSystem.File.Info | undefined => info),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+    Effect.mapError((cause) =>
+      authSupportError(`Could not inspect symlink target for ${label} file '${fileName}'.`, cause),
+    ),
+  );
+  if (targetStat !== undefined && targetStat.type !== "File") {
+    return yield* authSupportError(
+      `${label} managed file '${fileName}' must not link to a non-file target.`,
+    );
+  }
+  yield* fs
+    .remove(filePath)
+    .pipe(
+      Effect.mapError((cause) =>
+        authSupportError(`Could not unlink symlink for ${label} file '${fileName}'.`, cause),
+      ),
+    );
+  const after = yield* inspectManagedPathEntry(fs, filePath, label);
+  if (after._tag !== "Missing") {
+    return yield* authSupportError(`${label} file '${fileName}' could not be unlinked cleanly.`);
+  }
+  return "unlinked-symlink" as const;
+});
+
+/**
+ * Atomically replaces a managed leaf file inside a verified directory without following symlinks
+ * or writing in-place to shared hard links (`nlink > 1`).
+ */
+export const writeManagedFileAtomically = Effect.fn("writeManagedFileAtomically")(
+  function* (input: {
+    readonly fs: FileSystem.FileSystem;
+    readonly path: Path.Path;
+    readonly platform: NodeJS.Platform;
+    readonly filePath: string;
+    readonly parentRealPath: string;
+    readonly contents: string;
+    readonly mode?: number;
+    readonly label?: string;
+  }): Effect.fn.Return<void, PlatformError.PlatformError | AcpErrors.AcpTransportError> {
+    const { fs, path, platform, filePath, parentRealPath } = input;
+    const label = input.label ?? "Antigravity profile";
+    const targetDirectory = path.dirname(filePath);
+
+    yield* verifyManagedLeafFile({
+      fs,
+      path,
+      platform,
+      filePath,
+      parentRealPath,
+      unlinkConfirmedFileSymlink: false,
+      label,
+    });
+
+    const targetMode =
+      platform === "win32"
+        ? undefined
+        : (input.mode ??
+          (yield* fs.lstat(filePath).pipe(
+            Effect.map((info) => info.mode & 0o777),
+            Effect.catchIf(
+              (error) => error.reason._tag === "NotFound",
+              () => Effect.succeed(0o600),
+            ),
+          )));
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const tempDirectory = yield* Effect.acquireRelease(
+          fs.makeTempDirectory({
+            directory: targetDirectory,
+            prefix: ATOMIC_WRITE_TEMP_PREFIX,
+          }),
+          (directory) =>
+            fs.remove(directory, { recursive: true }).pipe(Effect.ignore({ log: true })),
+        );
+        const tempPath = path.join(tempDirectory, "contents.tmp");
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const file = yield* fs.open(tempPath, { flag: "w" });
+            yield* file.writeAll(new TextEncoder().encode(input.contents));
+            if (targetMode !== undefined) {
+              yield* fs.chmod(tempPath, targetMode);
+            }
+            yield* file.sync;
+          }),
+        );
+
+        // Re-verify immediately before rename so symlinks, hard links, or parent swaps fail closed.
+        yield* verifyManagedLeafFile({
+          fs,
+          path,
+          platform,
+          filePath,
+          parentRealPath,
+          unlinkConfirmedFileSymlink: false,
+          label,
+        });
+
+        if (platform !== "win32") {
+          yield* fs.rename(tempPath, filePath);
+          return yield* fs.open(targetDirectory, { flag: "r" }).pipe(
+            Effect.flatMap((directory) => directory.sync),
+            Effect.scoped,
+            Effect.catch((error) => Effect.logWarning(error)),
+          );
+        }
+
+        const targetVersion = fs.lstat(filePath).pipe(
+          Effect.map((info) => ({
+            id: `${Option.getOrUndefined(info.ino)}:${info.size}:${Option.getOrUndefined(info.mtime)?.getTime()}`,
+            readOnly: (info.mode & 0o200) === 0,
+          })),
+          Effect.catchIf(
+            (error) => error.reason._tag === "NotFound",
+            () => Effect.succeed({ id: "missing", readOnly: false }),
+          ),
+          Effect.option,
+        );
+        const before = yield* targetVersion;
+        const firstAttempt = yield* Effect.result(fs.rename(tempPath, filePath));
+        if (Result.isSuccess(firstAttempt)) return;
+        const lockError = firstAttempt.failure;
+        if (!isWindowsRenameLock(lockError) || Option.isNone(before) || before.value.readOnly) {
+          return yield* lockError;
+        }
+        for (let retry = 0; retry < MANAGED_RENAME_RETRIES; retry += 1) {
+          yield* Effect.sleep(MANAGED_RENAME_RETRY_DELAY);
+          const current = yield* targetVersion;
+          if (Option.isNone(current) || current.value.id !== before.value.id) break;
+          const attempt = yield* Effect.result(fs.rename(tempPath, filePath));
+          if (Result.isSuccess(attempt)) return;
+          if (!isWindowsRenameLock(attempt.failure)) return yield* attempt.failure;
+        }
+        return yield* lockError;
+      }),
+    );
+  },
+);
+
 const ProfileSkillsConfigPath = Schema.Struct({ path: Schema.String });
 const ProfileSkillsConfigJson = Schema.fromJsonString(
   Schema.Struct({
@@ -377,10 +837,13 @@ const encodeProfileSkillsConfig = Schema.encodeSync(ProfileSkillsConfigJson);
 const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConfig")(
   function* (input: {
     readonly profileDirectory: string;
+    readonly profileRealPath: string;
     readonly userHome: string;
+    readonly platform: NodeJS.Platform;
+    readonly strictManagedProfile?: boolean;
   }): Effect.fn.Return<
     "synced" | "profile-owned" | "failed",
-    never,
+    AcpErrors.AcpTransportError,
     FileSystem.FileSystem | Path.Path
   > {
     const fs = yield* FileSystem.FileSystem;
@@ -388,7 +851,8 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
     const userGemini = path.join(input.userHome, ".gemini");
     const userSkillDirectories = antigravityUserSkillDirectories(path, userGemini);
     const userSkillsJson = path.join(userGemini, "config", "skills.json");
-    const profileSkillsJson = path.join(input.profileDirectory, "config", "skills.json");
+    const profileConfigDir = path.join(input.profileDirectory, "config");
+    const profileSkillsJson = path.join(profileConfigDir, "skills.json");
     const isType = (target: string, type: FileSystem.File.Type) =>
       fs.stat(target).pipe(
         Effect.map((info) => info.type === type),
@@ -396,7 +860,33 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
       );
 
     return yield* Effect.gen(function* () {
-      if (yield* isSymlink(fs, path.dirname(profileSkillsJson))) return "profile-owned" as const;
+      const configDirEntry = yield* inspectManagedPathEntry(fs, profileConfigDir);
+      if (configDirEntry._tag === "Symlink") {
+        if (input.strictManagedProfile === true) {
+          return yield* authSupportError(
+            "Antigravity profile directory 'config' must not be a symlink or junction.",
+          );
+        }
+        return "profile-owned" as const;
+      }
+      if (configDirEntry._tag === "File" || configDirEntry._tag === "Other") {
+        if (input.strictManagedProfile === true) {
+          return yield* authSupportError("Antigravity profile path 'config' is not a directory.");
+        }
+        return "profile-owned" as const;
+      }
+      let verifiedConfigDir: VerifiedManagedDirectory | undefined;
+      if (configDirEntry._tag === "Directory") {
+        verifiedConfigDir = yield* verifyManagedDirectoryPath({
+          fs,
+          path,
+          platform: input.platform,
+          rootDirectory: input.profileDirectory,
+          segments: ["config"],
+          createMissing: false,
+        });
+      }
+
       const entries: Array<{ readonly path: string }> = [];
       for (const directory of userSkillDirectories) {
         if (yield* isType(directory, "Directory")) entries.push({ path: directory });
@@ -411,29 +901,66 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
             })}\n`;
 
       // Earlier versions linked (POSIX) or copied (Windows) ~/.gemini/config/skills.json here.
-      const linkTarget = yield* fs.readLink(profileSkillsJson).pipe(
-        Effect.map((target): string | undefined => target),
-        Effect.orElseSucceed(() => undefined),
-      );
+      const skillsEntry =
+        verifiedConfigDir === undefined
+          ? ({ _tag: "Missing" } as const)
+          : yield* inspectManagedPathEntry(fs, profileSkillsJson);
+      const linkTarget = skillsEntry._tag === "Symlink" ? skillsEntry.target : undefined;
       const isLegacyLink =
         linkTarget !== undefined &&
         path.resolve(path.dirname(profileSkillsJson), linkTarget) === path.resolve(userSkillsJson);
-      if (linkTarget !== undefined && !isLegacyLink) return "profile-owned" as const;
-      const current = isLegacyLink
-        ? undefined
-        : yield* fs.readFileString(profileSkillsJson).pipe(
-            Effect.map((text): string | undefined => text),
-            Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+      if (skillsEntry._tag === "Symlink" && !isLegacyLink) {
+        if (input.strictManagedProfile === true) {
+          return yield* authSupportError(
+            "Antigravity profile managed file 'skills.json' must not be a symlink.",
           );
+        }
+        return "profile-owned" as const;
+      }
+      if (skillsEntry._tag === "Directory" || skillsEntry._tag === "Other") {
+        if (input.strictManagedProfile === true) {
+          return yield* authSupportError(
+            "Antigravity profile managed file 'skills.json' is not a regular file.",
+          );
+        }
+        return "profile-owned" as const;
+      }
+      if (skillsEntry._tag === "File" && verifiedConfigDir !== undefined) {
+        yield* verifyManagedLeafFile({
+          fs,
+          path,
+          platform: input.platform,
+          filePath: profileSkillsJson,
+          parentRealPath: verifiedConfigDir.realPath,
+          unlinkConfirmedFileSymlink: false,
+        });
+      }
+      const current =
+        skillsEntry._tag !== "File"
+          ? undefined
+          : yield* fs.readFileString(profileSkillsJson).pipe(
+              Effect.map((text): string | undefined => text),
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+            );
       if (current !== undefined && current !== "" && current !== desired) {
-        const legacyCopy = yield* fs
-          .readFileString(path.join(input.profileDirectory, ".t3-rule-copies.json"))
-          .pipe(
-            Effect.map(
-              (text) => Option.getOrUndefined(decodeRuleCopies(text))?.["config/skills.json"],
-            ),
-            Effect.orElseSucceed(() => undefined),
-          );
+        const manifestPath = path.join(input.profileDirectory, ".t3-rule-copies.json");
+        const manifestKind = yield* verifyManagedLeafFile({
+          fs,
+          path,
+          platform: input.platform,
+          filePath: manifestPath,
+          parentRealPath: input.profileRealPath,
+          unlinkConfirmedFileSymlink: false,
+        });
+        const legacyCopy =
+          manifestKind !== "file"
+            ? undefined
+            : yield* fs.readFileString(manifestPath).pipe(
+                Effect.map(
+                  (text) => Option.getOrUndefined(decodeRuleCopies(text))?.["config/skills.json"],
+                ),
+                Effect.orElseSucceed(() => undefined),
+              );
         const references = Option.getOrUndefined(decodeProfileSkillsConfig(current));
         const hasInherits =
           references?.inherits !== undefined &&
@@ -463,11 +990,24 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
             .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void));
         }
       } else if (isLegacyLink) {
-        // writeFileStringAtomically follows symlinks; rename directly to replace the link atomically.
+        // Rename directly onto the legacy symlink so the user's ~/.gemini/config/skills.json is never modified.
+        const ensuredConfigDir =
+          verifiedConfigDir ??
+          (yield* verifyManagedDirectoryPath({
+            fs,
+            path,
+            platform: input.platform,
+            rootDirectory: input.profileDirectory,
+            segments: ["config"],
+            createMissing: true,
+          }));
+        if (ensuredConfigDir === undefined) {
+          return yield* authSupportError("Could not verify Antigravity profile config directory.");
+        }
         yield* Effect.scoped(
           Effect.gen(function* () {
             const tempPath = yield* fs.makeTempFileScoped({
-              directory: path.dirname(profileSkillsJson),
+              directory: ensuredConfigDir.path,
               prefix: "t3-skills-",
             });
             yield* fs.writeFileString(tempPath, desired);
@@ -475,15 +1015,37 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
           }),
         );
       } else if (current !== desired) {
-        yield* writeFileStringAtomically({ filePath: profileSkillsJson, contents: desired });
+        const ensuredConfigDir =
+          verifiedConfigDir ??
+          (yield* verifyManagedDirectoryPath({
+            fs,
+            path,
+            platform: input.platform,
+            rootDirectory: input.profileDirectory,
+            segments: ["config"],
+            createMissing: true,
+          }));
+        if (ensuredConfigDir === undefined) {
+          return yield* authSupportError("Could not verify Antigravity profile config directory.");
+        }
+        yield* writeManagedFileAtomically({
+          fs,
+          path,
+          platform: input.platform,
+          filePath: profileSkillsJson,
+          parentRealPath: ensuredConfigDir.realPath,
+          contents: desired,
+        });
       }
       return "synced" as const;
     }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Antigravity user skills are not referenced from the profile.", {
-          profileSkillsJson,
-          error,
-        }).pipe(Effect.as("failed" as const)),
+      Effect.catchIf(
+        (error): error is PlatformError.PlatformError => error._tag !== "AcpTransportError",
+        (error) =>
+          Effect.logWarning("Antigravity user skills are not referenced from the profile.", {
+            profileSkillsJson,
+            error,
+          }).pipe(Effect.as("failed" as const)),
       ),
     );
   },
@@ -492,11 +1054,13 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
 /** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
+  readonly profileRealPath: string;
   readonly userHome: string;
   readonly platform: NodeJS.Platform;
   readonly linkSkillDirectories: boolean;
   readonly excludeUserMcpConfig?: boolean;
-}): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+  readonly strictManagedProfile?: boolean;
+}): Effect.fn.Return<void, AcpErrors.AcpTransportError, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const userGemini = path.join(input.userHome, ".gemini");
@@ -525,7 +1089,42 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   ] as const) {
     yield* Effect.gen(function* () {
       const parentDir = path.dirname(link);
-      if (parentDir !== input.profileDirectory && (yield* isSymlink(fs, parentDir))) return;
+      if (parentDir !== input.profileDirectory) {
+        if (yield* isSymlink(fs, parentDir)) {
+          if (input.strictManagedProfile === true) {
+            return yield* authSupportError(
+              `Antigravity profile directory '${path.basename(parentDir)}' must not be a symlink or junction.`,
+            );
+          }
+          return;
+        }
+        const parentEntry = yield* inspectManagedPathEntry(fs, parentDir);
+        if (parentEntry._tag === "Directory") {
+          const parentSegment = path.relative(input.profileDirectory, parentDir);
+          const realParentDir = yield* fs
+            .realPath(parentDir)
+            .pipe(
+              Effect.mapError((cause) =>
+                authSupportError(
+                  `Could not resolve real path for Antigravity profile directory '${parentSegment}'.`,
+                  cause,
+                ),
+              ),
+            );
+          if (
+            canonicalManagedPathKey(realParentDir, path, input.platform) !==
+            canonicalManagedPathKey(
+              path.join(input.profileRealPath, parentSegment),
+              path,
+              input.platform,
+            )
+          ) {
+            return yield* authSupportError(
+              `Antigravity profile directory '${parentSegment}' resolves outside the managed profile root.`,
+            );
+          }
+        }
+      }
       const retireSkillLink =
         !input.linkSkillDirectories && (link === links[0] || link === links[1]);
       const retireMcpLink =
@@ -545,7 +1144,7 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
           Effect.tryPromise({
             try: async () => {
               const info = await NodeFSP.lstat(link);
-              if (info.isFile() && info.size === 0) return NodeFSP.unlink(link);
+              if (info.isFile() && info.size === 0 && info.nlink <= 1) return NodeFSP.unlink(link);
               return NodeFSP.rmdir(link);
             },
             catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
@@ -562,12 +1161,14 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
         catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
       });
     }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Antigravity user configuration is not linked into the profile.", {
-          link,
-          target,
-          error,
-        }),
+      Effect.catchIf(
+        (error) => error._tag !== "AcpTransportError",
+        (error) =>
+          Effect.logWarning("Antigravity user configuration is not linked into the profile.", {
+            link,
+            target,
+            error,
+          }),
       ),
     );
   }
@@ -577,16 +1178,27 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
 const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles")(
   function* (input: {
     readonly profileDirectory: string;
+    readonly profileRealPath: string;
     readonly userHome: string;
+    readonly platform: NodeJS.Platform;
     readonly clearLegacySkillsCopy: boolean;
     readonly excludeUserMcpConfig?: boolean;
-  }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+    readonly strictManagedProfile?: boolean;
+  }): Effect.fn.Return<void, AcpErrors.AcpTransportError, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const manifestPath = path.join(input.profileDirectory, ".t3-rule-copies.json");
+    const manifestKind = yield* verifyManagedLeafFile({
+      fs,
+      path,
+      platform: input.platform,
+      filePath: manifestPath,
+      parentRealPath: input.profileRealPath,
+      unlinkConfirmedFileSymlink: false,
+    });
     const readOptional = (file: string) =>
       fs.readFileString(file).pipe(Effect.orElseSucceed((): string | undefined => undefined));
-    const manifestText = yield* readOptional(manifestPath);
+    const manifestText = manifestKind === "file" ? yield* readOptional(manifestPath) : undefined;
     const copies: Record<string, string> = {
       ...Option.getOrElse(decodeRuleCopies(manifestText), () => ({})),
     };
@@ -597,16 +1209,75 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       if (input.excludeUserMcpConfig === true && key === "config/mcp_config.json") continue;
       const link = path.join(input.profileDirectory, ...segments);
       const target = path.join(input.userHome, ".gemini", ...segments);
+      const parentSegments = segments.slice(0, -1);
       yield* Effect.gen(function* () {
-        const parentDir = path.dirname(link);
-        if (
-          (parentDir !== input.profileDirectory && (yield* isSymlink(fs, parentDir))) ||
-          (yield* isSymlink(fs, link))
-        ) {
+        let verifiedParent: VerifiedManagedDirectory | undefined =
+          parentSegments.length === 0
+            ? { path: input.profileDirectory, realPath: input.profileRealPath }
+            : undefined;
+        if (parentSegments.length > 0) {
+          const parentDir = path.dirname(link);
+          const parentEntry = yield* inspectManagedPathEntry(fs, parentDir);
+          if (parentEntry._tag === "Symlink") {
+            if (input.strictManagedProfile === true) {
+              return yield* authSupportError(
+                `Antigravity profile directory '${parentSegments.join("/")}' must not be a symlink or junction.`,
+              );
+            }
+            delete copies[key];
+            return;
+          }
+          if (parentEntry._tag === "File" || parentEntry._tag === "Other") {
+            return yield* authSupportError(
+              `Antigravity profile path '${parentSegments.join("/")}' is not a directory.`,
+            );
+          }
+          if (parentEntry._tag === "Directory") {
+            verifiedParent = yield* verifyManagedDirectoryPath({
+              fs,
+              path,
+              platform: input.platform,
+              rootDirectory: input.profileDirectory,
+              segments: parentSegments,
+              createMissing: false,
+            });
+          }
+        }
+
+        const linkEntry =
+          verifiedParent === undefined
+            ? ({ _tag: "Missing" } as const)
+            : yield* inspectManagedPathEntry(fs, link);
+        if (linkEntry._tag === "Symlink") {
+          if (input.strictManagedProfile === true) {
+            return yield* authSupportError(
+              `Antigravity profile managed file '${key}' must not be a symlink.`,
+            );
+          }
           delete copies[key];
           return;
         }
-        const current = yield* readOptional(link);
+        if (linkEntry._tag === "Directory" || linkEntry._tag === "Other") {
+          if (input.strictManagedProfile === true) {
+            return yield* authSupportError(
+              `Antigravity profile managed file '${key}' is not a regular file.`,
+            );
+          }
+          delete copies[key];
+          return;
+        }
+        if (linkEntry._tag === "File" && verifiedParent !== undefined) {
+          yield* verifyManagedLeafFile({
+            fs,
+            path,
+            platform: input.platform,
+            filePath: link,
+            parentRealPath: verifiedParent.realPath,
+            unlinkConfirmedFileSymlink: false,
+          });
+        }
+
+        const current = linkEntry._tag === "File" ? yield* readOptional(link) : undefined;
         if (current !== undefined && current !== "" && current !== copies[key]) {
           delete copies[key];
           return;
@@ -617,26 +1288,71 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
           delete copies[key];
           return;
         }
-        yield* fs.makeDirectory(parentDir, { recursive: true });
-        yield* fs.writeFileString(link, source);
+        const ensuredParent =
+          verifiedParent ??
+          (yield* verifyManagedDirectoryPath({
+            fs,
+            path,
+            platform: input.platform,
+            rootDirectory: input.profileDirectory,
+            segments: parentSegments,
+            createMissing: true,
+          }));
+        if (ensuredParent === undefined) {
+          return yield* authSupportError(
+            `Could not verify Antigravity profile parent directory for '${key}'.`,
+          );
+        }
+        yield* writeManagedFileAtomically({
+          fs,
+          path,
+          platform: input.platform,
+          filePath: link,
+          parentRealPath: ensuredParent.realPath,
+          contents: source,
+        });
         copies[key] = source;
       }).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Antigravity user configuration is not copied into the profile.", {
-            link,
-            target,
-            error,
-          }),
+        Effect.catchIf(
+          (error): error is PlatformError.PlatformError =>
+            error._tag !== "AcpTransportError" && input.strictManagedProfile !== true,
+          (error) =>
+            Effect.logWarning("Antigravity user configuration is not copied into the profile.", {
+              link,
+              target,
+              error,
+            }),
+        ),
+        Effect.mapError((error) =>
+          error._tag === "AcpTransportError"
+            ? error
+            : authSupportError(
+                `Antigravity user configuration '${key}' could not be written safely.`,
+                error,
+              ),
         ),
       );
     }
-    yield* fs
-      .writeFileString(manifestPath, encodeRuleCopies(copies))
-      .pipe(
-        Effect.catch((error) =>
+    yield* writeManagedFileAtomically({
+      fs,
+      path,
+      platform: input.platform,
+      filePath: manifestPath,
+      parentRealPath: input.profileRealPath,
+      contents: encodeRuleCopies(copies),
+    }).pipe(
+      Effect.catchIf(
+        (error): error is PlatformError.PlatformError =>
+          error._tag !== "AcpTransportError" && input.strictManagedProfile !== true,
+        (error) =>
           Effect.logWarning("Antigravity rule copy record could not be written.", { error }),
-        ),
-      );
+      ),
+      Effect.mapError((error) =>
+        error._tag === "AcpTransportError"
+          ? error
+          : authSupportError("Antigravity rule copy record could not be written safely.", error),
+      ),
+    );
   },
 );
 
@@ -648,6 +1364,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
   readonly excludeUserMcpConfig?: boolean;
+  readonly strictManagedProfile?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -749,15 +1466,32 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     ),
   );
 
-  for (const directory of [geminiHome, acpDirectory]) {
-    yield* fs
-      .makeDirectory(directory, { recursive: true, mode: 0o700 })
-      .pipe(
-        Effect.mapError(() =>
-          authSupportError("The Antigravity profile directory could not be created."),
-        ),
-      );
-    if (platform !== "win32") {
+  const verifiedProfileRoot = yield* verifyManagedDirectoryPath({
+    fs,
+    path,
+    platform,
+    rootDirectory: geminiHome,
+    segments: [],
+    createMissing: true,
+    mode: 0o700,
+  });
+  if (verifiedProfileRoot === undefined) {
+    return yield* authSupportError("The Antigravity profile directory could not be verified.");
+  }
+  const verifiedAcpDir = yield* verifyManagedDirectoryPath({
+    fs,
+    path,
+    platform,
+    rootDirectory: geminiHome,
+    segments: ["antigravity-acp"],
+    createMissing: true,
+    mode: 0o700,
+  });
+  if (verifiedAcpDir === undefined) {
+    return yield* authSupportError("The Antigravity ACP directory could not be verified.");
+  }
+  if (platform !== "win32") {
+    for (const directory of [verifiedProfileRoot.path, verifiedAcpDir.path]) {
       yield* fs
         .chmod(directory, 0o700)
         .pipe(
@@ -767,30 +1501,45 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         );
     }
   }
-  yield* fs
-    .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))
-    .pipe(
-      Effect.mapError(() =>
-        authSupportError("The Antigravity profile settings could not be written."),
-      ),
-    );
+  yield* writeManagedFileAtomically({
+    fs,
+    path,
+    platform,
+    filePath: path.join(verifiedAcpDir.path, "settings.json"),
+    parentRealPath: verifiedAcpDir.realPath,
+    contents: antigravityProfileSettings(auth),
+  }).pipe(
+    Effect.mapError((error) =>
+      error._tag === "AcpTransportError"
+        ? error
+        : authSupportError("The Antigravity profile settings could not be written.", error),
+    ),
+  );
   const skillsSync = yield* syncAntigravityUserSkillsConfig({
-    profileDirectory: geminiHome,
+    profileDirectory: verifiedProfileRoot.path,
+    profileRealPath: verifiedProfileRoot.realPath,
     userHome,
+    platform,
+    ...(input.strictManagedProfile === true ? { strictManagedProfile: true } : {}),
   });
   yield* linkAntigravityUserConfig({
-    profileDirectory: geminiHome,
+    profileDirectory: verifiedProfileRoot.path,
+    profileRealPath: verifiedProfileRoot.realPath,
     userHome,
     platform,
     linkSkillDirectories: skillsSync !== "synced",
     ...(input.excludeUserMcpConfig === true ? { excludeUserMcpConfig: true } : {}),
+    ...(input.strictManagedProfile === true ? { strictManagedProfile: true } : {}),
   });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({
-      profileDirectory: geminiHome,
+      profileDirectory: verifiedProfileRoot.path,
+      profileRealPath: verifiedProfileRoot.realPath,
       userHome,
+      platform,
       clearLegacySkillsCopy: skillsSync !== "failed",
       ...(input.excludeUserMcpConfig === true ? { excludeUserMcpConfig: true } : {}),
+      ...(input.strictManagedProfile === true ? { strictManagedProfile: true } : {}),
     });
   }
   return profile;

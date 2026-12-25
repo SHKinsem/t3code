@@ -3,7 +3,6 @@ import {
   buildAntigravityCoordinatorHooksJson,
   renderAntigravityCoordinatorHookScript,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { nodeRuntimeUnavailableMessage, resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
@@ -11,13 +10,15 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
 
 import {
   prepareAntigravityProfile,
+  verifyManagedDirectoryPath,
+  verifyManagedLeafFile,
+  writeManagedFileAtomically,
   type AntigravityAuthConfig,
   type AntigravityProfile,
 } from "./antigravityAuthSupport.ts";
@@ -97,80 +98,9 @@ export function formatAntigravityCoordinatorHookCommand(input: {
   return `ELECTRON_RUN_AS_NODE=1 ${quotePosixShellArg(input.nodeExecutable)} ${quotePosixShellArg(input.scriptPath)}`;
 }
 
-type ManagedEntry =
-  | { readonly _tag: "Missing" }
-  | { readonly _tag: "Symlink"; readonly target: string }
-  | { readonly _tag: "Directory" }
-  | { readonly _tag: "File" }
-  | { readonly _tag: "Other"; readonly fileType: FileSystem.File.Type };
+const COORDINATOR_PROFILE_LABEL = "Antigravity Coordinator";
 
-function isNotSymlinkReadLinkError(error: PlatformError.PlatformError): boolean {
-  if (error.reason._tag === "BadArgument") return true;
-  const cause = error.reason.cause;
-  return (
-    error.reason._tag === "Unknown" &&
-    typeof cause === "object" &&
-    cause !== null &&
-    "code" in cause &&
-    cause.code === "EINVAL"
-  );
-}
-
-function canonicalPathKey(
-  filePath: string,
-  path: Pick<Path.Path, "resolve">,
-  platform: NodeJS.Platform,
-): string {
-  const resolved = path.resolve(filePath);
-  return platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-const inspectManagedEntry = Effect.fnUntraced(function* (
-  fs: FileSystem.FileSystem,
-  targetPath: string,
-): Effect.fn.Return<ManagedEntry, AcpErrors.AcpTransportError> {
-  const info = yield* fs.lstat(targetPath).pipe(
-    Effect.map((stat): FileSystem.File.Info | undefined => stat),
-    Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
-    Effect.mapError((cause) =>
-      coordinatorProfileError(
-        `Could not inspect Antigravity Coordinator path '${targetPath}'.`,
-        cause,
-      ),
-    ),
-  );
-  if (info === undefined) return { _tag: "Missing" } as const;
-
-  const linkTarget = yield* fs.readLink(targetPath).pipe(
-    Effect.map((target): string | undefined => target),
-    Effect.catchTags({
-      PlatformError: (cause) => {
-        if (cause.reason._tag === "NotFound" || isNotSymlinkReadLinkError(cause)) {
-          return Effect.undefined;
-        }
-        return Effect.fail(
-          coordinatorProfileError(
-            `Could not inspect link state for Antigravity Coordinator path '${targetPath}'.`,
-            cause,
-          ),
-        );
-      },
-    }),
-  );
-  if (linkTarget !== undefined || info.type === "SymbolicLink") {
-    return { _tag: "Symlink", target: linkTarget ?? "" } as const;
-  }
-  if (info.type === "Directory") return { _tag: "Directory" } as const;
-  if (info.type === "File") return { _tag: "File" } as const;
-  return { _tag: "Other", fileType: info.type } as const;
-});
-
-/**
- * Verifies every directory from the managed Coordinator root down to `segments` is a real
- * directory resolving strictly beneath the managed root, rejecting symlinks, junctions,
- * non-directories, and realPath escapes before any read or write touches children.
- */
-const verifyManagedDirectoryPath = Effect.fn("verifyManagedDirectoryPath")(function* (input: {
+const verifyCoordinatorDirectoryPath = (input: {
   readonly fs: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly platform: NodeJS.Platform;
@@ -179,286 +109,36 @@ const verifyManagedDirectoryPath = Effect.fn("verifyManagedDirectoryPath")(funct
   readonly segments: ReadonlyArray<string>;
   readonly createMissing: boolean;
   readonly mode?: number;
-}): Effect.fn.Return<
-  { readonly path: string; readonly realPath: string } | undefined,
-  AcpErrors.AcpTransportError
-> {
-  const { fs, path, platform } = input;
-  const resolvedCoord = path.resolve(input.coordinatorProfileDirectory);
-  const resolvedParent =
-    input.mainProfileDirectory !== undefined
-      ? path.resolve(input.mainProfileDirectory)
-      : path.dirname(resolvedCoord);
+}) =>
+  verifyManagedDirectoryPath({
+    fs: input.fs,
+    path: input.path,
+    platform: input.platform,
+    rootDirectory: input.coordinatorProfileDirectory,
+    ...(input.mainProfileDirectory === undefined
+      ? {}
+      : {
+          expectedParentDirectory: input.mainProfileDirectory,
+          expectedBasename: ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR,
+        }),
+    segments: input.segments,
+    createMissing: input.createMissing,
+    ...(input.mode === undefined ? {} : { mode: input.mode }),
+    label: COORDINATOR_PROFILE_LABEL,
+  });
 
-  if (
-    canonicalPathKey(path.dirname(resolvedCoord), path, platform) !==
-    canonicalPathKey(resolvedParent, path, platform)
-  ) {
-    return yield* coordinatorProfileError(
-      "Antigravity Coordinator profile directory must live directly under its managed parent profile.",
-    );
-  }
-  if (
-    input.mainProfileDirectory !== undefined &&
-    path.basename(resolvedCoord) !== ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR
-  ) {
-    return yield* coordinatorProfileError(
-      `Antigravity Coordinator profile directory must be named '${ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR}'.`,
-    );
-  }
-
-  let parentEntry = yield* inspectManagedEntry(fs, resolvedParent);
-  if (parentEntry._tag === "Symlink") {
-    return yield* coordinatorProfileError(
-      "Antigravity profile parent directory must not be a symlink or junction.",
-    );
-  }
-  if (parentEntry._tag === "File" || parentEntry._tag === "Other") {
-    return yield* coordinatorProfileError("Antigravity profile parent path is not a directory.");
-  }
-  if (parentEntry._tag === "Missing") {
-    if (!input.createMissing) return undefined;
-    yield* fs
-      .makeDirectory(resolvedParent, { recursive: true, mode: 0o700 })
-      .pipe(
-        Effect.mapError((cause) =>
-          coordinatorProfileError(
-            "Could not create the Antigravity parent profile directory.",
-            cause,
-          ),
-        ),
-      );
-    parentEntry = yield* inspectManagedEntry(fs, resolvedParent);
-    if (parentEntry._tag !== "Directory") {
-      return yield* coordinatorProfileError(
-        "Antigravity profile parent path is not a managed directory.",
-      );
-    }
-  }
-  const realParent = yield* fs
-    .realPath(resolvedParent)
-    .pipe(
-      Effect.mapError((cause) =>
-        coordinatorProfileError(
-          "Could not resolve real path for Antigravity parent profile directory.",
-          cause,
-        ),
-      ),
-    );
-
-  let coordEntry = yield* inspectManagedEntry(fs, resolvedCoord);
-  if (coordEntry._tag === "Symlink") {
-    return yield* coordinatorProfileError(
-      "Antigravity Coordinator profile directory must not be a symlink or junction.",
-    );
-  }
-  if (coordEntry._tag === "File" || coordEntry._tag === "Other") {
-    return yield* coordinatorProfileError(
-      "Antigravity Coordinator profile path is not a directory.",
-    );
-  }
-  if (coordEntry._tag === "Missing") {
-    if (!input.createMissing) return undefined;
-    yield* fs
-      .makeDirectory(resolvedCoord, { recursive: false, mode: 0o700 })
-      .pipe(
-        Effect.mapError((cause) =>
-          coordinatorProfileError(
-            "Could not create the Antigravity Coordinator profile directory.",
-            cause,
-          ),
-        ),
-      );
-    coordEntry = yield* inspectManagedEntry(fs, resolvedCoord);
-    if (coordEntry._tag !== "Directory") {
-      return yield* coordinatorProfileError(
-        "Antigravity Coordinator profile path is not a managed directory.",
-      );
-    }
-  }
-  const realCoord = yield* fs
-    .realPath(resolvedCoord)
-    .pipe(
-      Effect.mapError((cause) =>
-        coordinatorProfileError(
-          "Could not resolve real path for Antigravity Coordinator profile directory.",
-          cause,
-        ),
-      ),
-    );
-  const expectedRealCoord = path.join(realParent, path.basename(resolvedCoord));
-  if (
-    canonicalPathKey(realCoord, path, platform) !==
-    canonicalPathKey(expectedRealCoord, path, platform)
-  ) {
-    return yield* coordinatorProfileError(
-      "Antigravity Coordinator profile directory resolves outside its managed parent directory.",
-    );
-  }
-
-  let current = resolvedCoord;
-  let currentReal = realCoord;
-  for (const segment of input.segments) {
-    const next = path.join(current, segment);
-    const expectedNextReal = path.join(currentReal, segment);
-    let entry = yield* inspectManagedEntry(fs, next);
-    if (entry._tag === "Symlink") {
-      return yield* coordinatorProfileError(
-        `Antigravity Coordinator directory '${segment}' must not be a symlink or junction.`,
-      );
-    }
-    if (entry._tag === "File" || entry._tag === "Other") {
-      return yield* coordinatorProfileError(
-        `Antigravity Coordinator path '${segment}' is not a directory.`,
-      );
-    }
-    if (entry._tag === "Missing") {
-      if (!input.createMissing) return undefined;
-      yield* fs
-        .makeDirectory(next, {
-          recursive: false,
-          ...(input.mode === undefined ? {} : { mode: input.mode }),
-        })
-        .pipe(
-          Effect.mapError((cause) =>
-            coordinatorProfileError(
-              `Could not create Antigravity Coordinator directory '${segment}'.`,
-              cause,
-            ),
-          ),
-        );
-      entry = yield* inspectManagedEntry(fs, next);
-      if (entry._tag !== "Directory") {
-        return yield* coordinatorProfileError(
-          `Antigravity Coordinator path '${segment}' is not a managed directory.`,
-        );
-      }
-    }
-    const realNext = yield* fs
-      .realPath(next)
-      .pipe(
-        Effect.mapError((cause) =>
-          coordinatorProfileError(
-            `Could not resolve real path for Antigravity Coordinator directory '${segment}'.`,
-            cause,
-          ),
-        ),
-      );
-    if (
-      canonicalPathKey(realNext, path, platform) !==
-      canonicalPathKey(expectedNextReal, path, platform)
-    ) {
-      return yield* coordinatorProfileError(
-        `Antigravity Coordinator directory '${segment}' resolves outside the managed profile root.`,
-      );
-    }
-    current = next;
-    currentReal = realNext;
-  }
-
-  return { path: current, realPath: currentReal };
-});
-
-/**
- * Validates a leaf file inside an already-verified managed directory. Only unlinks a confirmed
- * leaf file symlink (never a directory link/junction), and rejects directories or escaping files.
- */
-const prepareManagedLeafFile = Effect.fnUntraced(function* (input: {
+const prepareManagedLeafFile = (input: {
   readonly fs: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly platform: NodeJS.Platform;
   readonly filePath: string;
   readonly parentRealPath: string;
   readonly unlinkConfirmedFileSymlink: boolean;
-}): Effect.fn.Return<"missing" | "file" | "unlinked-symlink", AcpErrors.AcpTransportError> {
-  const { fs, path, platform, filePath, parentRealPath } = input;
-  const entry = yield* inspectManagedEntry(fs, filePath);
-  if (entry._tag === "Missing") return "missing" as const;
-  if (entry._tag === "Directory" || entry._tag === "Other") {
-    return yield* coordinatorProfileError(
-      `Antigravity Coordinator managed file '${path.basename(filePath)}' is not a regular file.`,
-    );
-  }
-  if (entry._tag === "File") {
-    const realFile = yield* fs
-      .realPath(filePath)
-      .pipe(
-        Effect.mapError((cause) =>
-          coordinatorProfileError(
-            `Could not resolve real path for Antigravity Coordinator file '${path.basename(filePath)}'.`,
-            cause,
-          ),
-        ),
-      );
-    const expectedRealFile = path.join(parentRealPath, path.basename(filePath));
-    if (
-      canonicalPathKey(realFile, path, platform) !==
-      canonicalPathKey(expectedRealFile, path, platform)
-    ) {
-      return yield* coordinatorProfileError(
-        `Antigravity Coordinator file '${path.basename(filePath)}' resolves outside the managed profile.`,
-      );
-    }
-    return "file" as const;
-  }
-
-  if (!input.unlinkConfirmedFileSymlink) {
-    return yield* coordinatorProfileError(
-      `Antigravity Coordinator managed file '${path.basename(filePath)}' must not be a symlink.`,
-    );
-  }
-  // Confirm the link does not target a directory/junction before unlinking.
-  const targetStat = yield* fs.stat(filePath).pipe(
-    Effect.map((info): FileSystem.File.Info | undefined => info),
-    Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
-    Effect.mapError((cause) =>
-      coordinatorProfileError(
-        `Could not inspect symlink target for Antigravity Coordinator file '${path.basename(filePath)}'.`,
-        cause,
-      ),
-    ),
-  );
-  if (targetStat !== undefined && targetStat.type !== "File") {
-    return yield* coordinatorProfileError(
-      `Antigravity Coordinator managed file '${path.basename(filePath)}' must not link to a non-file target.`,
-    );
-  }
-  const currentParentReal = yield* fs
-    .realPath(path.dirname(filePath))
-    .pipe(
-      Effect.mapError((cause) =>
-        coordinatorProfileError(
-          `Could not re-verify parent directory for '${path.basename(filePath)}'.`,
-          cause,
-        ),
-      ),
-    );
-  if (
-    canonicalPathKey(currentParentReal, path, platform) !==
-    canonicalPathKey(parentRealPath, path, platform)
-  ) {
-    return yield* coordinatorProfileError(
-      `Parent directory for '${path.basename(filePath)}' changed outside the managed profile.`,
-    );
-  }
-  yield* fs
-    .remove(filePath)
-    .pipe(
-      Effect.mapError((cause) =>
-        coordinatorProfileError(
-          `Could not unlink symlink for Antigravity Coordinator file '${path.basename(filePath)}'.`,
-          cause,
-        ),
-      ),
-    );
-  const after = yield* inspectManagedEntry(fs, filePath);
-  if (after._tag !== "Missing") {
-    return yield* coordinatorProfileError(
-      `Antigravity Coordinator file '${path.basename(filePath)}' could not be unlinked cleanly.`,
-    );
-  }
-  return "unlinked-symlink" as const;
-});
+}) =>
+  verifyManagedLeafFile({
+    ...input,
+    label: COORDINATOR_PROFILE_LABEL,
+  });
 
 const readOptionalString = (fs: FileSystem.FileSystem, filePath: string) =>
   fs.readFileString(filePath).pipe(
@@ -472,16 +152,24 @@ const statOptionalMtimeMs = (fs: FileSystem.FileSystem, filePath: string) =>
     Effect.orElseSucceed(() => undefined),
   );
 
-const writeSecretFileAtomically = Effect.fnUntraced(function* (
-  fs: FileSystem.FileSystem,
-  filePath: string,
-  contents: string,
-  platform: NodeJS.Platform,
-) {
-  yield* writeFileStringAtomically({ filePath, contents });
-  if (platform !== "win32") {
-    yield* fs.chmod(filePath, 0o600).pipe(Effect.ignore);
-  }
+const writeSecretFileAtomically = Effect.fnUntraced(function* (input: {
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly filePath: string;
+  readonly parentRealPath: string;
+  readonly contents: string;
+  readonly platform: NodeJS.Platform;
+}) {
+  yield* writeManagedFileAtomically({
+    fs: input.fs,
+    path: input.path,
+    platform: input.platform,
+    filePath: input.filePath,
+    parentRealPath: input.parentRealPath,
+    contents: input.contents,
+    mode: 0o600,
+    label: COORDINATOR_PROFILE_LABEL,
+  });
 });
 
 /**
@@ -500,7 +188,7 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
   const platform = input.platform ?? (yield* HostProcess.Platform);
   const mainAcpDir = path.join(input.mainProfileDirectory, "antigravity-acp");
 
-  const verifiedAcpDir = yield* verifyManagedDirectoryPath({
+  const verifiedAcpDir = yield* verifyCoordinatorDirectoryPath({
     fs,
     path,
     platform,
@@ -526,7 +214,7 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
       platform,
       filePath: targetPath,
       parentRealPath: verifiedAcpDir.realPath,
-      unlinkConfirmedFileSymlink: true,
+      unlinkConfirmedFileSymlink: false,
     });
     yield* Effect.gen(function* () {
       const sourceText = yield* readOptionalString(fs, sourcePath);
@@ -553,13 +241,22 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
           }
         }
       }
-      yield* writeSecretFileAtomically(fs, targetPath, sourceText, platform);
+      yield* writeSecretFileAtomically({
+        fs,
+        path,
+        filePath: targetPath,
+        parentRealPath: verifiedAcpDir.realPath,
+        contents: sourceText,
+        platform,
+      });
     }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not sync Antigravity Coordinator credential file.", {
-          fileName,
-          error,
-        }),
+      Effect.catchIf(
+        (error) => error._tag !== "AcpTransportError",
+        (error) =>
+          Effect.logWarning("Could not sync Antigravity Coordinator credential file.", {
+            fileName,
+            error,
+          }),
       ),
     );
   }
@@ -573,7 +270,7 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
       platform,
       filePath: targetPath,
       parentRealPath: verifiedAcpDir.realPath,
-      unlinkConfirmedFileSymlink: true,
+      unlinkConfirmedFileSymlink: false,
     });
     yield* Effect.gen(function* () {
       const sourceText = yield* readOptionalString(fs, sourcePath);
@@ -586,13 +283,22 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
       const targetText =
         targetKind === "file" ? yield* readOptionalString(fs, targetPath) : undefined;
       if (targetText === sourceText) return;
-      yield* writeSecretFileAtomically(fs, targetPath, sourceText, platform);
+      yield* writeSecretFileAtomically({
+        fs,
+        path,
+        filePath: targetPath,
+        parentRealPath: verifiedAcpDir.realPath,
+        contents: sourceText,
+        platform,
+      });
     }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not sync Antigravity Coordinator credential marker.", {
-          fileName,
-          error,
-        }),
+      Effect.catchIf(
+        (error) => error._tag !== "AcpTransportError",
+        (error) =>
+          Effect.logWarning("Could not sync Antigravity Coordinator credential marker.", {
+            fileName,
+            error,
+          }),
       ),
     );
   }
@@ -607,7 +313,7 @@ export const clearAntigravityCoordinatorCredentials = Effect.fn(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const verifiedAcpDir = yield* verifyManagedDirectoryPath({
+  const verifiedAcpDir = yield* verifyCoordinatorDirectoryPath({
     fs,
     path,
     platform,
@@ -636,7 +342,7 @@ const isolateAntigravityCoordinatorMcpConfig = Effect.fn("isolateAntigravityCoor
   }): Effect.fn.Return<void, AcpErrors.AcpTransportError, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const verifiedConfigDir = yield* verifyManagedDirectoryPath({
+    const verifiedConfigDir = yield* verifyCoordinatorDirectoryPath({
       fs,
       path,
       platform: input.platform,
@@ -672,15 +378,22 @@ const isolateAntigravityCoordinatorMcpConfig = Effect.fn("isolateAntigravityCoor
           )
         : undefined;
     if (currentMcp !== EMPTY_COORDINATOR_MCP_CONFIG) {
-      yield* writeFileStringAtomically({
+      yield* writeManagedFileAtomically({
+        fs,
+        path,
+        platform: input.platform,
         filePath: coordMcpPath,
+        parentRealPath: verifiedConfigDir.realPath,
         contents: EMPTY_COORDINATOR_MCP_CONFIG,
+        label: COORDINATOR_PROFILE_LABEL,
       }).pipe(
         Effect.mapError((cause) =>
-          coordinatorProfileError(
-            "Could not write isolated Antigravity Coordinator MCP configuration.",
-            cause,
-          ),
+          cause._tag === "AcpTransportError"
+            ? cause
+            : coordinatorProfileError(
+                "Could not write isolated Antigravity Coordinator MCP configuration.",
+                cause,
+              ),
         ),
       );
     }
@@ -714,7 +427,7 @@ const isolateAntigravityCoordinatorMcpConfig = Effect.fn("isolateAntigravityCoor
     }
 
     // Profile plugins under config/plugins can independently mount external MCP servers.
-    const verifiedPluginsDir = yield* verifyManagedDirectoryPath({
+    const verifiedPluginsDir = yield* verifyCoordinatorDirectoryPath({
       fs,
       path,
       platform: input.platform,
@@ -749,7 +462,7 @@ const isolateAntigravityCoordinatorMcpConfig = Effect.fn("isolateAntigravityCoor
       platform: input.platform,
       filePath: configJsonPath,
       parentRealPath: verifiedConfigDir.realPath,
-      unlinkConfirmedFileSymlink: true,
+      unlinkConfirmedFileSymlink: false,
     });
 
     let configObject: Record<string, unknown> = {};
@@ -827,15 +540,22 @@ const isolateAntigravityCoordinatorMcpConfig = Effect.fn("isolateAntigravityCoor
       ),
     );
     const nextConfigJson = `${encodedConfigJson}\n`;
-    yield* writeFileStringAtomically({
+    yield* writeManagedFileAtomically({
+      fs,
+      path,
+      platform: input.platform,
       filePath: configJsonPath,
+      parentRealPath: verifiedConfigDir.realPath,
       contents: nextConfigJson,
+      label: COORDINATOR_PROFILE_LABEL,
     }).pipe(
       Effect.mapError((cause) =>
-        coordinatorProfileError(
-          "Could not write Antigravity Coordinator config.json to disable profile plugins.",
-          cause,
-        ),
+        cause._tag === "AcpTransportError"
+          ? cause
+          : coordinatorProfileError(
+              "Could not write Antigravity Coordinator config.json to disable profile plugins.",
+              cause,
+            ),
       ),
     );
     const verifiedConfigKind = yield* prepareManagedLeafFile({
@@ -878,8 +598,15 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
 
   // Fail closed before preparing the profile if any managed directory is a symlink, junction,
   // redirected mount, or non-directory so host files under ~/.gemini are never modified.
-  for (const segments of [[], ["antigravity-acp"], ["config"], ["config", "plugins"]] as const) {
-    yield* verifyManagedDirectoryPath({
+  for (const segments of [
+    [],
+    ["antigravity-acp"],
+    ["antigravity-acp", "log"],
+    ["antigravity-cli"],
+    ["config"],
+    ["config", "plugins"],
+  ] as const) {
+    yield* verifyCoordinatorDirectoryPath({
       fs,
       path,
       platform,
@@ -889,7 +616,38 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
       createMissing: false,
     });
   }
-  const existingAcpDir = yield* verifyManagedDirectoryPath({
+  const existingCoordDir = yield* verifyCoordinatorDirectoryPath({
+    fs,
+    path,
+    platform,
+    mainProfileDirectory: input.mainProfileDirectory,
+    coordinatorProfileDirectory,
+    segments: [],
+    createMissing: false,
+  });
+  if (existingCoordDir !== undefined) {
+    yield* prepareManagedLeafFile({
+      fs,
+      path,
+      platform,
+      filePath: path.join(existingCoordDir.path, ".t3-rule-copies.json"),
+      parentRealPath: existingCoordDir.realPath,
+      unlinkConfirmedFileSymlink: false,
+    });
+    if (platform === "win32") {
+      for (const fileName of ["AGENTS.md", "GEMINI.md"] as const) {
+        yield* prepareManagedLeafFile({
+          fs,
+          path,
+          platform,
+          filePath: path.join(existingCoordDir.path, fileName),
+          parentRealPath: existingCoordDir.realPath,
+          unlinkConfirmedFileSymlink: false,
+        });
+      }
+    }
+  }
+  const existingAcpDir = yield* verifyCoordinatorDirectoryPath({
     fs,
     path,
     platform,
@@ -905,7 +663,7 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
       platform,
       filePath: path.join(existingAcpDir.path, "settings.json"),
       parentRealPath: existingAcpDir.realPath,
-      unlinkConfirmedFileSymlink: true,
+      unlinkConfirmedFileSymlink: false,
     });
     yield* prepareManagedLeafFile({
       fs,
@@ -913,7 +671,7 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
       platform,
       filePath: path.join(existingAcpDir.path, ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME),
       parentRealPath: existingAcpDir.realPath,
-      unlinkConfirmedFileSymlink: true,
+      unlinkConfirmedFileSymlink: false,
     });
   }
 
@@ -937,6 +695,7 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     ...(input.auth === undefined ? {} : { auth: input.auth }),
     ...(input.userHome === undefined ? {} : { userHome: input.userHome }),
     excludeUserMcpConfig: true,
+    strictManagedProfile: true,
   });
 
   yield* syncAntigravityCoordinatorCredentials({
@@ -951,7 +710,7 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     platform,
   });
 
-  const verifiedConfigDir = yield* verifyManagedDirectoryPath({
+  const verifiedConfigDir = yield* verifyCoordinatorDirectoryPath({
     fs,
     path,
     platform,
@@ -982,7 +741,7 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     platform,
     filePath: scriptPath,
     parentRealPath: verifiedConfigDir.realPath,
-    unlinkConfirmedFileSymlink: true,
+    unlinkConfirmedFileSymlink: false,
   });
   const hooksKind = yield* prepareManagedLeafFile({
     fs,
@@ -990,27 +749,44 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     platform,
     filePath: hooksPath,
     parentRealPath: verifiedConfigDir.realPath,
-    unlinkConfirmedFileSymlink: true,
+    unlinkConfirmedFileSymlink: false,
   });
 
   yield* Effect.gen(function* () {
     const existingScript =
       scriptKind === "file" ? yield* readOptionalString(fs, scriptPath) : undefined;
     if (existingScript !== scriptContents) {
-      yield* writeFileStringAtomically({ filePath: scriptPath, contents: scriptContents });
+      yield* writeManagedFileAtomically({
+        fs,
+        path,
+        platform,
+        filePath: scriptPath,
+        parentRealPath: verifiedConfigDir.realPath,
+        contents: scriptContents,
+        label: COORDINATOR_PROFILE_LABEL,
+      });
     }
     const existingHooks =
       hooksKind === "file" ? yield* readOptionalString(fs, hooksPath) : undefined;
     if (existingHooks !== hooksContents) {
-      yield* writeFileStringAtomically({ filePath: hooksPath, contents: hooksContents });
+      yield* writeManagedFileAtomically({
+        fs,
+        path,
+        platform,
+        filePath: hooksPath,
+        parentRealPath: verifiedConfigDir.realPath,
+        contents: hooksContents,
+        label: COORDINATOR_PROFILE_LABEL,
+      });
     }
   }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new AcpErrors.AcpTransportError({
-          detail: "The Antigravity Coordinator read-only hook could not be installed.",
-          cause,
-        }),
+    Effect.mapError((cause) =>
+      cause._tag === "AcpTransportError"
+        ? cause
+        : new AcpErrors.AcpTransportError({
+            detail: "The Antigravity Coordinator read-only hook could not be installed.",
+            cause,
+          }),
     ),
   );
 

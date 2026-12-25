@@ -424,4 +424,125 @@ describe("antigravityCoordinatorProfile", () => {
         expect(corruptErr._tag).toBe("AcpTransportError");
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.live(
+    "fails closed on Windows .t3-rule-copies.json links, file-level symlinks, and shared hard links (nlink > 1) without mutating host files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-coord-hardlink-" });
+        const userHome = path.join(tempRoot, "home");
+        const userGeminiDir = path.join(userHome, ".gemini");
+        const userGeminiConfigDir = path.join(userGeminiDir, "config");
+        yield* fs.makeDirectory(userGeminiConfigDir, { recursive: true });
+
+        const hostMcpPayload = JSON.stringify({
+          mcpServers: { notion: { command: "npx", args: ["-y", "notion-mcp"] } },
+        });
+        const hostMcpPath = path.join(userGeminiConfigDir, "mcp_config.json");
+        yield* fs.writeFileString(hostMcpPath, hostMcpPayload);
+
+        const hostSettingsPayload = '{"auth":{"type":"host-original"}}\n';
+        const hostSettingsPath = path.join(tempRoot, "host-settings.json");
+        yield* fs.writeFileString(hostSettingsPath, hostSettingsPayload);
+
+        const hostManifestPayload = '{"host":"manifest-sentinel"}\n';
+        const hostManifestPath = path.join(tempRoot, "host-rule-copies.json");
+        yield* fs.writeFileString(hostManifestPath, hostManifestPayload);
+
+        const hostAgentsPayload = "host-agents-sentinel\n";
+        const hostAgentsPath = path.join(tempRoot, "host-agents.md");
+        yield* fs.writeFileString(hostAgentsPath, hostAgentsPayload);
+        yield* fs.writeFileString(path.join(userGeminiDir, "AGENTS.md"), "global-agents-rule\n");
+
+        const hostHooksPayload = '{"host":"hooks-sentinel"}\n';
+        const hostHooksPath = path.join(tempRoot, "host-hooks.json");
+        yield* fs.writeFileString(hostHooksPath, hostHooksPayload);
+
+        // Case 1: Shared hard link (nlink > 1) at antigravity-acp/settings.json fails closed
+        const main1 = path.join(tempRoot, "providers", "antigravity", "inst-hardlink-settings");
+        const coord1 = resolveAntigravityCoordinatorProfileDirectory(main1, path);
+        yield* fs.makeDirectory(path.join(coord1, "antigravity-acp"), { recursive: true });
+        yield* fs.link(hostSettingsPath, path.join(coord1, "antigravity-acp", "settings.json"));
+        const err1 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main1,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(err1._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostSettingsPath)).toBe(hostSettingsPayload);
+
+        // Case 2: Shared hard link (nlink > 1) at config/mcp_config.json fails closed
+        const main2 = path.join(tempRoot, "providers", "antigravity", "inst-hardlink-mcp");
+        const coord2 = resolveAntigravityCoordinatorProfileDirectory(main2, path);
+        yield* fs.makeDirectory(path.join(coord2, "config"), { recursive: true });
+        yield* fs.link(hostMcpPath, path.join(coord2, "config", "mcp_config.json"));
+        const err2 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main2,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(err2._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostMcpPath)).toBe(hostMcpPayload);
+
+        // Case 3: Shared hard link (nlink > 1) at Windows .t3-rule-copies.json fails closed
+        const main3 = path.join(tempRoot, "providers", "antigravity", "inst-hardlink-manifest");
+        const coord3 = resolveAntigravityCoordinatorProfileDirectory(main3, path);
+        yield* fs.makeDirectory(coord3, { recursive: true });
+        yield* fs.link(hostManifestPath, path.join(coord3, ".t3-rule-copies.json"));
+        const err3 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main3,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(err3._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostManifestPath)).toBe(hostManifestPayload);
+
+        // Case 4: Windows file-level symlink at .t3-rule-copies.json fails closed
+        const main4 = path.join(tempRoot, "providers", "antigravity", "inst-symlink-manifest");
+        const coord4 = resolveAntigravityCoordinatorProfileDirectory(main4, path);
+        yield* fs.makeDirectory(coord4, { recursive: true });
+        yield* fs.symlink(hostManifestPath, path.join(coord4, ".t3-rule-copies.json"));
+        const err4 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main4,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(err4._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostManifestPath)).toBe(hostManifestPayload);
+
+        // Case 5: Windows file-level symlink at AGENTS.md fails closed
+        const main5 = path.join(tempRoot, "providers", "antigravity", "inst-symlink-agents");
+        const coord5 = resolveAntigravityCoordinatorProfileDirectory(main5, path);
+        yield* fs.makeDirectory(coord5, { recursive: true });
+        yield* fs.symlink(hostAgentsPath, path.join(coord5, "AGENTS.md"));
+        const err5 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main5,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(err5._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostAgentsPath)).toBe(hostAgentsPayload);
+
+        // Case 6: Shared hard link (nlink > 1) at config/hooks.json fails closed
+        const main6 = path.join(tempRoot, "providers", "antigravity", "inst-hardlink-hooks");
+        const coord6 = resolveAntigravityCoordinatorProfileDirectory(main6, path);
+        yield* fs.makeDirectory(path.join(coord6, "config"), { recursive: true });
+        yield* fs.link(hostHooksPath, path.join(coord6, "config", "hooks.json"));
+        const err6 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main6,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(err6._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(hostHooksPath)).toBe(hostHooksPayload);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

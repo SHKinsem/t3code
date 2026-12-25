@@ -21,8 +21,11 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV,
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+  ANTIGRAVITY_COORDINATOR_RUN_ID_ENV,
   COORDINATOR_SESSION_PROMPT,
+  type CoordinatorHookDenialRecord,
   parseCoordinatorHookDenialLine,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -214,6 +217,10 @@ export function makeAntigravityAcpAdapterFlavor(
       ? undefined
       : resolveAntigravityCoordinatorProfileDirectory(profileDirectory, options.path);
   const sessionProfileDirectories = new Map<string, string>();
+  const sessionDenialLogTargets = new Map<
+    string,
+    { readonly logPath: string; readonly runId: string }
+  >();
   const sessionExcludesT3CodeMcp = new Set<string>();
   const profileDirectoryForSession = (sessionId: string): string =>
     sessionProfileDirectories.get(sessionId) ?? profileDirectory!;
@@ -230,10 +237,39 @@ export function makeAntigravityAcpAdapterFlavor(
         coordinatorReadOnly && coordinatorProfileDirectory !== undefined
           ? coordinatorProfileDirectory
           : profileDirectory;
+      const coordinatorRunId =
+        coordinatorReadOnly && effectiveProfileDirectory !== undefined
+          ? yield* options.random.uuidV4()
+          : undefined;
+      const coordinatorDenialLogFile =
+        coordinatorRunId !== undefined && effectiveProfileDirectory !== undefined
+          ? options.path.join(
+              effectiveProfileDirectory,
+              "antigravity-acp",
+              "log",
+              `coordinator-denials-${coordinatorRunId}.jsonl`,
+            )
+          : undefined;
+      const runtimeProcessEnvironment =
+        coordinatorDenialLogFile !== undefined && coordinatorRunId !== undefined
+          ? {
+              ...input.processEnvironment,
+              [ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV]: coordinatorDenialLogFile,
+              [ANTIGRAVITY_COORDINATOR_RUN_ID_ENV]: coordinatorRunId,
+            }
+          : input.processEnvironment;
       let excludesT3CodeMcp = options.profileMcpNames?.includes("t3-code") === true;
       const recordSessionProfileDirectory = (sessionId: string) => {
         if (effectiveProfileDirectory !== undefined) {
           sessionProfileDirectories.set(sessionId, effectiveProfileDirectory);
+        }
+        if (coordinatorDenialLogFile !== undefined && coordinatorRunId !== undefined) {
+          sessionDenialLogTargets.set(sessionId, {
+            logPath: coordinatorDenialLogFile,
+            runId: coordinatorRunId,
+          });
+        } else {
+          sessionDenialLogTargets.delete(sessionId);
         }
         if (excludesT3CodeMcp) {
           sessionExcludesT3CodeMcp.add(sessionId);
@@ -263,6 +299,9 @@ export function makeAntigravityAcpAdapterFlavor(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
             ...input,
+            ...(runtimeProcessEnvironment === undefined
+              ? {}
+              : { processEnvironment: runtimeProcessEnvironment }),
             ...(coordinatorReadOnly ? { coordinatorReadOnly: true } : {}),
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
@@ -616,42 +655,124 @@ export function makeAntigravityAcpAdapterFlavor(
           watchHookPolicyDenials: Effect.fn("AntigravityAdapter.watchHookPolicyDenials")(function* (
             sessionId: string,
           ) {
-            const denialLogPath = options.path.join(
-              profileDirectoryForSession(sessionId),
-              "antigravity-acp",
-              ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
-            );
-            let startLine = yield* options.fileSystem.readFileString(denialLogPath).pipe(
-              Effect.map(
-                (raw) => raw.split(/\r?\n/).filter((line) => line.trim().length > 0).length,
-              ),
-              Effect.orElseSucceed(() => 0),
-            );
-            return {
-              read: options.fileSystem.readFileString(denialLogPath).pipe(
+            const splitLines = (
+              raw: string,
+            ): ReadonlyArray<{ readonly text: string; readonly unterminated: boolean }> => {
+              const hasTrailingNewline = raw.endsWith("\n");
+              const rawParts = raw.split(/\r?\n/);
+              const parts = hasTrailingNewline ? rawParts.slice(0, -1) : rawParts;
+              const lines: Array<{ readonly text: string; readonly unterminated: boolean }> = [];
+              for (let i = 0; i < parts.length; i++) {
+                const trimmed = parts[i]!.trim();
+                if (trimmed.length === 0) continue;
+                lines.push({
+                  text: trimmed,
+                  unterminated: !hasTrailingNewline && i === parts.length - 1,
+                });
+              }
+              return lines;
+            };
+            const makeLogCursor = Effect.fnUntraced(function* (cursorInput: {
+              readonly filePath: string;
+              readonly sourceTag: string;
+              readonly matches: (record: CoordinatorHookDenialRecord) => boolean;
+            }) {
+              const readRaw = options.fileSystem.readFileString(cursorInput.filePath).pipe(
+                Effect.map((raw): string | undefined => raw),
+                Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+                Effect.orElseSucceed((): string | undefined => undefined),
+              );
+              let startLine = yield* readRaw.pipe(
                 Effect.map((raw) => {
-                  const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
+                  if (raw === undefined) return 0;
+                  const lines = splitLines(raw);
+                  let completeCount = 0;
+                  for (const entry of lines) {
+                    if (
+                      entry.unterminated &&
+                      parseCoordinatorHookDenialLine(entry.text) === undefined
+                    ) {
+                      break;
+                    }
+                    completeCount += 1;
+                  }
+                  return completeCount;
+                }),
+              );
+              return readRaw.pipe(
+                Effect.map((raw): ReadonlyArray<AcpHookPolicyDenial> => {
+                  if (raw === undefined) {
+                    startLine = 0;
+                    return [];
+                  }
+                  const lines = splitLines(raw);
                   if (lines.length < startLine) startLine = 0;
                   const results: Array<AcpHookPolicyDenial> = [];
+                  let nextStartLine = startLine;
                   for (let index = startLine; index < lines.length; index++) {
-                    const parsed = parseCoordinatorHookDenialLine(lines[index]!);
-                    if (parsed === undefined) continue;
-                    if (
-                      parsed.conversationId !== "default" &&
-                      parsed.conversationId !== sessionId
-                    ) {
+                    const entry = lines[index]!;
+                    const parsed = parseCoordinatorHookDenialLine(entry.text);
+                    if (parsed === undefined) {
+                      if (entry.unterminated) break;
+                      nextStartLine = index + 1;
                       continue;
                     }
+                    nextStartLine = index + 1;
+                    if (!cursorInput.matches(parsed)) continue;
                     results.push({
-                      dedupeKey: `hook-line:${index}:${parsed.timestampMs}`,
+                      dedupeKey: `${cursorInput.sourceTag}:hook-line:${index}:${parsed.timestampMs}`,
                       ...(parsed.toolCallId === undefined ? {} : { toolCallId: parsed.toolCallId }),
                       toolLabel: parsed.toolLabel,
                       reason: parsed.reason,
                     });
                   }
+                  startLine = nextStartLine;
                   return results;
                 }),
-                Effect.orElseSucceed((): ReadonlyArray<AcpHookPolicyDenial> => []),
+              );
+            });
+
+            const target = sessionDenialLogTargets.get(sessionId);
+            const sharedDenialLogPath = options.path.join(
+              profileDirectoryForSession(sessionId),
+              "antigravity-acp",
+              ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+            );
+            const readers: Array<Effect.Effect<ReadonlyArray<AcpHookPolicyDenial>>> = [];
+            if (target !== undefined) {
+              // Dedicated per-runtime denial log: unattributed records belong exclusively to this runtime.
+              readers.push(
+                yield* makeLogCursor({
+                  filePath: target.logPath,
+                  sourceTag: `run:${target.runId}`,
+                  matches: (parsed) =>
+                    (parsed.runId === undefined || parsed.runId === target.runId) &&
+                    (parsed.conversationId === undefined || parsed.conversationId === sessionId),
+                }),
+              );
+            }
+            // Shared profile fallback log: never consume unattributed/default records without an
+            // explicit matching sessionId or runtime runId so concurrent sessions cannot cross-talk.
+            readers.push(
+              yield* makeLogCursor({
+                filePath: sharedDenialLogPath,
+                sourceTag: "shared",
+                matches: (parsed) => {
+                  if (parsed.conversationId !== undefined) {
+                    return (
+                      parsed.conversationId === sessionId &&
+                      (parsed.runId === undefined ||
+                        target === undefined ||
+                        parsed.runId === target.runId)
+                    );
+                  }
+                  return target !== undefined && parsed.runId === target.runId;
+                },
+              }),
+            );
+            return {
+              read: Effect.forEach(readers, (reader) => reader).pipe(
+                Effect.map((batches) => batches.flat()),
               ),
             };
           }),

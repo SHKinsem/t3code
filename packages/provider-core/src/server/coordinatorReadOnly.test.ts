@@ -6,7 +6,9 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV,
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+  ANTIGRAVITY_COORDINATOR_RUN_ID_ENV,
   buildAntigravityCoordinatorHooksJson,
   buildCoordinatorBridgeAnchorNote,
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
@@ -286,6 +288,40 @@ describe("coordinatorReadOnly", () => {
         toolCallId: "tc-hook-1",
         toolLabel: "notion.notion-fetch",
       });
+
+      // Missing conversationId omits conversationId (never fabricates "default") and records runId when provided.
+      const isolatedLogPath = NodePath.join(dir, "coordinator-denials-run-a.jsonl");
+      NodeChildProcess.execFileSync(process.execPath, [scriptPath], {
+        input: JSON.stringify({
+          hookEventName: "PreToolUse",
+          toolCall: { name: "search_web" },
+        }),
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          [ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV]: isolatedLogPath,
+          [ANTIGRAVITY_COORDINATOR_RUN_ID_ENV]: "run-isolated-a",
+        },
+      });
+      const isolatedLines = (await NodeFSP.readFile(isolatedLogPath, "utf8")).trim().split("\n");
+      expect(isolatedLines).toHaveLength(1);
+      const parsedIsolated = parseCoordinatorHookDenialLine(isolatedLines[0]!);
+      expect(parsedIsolated).toMatchObject({
+        runId: "run-isolated-a",
+        toolLabel: "search_web",
+      });
+      expect(parsedIsolated?.conversationId).toBeUndefined();
+      // Legacy "default" conversationId is treated as unattributed (undefined).
+      const legacyDefault = parseCoordinatorHookDenialLine(
+        JSON.stringify({
+          timestampMs: 123,
+          conversationId: "default",
+          toolLabel: "write_file",
+          reason: "blocked",
+        }),
+      );
+      expect(legacyDefault?.conversationId).toBeUndefined();
+      expect(legacyDefault?.runId).toBeUndefined();
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }

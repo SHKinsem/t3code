@@ -279,9 +279,24 @@ const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const isOwnLoopback = yield* LoopbackHost;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
+  type WakeSingleFlightResult = {
+    readonly resolved: ResolvedPeerLink;
+    readonly woke: boolean;
+  };
   const inFlightWakes = yield* Ref.make<
-    ReadonlyMap<EnvironmentId, Deferred.Deferred<ResolvedPeerLink, PeerLinkError>>
+    ReadonlyMap<EnvironmentId, Deferred.Deferred<WakeSingleFlightResult, PeerLinkError>>
   >(new Map());
+  // Incremented whenever a peer answers or a wake starts/finishes so a stale delayed initial probe
+  // always re-verifies reachability before launching a second wake command.
+  const reachabilityEpochs = yield* Ref.make<ReadonlyMap<EnvironmentId, number>>(new Map());
+  const readReachabilityEpoch = (environmentId: EnvironmentId) =>
+    Ref.get(reachabilityEpochs).pipe(Effect.map((epochs) => epochs.get(environmentId) ?? 0));
+  const bumpReachabilityEpoch = (environmentId: EnvironmentId) =>
+    Ref.update(reachabilityEpochs, (epochs) => {
+      const next = new Map(epochs);
+      next.set(environmentId, (epochs.get(environmentId) ?? 0) + 1);
+      return next;
+    });
 
   const readWakeCommands = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.peerLinkWakeCommands),
@@ -827,6 +842,14 @@ const make = Effect.gen(function* () {
           );
         }
       }
+      if (deleted.length > 0) {
+        yield* Ref.update(reachabilityEpochs, (epochs) => {
+          if (!epochs.has(environmentId)) return epochs;
+          const next = new Map(epochs);
+          next.delete(environmentId);
+          return next;
+        });
+      }
       return { removed: deleted.length > 0, endedThere };
     },
   );
@@ -903,6 +926,7 @@ const make = Effect.gen(function* () {
         message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
       });
     }
+    yield* bumpReachabilityEpoch(environmentId);
     return {
       link: yield* withLabel(link, peer.label),
       url,
@@ -1005,19 +1029,20 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     link: PeerLink,
     wakeConfig: PeerLinkWakeConfig,
-  ): Effect.fn.Return<ResolvedPeerLink, PeerLinkError> {
-    const fresh = yield* Deferred.make<ResolvedPeerLink, PeerLinkError>();
+    epochBeforeProbe: number,
+  ): Effect.fn.Return<WakeSingleFlightResult, PeerLinkError> {
+    const fresh = yield* Deferred.make<WakeSingleFlightResult, PeerLinkError>();
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const claimed = yield* Ref.modify<
-          ReadonlyMap<EnvironmentId, Deferred.Deferred<ResolvedPeerLink, PeerLinkError>>,
+          ReadonlyMap<EnvironmentId, Deferred.Deferred<WakeSingleFlightResult, PeerLinkError>>,
           | {
               readonly owner: false;
-              readonly deferred: Deferred.Deferred<ResolvedPeerLink, PeerLinkError>;
+              readonly deferred: Deferred.Deferred<WakeSingleFlightResult, PeerLinkError>;
             }
           | {
               readonly owner: true;
-              readonly deferred: Deferred.Deferred<ResolvedPeerLink, PeerLinkError>;
+              readonly deferred: Deferred.Deferred<WakeSingleFlightResult, PeerLinkError>;
             }
         >(inFlightWakes, (current) => {
           const existing = current.get(environmentId);
@@ -1031,14 +1056,34 @@ const make = Effect.gen(function* () {
         if (!claimed.owner) {
           return yield* restore(Deferred.await(claimed.deferred));
         }
-        return yield* restore(wakeAndPoll(link, wakeConfig)).pipe(
+        const runOwner = Effect.gen(function* () {
+          // If a peer became reachable or another wake ran since our initial probe began,
+          // re-check reachability before launching a duplicate wake command.
+          const currentEpoch = yield* readReachabilityEpoch(environmentId);
+          if (currentEpoch !== epochBeforeProbe) {
+            const recheck = yield* resolveOnce(environmentId).pipe(Effect.result);
+            if (Result.isSuccess(recheck)) {
+              return { resolved: recheck.success, woke: false } as const;
+            }
+            if (recheck.failure.reason !== "unreachable") {
+              return yield* recheck.failure;
+            }
+          }
+          yield* bumpReachabilityEpoch(environmentId);
+          const woken = yield* wakeAndPoll(link, wakeConfig);
+          return { resolved: woken, woke: true } as const;
+        });
+        return yield* restore(runOwner).pipe(
           Effect.onExit((exit) =>
-            Ref.update(inFlightWakes, (current) => {
-              if (current.get(environmentId) !== fresh) return current;
-              const next = new Map(current);
-              next.delete(environmentId);
-              return next;
-            }).pipe(
+            bumpReachabilityEpoch(environmentId).pipe(
+              Effect.andThen(
+                Ref.update(inFlightWakes, (current) => {
+                  if (current.get(environmentId) !== fresh) return current;
+                  const next = new Map(current);
+                  next.delete(environmentId);
+                  return next;
+                }),
+              ),
               Effect.andThen(
                 Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
                   ? Deferred.fail(
@@ -1068,8 +1113,9 @@ const make = Effect.gen(function* () {
       }
       const existing = (yield* Ref.get(inFlightWakes)).get(environmentId);
       if (existing !== undefined) {
-        return yield* Deferred.await(existing);
+        return (yield* Deferred.await(existing)).resolved;
       }
+      const epochBeforeProbe = yield* readReachabilityEpoch(environmentId);
       const initial = yield* resolveOnce(environmentId).pipe(Effect.result);
       if (Result.isSuccess(initial)) {
         return initial.success;
@@ -1087,7 +1133,8 @@ const make = Effect.gen(function* () {
       if (wakeConfig === undefined) {
         return yield* initial.failure;
       }
-      return yield* wakeWithSingleFlight(environmentId, link, wakeConfig);
+      return (yield* wakeWithSingleFlight(environmentId, link, wakeConfig, epochBeforeProbe))
+        .resolved;
     },
   );
 
@@ -1099,8 +1146,10 @@ const make = Effect.gen(function* () {
     }
     const existing = (yield* Ref.get(inFlightWakes)).get(environmentId);
     if (existing !== undefined) {
-      return { link: (yield* Deferred.await(existing)).link, woke: true };
+      const joined = yield* Deferred.await(existing);
+      return { link: joined.resolved.link, woke: joined.woke };
     }
+    const epochBeforeProbe = yield* readReachabilityEpoch(environmentId);
     const initial = yield* resolveOnce(environmentId).pipe(Effect.result);
     if (Result.isSuccess(initial)) {
       return { link: initial.success.link, woke: false };
@@ -1121,8 +1170,8 @@ const make = Effect.gen(function* () {
         message: `${initial.failure.message} No wake command is configured for ${link.label}.`,
       });
     }
-    const woken = yield* wakeWithSingleFlight(environmentId, link, wakeConfig);
-    return { link: woken.link, woke: true };
+    const outcome = yield* wakeWithSingleFlight(environmentId, link, wakeConfig, epochBeforeProbe);
+    return { link: outcome.resolved.link, woke: outcome.woke };
   });
 
   const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>
