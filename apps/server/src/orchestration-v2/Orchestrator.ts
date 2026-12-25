@@ -84,6 +84,7 @@ import {
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderInteractionMode,
+  ProviderRequestKind,
   isRuntimeModeAbove,
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
@@ -154,7 +155,10 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
-import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
+import {
+  remoteApprovalMessagePrefix,
+  remoteQuestionMessagePrefix,
+} from "../peer/remoteQuestion.ts";
 import {
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
@@ -2913,11 +2917,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
         ),
       );
+    const isApprovalKind = Schema.is(ProviderRequestKind);
     return !child.runtimeRequests.some(
       (request) =>
-        request.kind === "user_input" &&
         request.status === "pending" &&
-        messageId === `message:delegated-task-question:${threadId}:${request.id}`,
+        ((request.kind === "user_input" &&
+          messageId === `message:delegated-task-question:${threadId}:${request.id}`) ||
+          (isApprovalKind(request.kind) &&
+            request.responseCapability.type === "live" &&
+            messageId === `message:delegated-task-approval:${threadId}:${request.id}`)),
     );
   });
 
@@ -12823,8 +12831,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const questionPrefix = remoteQuestionMessagePrefix(task.id);
+    const approvalPrefix = remoteApprovalMessagePrefix(task.id);
     const queuedQuestionRuns = parentProjection.runs.filter(
-      (run) => run.status === "queued" && run.userMessageId?.startsWith(questionPrefix) === true,
+      (run) =>
+        run.status === "queued" &&
+        (run.userMessageId?.startsWith(questionPrefix) === true ||
+          run.userMessageId?.startsWith(approvalPrefix) === true),
     );
     if (queuedQuestionRuns.length > 0) {
       const questionRecords = yield* projectionStore

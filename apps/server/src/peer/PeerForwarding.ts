@@ -75,6 +75,7 @@ export class PeerForwarding extends Context.Service<
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
       questionCursor?: string,
+      approvalCursor?: string,
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -181,6 +182,7 @@ const make = Effect.gen(function* () {
     params: unknown,
     options?: {
       readonly questionCursor?: string | undefined;
+      readonly approvalCursor?: string | undefined;
       readonly requestTimeout?: Duration.Duration | undefined;
     },
   ) {
@@ -213,6 +215,7 @@ const make = Effect.gen(function* () {
       environmentId,
       tool: toolName,
       questionCursor: options?.questionCursor,
+      approvalCursor: options?.approvalCursor,
       requestTimeout: options?.requestTimeout,
       arguments: args,
       limits,
@@ -252,6 +255,7 @@ const make = Effect.gen(function* () {
     environmentId,
     input,
     questionCursor,
+    approvalCursor,
   ) => {
     const timeoutMs = Math.min(
       MAX_WAIT_TIMEOUT_MS,
@@ -269,6 +273,7 @@ const make = Effect.gen(function* () {
       },
       {
         questionCursor,
+        approvalCursor,
         requestTimeout: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
       },
     );

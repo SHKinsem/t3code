@@ -236,12 +236,28 @@ const handlers = {
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),
   ),
-  t3_thread_wait: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.waitForThread(scope, input);
-    }),
+  t3_thread_wait: McpToolAccess.afterForwarding(
+    McpToolAccess.beforeForwarding(
+      McpToolAccess.reads((input) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.waitForThread(scope, input);
+        }),
+      ),
+      (input, environmentId) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* service.assertRemoteThreadWaitAllowed(scope, environmentId, input);
+        }),
+    ),
+    (input, environmentId, waited) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.decorateRemoteThreadWaitResult(scope, environmentId, input, waited);
+      }),
   ),
   t3_thread_handoff: McpToolAccess.writesThreads(
     () => [],

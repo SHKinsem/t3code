@@ -42,6 +42,7 @@ import {
   ProjectId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ProviderInstanceId,
+  ProviderRequestKind,
   type ProviderSessionId,
   resolveProjectProviderInstanceEnabled,
   RunId,
@@ -207,6 +208,7 @@ export interface ThreadManagementSendResult {
 
 export interface ThreadManagementWaitInput {
   readonly questionCursor?: string;
+  readonly approvalCursor?: string;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
   readonly runId?: RunId;
@@ -228,6 +230,11 @@ export interface ThreadManagementWaitInput {
 
 export interface ThreadManagementWaitResult {
   readonly pendingQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>;
+  readonly pendingNonBlockingQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>;
+  readonly pendingApprovals?: ReadonlyArray<{
+    readonly requestId: RuntimeRequestId;
+    readonly kind: ProviderRequestKind;
+  }>;
   readonly watchdog?: OrchestrationV2ThreadWatchdog | null;
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
@@ -1517,34 +1524,77 @@ const make = Effect.gen(function* () {
       if (Option.isSome(pending)) watchContinuation(pending.value);
       return { resultRun: Option.isSome(pending) ? undefined : resultRun, runs: records.runs };
     });
-    const blockingQuestions = Effect.fnUntraced(function* (
+    const isApprovalKind = Schema.is(ProviderRequestKind);
+    const pendingActiveRequests = Effect.fnUntraced(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const active = runs.filter(
         (run) => !isTerminalRunStatus(run.status) && run.status !== "queued",
       );
-      if (active.length === 0) return [];
+      if (active.length === 0) {
+        return {
+          pendingQuestionRequestIds: [] as Array<RuntimeRequestId>,
+          pendingNonBlockingQuestionRequestIds: [] as Array<RuntimeRequestId>,
+          pendingApprovals: [] as Array<{
+            readonly requestId: RuntimeRequestId;
+            readonly kind: ProviderRequestKind;
+          }>,
+        };
+      }
       const { runtimeRequests } = yield* getProjectThreadRecords(input, ["runtimeRequests"], {
         runtimeRequestStatuses: ["pending"],
       });
-      const questions = runtimeRequests.filter(
-        (request) => request.kind === "user_input" && request.responseCapability.type === "live",
-      );
-      const ids: RuntimeRequestId[] = [];
-      if (questions.length > 0) {
+      const candidateQuestions =
+        input.questionCursor === undefined
+          ? []
+          : runtimeRequests.filter(
+              (request) =>
+                request.kind === "user_input" &&
+                (request.responseCapability.type === "live" ||
+                  request.responseCapability.type === "message"),
+            );
+      const candidateApprovals =
+        input.approvalCursor === undefined
+          ? []
+          : runtimeRequests.filter(
+              (request) =>
+                isApprovalKind(request.kind) && request.responseCapability.type === "live",
+            );
+      const allCandidates = [...candidateQuestions, ...candidateApprovals];
+      const pendingQuestionRequestIds: RuntimeRequestId[] = [];
+      const pendingNonBlockingQuestionRequestIds: RuntimeRequestId[] = [];
+      const pendingApprovals: Array<{
+        readonly requestId: RuntimeRequestId;
+        readonly kind: ProviderRequestKind;
+      }> = [];
+      if (allCandidates.length > 0) {
         const { nodes } = yield* getProjectThreadRecords(input, ["nodes"], {
-          nodeIds: questions.map((question) => question.nodeId),
+          nodeIds: [...new Set(allCandidates.map((request) => request.nodeId))],
         });
         const activeNodes = new Set(
           nodes
             .filter((node) => active.some((run) => run.id === node.runId))
             .map((node) => node.id),
         );
-        for (const question of questions) {
-          if (activeNodes.has(question.nodeId)) ids.push(question.id);
+        for (const question of candidateQuestions) {
+          if (!activeNodes.has(question.nodeId)) continue;
+          pendingQuestionRequestIds.push(question.id);
+          if (question.responseCapability.type === "message") {
+            pendingNonBlockingQuestionRequestIds.push(question.id);
+          }
+        }
+        for (const approval of candidateApprovals) {
+          if (!activeNodes.has(approval.nodeId) || !isApprovalKind(approval.kind)) continue;
+          pendingApprovals.push({ requestId: approval.id, kind: approval.kind });
         }
       }
-      return ids.toSorted();
+      return {
+        pendingQuestionRequestIds: pendingQuestionRequestIds.toSorted(),
+        pendingNonBlockingQuestionRequestIds: pendingNonBlockingQuestionRequestIds.toSorted(),
+        pendingApprovals: pendingApprovals.toSorted((left, right) =>
+          left.requestId.localeCompare(right.requestId),
+        ),
+      };
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (snapshot: {
       readonly thread: { readonly watchdog?: OrchestrationV2ThreadWatchdog | null | undefined };
@@ -1554,23 +1604,42 @@ const make = Effect.gen(function* () {
       const watchdog = snapshot.thread.watchdog ?? null;
       const watchdogChanged =
         untilDelegatedWorkSettled && watchdogAlertKey(watchdog) !== initialWatchdogAlertKey;
-      // Only the runs whose work holds this wait open can ask its caller a question.
+      // Only the runs whose work holds this wait open can ask its caller a question or approval.
       const delegated =
         current.settled && untilDelegatedWorkSettled
           ? yield* delegatedWorkResult(current.run)
           : undefined;
-      if (input.questionCursor !== undefined && !current.held) {
-        const pendingQuestionRequestIds = yield* blockingQuestions(
-          delegated?.runs ?? [current.run],
-        );
-        if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
+      if (
+        (input.questionCursor !== undefined || input.approvalCursor !== undefined) &&
+        !current.held
+      ) {
+        const pending = yield* pendingActiveRequests(delegated?.runs ?? [current.run]);
+        const questionChanged =
+          input.questionCursor !== undefined &&
+          canonicalJsonDigest(pending.pendingQuestionRequestIds) !== input.questionCursor;
+        const approvalChanged =
+          input.approvalCursor !== undefined &&
+          canonicalJsonDigest(pending.pendingApprovals.map((entry) => entry.requestId)) !==
+            input.approvalCursor;
+        if (questionChanged || approvalChanged) {
           return {
             ...current,
             settled: true,
             wakeForWatchdog: false,
             watchdog,
             resultRun: undefined,
-            pendingQuestionRequestIds,
+            ...(questionChanged
+              ? {
+                  pendingQuestionRequestIds: pending.pendingQuestionRequestIds,
+                  ...(pending.pendingNonBlockingQuestionRequestIds.length === 0
+                    ? {}
+                    : {
+                        pendingNonBlockingQuestionRequestIds:
+                          pending.pendingNonBlockingQuestionRequestIds,
+                      }),
+                }
+              : {}),
+            ...(approvalChanged ? { pendingApprovals: pending.pendingApprovals } : {}),
           };
         }
       }
@@ -1595,8 +1664,15 @@ const make = Effect.gen(function* () {
       threadId: input.threadId,
       run: current.run,
       timedOut: !current.settled,
-      ...("pendingQuestionRequestIds" in current
+      ...("pendingQuestionRequestIds" in current && current.pendingQuestionRequestIds !== undefined
         ? { pendingQuestionRequestIds: current.pendingQuestionRequestIds }
+        : {}),
+      ...("pendingNonBlockingQuestionRequestIds" in current &&
+      current.pendingNonBlockingQuestionRequestIds !== undefined
+        ? { pendingNonBlockingQuestionRequestIds: current.pendingNonBlockingQuestionRequestIds }
+        : {}),
+      ...("pendingApprovals" in current && current.pendingApprovals !== undefined
+        ? { pendingApprovals: current.pendingApprovals }
         : {}),
       ...(untilDelegatedWorkSettled || current.watchdog !== null || initialWatchdogAlertKey !== null
         ? { watchdog: current.watchdog }
@@ -1637,7 +1713,9 @@ const make = Effect.gen(function* () {
           [
             "run.updated",
             "thread.deleted",
-            ...(input.questionCursor === undefined ? [] : (["runtime-request.updated"] as const)),
+            ...(input.questionCursor === undefined && input.approvalCursor === undefined
+              ? []
+              : (["runtime-request.updated"] as const)),
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
             // What delegated work reads besides runs: tasks and their
             // deliveries, a provider thread's background tasks, and watchdog state updates.

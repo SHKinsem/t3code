@@ -2,6 +2,7 @@ import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
   CommandId,
+  type EnvironmentId,
   ProviderDriverKind,
   type RunId,
   idleCompactionOf,
@@ -118,6 +119,8 @@ import {
   delegatedTaskReportRuns,
   monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isCoordinatorThread } from "../orchestration-v2/CoordinatorRollover.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -275,6 +278,17 @@ export interface OrchestratorMcpServiceShape {
   readonly waitForThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadWaitInput,
+  ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
+  readonly assertRemoteThreadWaitAllowed: (
+    scope: McpInvocationScope,
+    environmentId: EnvironmentId,
+    input: OrchestratorMcpThreadWaitInput,
+  ) => Effect.Effect<void, OrchestratorMcpFailure>;
+  readonly decorateRemoteThreadWaitResult: (
+    scope: McpInvocationScope,
+    environmentId: EnvironmentId,
+    input: OrchestratorMcpThreadWaitInput,
+    waited: OrchestratorMcpThreadWaitResult,
   ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
   readonly interruptThread: (
     scope: McpInvocationScope,
@@ -2723,7 +2737,7 @@ const make = Effect.gen(function* () {
         );
     }
     const modelOptions = task.modelSelection?.options ?? [];
-    return {
+    const result = {
       taskId: task.id,
       ...(task.remoteChild === undefined
         ? {}
@@ -2750,6 +2764,9 @@ const make = Effect.gen(function* () {
       hasPendingQuestion: false,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
+    return endsTaskWait(result) || task.completionDelivery?.state === "disposed"
+      ? result
+      : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
   });
 
   const waitForTask = Effect.fn("OrchestratorMcpService.waitForTask")(
@@ -5011,6 +5028,28 @@ const make = Effect.gen(function* () {
           `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
         );
       }
+      const isOwnedChildThread =
+        parent !== undefined &&
+        target.thread.lineage.parentThreadId === parent.thread.id &&
+        target.thread.lineage.relationshipToParent === "subagent";
+      const trackedTaskId = isOwnedChildThread
+        ? (result.run.delegatedTaskId ??
+          (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined))
+        : undefined;
+      const wakesCaller =
+        parent !== undefined &&
+        trackedTaskId !== undefined &&
+        !isTerminalTaskStatus(taskStatusForRun(result.run)) &&
+        (result.run.delegatedTaskId !== undefined ||
+          (yield* loadTasks(parent.thread.id, [trackedTaskId])).some(
+            (task) =>
+              task.id === trackedTaskId &&
+              task.origin === "app_owned" &&
+              task.threadId === parent.thread.id &&
+              task.childThreadId === input.threadId &&
+              task.result === null &&
+              task.completionDelivery?.state !== "disposed",
+          ));
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
@@ -5020,10 +5059,132 @@ const make = Effect.gen(function* () {
         status: result.run.status,
         delivery: result.delivery,
         ...(result.read === undefined ? {} : { read: result.read }),
+        ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
+    assertRemoteThreadWaitAllowed: Effect.fn(
+      "OrchestratorMcpService.assertRemoteThreadWaitAllowed",
+    )(function* (scope, environmentId, input) {
+      if (input.untilOutput === true || scope.thread === undefined) return;
+      const parent = yield* threadManagement
+        .getThreadRecords(scope.thread.threadId, ["subagents"], {
+          omitSettledSubagents: true,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (parent === undefined) return;
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const coordinator =
+        scope.thread.coordinator === true ||
+        isCoordinatorThread(
+          parent.thread,
+          settings?.providerInstances[parent.thread.modelSelection.instanceId]?.displayName,
+        );
+      if (!coordinator) return;
+      const tracked = parent.subagents.find(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.result === null &&
+          task.completionDelivery?.state !== "disposed" &&
+          task.remoteChild !== undefined &&
+          task.remoteChild.environmentId === environmentId &&
+          task.remoteChild.threadId === input.threadId &&
+          (input.runId === undefined ||
+            task.remoteChild.runId === undefined ||
+            task.remoteChild.runId === input.runId),
+      );
+      if (tracked !== undefined) {
+        return yield* failure(
+          "invalid_request",
+          `Do not call t3_thread_wait on tracked delegated task ${tracked.id} (thread ${input.threadId}): completion, questions, and approvals automatically wake this Coordinator thread. Continue other work, and end your turn when none is left.`,
+        );
+      }
+    }),
+    decorateRemoteThreadWaitResult: Effect.fn(
+      "OrchestratorMcpService.decorateRemoteThreadWaitResult",
+    )(function* (scope, environmentId, input, waited) {
+      if (
+        !waited.timedOut ||
+        waited.next !== undefined ||
+        scope.thread === undefined ||
+        (waited.pendingQuestionRequestIds?.length ?? 0) > 0 ||
+        (waited.pendingApprovals?.length ?? 0) > 0
+      ) {
+        return waited;
+      }
+      const parent = yield* threadManagement
+        .getThreadRecords(scope.thread.threadId, ["subagents"], {
+          omitSettledSubagents: true,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      const tracked = parent?.subagents.some(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.result === null &&
+          task.completionDelivery?.state !== "disposed" &&
+          task.remoteChild !== undefined &&
+          task.remoteChild.environmentId === environmentId &&
+          task.remoteChild.threadId === input.threadId &&
+          (input.runId === undefined ||
+            task.remoteChild.runId === undefined ||
+            task.remoteChild.runId === input.runId),
+      );
+      return tracked === true ? { ...waited, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : waited;
+    }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
-      const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      const { parent, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+      if (input.untilOutput !== true && parent !== undefined) {
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        const coordinator =
+          scope.thread?.coordinator === true ||
+          isCoordinatorThread(
+            parent.thread,
+            settings?.providerInstances[parent.thread.modelSelection.instanceId]?.displayName,
+          );
+        if (coordinator) {
+          const targetRuns = (yield* threadManagement
+            .getThreadRecords(input.threadId, ["runs"])
+            .pipe(Effect.mapError(threadManagementFailure))).runs;
+          const selectedRun =
+            input.runId === undefined
+              ? (latestUnheldRun(targetRuns) ?? undefined)
+              : targetRuns.find((candidate) => candidate.id === input.runId);
+          const canWaitWithoutOutput =
+            selectedRun !== undefined &&
+            selectedRun.outputSchema === undefined &&
+            (!ThreadManagementService.isTerminalRunStatus(selectedRun.status) ||
+              input.untilDelegatedWorkSettled === true);
+          if (canWaitWithoutOutput) {
+            const trackedTaskId =
+              selectedRun.delegatedTaskId ??
+              (target.thread.forkedFrom?.type === "node"
+                ? target.thread.forkedFrom.nodeId
+                : undefined);
+            if (trackedTaskId !== undefined) {
+              const tracked = (yield* loadTasks(parent.thread.id, [trackedTaskId])).find(
+                (task) =>
+                  task.id === trackedTaskId &&
+                  task.origin === "app_owned" &&
+                  task.threadId === parent.thread.id &&
+                  task.childThreadId === input.threadId &&
+                  task.completionDelivery?.state !== "disposed" &&
+                  (selectedRun.delegatedTaskId !== undefined || task.result === null) &&
+                  (!ThreadManagementService.isTerminalRunStatus(selectedRun.status) ||
+                    task.result === null),
+              );
+              if (tracked !== undefined) {
+                return yield* failure(
+                  "invalid_request",
+                  `Do not call t3_thread_wait on tracked delegated task ${tracked.id} (thread ${input.threadId}): completion, questions, and approvals automatically wake this Coordinator thread. Continue other work, and end your turn when none is left.`,
+                );
+              }
+            }
+          }
+        }
+      }
       // Older linked peers send 50 s wait slices and treat invalid_request as terminal.
       const timeoutMs =
         scope.client?.linked === true
@@ -5035,6 +5196,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
+          ...(scope.approvalCursor !== undefined ? { approvalCursor: scope.approvalCursor } : {}),
           timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
@@ -5078,6 +5240,14 @@ const make = Effect.gen(function* () {
         ...(result.pendingQuestionRequestIds === undefined
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
+        ...(result.pendingNonBlockingQuestionRequestIds === undefined
+          ? {}
+          : {
+              pendingNonBlockingQuestionRequestIds: result.pendingNonBlockingQuestionRequestIds,
+            }),
+        ...(result.pendingApprovals === undefined
+          ? {}
+          : { pendingApprovals: result.pendingApprovals }),
         ...(result.watchdog === undefined ? {} : { watchdog: result.watchdog }),
         timedOut: result.timedOut,
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),

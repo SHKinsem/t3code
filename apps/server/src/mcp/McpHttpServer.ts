@@ -74,6 +74,7 @@ import {
 import { resolveT3McpToolId, type T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
+  CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOL_SET,
   CODEX_DIRECT_ONLY_T3_TOOL_SET,
   MCP_DIRECT_TOOLS_HEADER,
   MCP_TOOL_EXPOSURE_HEADER,
@@ -487,6 +488,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       questionCursor:
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
+          : undefined,
+      approvalCursor:
+        limited.client?.linked === true
+          ? request.headers[McpInvocationContext.APPROVAL_CURSOR_HEADER]
           : undefined,
       linkedEnvironments: linksDisabled === undefined,
       agentFeedback,
@@ -1973,10 +1978,14 @@ const layerDeferredListing = McpServer.visibility(
           thread.providerSessionId,
         );
       }
+      const directToolSet =
+        thread?.coordinator === true
+          ? CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOL_SET
+          : CODEX_DIRECT_ONLY_T3_TOOL_SET;
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
-        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target)
+        !directToolSet.has(target)
       ) {
         return false;
       }

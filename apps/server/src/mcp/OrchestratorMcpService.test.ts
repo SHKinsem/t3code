@@ -1179,6 +1179,240 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
     }),
   );
 
+  it.effect(
+    "returns next on tracked local follow-up and remote running task, and blocks Coordinator t3_thread_wait on active tracked tasks while preserving independent, outputSchema, completed, and peer waits",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-coord-wait-parent");
+        const childThreadId = ThreadId.make("thread:mcp-coord-wait-child");
+        const independentThreadId = ThreadId.make("thread:mcp-coord-wait-independent");
+        const taskId = NodeId.make("node:mcp-coord-wait-task");
+        const remoteTaskId = NodeId.make("node:mcp-coord-wait-remote");
+        const parentRunId = RunId.make("run:mcp-coord-wait-parent");
+        const childRunId = RunId.make("run:mcp-coord-wait-child");
+        const now = yield* DateTime.now;
+        let childFinished = false;
+        let childHasOutputSchema = false;
+        let remoteFinished = false;
+        let waitCalls = 0;
+
+        const childRun = (): OrchestrationV2Run =>
+          makeRun({
+            id: childRunId,
+            threadId: childThreadId,
+            delegatedTaskId: taskId,
+            status: childFinished ? "completed" : "running",
+            completedAt: childFinished ? now : null,
+            ...(childHasOutputSchema ? { outputSchema: { type: "object" } } : {}),
+          });
+        const independentRun = makeRun({
+          id: RunId.make("run:mcp-coord-wait-independent"),
+          threadId: independentThreadId,
+          status: "running",
+        });
+        const parentProjection = () =>
+          makeThreadProjection(parentThreadId, {
+            thread: { title: "[Coordinator] Main" },
+            runs: [makeRun({ id: parentRunId, threadId: parentThreadId, status: "running" })],
+            subagents: [
+              makeSubagent({
+                id: taskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                childThreadId,
+                status: childFinished ? "completed" : "running",
+                result: childFinished ? "Done." : null,
+                completedAt: childFinished ? now : null,
+                completionDelivery: { state: "pending", observedByRunId: null },
+              }),
+              makeSubagent({
+                id: remoteTaskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                childThreadId: null,
+                remoteChild: {
+                  environmentId: EnvironmentId.make("env:cloud"),
+                  threadId: ThreadId.make("thread:remote-child"),
+                  label: "Cloud",
+                  title: "Remote worker",
+                },
+                status: remoteFinished ? "completed" : "running",
+                result: remoteFinished ? "Remote done." : null,
+                completedAt: remoteFinished ? now : null,
+                completionDelivery: { state: "pending", observedByRunId: null },
+              }),
+            ],
+          });
+        const childProjection = () =>
+          makeThreadProjection(childThreadId, {
+            thread: {
+              title: "Child worker",
+              lineage: {
+                rootThreadId: parentThreadId,
+                parentThreadId,
+                relationshipToParent: "subagent",
+              },
+              forkedFrom: { type: "node", nodeId: taskId },
+            },
+            runs: [childRun()],
+          });
+        const independentProjection = makeThreadProjection(independentThreadId, {
+          thread: { title: "Independent thread" },
+          runs: [independentRun],
+        });
+
+        const coordinatorScope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-coord-wait"),
+          requestNamespace: "provider-session:mcp-coord-wait",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-coord-wait",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            coordinator: true,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const linkedPeerScope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-coord-wait"),
+          requestNamespace: "peer-session:mcp-coord-wait",
+          thread: undefined,
+          client: {
+            sessionId: "peer-session:mcp-coord-wait",
+            label: "Peer",
+            access: "full-access",
+            linked: true,
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          // Remote task read returns `next` while running, omits once terminal.
+          const remoteRunning = yield* service.taskStatus(coordinatorScope, remoteTaskId);
+          assert.equal(remoteRunning.status, "running");
+          assert.equal(remoteRunning.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+          remoteFinished = true;
+          const remoteDone = yield* service.taskStatus(coordinatorScope, remoteTaskId);
+          assert.equal(remoteDone.status, "completed");
+          assert.notProperty(remoteDone, "next");
+          remoteFinished = false;
+
+          // Local tracked sendToThread returns `next`.
+          const sent = yield* service.sendToThread(coordinatorScope, {
+            threadId: childThreadId,
+            message: "Follow up on tests.",
+          });
+          assert.equal(sent.taskId, taskId);
+          assert.equal(sent.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+
+          // Coordinator waitForThread on active local tracked task fails immediately without waiting.
+          const blockedLocal = yield* Effect.flip(
+            service.waitForThread(coordinatorScope, { threadId: childThreadId }),
+          );
+          assert.equal(blockedLocal.code, "invalid_request");
+          assert.include(blockedLocal.message, "Do not call t3_thread_wait");
+          assert.equal(waitCalls, 0);
+
+          // Coordinator pre-forward guard blocks remote tracked task wait immediately.
+          const blockedRemote = yield* Effect.flip(
+            service.assertRemoteThreadWaitAllowed(
+              coordinatorScope,
+              EnvironmentId.make("env:cloud"),
+              { threadId: ThreadId.make("thread:remote-child") },
+            ),
+          );
+          assert.equal(blockedRemote.code, "invalid_request");
+          assert.include(blockedRemote.message, "Do not call t3_thread_wait");
+
+          // Carve-out 1: remote wait with `untilOutput: true` is allowed.
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), untilOutput: true },
+          );
+
+          // Carve-out 2: independent top-level thread wait is allowed.
+          const independentWaited = yield* service.waitForThread(coordinatorScope, {
+            threadId: independentThreadId,
+          });
+          assert.equal(independentWaited.threadId, independentThreadId);
+          assert.equal(waitCalls, 1);
+
+          // Carve-out 3: tracked child wait with `untilOutput: true` or `outputSchema` is allowed.
+          yield* service.waitForThread(coordinatorScope, {
+            threadId: childThreadId,
+            untilOutput: true,
+          });
+          assert.equal(waitCalls, 2);
+          childHasOutputSchema = true;
+          yield* service.waitForThread(coordinatorScope, { threadId: childThreadId });
+          assert.equal(waitCalls, 3);
+          childHasOutputSchema = false;
+
+          // Carve-out 4: peer follower wait is always allowed.
+          yield* service.waitForThread(linkedPeerScope, { threadId: childThreadId });
+          assert.equal(waitCalls, 4);
+
+          // Carve-out 5: already-completed tracked child returns immediately without refusal.
+          childFinished = true;
+          const completedWaited = yield* service.waitForThread(coordinatorScope, {
+            threadId: childThreadId,
+          });
+          assert.equal(completedWaited.status, "completed");
+          assert.equal(waitCalls, 5);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection()
+                        : threadId === childThreadId
+                          ? childProjection()
+                          : independentProjection,
+                    ),
+                  getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+                  getProjectThreadRecords: (input) =>
+                    Effect.succeed(
+                      input.threadId === childThreadId ? childProjection() : independentProjection,
+                    ),
+                  sendToThread: () =>
+                    Effect.succeed({
+                      dispatch: emptyDispatchResult,
+                      message: makeMessage({
+                        id: MessageId.make("message:mcp-coord-send"),
+                        threadId: childThreadId,
+                        runId: childRunId,
+                        text: "Follow up on tests.",
+                      }),
+                      run: childRun(),
+                      turnItem: null,
+                      delivery: "started",
+                    }),
+                  waitForThread: (input) =>
+                    Effect.sync(() => {
+                      waitCalls += 1;
+                      return {
+                        threadId: input.threadId,
+                        run: input.threadId === childThreadId ? childRun() : independentRun,
+                        timedOut: input.threadId === childThreadId ? !childFinished : true,
+                      };
+                    }),
+                  dispatch: () => Effect.succeed(emptyDispatchResult),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
   it.effect.each(["no runs", "a finished run"] as const)(
     "cancels an orphaned follow-up through its parent when the child has %s",
     (childState) =>

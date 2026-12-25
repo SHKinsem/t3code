@@ -463,6 +463,15 @@ describe("CodexAdapter runtime policy", () => {
     "disables built-in web_search in thread config for Codex Coordinator threads and reloads when coordinatorReadOnly changes",
     () =>
       Effect.gen(function* () {
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-codex-coord"),
+          threadId: ThreadId.make("thread-coordinator-web-search-disabled"),
+          providerSessionId: "provider-session-coordinator-web-search-disabled",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-coord-token",
+          browserToolsAvailable: false,
+        });
         const coordinatorHarness = yield* openCodexHarness({
           scenario: "coordinator-web-search-disabled",
           runtimePolicy: {
@@ -477,6 +486,16 @@ describe("CodexAdapter runtime policy", () => {
           readonly config?: Record<string, unknown>;
         };
         assert.equal(coordStart.config?.["web_search"], "disabled");
+        assert.deepEqual(
+          (coordStart.config?.["mcp_servers.t3-code"] as Record<string, unknown> | undefined)
+            ?.disabled_tools,
+          ["delegate_task"],
+        );
+        assert.deepEqual(
+          (coordStart.config?.["mcp_servers.t3-code-direct"] as Record<string, unknown> | undefined)
+            ?.enabled_tools,
+          ["delegate_task"],
+        );
 
         // Regular thread starts without web_search disabled; switching it to Coordinator
         // must unsubscribe and reload via thread/resume with web_search: "disabled".
