@@ -1,4 +1,77 @@
 const BRIDGE_ANCHOR_HEADER = "[Coordinator Bridge Anchor]";
+export const ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME = "coordinator-denials.jsonl";
+
+export interface CoordinatorHookDenialRecord {
+  readonly timestampMs: number;
+  readonly conversationId: string;
+  readonly toolCallId?: string;
+  readonly toolLabel: string;
+  readonly reason: string;
+}
+
+const COORDINATOR_POLICY_DENIAL_MATCH =
+  /Coordinator read-only lock blocked (?:external MCP |web research tool )?'([^'\r\n]+)'\./;
+
+/**
+ * Extracts a Coordinator read-only lock denial from a failed tool call output or error string.
+ */
+export function parseCoordinatorPolicyDenialText(
+  text: string,
+): { readonly toolLabel: string; readonly reason: string } | undefined {
+  const match = COORDINATOR_POLICY_DENIAL_MATCH.exec(text);
+  if (match === null) return undefined;
+  const toolLabel = match[1]?.trim() || "tool";
+  const tail = text.slice(match.index).trim();
+  const firstParagraph = tail.split(/\r?\n\r?\n/, 1)[0]?.trim() || tail;
+  return {
+    toolLabel,
+    reason: firstParagraph.slice(0, 1_000),
+  };
+}
+
+/** Parses one JSONL line written by the managed Antigravity Coordinator PreToolUse hook. */
+export function parseCoordinatorHookDenialLine(
+  line: string,
+): CoordinatorHookDenialRecord | undefined {
+  const trimmed = line.trim();
+  if (trimmed.length === 0) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const timestampMs =
+    typeof record.timestampMs === "number" && Number.isFinite(record.timestampMs)
+      ? record.timestampMs
+      : 0;
+  const conversationId =
+    typeof record.conversationId === "string" && record.conversationId.trim().length > 0
+      ? record.conversationId.trim()
+      : "default";
+  const toolLabel =
+    typeof record.toolLabel === "string" && record.toolLabel.trim().length > 0
+      ? record.toolLabel.trim()
+      : "";
+  const reason =
+    typeof record.reason === "string" && record.reason.trim().length > 0
+      ? record.reason.trim()
+      : "";
+  if (toolLabel.length === 0 || reason.length === 0) return undefined;
+  const toolCallId =
+    typeof record.toolCallId === "string" && record.toolCallId.trim().length > 0
+      ? record.toolCallId.trim()
+      : undefined;
+  return {
+    timestampMs,
+    conversationId,
+    ...(toolCallId === undefined ? {} : { toolCallId }),
+    toolLabel,
+    reason,
+  };
+}
 
 const COORDINATOR_DENIED_TOOL_NAMES_LIST = [
   "write_file",
@@ -240,6 +313,7 @@ const BRIDGE_DIGEST_ANCHOR = ${JSON.stringify(COORDINATOR_BRIDGE_DIGEST_ANCHOR)}
 const WEB_RESEARCH_DENY_SUFFIX = ${JSON.stringify(WEB_RESEARCH_DENY_SUFFIX)};
 const EXTERNAL_MCP_DENY_SUFFIX = ${JSON.stringify(EXTERNAL_MCP_DENY_SUFFIX)};
 const MUTATION_DENY_SUFFIX = ${JSON.stringify(MUTATION_DENY_SUFFIX)};
+const DENIAL_LOG_FILENAME = ${JSON.stringify(ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME)};
 const DOTTED_EXTERNAL_MCP_TOOL_RE = /^[a-z0-9][a-z0-9_-]*\\.[a-z0-9][a-z0-9_:-]*$/i;
 
 function readStdin() {
@@ -257,6 +331,37 @@ function logDecision(eventName, toolName, decision) {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     const line = \`\${new Date().toISOString()} event=\${eventName} tool=\${toolName || "-"} decision=\${decision}\\n\`;
     fs.appendFileSync(logPath, line, "utf8");
+  } catch {}
+}
+
+function recordHookDenial(payload, conversationId, toolLabel, reason) {
+  const denialPath =
+    process.env.T3_COORDINATOR_DENIAL_LOG ||
+    path.resolve(__dirname, "..", "antigravity-acp", DENIAL_LOG_FILENAME);
+  try {
+    fs.mkdirSync(path.dirname(denialPath), { recursive: true });
+    const toolCall =
+      payload && payload.toolCall && typeof payload.toolCall === "object"
+        ? payload.toolCall
+        : null;
+    const rawToolCallId =
+      typeof toolCall?.toolCallId === "string"
+        ? toolCall.toolCallId
+        : typeof toolCall?.id === "string"
+          ? toolCall.id
+          : "";
+    const toolCallId = rawToolCallId.trim();
+    const record = {
+      timestampMs: Date.now(),
+      conversationId:
+        typeof payload?.conversationId === "string" && payload.conversationId.trim()
+          ? payload.conversationId.trim()
+          : conversationId,
+      ...(toolCallId ? { toolCallId } : {}),
+      toolLabel: String(toolLabel || "tool"),
+      reason: String(reason || ""),
+    };
+    fs.appendFileSync(denialPath, \`\${JSON.stringify(record)}\\n\`, "utf8");
   } catch {}
 }
 
@@ -406,24 +511,30 @@ function handlePayload(payload) {
     const toolName = toolCall && typeof toolCall.name === "string" ? toolCall.name : "";
     const externalMcpTarget = externalMcpCallTarget(toolCall);
     if (externalMcpTarget) {
+      const reason = \`Coordinator read-only lock blocked external MCP '\${externalMcpTarget}'. \${EXTERNAL_MCP_DENY_SUFFIX}\`;
       logDecision(eventName, externalMcpTarget, "deny");
+      recordHookDenial(payload, conversationId, externalMcpTarget, reason);
       return {
         decision: "deny",
-        reason: \`Coordinator read-only lock blocked external MCP '\${externalMcpTarget}'. \${EXTERNAL_MCP_DENY_SUFFIX}\`,
+        reason,
       };
     }
     if (isWebResearchToolDenied(toolName)) {
+      const reason = \`Coordinator read-only lock blocked web research tool '\${toolName}'. \${WEB_RESEARCH_DENY_SUFFIX}\`;
       logDecision(eventName, toolName, "deny");
+      recordHookDenial(payload, conversationId, toolName, reason);
       return {
         decision: "deny",
-        reason: \`Coordinator read-only lock blocked web research tool '\${toolName}'. \${WEB_RESEARCH_DENY_SUFFIX}\`,
+        reason,
       };
     }
     if (isToolDenied(toolName)) {
+      const reason = \`Coordinator read-only lock blocked '\${toolName}'. \${MUTATION_DENY_SUFFIX}\`;
       logDecision(eventName, toolName, "deny");
+      recordHookDenial(payload, conversationId, toolName, reason);
       return {
         decision: "deny",
-        reason: \`Coordinator read-only lock blocked '\${toolName}'. \${MUTATION_DENY_SUFFIX}\`,
+        reason,
       };
     }
     if (isWorkerReadToolCall(toolCall)) {

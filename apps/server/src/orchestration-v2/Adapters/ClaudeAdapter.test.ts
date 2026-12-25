@@ -1016,6 +1016,28 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it("strips --mcp-config and strict-MCP override launchArgs and keeps strictMcpConfig even when managedMcpConfig is present", () => {
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-thread-claude-coord-args",
+      resume: false,
+      cwd: "/workspace",
+      coordinatorReadOnly: true,
+      managedMcpConfig: true,
+      settings: {
+        ...AUTO_COMPACT_CLAUDE_SETTINGS,
+        launchArgs:
+          "--mcp-config /tmp/ext.json --mcp-config=/tmp/ext2.json --mcpConfig /tmp/ext3.json --mcp_config=/tmp/ext4.json --strict-mcp-config=false --no-strict-mcp-config --verbose",
+      },
+      mcpServers: { ...T3_MCP_SERVERS },
+    });
+    assert.equal(options.strictMcpConfig, true);
+    assert.deepEqual(options.extraArgs, {
+      "thinking-display": "summarized",
+      verbose: null,
+    });
+  });
+
   const T3_MCP_SERVERS = {
     "t3-code": {
       type: "http",

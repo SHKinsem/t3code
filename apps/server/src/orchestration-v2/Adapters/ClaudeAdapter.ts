@@ -241,7 +241,6 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
-  hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -2894,6 +2893,15 @@ const subagentInstructions =
       },
     });
 
+function isClaudeMcpConfigLaunchFlag(flagName: string): boolean {
+  const normalized = flagName.toLowerCase().replaceAll("-", "").replaceAll("_", "");
+  return (
+    normalized === "mcpconfig" ||
+    normalized === "strictmcpconfig" ||
+    normalized === "nostrictmcpconfig"
+  );
+}
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -2971,6 +2979,15 @@ export function makeClaudeQueryOptions(input: {
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
+  if (input.coordinatorReadOnly === true) {
+    // Strip user-supplied MCP config and strict-mode override flags so Coordinator threads
+    // never load external MCP servers from launchArgs.
+    for (const key of Object.keys(extraArgs)) {
+      if (isClaudeMcpConfigLaunchFlag(key)) {
+        delete extraArgs[key];
+      }
+    }
+  }
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
@@ -3097,10 +3114,9 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
-    // Exclude user/project/plugin MCP configs in Coordinator mode; omit when managed-mcp.json forbids the flag.
-    ...(input.coordinatorReadOnly === true && input.managedMcpConfig !== true
-      ? { strictMcpConfig: true }
-      : {}),
+    // Always enforce strict MCP mode in Coordinator threads, even if managed-mcp.json exists,
+    // so user/project/plugin/managed MCP configs cannot expose external servers.
+    ...(input.coordinatorReadOnly === true ? { strictMcpConfig: true } : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -16366,7 +16382,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           // Read before closing the live process so a bad path leaves it running.
-          const [appendSystemPromptFileText, startupEnvSettings, claudeInChrome, managedMcpConfig] =
+          const [appendSystemPromptFileText, startupEnvSettings, claudeInChrome] =
             yield* Effect.all(
               [
                 readClaudeAppendSystemPromptFile({
@@ -16380,12 +16396,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   mcpSession?.capabilities?.has("preview") === true,
                   turnInput.runtimePolicy.cwd,
                 ),
-                queryPolicy.coordinatorReadOnly === true
-                  ? hasClaudeManagedMcpConfig().pipe(
-                      Effect.provideService(FileSystem.FileSystem, fileSystem),
-                      Effect.provideService(HostProcess.Platform, hostPlatform),
-                    )
-                  : Effect.succeed(false),
               ],
               { concurrency: "unbounded" },
             );
@@ -16465,9 +16475,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(queryPolicy.disallowedTools === undefined
               ? {}
               : { disallowedTools: queryPolicy.disallowedTools }),
-            ...(queryPolicy.coordinatorReadOnly === true
-              ? { coordinatorReadOnly: true, managedMcpConfig }
-              : {}),
+            ...(queryPolicy.coordinatorReadOnly === true ? { coordinatorReadOnly: true } : {}),
             ...(queryPolicy.coordinatorReadOnly !== true &&
             isDelegatedAppThread(turnInput.appThread)
               ? { isDelegatedWorker: true }

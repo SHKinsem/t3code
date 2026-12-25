@@ -25,6 +25,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
@@ -1005,30 +1006,55 @@ const make = Effect.gen(function* () {
     link: PeerLink,
     wakeConfig: PeerLinkWakeConfig,
   ): Effect.fn.Return<ResolvedPeerLink, PeerLinkError> {
-    const claimed = yield* Effect.uninterruptible(
+    const fresh = yield* Deferred.make<ResolvedPeerLink, PeerLinkError>();
+    return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const existing = (yield* Ref.get(inFlightWakes)).get(environmentId);
-        if (existing !== undefined) {
-          return { owner: false as const, deferred: existing };
-        }
-        const deferred = yield* Deferred.make<ResolvedPeerLink, PeerLinkError>();
-        yield* Ref.update(inFlightWakes, (current) =>
-          new Map(current).set(environmentId, deferred),
-        );
-        return { owner: true as const, deferred };
-      }),
-    );
-    if (!claimed.owner) {
-      return yield* Deferred.await(claimed.deferred);
-    }
-    return yield* wakeAndPoll(link, wakeConfig).pipe(
-      Effect.onExit((exit) =>
-        Ref.update(inFlightWakes, (current) => {
+        const claimed = yield* Ref.modify<
+          ReadonlyMap<EnvironmentId, Deferred.Deferred<ResolvedPeerLink, PeerLinkError>>,
+          | {
+              readonly owner: false;
+              readonly deferred: Deferred.Deferred<ResolvedPeerLink, PeerLinkError>;
+            }
+          | {
+              readonly owner: true;
+              readonly deferred: Deferred.Deferred<ResolvedPeerLink, PeerLinkError>;
+            }
+        >(inFlightWakes, (current) => {
+          const existing = current.get(environmentId);
+          if (existing !== undefined) {
+            return [{ owner: false, deferred: existing }, current] as const;
+          }
           const next = new Map(current);
-          next.delete(environmentId);
-          return next;
-        }).pipe(Effect.andThen(Deferred.done(claimed.deferred, exit)), Effect.ignore),
-      ),
+          next.set(environmentId, fresh);
+          return [{ owner: true, deferred: fresh }, next] as const;
+        });
+        if (!claimed.owner) {
+          return yield* restore(Deferred.await(claimed.deferred));
+        }
+        return yield* restore(wakeAndPoll(link, wakeConfig)).pipe(
+          Effect.onExit((exit) =>
+            Ref.update(inFlightWakes, (current) => {
+              if (current.get(environmentId) !== fresh) return current;
+              const next = new Map(current);
+              next.delete(environmentId);
+              return next;
+            }).pipe(
+              Effect.andThen(
+                Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+                  ? Deferred.fail(
+                      fresh,
+                      new PeerLinkError({
+                        reason: "unreachable",
+                        message: `Wake attempt for ${link.label} was interrupted before ${link.label} became reachable.`,
+                      }),
+                    )
+                  : Deferred.done(fresh, exit),
+              ),
+              Effect.ignore,
+            ),
+          ),
+        );
+      }),
     );
   });
 

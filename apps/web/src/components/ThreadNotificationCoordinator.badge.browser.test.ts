@@ -143,6 +143,8 @@ class TestNotification extends EventTarget {
   }
 }
 
+const SHELL_NOW = DateTime.makeUnsafe("2026-09-13T07:00:00.000Z");
+
 const thread = {
   id: "thread",
   title: "Test thread",
@@ -153,11 +155,11 @@ const thread = {
   pendingRequestId: "request-1",
   session: null as { status: string } | null,
   latestTurn: { turnId: "turn", state: "running", completedAt: null as string | null },
+  latestRunStartedAt: SHELL_NOW as DateTime.Utc | null | undefined,
+  latestRunStopRequested: undefined as boolean | undefined,
 };
 let focused = false;
 let visibility = "visible";
-
-const SHELL_NOW = DateTime.makeUnsafe("2026-09-13T07:00:00.000Z");
 
 function toV2ThreadShell(input: typeof thread) {
   const latestTurn = input.latestTurn;
@@ -185,9 +187,11 @@ function toV2ThreadShell(input: typeof thread) {
     status:
       latestTurn.state === "completed"
         ? "completed"
-        : latestTurn.state === "error" || input.session?.status === "error"
-          ? "failed"
-          : "running",
+        : latestTurn.state === "cancelled"
+          ? "cancelled"
+          : latestTurn.state === "error" || input.session?.status === "error"
+            ? "failed"
+            : "running",
     pendingRuntimeRequest: input.hasPendingUserInput
       ? { id: input.pendingRequestId, kind: "user_input", createdAt: SHELL_NOW }
       : input.hasPendingApprovals
@@ -201,10 +205,13 @@ function toV2ThreadShell(input: typeof thread) {
     createdAt: SHELL_NOW,
     updatedAt: SHELL_NOW,
     latestRunRequestedAt: SHELL_NOW,
-    latestRunStartedAt: SHELL_NOW,
+    latestRunStartedAt: input.latestRunStartedAt,
     latestRunCompletedAt: latestTurn.completedAt
       ? DateTime.makeUnsafe(latestTurn.completedAt)
       : undefined,
+    ...(input.latestRunStopRequested === undefined
+      ? {}
+      : { latestRunStopRequested: input.latestRunStopRequested }),
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
     settledOverride: null,
     settledAt: null,
@@ -641,4 +648,101 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   );
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+});
+
+it("notifies as failed on an unexpectedly cancelled started run, stays quiet on explicit Stop and queued cancellation, and deduplicates across reconnects", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.shells.set(
+    "one",
+    shell(
+      { id: "unexpected" },
+      { id: "user-stopped" },
+      { id: "queued-cancelled", latestRunStartedAt: null },
+      { id: "offline-cancelled" },
+    ),
+  );
+  app.start();
+
+  const unexpectedCancelled = {
+    id: "unexpected",
+    latestTurn: {
+      turnId: "turn-unexpected",
+      state: "cancelled",
+      completedAt: "2026-09-13T07:02:00.000Z",
+    },
+    latestRunStartedAt: SHELL_NOW,
+    latestRunStopRequested: false,
+  };
+  const userStopped = {
+    id: "user-stopped",
+    latestTurn: {
+      turnId: "turn-stop",
+      state: "cancelled",
+      completedAt: "2026-09-13T07:02:01.000Z",
+    },
+    latestRunStartedAt: SHELL_NOW,
+    latestRunStopRequested: true,
+  };
+  const queuedCancelled = {
+    id: "queued-cancelled",
+    latestTurn: {
+      turnId: "turn-queued",
+      state: "cancelled",
+      completedAt: "2026-09-13T07:02:02.000Z",
+    },
+    latestRunStartedAt: null,
+    latestRunStopRequested: false,
+  };
+
+  // 1) Unexpected cancellation of a started run alerts as "Thread failed"; explicit Stop and queued cancel stay quiet.
+  state.shells.set(
+    "one",
+    shell(unexpectedCancelled, userStopped, queuedCancelled, { id: "offline-cancelled" }),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread failed"]);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  expect(state.sound).toHaveBeenCalledTimes(1);
+
+  // 2) An unexpected cancellation arriving while offline notifies once on reconnect and does not duplicate on a second reconnect.
+  state.shells.set("one", {
+    ...shell(unexpectedCancelled, userStopped, queuedCancelled, { id: "offline-cancelled" }),
+    status: "cached",
+  });
+  const offlineCancelled = {
+    id: "offline-cancelled",
+    latestTurn: {
+      turnId: "turn-offline",
+      state: "cancelled",
+      completedAt: "2026-09-13T07:04:00.000Z",
+    },
+    latestRunStartedAt: SHELL_NOW,
+    latestRunStopRequested: false,
+  };
+  state.shells.set("one", {
+    ...shell(unexpectedCancelled, userStopped, queuedCancelled, offlineCancelled),
+    status: "synchronizing",
+  });
+  state.shells.set(
+    "one",
+    shell(unexpectedCancelled, userStopped, queuedCancelled, offlineCancelled),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual([
+    "Thread failed",
+    "Thread failed",
+  ]);
+  expect(state.badge).toHaveBeenLastCalledWith(2);
+
+  // Reconnecting again with the same snapshot must not replay either cancellation alert.
+  state.shells.set("one", {
+    ...shell(unexpectedCancelled, userStopped, queuedCancelled, offlineCancelled),
+    status: "cached",
+  });
+  state.shells.set(
+    "one",
+    shell(unexpectedCancelled, userStopped, queuedCancelled, offlineCancelled),
+  );
+  expect(TestNotification.sent).toHaveLength(2);
 });

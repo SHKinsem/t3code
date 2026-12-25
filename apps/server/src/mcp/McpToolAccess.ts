@@ -498,10 +498,16 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const result = yield* forwarding.value.call(scope, tool, target, {
-          ...params,
-          environmentId,
-        });
+        const result = yield* forwarding.value.call(
+          scope,
+          tool,
+          target,
+          {
+            ...params,
+            environmentId,
+          },
+          { wakeIfUnreachable: !PeerForwarding.isPassiveProbeTool(tool.name) },
+        );
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }

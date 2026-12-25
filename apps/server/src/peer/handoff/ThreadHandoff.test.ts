@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
 import * as Queue from "effect/Queue";
@@ -29,7 +30,8 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient } from "effect/http";
+import * as TestClock from "effect/testing/TestClock";
+import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../../assets/AttachmentUpload.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
@@ -328,8 +330,8 @@ const makeLaptop = (
               const peer = yield* PeerForwarding.PeerForwarding;
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
-                call: (scope, tool, environmentId, input) =>
-                  peer.call(scope, tool, environmentId, input).pipe(
+                call: (scope, tool, environmentId, input, options) =>
+                  peer.call(scope, tool, environmentId, input, options).pipe(
                     Effect.tap(() =>
                       tool.name === "t3_thread_import"
                         ? Ref.getAndUpdate(lostImportReplies, (count) =>
@@ -432,6 +434,7 @@ const makeLaptop = (
     const here = yield* Layer.build(layerHere);
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
+      settings: Context.get(linking, ServerSettings.ServerSettingsService),
       sink: Context.get(core, EventSink.EventSinkV2),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
@@ -1844,4 +1847,88 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
       ).toContain(lastError);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.effect(
+  "startup recovery and 30-second periodic handoff retries never wake a sleeping remote environment",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        const a = yield* makeLaptop(laptopRepo, turns);
+        yield* linkTo(a.links, b, "full-access");
+        yield* createThread(a, laptopRepo);
+
+        const wakeCount = yield* Ref.make(0);
+        const wakeUrl = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest)).pipe(
+          Effect.flatMap((server) =>
+            Effect.gen(function* () {
+              yield* HttpServer.serve(
+                Effect.flatMap(HttpServerRequest.HttpServerRequest, () =>
+                  Ref.update(wakeCount, (count) => count + 1).pipe(
+                    Effect.as(HttpServerResponse.empty({ status: 200 })),
+                  ),
+                ),
+              ).pipe(Layer.build);
+              const address = (yield* HttpServer.HttpServer).address;
+              if (address._tag === "UnixPathAddress") {
+                return yield* Effect.die("expected TCP address");
+              }
+              return `http://127.0.0.1:${address.port}`;
+            }).pipe(Effect.provideContext(server)),
+          ),
+        );
+        const wakeScript = `fetch(${JSON.stringify(wakeUrl)}).then(r => process.exit(r.ok ? 0 : 1))`;
+        yield* a.settings.updateSettings({
+          peerLinkWakeCommands: {
+            [box.environmentId]: {
+              command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(wakeScript)}`,
+              timeoutSeconds: 15,
+            },
+          },
+        });
+
+        // Persist a departing move that is confirming its import (as left behind after a restart).
+        yield* a.orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("command:handoff:sleeping-recovery"),
+          threadId,
+          expected: null,
+          handoff: {
+            state: "departing",
+            handoffId: "sleeping-recovery-move",
+            environmentId: box.environmentId,
+            label: "Box",
+            projectId: ProjectId.make("project:box"),
+            confirmingImport: true,
+            sentBundle: {
+              attachmentId: "bundle-already-uploaded",
+              branch: "main",
+              tip: "0000000000000000000000000000000000000000",
+              snapshot: "0000000000000000000000000000000000000000",
+            },
+          },
+        });
+
+        // Put the remote machine to sleep before starting background handoff recovery.
+        yield* Ref.set(b.asleep, true);
+        yield* a.handoff.start_();
+
+        // 1) Startup recovery sweep probes the sleeping peer and times out without waking it.
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(wakeCount)).toBe(0);
+
+        // 2) Advancing 30 seconds fires the periodic retry tick; it must also stay passive and never wake.
+        yield* TestClock.adjust(Duration.seconds(30));
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(wakeCount)).toBe(0);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );

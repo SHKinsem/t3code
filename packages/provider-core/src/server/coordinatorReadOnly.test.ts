@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
   buildAntigravityCoordinatorHooksJson,
   buildCoordinatorBridgeAnchorNote,
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
@@ -15,6 +16,8 @@ import {
   isCoordinatorExternalMcpToolName,
   isCoordinatorT3McpToolName,
   isCoordinatorToolDenied,
+  parseCoordinatorHookDenialLine,
+  parseCoordinatorPolicyDenialText,
   renderAntigravityCoordinatorHookScript,
   splitCoordinatorPromptSections,
 } from "./coordinatorReadOnly.ts";
@@ -255,6 +258,34 @@ describe("coordinatorReadOnly", () => {
         ],
       });
       expect(hooks["t3-coordinator-readonly"]?.SessionStart).toBeUndefined();
+
+      // PreToolUse denials append structured JSONL records for the ACP adapter to associate with the turn.
+      const customDenialLogPath = NodePath.join(dir, ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME);
+      const deniedRaw = NodeChildProcess.execFileSync(process.execPath, [scriptPath], {
+        input: JSON.stringify({
+          hookEventName: "PreToolUse",
+          conversationId: "conv-deny-log",
+          toolCall: {
+            id: "tc-hook-1",
+            name: "notion.notion-fetch",
+            args: { id: "page-1" },
+          },
+        }),
+        encoding: "utf8",
+        env: { ...process.env, T3_COORDINATOR_DENIAL_LOG: customDenialLogPath },
+      });
+      const deniedResult = JSON.parse(deniedRaw) as { decision?: string; reason?: string };
+      expect(deniedResult.decision).toBe("deny");
+      expect(parseCoordinatorPolicyDenialText(deniedResult.reason ?? "")).toMatchObject({
+        toolLabel: "notion.notion-fetch",
+      });
+      const loggedLines = (await NodeFSP.readFile(customDenialLogPath, "utf8")).trim().split("\n");
+      expect(loggedLines).toHaveLength(1);
+      expect(parseCoordinatorHookDenialLine(loggedLines[0]!)).toMatchObject({
+        conversationId: "conv-deny-log",
+        toolCallId: "tc-hook-1",
+        toolLabel: "notion.notion-fetch",
+      });
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }

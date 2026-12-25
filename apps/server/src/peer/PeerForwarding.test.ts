@@ -44,6 +44,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -1201,7 +1202,8 @@ it.effect(
         expect(failureOf(caps)).toMatchObject({ code: "orchestration_error" });
         expect(yield* Ref.get(wakeCount)).toBe(0);
 
-        // 3) Internal follower reads (PeerForwarding.readThread) must NOT trigger wakeCommand.
+        // 3) Internal follower reads (PeerForwarding.readThread) and direct forwarding.call
+        // without opt-in wakeIfUnreachable must NOT trigger wakeCommand.
         const followerReadFiber = yield* a.forwarding
           .readThread(a.scopeOf("thread:laptop-full"), box.environmentId, { threadId: boxThread })
           .pipe(Effect.flip, Effect.forkScoped);
@@ -1210,7 +1212,25 @@ it.effect(
         expect((yield* Fiber.join(followerReadFiber)).code).toBe("orchestration_error");
         expect(yield* Ref.get(wakeCount)).toBe(0);
 
-        // 4) Explicit t3_thread_send automatically wakes the sleeping peer and delivers the message.
+        const defaultCallFiber = yield* a.forwarding
+          .call(
+            a.scopeOf("thread:laptop-full"),
+            OrchestratorToolkit.tools.t3_thread_send,
+            box.environmentId,
+            {
+              environmentId: box.environmentId,
+              threadId: boxThread,
+              message: "Background retry without opt-in wake.",
+              clientRequestId: "wake-default-off-1",
+            },
+          )
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        expect((yield* Fiber.join(defaultCallFiber)).code).toBe("orchestration_error");
+        expect(yield* Ref.get(wakeCount)).toBe(0);
+
+        // 4) Explicit MCP t3_thread_send opts in and wakes the sleeping peer.
         const sendFiber = yield* a
           .call("thread:laptop-full", "t3_thread_send", {
             environmentId: box.environmentId,

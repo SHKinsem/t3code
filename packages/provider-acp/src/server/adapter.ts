@@ -170,6 +170,7 @@ import {
 import {
   buildCoordinatorBridgeAnchorNote,
   coordinatorDeniedToolReason,
+  parseCoordinatorPolicyDenialText,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -509,6 +510,17 @@ export interface AcpApprovalPresentation {
   readonly prompt?: string;
 }
 
+export interface AcpHookPolicyDenial {
+  readonly dedupeKey?: string;
+  readonly toolCallId?: string;
+  readonly toolLabel: string;
+  readonly reason: string;
+}
+
+export interface AcpHookPolicyDenialWatcher {
+  readonly read: Effect.Effect<ReadonlyArray<AcpHookPolicyDenial>>;
+}
+
 export interface AcpAdapterFlavor {
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
@@ -529,6 +541,14 @@ export interface AcpAdapterFlavor {
     sessionId: string,
     turnStart?: AcpPromptOutcomeCheck,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
+  /**
+   * Opens a per-turn watcher for out-of-band PreToolUse hook denials (for example, Antigravity's
+   * managed Coordinator hook script) so denials recorded without an ACP permission RPC still
+   * surface timeline warnings and escalate empty-reply completions to `policy_denied`.
+   */
+  readonly watchHookPolicyDenials?: (
+    sessionId: string,
+  ) => Effect.Effect<AcpHookPolicyDenialWatcher>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
@@ -2121,6 +2141,8 @@ interface ActiveAcpTurn {
   readonly reasoning: ActiveTextStream;
   hasAssistantText: boolean;
   readonly policyDenials: Array<{ readonly toolLabel: string; readonly reason: string }>;
+  readonly recordedPolicyDenialKeys: Set<string>;
+  hookPolicyDenials?: AcpHookPolicyDenialWatcher | undefined;
   /** Assistant segments closed since the last tool call: the replies that end the turn. */
   readonly closingAssistantSegments: Array<ActiveTextSegment>;
   providerRetry?:
@@ -6807,6 +6829,33 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               toolCall.toolCallId,
             ),
           });
+          if (context.input.runtimePolicy.coordinatorReadOnly === true) {
+            const outputIsError =
+              status === "failed" ||
+              compactDynamicToolOutput(rawOutput)?.isError === true ||
+              compactDynamicToolOutput(rawOutputRecord?.result)?.isError === true;
+            if (outputIsError) {
+              const denialTexts = [
+                textFromUnknown(rawOutput),
+                textFromUnknown(toolCall.data.content),
+                toolCall.detail,
+              ];
+              for (const candidate of denialTexts) {
+                if (candidate === undefined) continue;
+                const parsedDenial = parseCoordinatorPolicyDenialText(candidate);
+                if (parsedDenial !== undefined) {
+                  yield* recordPolicyDenial(context, {
+                    dedupeKey: `tool:${toolCall.toolCallId}`,
+                    toolCallId: toolCall.toolCallId,
+                    toolLabel: parsedDenial.toolLabel,
+                    reason: parsedDenial.reason,
+                  });
+                  break;
+                }
+              }
+              yield* syncHookPolicyDenials(context);
+            }
+          }
           let turnItem: OrchestrationV2TurnItem;
           if (toolCall.toolCallId.startsWith("acp-compaction:")) {
             const summary =
@@ -7061,6 +7110,69 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               updatedAt: now,
             },
           });
+        });
+
+        const recordPolicyDenial = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          denial: {
+            readonly dedupeKey: string;
+            readonly toolCallId?: string;
+            readonly toolLabel: string;
+            readonly reason: string;
+            readonly dedupeByLabelAndReasonIfNoToolCallId?: boolean;
+          },
+        ) {
+          const keys = [
+            denial.dedupeKey,
+            ...(denial.toolCallId !== undefined ? [`toolCall:${denial.toolCallId}`] : []),
+          ];
+          if (keys.some((key) => context.recordedPolicyDenialKeys.has(key))) {
+            return;
+          }
+          if (
+            denial.toolCallId === undefined &&
+            denial.dedupeByLabelAndReasonIfNoToolCallId === true &&
+            context.policyDenials.some(
+              (existing) =>
+                existing.toolLabel === denial.toolLabel && existing.reason === denial.reason,
+            )
+          ) {
+            context.recordedPolicyDenialKeys.add(denial.dedupeKey);
+            return;
+          }
+          for (const key of keys) {
+            context.recordedPolicyDenialKeys.add(key);
+          }
+          context.policyDenials.push({
+            toolLabel: denial.toolLabel,
+            reason: denial.reason,
+          });
+          yield* emitNotice(context, {
+            severity: "warning",
+            title: `Blocked tool: ${denial.toolLabel}`,
+            description: denial.reason,
+          });
+        });
+
+        const syncHookPolicyDenials = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (
+            context.input.runtimePolicy.coordinatorReadOnly !== true ||
+            context.hookPolicyDenials === undefined
+          ) {
+            return;
+          }
+          const denials = yield* context.hookPolicyDenials.read.pipe(
+            Effect.orElseSucceed((): ReadonlyArray<AcpHookPolicyDenial> => []),
+          );
+          for (const [index, denial] of denials.entries()) {
+            yield* recordPolicyDenial(context, {
+              dedupeKey: denial.dedupeKey ?? `hook:${index}:${denial.toolLabel}:${denial.reason}`,
+              ...(denial.toolCallId === undefined ? {} : { toolCallId: denial.toolCallId }),
+              toolLabel: denial.toolLabel,
+              reason: denial.reason,
+              dedupeByLabelAndReasonIfNoToolCallId: true,
+            });
+          }
         });
 
         /**
@@ -7662,6 +7774,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             context.promptUsage = addAcpUsage(context.promptUsage, work.usage);
             agentWork = { ...work, usage: null };
           }
+          yield* syncHookPolicyDenials(context);
           const policyDenialFailure =
             !context.interrupted &&
             context.policyDenials.length > 0 &&
@@ -9365,11 +9478,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                             ? coordinatorDeniedToolReason(fallbackToolLabel)
                             : "Blocked automatically by session permission policy.",
                       };
-                      context.policyDenials.push(denial);
-                      yield* emitNotice(context, {
-                        severity: "warning",
-                        title: `Blocked tool: ${denial.toolLabel}`,
-                        description: denial.reason,
+                      yield* recordPolicyDenial(context, {
+                        dedupeKey: `permission:${params.toolCall.toolCallId}`,
+                        toolCallId: params.toolCall.toolCallId,
+                        toolLabel: denial.toolLabel,
+                        reason: denial.reason,
                       });
                     }
                     return { _tag: "Immediate" as const, response: permissionOutcome(optionId) };
@@ -10639,6 +10752,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
+          yield* syncHookPolicyDenials(context);
           const emptyPolicyDenialAbort =
             !context.interrupted &&
             status === "completed" &&
@@ -11949,6 +12063,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   if (hiddenFailure !== undefined) {
                     yield* requireRuntimeRestart;
                   }
+                  yield* syncHookPolicyDenials(context);
                   const policyDenialCancelFailure =
                     !context.interrupted &&
                     result.stopReason === "cancelled" &&
@@ -12328,6 +12443,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               reasoning: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               hasAssistantText: false,
               policyDenials: [],
+              recordedPolicyDenialKeys: new Set(),
+              hookPolicyDenials:
+                turnInput.runtimePolicy.coordinatorReadOnly === true &&
+                flavor.watchHookPolicyDenials !== undefined
+                  ? yield* flavor.watchHookPolicyDenials(requestedSessionId)
+                  : undefined,
               closingAssistantSegments: [],
               contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
               nativeMetadata: initialNativeMetadata,

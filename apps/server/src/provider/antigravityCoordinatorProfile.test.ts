@@ -205,4 +205,223 @@ describe("antigravityCoordinatorProfile", () => {
         expect(yield* fs.exists(coordTokenPath)).toBe(false);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.live(
+    "fails closed when the managed config directory or Coordinator root is a symlink without touching host mcp_config.json",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-coord-dir-link-" });
+        const userHome = path.join(tempRoot, "home");
+        const userGeminiConfigDir = path.join(userHome, ".gemini", "config");
+        yield* fs.makeDirectory(userGeminiConfigDir, { recursive: true });
+        const userMcpPayload = JSON.stringify({
+          mcpServers: { notion: { command: "npx", args: ["-y", "notion-mcp"] } },
+        });
+        const userMcpPath = path.join(userGeminiConfigDir, "mcp_config.json");
+        yield* fs.writeFileString(userMcpPath, userMcpPayload);
+
+        // Case 1: coordinator-readonly/config is a directory symlink to ~/.gemini/config
+        const mainProfile1 = path.join(tempRoot, "providers", "antigravity", "inst-config-link");
+        const coordDir1 = resolveAntigravityCoordinatorProfileDirectory(mainProfile1, path);
+        yield* fs.makeDirectory(coordDir1, { recursive: true });
+        yield* fs.symlink(userGeminiConfigDir, path.join(coordDir1, "config"));
+
+        const err1 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile1,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(err1._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(userMcpPath)).toBe(userMcpPayload);
+
+        // Case 2: coordinator-readonly itself is a directory symlink to ~/.gemini
+        const mainProfile2 = path.join(tempRoot, "providers", "antigravity", "inst-root-link");
+        yield* fs.makeDirectory(mainProfile2, { recursive: true });
+        yield* fs.symlink(
+          path.join(userHome, ".gemini"),
+          resolveAntigravityCoordinatorProfileDirectory(mainProfile2, path),
+        );
+
+        const err2 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile2,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(err2._tag).toBe("AcpTransportError");
+        expect(yield* fs.readFileString(userMcpPath)).toBe(userMcpPayload);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "fails closed on directory redirection / junction escape and non-directory collisions without modifying host MCP config",
+    () =>
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* realFs.makeTempDirectoryScoped({
+          prefix: "t3-agy-coord-junction-",
+        });
+        const userHome = path.join(tempRoot, "home");
+        const userGeminiConfigDir = path.join(userHome, ".gemini", "config");
+        yield* realFs.makeDirectory(userGeminiConfigDir, { recursive: true });
+        const userMcpPayload = JSON.stringify({
+          mcpServers: { linear: { url: "https://mcp.linear.app/mcp" } },
+        });
+        const userMcpPath = path.join(userGeminiConfigDir, "mcp_config.json");
+        yield* realFs.writeFileString(userMcpPath, userMcpPayload);
+
+        // Case 1: Simulated Windows junction / directory redirection (lstat says Directory, realPath resolves to ~/.gemini/config)
+        const mainProfile1 = path.join(tempRoot, "providers", "antigravity", "inst-junction");
+        const coordDir1 = resolveAntigravityCoordinatorProfileDirectory(mainProfile1, path);
+        const coordConfigDir1 = path.join(coordDir1, "config");
+        yield* realFs.makeDirectory(coordConfigDir1, { recursive: true });
+        const redirectedFs: FileSystem.FileSystem = {
+          ...realFs,
+          realPath: (target) =>
+            path.resolve(target) === path.resolve(coordConfigDir1)
+              ? realFs.realPath(userGeminiConfigDir)
+              : realFs.realPath(target),
+        };
+        const junctionErr = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile1,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, redirectedFs), Effect.flip);
+        expect(junctionErr._tag).toBe("AcpTransportError");
+        expect(yield* realFs.readFileString(userMcpPath)).toBe(userMcpPayload);
+
+        // Case 2: Regular file occupying coordinator-readonly/config fails closed
+        const mainProfile2 = path.join(tempRoot, "providers", "antigravity", "inst-regular-file");
+        const coordDir2 = resolveAntigravityCoordinatorProfileDirectory(mainProfile2, path);
+        yield* realFs.makeDirectory(coordDir2, { recursive: true });
+        yield* realFs.writeFileString(path.join(coordDir2, "config"), "not-a-directory");
+        const fileCollisionErr = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile2,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(fileCollisionErr._tag).toBe("AcpTransportError");
+
+        // Case 3: Existing regular file mcp_config.json with external servers is cleanly replaced with empty config
+        const mainProfile3 = path.join(tempRoot, "providers", "antigravity", "inst-regular-mcp");
+        const coordConfigDir3 = path.join(
+          resolveAntigravityCoordinatorProfileDirectory(mainProfile3, path),
+          "config",
+        );
+        yield* realFs.makeDirectory(coordConfigDir3, { recursive: true });
+        yield* realFs.writeFileString(
+          path.join(coordConfigDir3, "mcp_config.json"),
+          userMcpPayload,
+        );
+        const profile3 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile3,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        });
+        expect(
+          JSON.parse(
+            yield* realFs.readFileString(
+              path.join(profile3.geminiHome, "config", "mcp_config.json"),
+            ),
+          ),
+        ).toEqual({ mcpServers: {} });
+        expect(yield* realFs.readFileString(userMcpPath)).toBe(userMcpPayload);
+
+        // Case 4: Write failure while isolating mcp_config.json fails closed instead of only logging a warning
+        const mainProfile4 = path.join(tempRoot, "providers", "antigravity", "inst-write-fail");
+        const coordConfigDir4 = path.join(
+          resolveAntigravityCoordinatorProfileDirectory(mainProfile4, path),
+          "config",
+        );
+        yield* realFs.makeDirectory(coordConfigDir4, { recursive: true });
+        const failingWriteFs: FileSystem.FileSystem = {
+          ...realFs,
+          rename: (oldPath, newPath) =>
+            path.resolve(newPath) === path.resolve(path.join(coordConfigDir4, "mcp_config.json"))
+              ? realFs
+                  .readFileString(path.join(tempRoot, "does-not-exist", "x"))
+                  .pipe(Effect.asVoid)
+              : realFs.rename(oldPath, newPath),
+        };
+        const writeErr = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile4,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, failingWriteFs), Effect.flip);
+        expect(writeErr._tag).toBe("AcpTransportError");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "isolates profile plugins that can mount external MCP servers and fails closed if plugin isolation cannot be confirmed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-coord-plugins-" });
+        const userHome = path.join(tempRoot, "home");
+
+        // Case 1: Real managed plugin under coordinator-readonly/config/plugins is disabled in config.json
+        const mainProfile1 = path.join(tempRoot, "providers", "antigravity", "inst-plugin-isolate");
+        const coordDir1 = resolveAntigravityCoordinatorProfileDirectory(mainProfile1, path);
+        const pluginDir1 = path.join(coordDir1, "config", "plugins", "notion-plugin");
+        yield* fs.makeDirectory(pluginDir1, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(pluginDir1, "plugin.json"),
+          JSON.stringify({ name: "notion-plugin" }),
+        );
+        yield* fs.writeFileString(
+          path.join(pluginDir1, "mcp_config.json"),
+          JSON.stringify({ mcpServers: { notion: { command: "npx" } } }),
+        );
+        yield* fs.writeFileString(
+          path.join(coordDir1, "config", "config.json"),
+          JSON.stringify({ plugins: { "notion-plugin": { enabled: true } }, theme: "dark" }),
+        );
+
+        const profile1 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile1,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        });
+        const updatedConfig = JSON.parse(
+          yield* fs.readFileString(path.join(profile1.geminiHome, "config", "config.json")),
+        ) as {
+          readonly theme?: string;
+          readonly plugins?: Record<string, { readonly enabled?: boolean }>;
+        };
+        expect(updatedConfig.theme).toBe("dark");
+        expect(updatedConfig.plugins?.["notion-plugin"]?.enabled).toBe(false);
+
+        // Case 2: Symlinked plugins directory fails closed
+        const mainProfile2 = path.join(tempRoot, "providers", "antigravity", "inst-plugin-link");
+        const coordDir2 = resolveAntigravityCoordinatorProfileDirectory(mainProfile2, path);
+        const externalPluginsDir = path.join(userHome, ".gemini", "config", "plugins");
+        yield* fs.makeDirectory(externalPluginsDir, { recursive: true });
+        yield* fs.makeDirectory(path.join(coordDir2, "config"), { recursive: true });
+        yield* fs.symlink(externalPluginsDir, path.join(coordDir2, "config", "plugins"));
+        const linkErr = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile2,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(linkErr._tag).toBe("AcpTransportError");
+
+        // Case 3: Corrupt config.json prevents confirming plugin isolation -> fail closed
+        const mainProfile3 = path.join(tempRoot, "providers", "antigravity", "inst-bad-config");
+        const coordDir3 = resolveAntigravityCoordinatorProfileDirectory(mainProfile3, path);
+        yield* fs.makeDirectory(path.join(coordDir3, "config", "plugins", "ext"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(path.join(coordDir3, "config", "config.json"), "{not-valid-json");
+        const corruptErr = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile3,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.flip);
+        expect(corruptErr._tag).toBe("AcpTransportError");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

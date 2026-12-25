@@ -905,3 +905,133 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect(
+  "completes and clears in-flight single-flight wake when the first caller is interrupted so followers and retries never deadlock",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const wakeCount = yield* Ref.make(0);
+        const firstWakeEntered = yield* Deferred.make<void>();
+        const releaseFirstWake = yield* Deferred.make<void>();
+        const wakeUrl = yield* serveRaw(() =>
+          Effect.gen(function* () {
+            const count = yield* Ref.updateAndGet(wakeCount, (current) => current + 1);
+            if (count === 1) {
+              yield* Deferred.succeed(firstWakeEntered, undefined);
+              yield* Deferred.await(releaseFirstWake);
+              return HttpServerResponse.empty({ status: 200 });
+            }
+            yield* Ref.set(b.asleep, false);
+            return HttpServerResponse.empty({ status: 200 });
+          }),
+        );
+        const a = yield* makeA(laptop);
+        const pairing = yield* b.auth.issuePairingCredential();
+        yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+
+        const wakeScript = `fetch(${JSON.stringify(wakeUrl)}).then(r => process.exit(r.ok ? 0 : 1))`;
+        yield* a.settings.updateSettings({
+          peerLinkWakeCommands: {
+            [box.environmentId]: {
+              command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(wakeScript)}`,
+              timeoutSeconds: 15,
+            },
+          },
+        });
+        yield* Ref.set(b.asleep, true);
+
+        const ownerFiber = yield* a.links
+          .resolve(box.environmentId, { wakeIfUnreachable: true })
+          .pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        yield* Deferred.await(firstWakeEntered);
+
+        // Second caller joins the in-flight Deferred directly.
+        const followerFiber = yield* a.links
+          .resolve(box.environmentId, { wakeIfUnreachable: true })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Effect.yieldNow;
+
+        // Interrupt the owner while the wake command is running.
+        yield* Fiber.interrupt(ownerFiber);
+        yield* Deferred.succeed(releaseFirstWake, undefined);
+
+        // Follower unblocks cleanly with a typed PeerLinkError rather than hanging forever.
+        const followerError = yield* Fiber.join(followerFiber);
+        expect(followerError.reason).toBe("unreachable");
+
+        // A new caller arriving afterwards claims a fresh wake and succeeds cleanly.
+        const retryFiber = yield* a.links
+          .resolve(box.environmentId, { wakeIfUnreachable: true })
+          .pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const recovered = yield* Fiber.join(retryFiber);
+        expect(recovered.url).toBe(b.url);
+        expect(yield* Ref.get(wakeCount)).toBe(2);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "propagates wake command failure to concurrent callers and allows a subsequent retry to succeed",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const wakeCount = yield* Ref.make(0);
+        const wakeUrl = yield* serveRaw(() =>
+          Effect.gen(function* () {
+            const count = yield* Ref.updateAndGet(wakeCount, (current) => current + 1);
+            if (count === 1) {
+              return HttpServerResponse.empty({ status: 500 });
+            }
+            yield* Ref.set(b.asleep, false);
+            return HttpServerResponse.empty({ status: 200 });
+          }),
+        );
+        const a = yield* makeA(laptop);
+        const pairing = yield* b.auth.issuePairingCredential();
+        yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+
+        const wakeScript = `fetch(${JSON.stringify(wakeUrl)}).then(r => process.exit(r.ok ? 0 : 1))`;
+        yield* a.settings.updateSettings({
+          peerLinkWakeCommands: {
+            [box.environmentId]: {
+              command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(wakeScript)}`,
+              timeoutSeconds: 15,
+            },
+          },
+        });
+        yield* Ref.set(b.asleep, true);
+
+        const first = yield* a.links
+          .resolve(box.environmentId, { wakeIfUnreachable: true })
+          .pipe(Effect.flip, Effect.forkScoped);
+        const second = yield* a.links
+          .ensureReachable(box.environmentId)
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+
+        const [err1, err2] = yield* Effect.all([Fiber.join(first), Fiber.join(second)]);
+        expect(err1.reason).toBe("unreachable");
+        expect(err2.reason).toBe("unreachable");
+        expect(yield* Ref.get(wakeCount)).toBe(1);
+
+        // Subsequent retry starts a new single-flight wake and succeeds.
+        const retryFiber = yield* a.links
+          .resolve(box.environmentId, { wakeIfUnreachable: true })
+          .pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const resolved = yield* Fiber.join(retryFiber);
+        expect(resolved.url).toBe(b.url);
+        expect(yield* Ref.get(wakeCount)).toBe(2);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

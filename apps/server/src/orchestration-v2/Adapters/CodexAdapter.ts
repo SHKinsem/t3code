@@ -1922,6 +1922,17 @@ const NO_CODEX_MCP_SERVER_NAMES: CodexMcpServerNames = {
   defaultCompactLimit: false,
 };
 
+const CODEX_BARE_TOML_KEY = /^[A-Za-z0-9_-]+$/;
+
+function formatCodexTomlKeySegment(segment: string): string {
+  return CODEX_BARE_TOML_KEY.test(segment) ? segment : JSON.stringify(segment);
+}
+
+function codexMcpServerConfigKey(name: string, suffix?: string): string {
+  const base = `mcp_servers.${formatCodexTomlKeySegment(name)}`;
+  return suffix === undefined ? base : `${base}.${suffix}`;
+}
+
 /** Names of the MCP servers in a `config/read` config. */
 function codexMcpServerNames(config: {
   readonly mcp_servers?: unknown;
@@ -1931,9 +1942,8 @@ function codexMcpServerNames(config: {
   const mcpServers = config.mcp_servers;
   if (mcpServers === null || typeof mcpServers !== "object")
     return { ...NO_CODEX_MCP_SERVER_NAMES, defaultCompactLimit };
-  // Codex splits config override keys on every dot.
   const entries = Object.entries(mcpServers).filter(
-    ([name, server]) => !name.includes(".") && server !== null && typeof server === "object",
+    ([name, server]) => name.length > 0 && server !== null && typeof server === "object",
   );
   return {
     stdio: entries
@@ -2008,12 +2018,12 @@ function codexThreadRuntimeParams(input: {
         (name) =>
           name !== CODEX_T3_MCP_SERVER &&
           name !== CODEX_T3_DIRECT_MCP_SERVER &&
-          !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`),
+          !Object.hasOwn(mcpServerConfig, codexMcpServerConfigKey(name)),
       )
     : (tools.disabledAgentMcpServers ?? []).filter(
         (name) =>
           (input.mcpServerNames?.all ?? []).includes(name) &&
-          !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`),
+          !Object.hasOwn(mcpServerConfig, codexMcpServerConfigKey(name)),
       );
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
@@ -2048,24 +2058,35 @@ function codexThreadRuntimeParams(input: {
               : Object.fromEntries(
                   (input.mcpServerNames?.stdio ?? [])
                     // Codex can apply overlapping parent and child overrides in either order.
-                    .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
+                    .filter(
+                      (name) => !Object.hasOwn(mcpServerConfig, codexMcpServerConfigKey(name)),
+                    )
                     .flatMap((name) => [
                       input.mcpServerNames?.browsers?.has(name)
                         ? [
-                            `mcp_servers.${name}.startup_timeout_sec`,
+                            codexMcpServerConfigKey(name, "startup_timeout_sec"),
                             ownStartLimit(threadId, input.mcpServerNames.browsers.get(name)),
                           ]
-                        : [`mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`, threadId],
+                        : [
+                            codexMcpServerConfigKey(name, `env.${PortScanner.AGENT_THREAD_ENV}`),
+                            threadId,
+                          ],
                       // Codex gives each one a process group of its own; this tells its ports apart.
-                      [`mcp_servers.${name}.env.${PortScanner.AGENT_MCP_SERVER_ENV}`, "1"],
+                      [
+                        codexMcpServerConfigKey(name, `env.${PortScanner.AGENT_MCP_SERVER_ENV}`),
+                        "1",
+                      ],
                     ]),
                 )),
           }),
       ...mcpServerConfig,
       // A partial entry for a server Codex has no definition of fails the thread, so only the
-      // names its config defines are switched off.
+      // names its config defines are switched off. Dotted names are TOML-quoted so Codex matches them.
       ...Object.fromEntries(
-        disabledExternalMcpServerNames.map((name) => [`mcp_servers.${name}.enabled`, false]),
+        disabledExternalMcpServerNames.map((name) => [
+          codexMcpServerConfigKey(name, "enabled"),
+          false,
+        ]),
       ),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
@@ -2087,7 +2108,7 @@ function codexUserMcpServers(
 ): Record<string, Schema.Json> {
   return Object.fromEntries(
     servers.map((server) => [
-      `mcp_servers.${server.name}`,
+      codexMcpServerConfigKey(server.name),
       server.transport.type === "stdio"
         ? {
             command: server.transport.command,
@@ -2762,7 +2783,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }),
             );
         // Read per thread: a workspace's project config can add its own servers.
-        const readMcpServerNames = (cwd: string | null | undefined) =>
+        // Coordinator threads fail closed so external MCP servers cannot slip through an unread config.
+        const readMcpServerNames = (
+          cwd: string | null | undefined,
+          options?: { readonly failOnError?: boolean },
+        ) =>
           ensureInitialized.pipe(
             Effect.andThen(
               client.request("config/read", {
@@ -2771,10 +2796,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }),
             ),
             Effect.map((response) => codexMcpServerNames(response.config)),
-            Effect.catch(() =>
-              Effect.logDebug("Codex config read failed.").pipe(
-                Effect.as(NO_CODEX_MCP_SERVER_NAMES),
-              ),
+            Effect.catch((cause) =>
+              options?.failOnError === true
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CODEX_PROVIDER,
+                      detail:
+                        "Failed to read Codex MCP configuration; refusing to run Coordinator thread without verifying external MCP isolation.",
+                      payload: cause,
+                    }),
+                  )
+                : Effect.logDebug("Codex config read failed.").pipe(
+                    Effect.as(NO_CODEX_MCP_SERVER_NAMES),
+                  ),
             ),
             withAppServerDeadline("config/read"),
           );
@@ -7264,7 +7298,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const reason = coordinatorDeniedToolReason("shell");
               yield* emitSystemNotice(
                 context,
-                `coordinator-deny:command:${payload.approvalId ?? payload.itemId}`,
+                `coordinator-deny:command:${context.providerTurnId}:${payload.approvalId ?? payload.itemId}:${context.itemPositions.size}`,
                 `Blocked command: ${commandLabel}`,
                 `Blocked command: ${commandLabel}\n\n${reason}`,
                 "warning",
@@ -7360,7 +7394,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const reason = coordinatorDeniedToolReason("edit_file");
               yield* emitSystemNotice(
                 context,
-                `coordinator-deny:fileChange:${payload.itemId}`,
+                `coordinator-deny:fileChange:${context.providerTurnId}:${payload.itemId}:${context.itemPositions.size}`,
                 "Blocked file change",
                 `Blocked file change\n\n${reason}`,
                 "warning",
@@ -7449,7 +7483,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const reason = coordinatorDeniedToolReason(permissionsLabel);
               yield* emitSystemNotice(
                 context,
-                `coordinator-deny:permissions:${payload.itemId}`,
+                `coordinator-deny:permissions:${context.providerTurnId}:${payload.itemId}:${context.itemPositions.size}`,
                 `Blocked permissions request: ${permissionsLabel}`,
                 `Blocked permissions request: ${permissionsLabel}\n\n${reason}`,
                 "warning",
@@ -7528,9 +7562,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 const modeLabel = payload.mode ?? "form";
                 const title = `Cancelled unsupported MCP request: ${payload.serverName}`;
                 const description = `T3 Code cancelled an unsupported MCP ${modeLabel} elicitation from '${payload.serverName}' because the approval card cannot render it.`;
+                const requestKey =
+                  payload.mode === "url"
+                    ? `url:${payload.elicitationId}`
+                    : `form:${activeContext.itemPositions.size}`;
                 yield* emitSystemNotice(
                   activeContext,
-                  `mcp-elicitation-cancelled:${payload.serverName}:${payload.mode === "url" ? payload.elicitationId : payload.message}`,
+                  `mcp-elicitation-cancelled:${activeContext.providerTurnId}:${payload.serverName}:${requestKey}:${activeContext.itemPositions.size}`,
                   title,
                   `${title}\n\n${description}`,
                   "warning",
@@ -7593,9 +7631,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 const reason = isExternalServer
                   ? coordinatorDeniedExternalMcpReason(target)
                   : coordinatorDeniedToolReason(requestedTool!);
+                const requestKey =
+                  payload.mode === "url"
+                    ? `${payload.elicitationId}:${context.itemPositions.size}`
+                    : String(context.itemPositions.size);
                 yield* emitSystemNotice(
                   context,
-                  `coordinator-deny:mcp:${target}`,
+                  `coordinator-deny:mcp:${context.providerTurnId}:${requestKey}`,
                   `Blocked tool: ${target}`,
                   `Blocked tool: ${target}\n\n${reason}`,
                   "warning",
@@ -9368,12 +9410,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
+            const coordinatorReadOnly = turnInput.runtimePolicy.coordinatorReadOnly === true;
             const config = yield* client
               .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
               .pipe(
                 Effect.map((response) => response.config),
-                Effect.catch(() =>
-                  Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
+                Effect.catch((cause) =>
+                  coordinatorReadOnly
+                    ? Effect.fail(
+                        new ProviderAdapter.ProviderAdapterProtocolError({
+                          driver: CODEX_PROVIDER,
+                          detail:
+                            "Failed to read Codex MCP configuration; refusing to run Coordinator turn without verifying external MCP isolation.",
+                          payload: cause,
+                        }),
+                      )
+                    : Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
                 ),
                 withAppServerDeadline("config/read"),
               );
@@ -9381,16 +9433,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
             const pinned = loadedConfig.get(threadId);
             const asyncCompaction = yield* backgroundCompactionEnabled;
-            const coordinatorReadOnly = turnInput.runtimePolicy.coordinatorReadOnly === true;
             const needsReloadForMcpOrCompaction =
               mcpServerNames !== undefined &&
               pinned !== undefined &&
               (pinned.backgroundCompaction !== asyncCompaction ||
-                [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)));
+                [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)) ||
+                (coordinatorReadOnly &&
+                  mcpServerNames.all.some(
+                    (name) =>
+                      name !== CODEX_T3_MCP_SERVER &&
+                      name !== CODEX_T3_DIRECT_MCP_SERVER &&
+                      !pinned.servers.has(name),
+                  )));
             const needsReloadForCoordinator =
               pinned !== undefined && pinned.coordinatorReadOnly !== coordinatorReadOnly;
-            // Reloading without the server list would lose the user's disabled MCP overrides,
-            // except when Coordinator read-only config must change (e.g. disabling web_search).
+            // Reloading without the server list would lose the user's disabled MCP overrides.
             if (needsReloadForMcpOrCompaction || needsReloadForCoordinator) {
               const reloadServerNames = mcpServerNames ?? {
                 stdio: [],
@@ -9861,7 +9918,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   Effect.map(({ cwd }) => cwd),
                   Effect.orElseSucceed(() => undefined),
                   withAppServerDeadline("thread/read"),
-                  Effect.flatMap(readMcpServerNames),
+                  Effect.flatMap((cwd) =>
+                    readMcpServerNames(cwd, {
+                      failOnError: threadCoordinatorReadOnly.get(threadId) === true,
+                    }),
+                  ),
                 ),
                 backgroundCompactionEnabled,
               ]).pipe(
@@ -10063,7 +10124,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               Effect.andThen(
                 Effect.all([
                   mcpSessions.read(threadInput.threadId),
-                  readMcpServerNames(threadInput.runtimePolicy.cwd),
+                  readMcpServerNames(threadInput.runtimePolicy.cwd, {
+                    failOnError: threadInput.runtimePolicy.coordinatorReadOnly === true,
+                  }),
                   adapterOptions.models ?? Effect.succeed([]),
                   backgroundCompactionEnabled,
                 ]),
@@ -10131,7 +10194,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
-              const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
+              const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd, {
+                failOnError:
+                  threadInput.runtimePolicy?.coordinatorReadOnly === true ||
+                  (threadInput.runtimePolicy === undefined &&
+                    threadCoordinatorReadOnly.get(nativeThreadId) === true),
+              });
               const asyncCompaction = yield* backgroundCompactionEnabled;
               const pinned = loadedConfig.get(nativeThreadId);
               const reloadForCoordinatorPolicy =
@@ -11496,7 +11564,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               // thread/revert requires the thread loaded in this app-server; resume after restart or idle release.
               // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's.
               if (!loaded) {
-                const mcpServerNames = yield* readMcpServerNames(cwd);
+                const mcpServerNames = yield* readMcpServerNames(cwd, {
+                  failOnError: threadCoordinatorReadOnly.get(threadId) === true,
+                });
                 const asyncCompaction = yield* backgroundCompactionEnabled;
                 yield* resumeNativeThread(threadId, mcpServerNames, {
                   excludeTurns: true,
@@ -11553,7 +11623,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
-              const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
+              const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd, {
+                failOnError: threadInput.runtimePolicy?.coordinatorReadOnly === true,
+              });
               const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
               const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
               const fork = client.request("thread/fork", {

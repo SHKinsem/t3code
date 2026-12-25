@@ -20,7 +20,11 @@ import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { COORDINATOR_SESSION_PROMPT } from "@t3tools/provider-core/server/coordinatorReadOnly";
+import {
+  ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+  COORDINATOR_SESSION_PROMPT,
+  parseCoordinatorHookDenialLine,
+} from "@t3tools/provider-core/server/coordinatorReadOnly";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import { resolveAntigravityCoordinatorProfileDirectory } from "../../provider/antigravityCoordinatorProfile.ts";
@@ -82,6 +86,7 @@ import {
   makeAcpAdapter,
   type AcpAdapterFlavor,
   type AcpAdapterRuntimeInput,
+  type AcpHookPolicyDenial,
 } from "@t3tools/provider-acp/server/adapter";
 
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
@@ -608,6 +613,48 @@ export function makeAntigravityAcpAdapterFlavor(
               sessionId,
               turnStart,
             ),
+          watchHookPolicyDenials: Effect.fn("AntigravityAdapter.watchHookPolicyDenials")(function* (
+            sessionId: string,
+          ) {
+            const denialLogPath = options.path.join(
+              profileDirectoryForSession(sessionId),
+              "antigravity-acp",
+              ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
+            );
+            let startLine = yield* options.fileSystem.readFileString(denialLogPath).pipe(
+              Effect.map(
+                (raw) => raw.split(/\r?\n/).filter((line) => line.trim().length > 0).length,
+              ),
+              Effect.orElseSucceed(() => 0),
+            );
+            return {
+              read: options.fileSystem.readFileString(denialLogPath).pipe(
+                Effect.map((raw) => {
+                  const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
+                  if (lines.length < startLine) startLine = 0;
+                  const results: Array<AcpHookPolicyDenial> = [];
+                  for (let index = startLine; index < lines.length; index++) {
+                    const parsed = parseCoordinatorHookDenialLine(lines[index]!);
+                    if (parsed === undefined) continue;
+                    if (
+                      parsed.conversationId !== "default" &&
+                      parsed.conversationId !== sessionId
+                    ) {
+                      continue;
+                    }
+                    results.push({
+                      dedupeKey: `hook-line:${index}:${parsed.timestampMs}`,
+                      ...(parsed.toolCallId === undefined ? {} : { toolCallId: parsed.toolCallId }),
+                      toolLabel: parsed.toolLabel,
+                      reason: parsed.reason,
+                    });
+                  }
+                  return results;
+                }),
+                Effect.orElseSucceed((): ReadonlyArray<AcpHookPolicyDenial> => []),
+              ),
+            };
+          }),
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,

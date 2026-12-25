@@ -22,6 +22,7 @@ import {
   type ServerSettings as ServerSettingsType,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -34,9 +35,11 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
-import { HttpServer } from "effect/http";
+import { FetchHttpClient, HttpServer } from "effect/http";
 
 import { applyOrchestrationV2ProjectionEvent } from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -47,6 +50,8 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -724,6 +729,7 @@ function layerTest(input: {
     readonly resume: Deferred.Deferred<void>;
   };
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+  readonly mcpGatewayLayer?: Layer.Layer<McpGateway.McpGateway>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
@@ -861,6 +867,7 @@ function layerTest(input: {
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+          ...(input.mcpGatewayLayer === undefined ? [] : [input.mcpGatewayLayer]),
           layerTestProjectService,
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
           ...(input.toolCallSweepGate === undefined
@@ -3322,5 +3329,186 @@ it.effect(
           "Idle thread unloaded from the shared provider session.",
         );
       }).pipe(Effect.provide(layerTest({ state })), Effect.scoped);
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 enforces the Coordinator read-only MCP whitelist and revokes external gateway routes on initial auth, credential reuse, and refresh",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const settingsLayer = ServerSettings.layerTest({
+        enableAgentBrowserAccess: false,
+        enableAgentDeviceAccess: false,
+        mcpGatewayEnabled: true,
+        mcpServers: {
+          notion: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://mcp.notion.com/mcp",
+              headers: [],
+            },
+          },
+        },
+      });
+      const secretStoreLayer = ServerSecretStore.layer.pipe(
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-psm-oauth-" })),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.orDie,
+      );
+      const gatewayLayer = McpGateway.layer.pipe(
+        Layer.provide(McpClientOAuth.layer),
+        Layer.provide(secretStoreLayer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+      );
+      const notionStoredTokenJson =
+        '{"accessToken":"test-access-token","tokenEndpoint":"https://mcp.notion.com/token","clientId":"test-client","issuer":"https://mcp.notion.com","resource":"https://mcp.notion.com/mcp","url":"https://mcp.notion.com/mcp"}';
+
+      yield* Effect.gen(function* () {
+        const digest = yield* Digest.Digest;
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        const tokenKeyHex = yield* digest.digestHex(
+          Digest.sha256,
+          new TextEncoder().encode("notion\u0000https://mcp.notion.com/mcp"),
+        );
+        yield* secretStore.set(
+          `mcp-client-oauth-${tokenKeyHex.slice(0, 32)}`,
+          new TextEncoder().encode(notionStoredTokenJson),
+        );
+
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const gateway = yield* McpGateway.McpGateway;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+
+        // 1) Initial authorization on a Coordinator thread strips external MCP servers and registers no gateway routes.
+        const coordThreadId = ThreadId.make("thread-psm-coordinator-initial");
+        const baseCoordEvent = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId: coordThreadId,
+          now,
+        });
+        yield* eventSink.write({
+          events: [
+            {
+              ...baseCoordEvent,
+              payload: { ...baseCoordEvent.payload, title: "[Coordinator] Lead" },
+            },
+          ],
+        });
+        yield* manager.open({
+          threadId: coordThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const coordSession = yield* mcpSessions.read(coordThreadId);
+        assert.isDefined(coordSession);
+        assert.deepEqual(coordSession?.tools?.servers, []);
+        assert.isUndefined(coordSession?.mcpProject);
+        assert.isFalse(yield* gateway.routes(coordThreadId, "notion"));
+        assert.notInclude(yield* gateway.threadsOffering("notion"), coordThreadId);
+
+        // 2) Regular thread registers an external gateway route; promoting it to Coordinator and reusing
+        // its credential must strip tools.servers and revoke the live gateway route.
+        const promotedThreadId = ThreadId.make("thread-psm-promoted-reuse");
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: promotedThreadId,
+              now,
+            }),
+          ],
+        });
+        yield* manager.open({
+          threadId: promotedThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const beforePromote = yield* mcpSessions.read(promotedThreadId);
+        assert.deepEqual(
+          beforePromote?.tools?.servers.map((server) => server.name),
+          ["notion"],
+        );
+        assert.isTrue(yield* gateway.routes(promotedThreadId, "notion"));
+
+        // Promote thread to Coordinator and re-attach so prepareMcpSession takes the credential-reuse branch.
+        const promotedThread = yield* projectionStore.getThread(promotedThreadId);
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId: promotedThreadId }),
+              type: "thread.metadata-updated",
+              threadId: promotedThreadId,
+              occurredAt: now,
+              payload: { ...promotedThread, title: "[Coordinator] Promoted", updatedAt: now },
+            },
+          ],
+        });
+        yield* manager.detach({ providerSessionId, threadId: promotedThreadId });
+        yield* manager.open({
+          threadId: promotedThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const afterPromote = yield* mcpSessions.read(promotedThreadId);
+        assert.equal(afterPromote?.providerSessionId, beforePromote?.providerSessionId);
+        assert.deepEqual(afterPromote?.tools?.servers, []);
+        assert.isUndefined(afterPromote?.mcpProject);
+        assert.isFalse(yield* gateway.routes(promotedThreadId, "notion"));
+
+        // 3) refreshGatewayTools on a thread that transitions into Coordinator mode must also revoke
+        // existing gateway routes and clear external tools.
+        const refreshThreadId = ThreadId.make("thread-psm-refresh-revoke");
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: refreshThreadId,
+              now,
+            }),
+          ],
+        });
+        yield* manager.open({
+          threadId: refreshThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const refreshSession = yield* mcpSessions.read(refreshThreadId);
+        assert.isTrue(yield* gateway.routes(refreshThreadId, "notion"));
+        const regularThread = yield* projectionStore.getThread(refreshThreadId);
+        const refreshed = yield* refreshSession!.refreshGatewayTools!({
+          ...regularThread,
+          title: "[Coordinator] Refreshed",
+        });
+        assert.deepEqual(refreshed?.tools?.servers, []);
+        assert.isUndefined(refreshed?.mcpProject);
+        assert.isFalse(yield* gateway.routes(refreshThreadId, "notion"));
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            gatewayLayer,
+            secretStoreLayer,
+            NodeCrypto.layer,
+            layerTest({
+              state,
+              serverSettingsLayer: settingsLayer,
+              mcpGatewayLayer: gatewayLayer,
+            }),
+          ),
+        ),
+        Effect.scoped,
+      );
     }),
 );
