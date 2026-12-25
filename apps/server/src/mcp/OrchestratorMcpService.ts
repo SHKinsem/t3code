@@ -5082,26 +5082,15 @@ const make = Effect.gen(function* () {
           settings?.providerInstances[parent.thread.modelSelection.instanceId]?.displayName,
         );
       if (!coordinator) return;
-      const openRemoteTasks = parent.subagents.filter(
-        (task) =>
-          task.origin === "app_owned" &&
-          task.result === null &&
-          task.completionDelivery?.state !== "disposed" &&
-          task.remoteChild !== undefined &&
-          task.remoteChild.environmentId === environmentId &&
-          task.remoteChild.threadId === input.threadId,
+      const tracked = RemoteDelegation.matchOpenRemoteTask(
+        parent.subagents,
+        environmentId,
+        input.threadId,
+        {
+          targetRunId: input.runId,
+          allowLatestWithoutRunId: true,
+        },
       );
-      if (openRemoteTasks.length === 0) return;
-      const startedAtMs = (task: OrchestrationV2Subagent) =>
-        task.startedAt === null ? 0 : DateTime.toEpochMillis(task.startedAt);
-      const tracked =
-        input.runId !== undefined
-          ? openRemoteTasks.find((task) => task.remoteChild?.runId === input.runId)
-          : openRemoteTasks.reduce<OrchestrationV2Subagent | undefined>(
-              (latest, task) =>
-                latest === undefined || startedAtMs(task) >= startedAtMs(latest) ? task : latest,
-              undefined,
-            );
       // Without a persisted runId we cannot confirm which remote run is targeted (it could be
       // historical or require structured output); runs with `outputSchema` are always waitable.
       if (
@@ -5132,10 +5121,15 @@ const make = Effect.gen(function* () {
         !waited.timedOut ||
         waited.next !== undefined ||
         input.untilOutput === true ||
+        waited.output !== undefined ||
         scope.thread === undefined ||
         (waited.pendingQuestionRequestIds?.length ?? 0) > 0 ||
         (waited.pendingApprovals?.length ?? 0) > 0
       ) {
+        return waited;
+      }
+      const targetRunId = waited.runId ?? input.runId;
+      if (targetRunId === undefined) {
         return waited;
       }
       const parent = yield* threadManagement
@@ -5143,22 +5137,15 @@ const make = Effect.gen(function* () {
           omitSettledSubagents: true,
         })
         .pipe(Effect.orElseSucceed(() => undefined));
-      const tracked = parent?.subagents.some(
-        (task) =>
-          task.origin === "app_owned" &&
-          task.result === null &&
-          task.completionDelivery?.state !== "disposed" &&
-          task.remoteChild !== undefined &&
-          task.remoteChild.environmentId === environmentId &&
-          task.remoteChild.threadId === input.threadId &&
-          task.remoteChild.hasOutputSchema !== true &&
-          (waited.runId !== null
-            ? task.remoteChild.runId === undefined || task.remoteChild.runId === waited.runId
-            : input.runId === undefined ||
-              task.remoteChild.runId === undefined ||
-              task.remoteChild.runId === input.runId),
+      const tracked = RemoteDelegation.matchOpenRemoteTask(
+        parent?.subagents,
+        environmentId,
+        input.threadId,
+        { targetRunId },
       );
-      return tracked === true ? { ...waited, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : waited;
+      return tracked !== undefined && tracked.remoteChild?.hasOutputSchema !== true
+        ? { ...waited, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT }
+        : waited;
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);

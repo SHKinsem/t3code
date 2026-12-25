@@ -223,6 +223,51 @@ const fromPeerLinkError = (error: PeerLinkError) =>
 
 const MAX_LISTED_PROJECT_CANDIDATES = 20;
 
+/**
+ * Match an open app-owned remote task strictly by `targetRunId` (never wildcarding missing `runId`).
+ * Without `targetRunId`, return the latest open task only when `allowLatestWithoutRunId` is set.
+ */
+export function matchOpenRemoteTask(
+  subagents: ReadonlyArray<OrchestrationV2Subagent> | undefined,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  options?: {
+    readonly targetRunId?: RunId | null | undefined;
+    readonly allowLatestWithoutRunId?: boolean;
+  },
+): OrchestrationV2Subagent | undefined {
+  if (subagents === undefined) return undefined;
+  const openRemoteTasks = subagents.filter(
+    (task) =>
+      task.origin === "app_owned" &&
+      task.result === null &&
+      task.completionDelivery?.state !== "disposed" &&
+      task.remoteChild !== undefined &&
+      task.remoteChild.environmentId === environmentId &&
+      task.remoteChild.threadId === threadId,
+  );
+  if (openRemoteTasks.length === 0) return undefined;
+  const startedAtMs = (task: OrchestrationV2Subagent) =>
+    task.startedAt === null ? 0 : DateTime.toEpochMillis(task.startedAt);
+  const latestOf = (tasks: ReadonlyArray<OrchestrationV2Subagent>) =>
+    tasks.reduce<OrchestrationV2Subagent | undefined>(
+      (latest, task) =>
+        latest === undefined || startedAtMs(task) >= startedAtMs(latest) ? task : latest,
+      undefined,
+    );
+  const targetRunId = options?.targetRunId ?? undefined;
+  if (targetRunId !== undefined) {
+    const matching = openRemoteTasks.filter((task) => task.remoteChild?.runId === targetRunId);
+    return (
+      matching.find((task) => task.remoteChild?.hasOutputSchema === true) ?? latestOf(matching)
+    );
+  }
+  if (options?.allowLatestWithoutRunId !== true) {
+    return undefined;
+  }
+  return latestOf(openRemoteTasks);
+}
+
 const REMOTE_EXPANDED_CONTEXT_BLOCK =
   /<project_context_expanded>\n([\s\S]*?)\n<\/project_context_expanded>/;
 const REMOTE_EXPANDED_MEMORY_KNOWN_ID =
@@ -795,14 +840,17 @@ const make = Effect.gen(function* () {
         task.remoteChild.threadId === sent.threadId;
       // A steer or restart joins a run that may already be tracked by an open remote task.
       if (sent.delivery !== "started" && sent.delivery !== "queued") {
-        const activeTracked = parent?.subagents.some(
-          (task) =>
-            isThere(task) &&
-            task.result === null &&
-            task.completionDelivery?.state !== "disposed" &&
-            (task.remoteChild?.runId === undefined || task.remoteChild.runId === sent.runId),
-        );
-        return activeTracked === true && sent.next === undefined
+        if (
+          sent.next !== undefined ||
+          request.outputSchema !== undefined ||
+          ThreadManagement.isTerminalRunStatus(sent.status)
+        ) {
+          return sent;
+        }
+        const tracked = matchOpenRemoteTask(parent?.subagents, environmentId, sent.threadId, {
+          targetRunId: sent.runId,
+        });
+        return tracked !== undefined && tracked.remoteChild?.hasOutputSchema !== true
           ? { ...sent, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT }
           : sent;
       }
@@ -874,24 +922,24 @@ const make = Effect.gen(function* () {
       const taskEvent = recorded.storedEvents.find(
         (stored) => stored.event.type === "subagent.updated",
       );
-      const taskId =
+      const recordedTask =
         taskEvent?.event.type === "subagent.updated"
-          ? taskEvent.event.payload.id
+          ? taskEvent.event.payload
           : // A replayed request recorded the task the first time.
             yield* threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
-              Effect.map(
-                ({ subagents }) =>
-                  subagents.find((task) => isThere(task) && task.remoteChild?.runId === sent.runId)
-                    ?.id,
+              Effect.map(({ subagents }) =>
+                subagents.find((task) => isThere(task) && task.remoteChild?.runId === sent.runId),
               ),
               Effect.orElseSucceed(() => undefined),
             );
-      if (taskId === undefined) return sent;
-      yield* ensureFollowing(parentThreadId, taskId);
+      if (recordedTask === undefined) return sent;
+      yield* ensureFollowing(parentThreadId, recordedTask.id);
       return {
         ...sent,
-        taskId,
-        ...(request.outputSchema === undefined ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
+        taskId: recordedTask.id,
+        ...(request.outputSchema === undefined && recordedTask.remoteChild?.hasOutputSchema !== true
+          ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT }
+          : {}),
       };
     },
   );

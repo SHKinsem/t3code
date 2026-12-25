@@ -1502,6 +1502,207 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       }),
   );
 
+  it.effect(
+    "does not wildcard-match legacy runId-less remote tasks when decorating structured-output or ambiguous remote waits",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-remote-decorate-parent");
+        const parentRunId = RunId.make("run:mcp-remote-decorate-parent");
+        const remoteEnvId = EnvironmentId.make("env:cloud");
+        const remoteThreadId = ThreadId.make("thread:mcp-remote-decorate-child");
+        const schemaRunId = RunId.make("run:mcp-remote-decorate-schema");
+        const normalRunId = RunId.make("run:mcp-remote-decorate-normal");
+        const now = yield* DateTime.now;
+        const earlier = DateTime.subtract(now, { seconds: 30 });
+
+        const legacyTask = makeSubagent({
+          id: NodeId.make("node:mcp-remote-decorate-legacy"),
+          threadId: parentThreadId,
+          runId: parentRunId,
+          childThreadId: null,
+          remoteChild: {
+            environmentId: remoteEnvId,
+            threadId: remoteThreadId,
+            label: "Cloud",
+            title: "Legacy remote worker",
+          },
+          status: "running",
+          result: null,
+          startedAt: earlier,
+          completionDelivery: { state: "pending", observedByRunId: null },
+        });
+        const schemaTask = makeSubagent({
+          id: NodeId.make("node:mcp-remote-decorate-schema"),
+          threadId: parentThreadId,
+          runId: parentRunId,
+          childThreadId: null,
+          remoteChild: {
+            environmentId: remoteEnvId,
+            threadId: remoteThreadId,
+            label: "Cloud",
+            title: "Structured remote worker",
+            runId: schemaRunId,
+            hasOutputSchema: true,
+          },
+          status: "running",
+          result: null,
+          startedAt: now,
+          completionDelivery: { state: "pending", observedByRunId: null },
+        });
+        const normalTask = makeSubagent({
+          id: NodeId.make("node:mcp-remote-decorate-normal"),
+          threadId: parentThreadId,
+          runId: parentRunId,
+          childThreadId: null,
+          remoteChild: {
+            environmentId: remoteEnvId,
+            threadId: remoteThreadId,
+            label: "Cloud",
+            title: "Normal remote worker",
+            runId: normalRunId,
+          },
+          status: "running",
+          result: null,
+          startedAt: now,
+          completionDelivery: { state: "pending", observedByRunId: null },
+        });
+
+        let subagents: ReadonlyArray<OrchestrationV2Subagent> = [legacyTask, schemaTask];
+        const parentProjection = () =>
+          makeThreadProjection(parentThreadId, {
+            thread: { title: "[Coordinator] Main" },
+            runs: [makeRun({ id: parentRunId, threadId: parentThreadId, status: "running" })],
+            subagents,
+          });
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-remote-decorate"),
+          requestNamespace: "provider-session:mcp-remote-decorate",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-remote-decorate",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            coordinator: true,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          // Legacy runId-less task on the same thread must not wildcard-match a structured-output run.
+          const schemaWaitWithoutInputRunId = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId },
+            {
+              threadId: remoteThreadId,
+              runId: schemaRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(schemaWaitWithoutInputRunId, "next");
+
+          const schemaWaitWithInputRunId = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId, runId: schemaRunId },
+            {
+              threadId: remoteThreadId,
+              runId: schemaRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(schemaWaitWithInputRunId, "next");
+
+          // A legacy runId-less task alone cannot confirm which remote run timed out.
+          subagents = [legacyTask];
+          const legacyOnlyWait = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId },
+            {
+              threadId: remoteThreadId,
+              runId: schemaRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(legacyOnlyWait, "next");
+
+          // With both a legacy record and a normal run-scoped task, exact runId matching still adds `next`.
+          subagents = [legacyTask, normalTask];
+          const normalExactMatch = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId },
+            {
+              threadId: remoteThreadId,
+              runId: normalRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.equal(normalExactMatch.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+
+          // Explicit `untilOutput: true`, submitted `output`, or unconfirmed `runId: null` preserve original result.
+          const untilOutputWait = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId, runId: normalRunId, untilOutput: true },
+            {
+              threadId: remoteThreadId,
+              runId: normalRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(untilOutputWait, "next");
+
+          const outputPresentWait = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId, runId: normalRunId },
+            {
+              threadId: remoteThreadId,
+              runId: normalRunId,
+              status: "running",
+              timedOut: true,
+              output: { ok: true },
+            },
+          );
+          assert.notProperty(outputPresentWait, "next");
+
+          const unknownRunWait = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId },
+            {
+              threadId: remoteThreadId,
+              runId: null,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(unknownRunWait, "next");
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: () => Effect.succeed(parentProjection()),
+                  getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
   it.effect.each(["no runs", "a finished run"] as const)(
     "cancels an orphaned follow-up through its parent when the child has %s",
     (childState) =>

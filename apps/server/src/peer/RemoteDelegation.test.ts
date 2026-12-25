@@ -676,7 +676,12 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
               ? runOf("queued", boxQueuedRunId, 2, input.messageId)
               : runOf("running", boxLaterRunId, 2, input.messageId),
           turnItem: null,
-          delivery: input.mode === "queue" ? ("queued" as const) : ("started" as const),
+          delivery:
+            input.mode === "queue"
+              ? ("queued" as const)
+              : input.mode === "steer"
+                ? ("steered" as const)
+                : ("started" as const),
         }),
       ),
   } satisfies Partial<Threads>;
@@ -3469,6 +3474,188 @@ it.effect(
           parentThreadId,
         )).subagents.find((task) => task.id === schemaTaskId);
         expect(schemaTask?.remoteChild?.hasOutputSchema).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "omits next when steering a running remote outputSchema task, even alongside a legacy runId-less remote record",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "Run 1 done.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const remoteThreadId = delegated.remoteChild.threadId;
+
+        const schemaStarted = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Return structured summary.",
+          outputSchema: {
+            type: "object",
+            properties: { ok: { type: "boolean" } },
+            required: ["ok"],
+          },
+        });
+        expect(schemaStarted.isError, JSON.stringify(schemaStarted.content)).toBe(false);
+        expect(schemaStarted.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "started",
+        });
+        expect(schemaStarted.structuredContent).not.toHaveProperty("next");
+
+        // Add a legacy open remote record missing `runId` on the same remote thread to ensure
+        // it cannot wildcard-match the steered structured-output run.
+        const now = yield* DateTime.now;
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:legacy-remote-task-no-run-id"),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              runId: parentRunId,
+              occurredAt: now,
+              payload: {
+                id: NodeId.make("node:legacy-remote-task-no-run-id"),
+                threadId: parentThreadId,
+                runId: parentRunId,
+                parentNodeId: NodeId.make("node:parent-root"),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("remote"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                remoteChild: {
+                  environmentId: box.environmentId,
+                  threadId: remoteThreadId,
+                  label: box.label,
+                },
+                prompt: "Legacy remote task without runId",
+                title: "Legacy task",
+                model: "gpt-5.4",
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+                completionDelivery: { state: "pending", observedByRunId: null },
+              },
+            },
+          ],
+        });
+
+        const steeredSchema = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Keep the JSON payload concise.",
+          mode: "steer",
+        });
+        expect(steeredSchema.isError, JSON.stringify(steeredSchema.content)).toBe(false);
+        expect(steeredSchema.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "steered",
+        });
+        expect(steeredSchema.structuredContent).not.toHaveProperty("next");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "omits next when steering a remote thread tracked only by a legacy record missing runId",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: false });
+        yield* Ref.set(thread.runless, true);
+        const legacyDelegated = yield* delegateToBox(a);
+        const remoteThreadId = legacyDelegated.remoteChild.threadId;
+
+        const steeredLegacyOnly = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Steer unconfirmed run.",
+          mode: "steer",
+        });
+        expect(steeredLegacyOnly.isError, JSON.stringify(steeredLegacyOnly.content)).toBe(false);
+        expect(steeredLegacyOnly.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "steered",
+        });
+        expect(steeredLegacyOnly.structuredContent).not.toHaveProperty("next");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "keeps next when steering a normal tracked remote task unless outputSchema is requested",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "Run 1 done.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const remoteThreadId = delegated.remoteChild.threadId;
+
+        const normalStarted = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Run the normal follow-up.",
+        });
+        expect(normalStarted.isError, JSON.stringify(normalStarted.content)).toBe(false);
+        expect(normalStarted.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "started",
+          next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        });
+
+        const steeredNormal = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Focus on unit tests.",
+          mode: "steer",
+        });
+        expect(steeredNormal.isError, JSON.stringify(steeredNormal.content)).toBe(false);
+        expect(steeredNormal.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "steered",
+          next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        });
+
+        const steeredWithOutputSchema = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Return JSON instead.",
+          mode: "steer",
+          outputSchema: {
+            type: "object",
+            properties: { ok: { type: "boolean" } },
+            required: ["ok"],
+          },
+        });
+        expect(
+          steeredWithOutputSchema.isError,
+          JSON.stringify(steeredWithOutputSchema.content),
+        ).toBe(false);
+        expect(steeredWithOutputSchema.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "steered",
+        });
+        expect(steeredWithOutputSchema.structuredContent).not.toHaveProperty("next");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
