@@ -904,4 +904,106 @@ describe("ToolOutputGuard", () => {
         expect(yield* fs.exists(boundedBenignUpper.spillPath!)).toBe(true);
       }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "blocks disk spill and redacts previews via boundMcpTextBlocks for chained assignments with quoted and unquoted secrets",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const padding = Array.from({ length: 120 }, (_, i) => `log line ${i + 1}: ok`).join("\n");
+
+        const chainedCases: ReadonlyArray<{
+          readonly label: string;
+          readonly snippet: string;
+          readonly expectedRedacted: string;
+          readonly secret: string;
+        }> = [
+          {
+            label: "non-sensitive inputToken chained to quoted auth.token",
+            snippet: 'const inputToken = auth.token = "fake_918273";',
+            expectedRedacted: 'const inputToken = auth.token = "[REDACTED]";',
+            secret: "fake_918273",
+          },
+          {
+            label: "ambiguous token chained to quoted auth.token",
+            snippet: 'const token = auth.token = "fake_918273";',
+            expectedRedacted: 'const token = auth.token = "[REDACTED]";',
+            secret: "fake_918273",
+          },
+          {
+            label: "non-sensitive inputToken chained to bare unquoted auth.token",
+            snippet: "const inputToken = auth.token = bare_secret_918273;",
+            expectedRedacted: "const inputToken = auth.token = [REDACTED];",
+            secret: "bare_secret_918273",
+          },
+          {
+            label: "ambiguous token chained to bare unquoted auth.token",
+            snippet: "const token = auth.token = bare_secret_918273;",
+            expectedRedacted: "const token = auth.token = [REDACTED];",
+            secret: "bare_secret_918273",
+          },
+          {
+            label: "non-sensitive inputToken chained to backtick auth.token",
+            snippet: "const inputToken = auth.token = `fake_backtick_918273`;",
+            expectedRedacted: "const inputToken = auth.token = `[REDACTED]`;",
+            secret: "fake_backtick_918273",
+          },
+          {
+            label: "unspaced chained assignment inputToken=auth.token=bare_secret",
+            snippet: "const inputToken=auth.token=bare_secret_918273;",
+            expectedRedacted: "const inputToken=auth.token=[REDACTED];",
+            secret: "bare_secret_918273",
+          },
+          {
+            label: "generic variable chained to bare unquoted auth.token",
+            snippet: "const a = auth.token = bare_secret_918273;",
+            expectedRedacted: "const a = auth.token = [REDACTED];",
+            secret: "bare_secret_918273",
+          },
+        ];
+
+        for (const testCase of chainedCases) {
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-chain-sec-" });
+          const payload = `${testCase.snippet}\n${padding}`;
+          expect(containsSensitiveToolOutput(payload), testCase.label).toBe(true);
+
+          const redactedLine = redactSensitiveToolOutput(testCase.snippet);
+          expect(redactedLine, testCase.label).toBe(testCase.expectedRedacted);
+          expect(redactedLine, testCase.label).not.toContain(testCase.secret);
+          expect(containsSensitiveToolOutput(redactedLine), `${testCase.label} idempotent`).toBe(
+            false,
+          );
+
+          const bounded = yield* boundMcpTextBlocks({
+            blocks: [{ type: "text" as const, text: payload }],
+            maxTotalBytes: 1_024,
+            maxTotalLines: 20,
+            toolName: "inspect_code",
+            stateDir,
+            projectId: "proj:chain-sec",
+            threadId: "thread:chain-sec",
+          });
+
+          expect(bounded.truncated, testCase.label).toBe(true);
+          expect(bounded.spillPath, testCase.label).toBeUndefined();
+          expect(yield* fs.readDirectory(stateDir), testCase.label).toEqual([]);
+
+          const preview = bounded.blocks
+            .filter(
+              (block): block is { readonly type: "text"; readonly text: string } =>
+                block.type === "text",
+            )
+            .map((block) => block.text)
+            .join("\n");
+          expect(preview, testCase.label).not.toContain(testCase.secret);
+          expect(preview, testCase.label).toContain("[REDACTED]");
+          expect(preview, testCase.label).toContain("not persisted to disk");
+        }
+
+        // Benign chained numeric usage assignment must not false-positive.
+        const benignChained = "const token = usage.token = 1200;";
+        expect(containsSensitiveToolOutput(benignChained)).toBe(false);
+        expect(redactSensitiveToolOutput(benignChained)).toBe(benignChained);
+      }).pipe(Effect.provide(testLayer)),
+  );
 });

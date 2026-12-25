@@ -177,24 +177,48 @@ const SENSITIVE_KEY_HINT_PATTERN = new RegExp(SENSITIVE_KEY_SUFFIX, "i");
 
 const SENSITIVE_KEY_PATTERN = `(?:(?:"([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})"\\]?)|(?:'([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})'\\]?)|(?:\\\\"([A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX})\\\\"\\]?)|(?:(?<![A-Za-z0-9_$.-])(?:--?)?([A-Za-z_$][A-Za-z0-9_$.-]*${SENSITIVE_KEY_SUFFIX}|${SENSITIVE_KEY_SUFFIX})))`;
 
+const UNQUOTED_VALUE_CHAR = `[^\\s"'\`\\\\,;{}\\[\\]()<>&]`;
+
 /**
- * Single-pass matcher covering double-quoted, single-quoted, backtick, escaped-JSON double-quoted,
- * and unquoted values after a candidate sensitive key (`=` or `:`, excluding `==`, `=>`, `::`).
+ * Pass 1 matcher covering double-quoted, single-quoted, backtick, and escaped-JSON double-quoted
+ * values after a candidate sensitive key (`=` or `:`, excluding `==`, `=>`, `::`).
+ * Run before unquoted scanning so chained assignments like `const token = auth.token = "secret"`
+ * redact the quoted literal first instead of letting the earlier key consume `auth.token`.
  */
-const SENSITIVE_FIELD_PATTERN = new RegExp(
-  `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:)))(?:(\\s*")([ \\t]*(?:\\\\.|[^ \\t"\\\\\\r\\n])(?:\\\\.|[^"\\\\\\r\\n])*)(")|(\\s*')([ \\t]*(?:\\\\.|[^ \\t'\\\\\\r\\n])(?:\\\\.|[^'\\\\\\r\\n])*)(')|(\\s*\`)([ \\t]*(?:\\\\.|[^ \\t\`\\\\\\r\\n])(?:\\\\.|[^\`\\\\\\r\\n])*)(\`)|(\\s*\\\\")([ \\t]*(?:[^ \\t"\\\\\\r\\n]|\\\\[^"\\r\\n])(?:[^"\\\\\\r\\n]|\\\\[^"\\r\\n])*)(\\\\")|([ \\t]*(?:(?:Bearer|Basic|Token)[ \\t]+)?)([^\\s"'\`\\\\,;{}\\[\\]()<>&]+))`,
+const SENSITIVE_QUOTED_FIELD_PATTERN = new RegExp(
+  `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:)))(?:(\\s*")([ \\t]*(?:\\\\.|[^ \\t"\\\\\\r\\n])(?:\\\\.|[^"\\\\\\r\\n])*)(")|(\\s*')([ \\t]*(?:\\\\.|[^ \\t'\\\\\\r\\n])(?:\\\\.|[^'\\\\\\r\\n])*)(')|(\\s*\`)([ \\t]*(?:\\\\.|[^ \\t\`\\\\\\r\\n])(?:\\\\.|[^\`\\\\\\r\\n])*)(\`)|(\\s*\\\\")([ \\t]*(?:[^ \\t"\\\\\\r\\n]|\\\\[^"\\r\\n])(?:[^"\\\\\\r\\n]|\\\\[^"\\r\\n])*)(\\\\"))`,
   "gi",
 );
 
-interface ParsedSensitiveFieldMatch {
+/**
+ * Pass 2 matcher covering unquoted values after a candidate sensitive key (`=` or `:`, excluding
+ * `==`, `=>`, `::`). The negative lookahead prevents matching the LHS identifier of a chained
+ * assignment (e.g. `auth.token` in `const inputToken = auth.token = bare_secret`) without
+ * backtracking mid-token.
+ */
+const SENSITIVE_UNQUOTED_FIELD_PATTERN = new RegExp(
+  `(${SENSITIVE_KEY_PATTERN}[ \\t]*(?:=(?![=>])|:(?!:))[ \\t]*(?:(?:Bearer|Basic|Token)[ \\t]+)?)(${UNQUOTED_VALUE_CHAR}+)(?!${UNQUOTED_VALUE_CHAR}|[ \\t]*=(?![=>]))`,
+  "gi",
+);
+
+const UNQUOTED_KEY_CHARS_PATTERN = /^(?:--?)?[A-Za-z_$][A-Za-z0-9_$.-]*$/;
+
+interface ParsedSensitiveQuotedFieldMatch {
   readonly prefix: string;
   readonly rawKey: string;
   readonly rawValue: string;
-  readonly kind: "quoted" | "unquoted";
   readonly closingQuote: string;
 }
 
-function parseSensitiveFieldMatch(match: RegExpExecArray): ParsedSensitiveFieldMatch | null {
+interface ParsedSensitiveUnquotedFieldMatch {
+  readonly prefix: string;
+  readonly rawKey: string;
+  readonly rawValue: string;
+}
+
+function parseSensitiveQuotedFieldMatch(
+  match: RegExpExecArray,
+): ParsedSensitiveQuotedFieldMatch | null {
   const keyAndOp = match[1];
   const rawKey = match[2] ?? match[3] ?? match[4] ?? match[5];
   if (keyAndOp === undefined || rawKey === undefined) return null;
@@ -204,7 +228,6 @@ function parseSensitiveFieldMatch(match: RegExpExecArray): ParsedSensitiveFieldM
       prefix: `${keyAndOp}${match[6] ?? ""}`,
       rawKey,
       rawValue: match[7],
-      kind: "quoted",
       closingQuote: match[8] ?? "",
     };
   }
@@ -213,7 +236,6 @@ function parseSensitiveFieldMatch(match: RegExpExecArray): ParsedSensitiveFieldM
       prefix: `${keyAndOp}${match[9] ?? ""}`,
       rawKey,
       rawValue: match[10],
-      kind: "quoted",
       closingQuote: match[11] ?? "",
     };
   }
@@ -222,7 +244,6 @@ function parseSensitiveFieldMatch(match: RegExpExecArray): ParsedSensitiveFieldM
       prefix: `${keyAndOp}${match[12] ?? ""}`,
       rawKey,
       rawValue: match[13],
-      kind: "quoted",
       closingQuote: match[14] ?? "",
     };
   }
@@ -231,20 +252,20 @@ function parseSensitiveFieldMatch(match: RegExpExecArray): ParsedSensitiveFieldM
       prefix: `${keyAndOp}${match[15] ?? ""}`,
       rawKey,
       rawValue: match[16],
-      kind: "quoted",
       closingQuote: match[17] ?? "",
     };
   }
-  if (match[19] !== undefined) {
-    return {
-      prefix: `${keyAndOp}${match[18] ?? ""}`,
-      rawKey,
-      rawValue: match[19],
-      kind: "unquoted",
-      closingQuote: "",
-    };
-  }
   return null;
+}
+
+function parseSensitiveUnquotedFieldMatch(
+  match: RegExpExecArray,
+): ParsedSensitiveUnquotedFieldMatch | null {
+  const prefix = match[1];
+  const rawKey = match[2] ?? match[3] ?? match[4] ?? match[5];
+  const rawValue = match[6];
+  if (prefix === undefined || rawKey === undefined || rawValue === undefined) return null;
+  return { prefix, rawKey, rawValue };
 }
 
 function isAsciiUpper(code: number): boolean {
@@ -393,12 +414,56 @@ function isSensitiveUnquotedValue(rawValue: string, allowNumericExemption: boole
   return true;
 }
 
-function matchesSensitiveField(parsed: ParsedSensitiveFieldMatch): boolean {
-  const keyKind = classifySensitiveFieldKey(parsed.rawKey);
+function matchesSensitiveQuotedField(rawKey: string, rawValue: string): boolean {
+  return classifySensitiveFieldKey(rawKey) !== "none" && isSensitiveQuotedValue(rawValue);
+}
+
+function matchesSensitiveUnquotedField(rawKey: string, rawValue: string): boolean {
+  const keyKind = classifySensitiveFieldKey(rawKey);
   if (keyKind === "none") return false;
-  return parsed.kind === "quoted"
-    ? isSensitiveQuotedValue(parsed.rawValue)
-    : isSensitiveUnquotedValue(parsed.rawValue, keyKind === "ambiguous_token");
+  return isSensitiveUnquotedValue(rawValue, keyKind === "ambiguous_token");
+}
+
+/**
+ * Linear O(L) scan inside a rejected unquoted token (e.g. `inputToken=auth.token=bare_secret`
+ * without whitespace around `=`) so unspaced chained assignments cannot hide a trailing
+ * sensitive key/value pair without causing quadratic regex re-scanning.
+ */
+function findEmbeddedUnquotedSensitiveValueOffset(rawValue: string): number {
+  let segStart = 0;
+  const len = rawValue.length;
+  for (let i = 0; i < len; i += 1) {
+    const ch = rawValue.charCodeAt(i);
+    if (ch !== 61 /* = */ && ch !== 58 /* : */) continue;
+    const next = i + 1 < len ? rawValue.charCodeAt(i + 1) : -1;
+    if (ch === 61 && (next === 61 || next === 62)) {
+      segStart = i + 2;
+      i += 1;
+      continue;
+    }
+    if (ch === 58 && next === 58) {
+      segStart = i + 2;
+      i += 1;
+      continue;
+    }
+    const candidateKey = rawValue.slice(segStart, i);
+    const valStart = i + 1;
+    if (
+      candidateKey.length > 0 &&
+      valStart < len &&
+      UNQUOTED_KEY_CHARS_PATTERN.test(candidateKey)
+    ) {
+      const keyKind = classifySensitiveFieldKey(candidateKey);
+      if (
+        keyKind !== "none" &&
+        isSensitiveUnquotedValue(rawValue.slice(valStart), keyKind === "ambiguous_token")
+      ) {
+        return valStart;
+      }
+    }
+    segStart = valStart;
+  }
+  return -1;
 }
 
 const READ_CONTINUATION_SUFFIX = /^(.*)#byteOffset=(\d+)$/;
@@ -631,19 +696,36 @@ export function containsSensitiveToolOutput(text: string): boolean {
   if (!SENSITIVE_KEY_HINT_PATTERN.test(text)) {
     return false;
   }
-  SENSITIVE_FIELD_PATTERN.lastIndex = 0;
+
+  // Pass 1: quoted / backtick / escaped-JSON string values.
+  SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = SENSITIVE_FIELD_PATTERN.exec(text)) !== null) {
-    const parsed = parseSensitiveFieldMatch(match);
-    if (parsed !== null && matchesSensitiveField(parsed)) {
-      SENSITIVE_FIELD_PATTERN.lastIndex = 0;
+  while ((match = SENSITIVE_QUOTED_FIELD_PATTERN.exec(text)) !== null) {
+    const parsed = parseSensitiveQuotedFieldMatch(match);
+    if (parsed !== null && matchesSensitiveQuotedField(parsed.rawKey, parsed.rawValue)) {
+      SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
       return true;
     }
-    if (parsed !== null && parsed.kind === "quoted") {
-      SENSITIVE_FIELD_PATTERN.lastIndex = match.index + parsed.prefix.length;
+    if (parsed !== null) {
+      SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = match.index + parsed.prefix.length;
     }
   }
-  SENSITIVE_FIELD_PATTERN.lastIndex = 0;
+  SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
+
+  // Pass 2: unquoted values (skipping chained-assignment LHS identifiers).
+  SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
+  while ((match = SENSITIVE_UNQUOTED_FIELD_PATTERN.exec(text)) !== null) {
+    const parsed = parseSensitiveUnquotedFieldMatch(match);
+    if (parsed === null) continue;
+    if (
+      matchesSensitiveUnquotedField(parsed.rawKey, parsed.rawValue) ||
+      findEmbeddedUnquotedSensitiveValueOffset(parsed.rawValue) !== -1
+    ) {
+      SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
+      return true;
+    }
+  }
+  SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
   return false;
 }
 
@@ -663,27 +745,57 @@ export function redactSensitiveToolOutput(text: string): string {
   if (!SENSITIVE_KEY_HINT_PATTERN.test(redacted)) {
     return redacted;
   }
-  SENSITIVE_FIELD_PATTERN.lastIndex = 0;
-  const chunks: Array<string> = [];
-  let lastIndex = 0;
+
+  // Pass 1: redact quoted / backtick / escaped-JSON string values first so chained assignments
+  // like `const token = auth.token = "secret"` redact the string literal without consuming `auth.token`.
+  SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
+  const quotedChunks: Array<string> = [];
+  let quotedLastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = SENSITIVE_FIELD_PATTERN.exec(redacted)) !== null) {
-    const parsed = parseSensitiveFieldMatch(match);
-    if (parsed === null || !matchesSensitiveField(parsed)) {
-      if (parsed !== null && parsed.kind === "quoted") {
-        SENSITIVE_FIELD_PATTERN.lastIndex = match.index + parsed.prefix.length;
+  while ((match = SENSITIVE_QUOTED_FIELD_PATTERN.exec(redacted)) !== null) {
+    const parsed = parseSensitiveQuotedFieldMatch(match);
+    if (parsed === null || !matchesSensitiveQuotedField(parsed.rawKey, parsed.rawValue)) {
+      if (parsed !== null) {
+        SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = match.index + parsed.prefix.length;
       }
       continue;
     }
-    chunks.push(redacted.slice(lastIndex, match.index));
-    chunks.push(`${parsed.prefix}[REDACTED]${parsed.closingQuote}`);
-    lastIndex = match.index + match[0].length;
+    quotedChunks.push(redacted.slice(quotedLastIndex, match.index));
+    quotedChunks.push(`${parsed.prefix}[REDACTED]${parsed.closingQuote}`);
+    quotedLastIndex = match.index + match[0].length;
   }
-  SENSITIVE_FIELD_PATTERN.lastIndex = 0;
-  if (lastIndex > 0) {
-    chunks.push(redacted.slice(lastIndex));
-    redacted = chunks.join("");
+  SENSITIVE_QUOTED_FIELD_PATTERN.lastIndex = 0;
+  if (quotedLastIndex > 0) {
+    quotedChunks.push(redacted.slice(quotedLastIndex));
+    redacted = quotedChunks.join("");
   }
+
+  // Pass 2: redact unquoted values (skipping chained-assignment LHS identifiers).
+  SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
+  const unquotedChunks: Array<string> = [];
+  let unquotedLastIndex = 0;
+  while ((match = SENSITIVE_UNQUOTED_FIELD_PATTERN.exec(redacted)) !== null) {
+    const parsed = parseSensitiveUnquotedFieldMatch(match);
+    if (parsed === null) continue;
+    if (matchesSensitiveUnquotedField(parsed.rawKey, parsed.rawValue)) {
+      unquotedChunks.push(redacted.slice(unquotedLastIndex, match.index));
+      unquotedChunks.push(`${parsed.prefix}[REDACTED]`);
+      unquotedLastIndex = match.index + match[0].length;
+      continue;
+    }
+    const embeddedOffset = findEmbeddedUnquotedSensitiveValueOffset(parsed.rawValue);
+    if (embeddedOffset !== -1) {
+      unquotedChunks.push(redacted.slice(unquotedLastIndex, match.index));
+      unquotedChunks.push(`${parsed.prefix}${parsed.rawValue.slice(0, embeddedOffset)}[REDACTED]`);
+      unquotedLastIndex = match.index + match[0].length;
+    }
+  }
+  SENSITIVE_UNQUOTED_FIELD_PATTERN.lastIndex = 0;
+  if (unquotedLastIndex > 0) {
+    unquotedChunks.push(redacted.slice(unquotedLastIndex));
+    redacted = unquotedChunks.join("");
+  }
+
   return redacted;
 }
 
