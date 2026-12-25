@@ -208,31 +208,36 @@ export const clearAntigravityCoordinatorCredentials = Effect.fn(
   }
 });
 
-/** Mirrors a profile-customized mcp_config.json (when not already linked from ~/.gemini) into the Coordinator sub-profile. */
-const syncAntigravityCoordinatorMcpConfig = Effect.fn("syncAntigravityCoordinatorMcpConfig")(
-  function* (input: {
-    readonly mainProfileDirectory: string;
-    readonly coordinatorProfileDirectory: string;
-  }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+const EMPTY_COORDINATOR_MCP_CONFIG = `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`;
+
+/** Keeps Coordinator sub-profiles free of external MCP servers without modifying any symlink target. */
+const isolateAntigravityCoordinatorMcpConfig = Effect.fn("isolateAntigravityCoordinatorMcpConfig")(
+  function* (
+    coordinatorProfileDirectory: string,
+  ): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const mainMcpPath = path.join(input.mainProfileDirectory, "config", "mcp_config.json");
-    const coordMcpPath = path.join(input.coordinatorProfileDirectory, "config", "mcp_config.json");
+    const configDir = path.join(coordinatorProfileDirectory, "config");
+    const coordMcpPath = path.join(configDir, "mcp_config.json");
     yield* Effect.gen(function* () {
-      if (yield* isSymlink(fs, mainMcpPath)) return;
-      const mainContents = yield* readOptionalString(fs, mainMcpPath);
-      if (mainContents === undefined || mainContents.trim().length === 0) return;
-      if (yield* isSymlink(fs, coordMcpPath)) {
-        const linkedContents = yield* readOptionalString(fs, coordMcpPath);
-        if (linkedContents === mainContents) return;
+      yield* fs.makeDirectory(configDir, { recursive: true });
+      const linked = yield* isSymlink(fs, coordMcpPath);
+      if (linked) {
+        // Remove the symlink first so we never write through to ~/.gemini/config/mcp_config.json.
         yield* fs.remove(coordMcpPath, { force: true });
+      } else {
+        const current = yield* readOptionalString(fs, coordMcpPath);
+        if (current === EMPTY_COORDINATOR_MCP_CONFIG) return;
       }
-      const current = yield* readOptionalString(fs, coordMcpPath);
-      if (current === mainContents) return;
-      yield* writeFileStringAtomically({ filePath: coordMcpPath, contents: mainContents });
+      yield* writeFileStringAtomically({
+        filePath: coordMcpPath,
+        contents: EMPTY_COORDINATOR_MCP_CONFIG,
+      });
     }).pipe(
       Effect.catch((error) =>
-        Effect.logWarning("Could not sync Antigravity Coordinator MCP configuration.", { error }),
+        Effect.logWarning("Could not isolate Antigravity Coordinator MCP configuration.", {
+          error,
+        }),
       ),
     );
   },
@@ -278,6 +283,7 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     platform,
     ...(input.auth === undefined ? {} : { auth: input.auth }),
     ...(input.userHome === undefined ? {} : { userHome: input.userHome }),
+    excludeUserMcpConfig: true,
   });
 
   yield* syncAntigravityCoordinatorCredentials({
@@ -286,10 +292,7 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     platform,
   });
 
-  yield* syncAntigravityCoordinatorMcpConfig({
-    mainProfileDirectory: input.mainProfileDirectory,
-    coordinatorProfileDirectory: profile.geminiHome,
-  });
+  yield* isolateAntigravityCoordinatorMcpConfig(profile.geminiHome);
 
   const configDirectory = path.join(profile.geminiHome, "config");
   const scriptPath = path.join(configDirectory, ANTIGRAVITY_COORDINATOR_HOOK_FILENAME);

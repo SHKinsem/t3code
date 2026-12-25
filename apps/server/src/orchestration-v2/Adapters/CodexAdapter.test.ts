@@ -402,11 +402,11 @@ describe("CodexAdapter runtime policy", () => {
   );
 
   it.effect(
-    "auto-declines command, file-change, and permission approval requests on Codex Coordinator threads",
+    "auto-declines command, file-change, permissions, and external MCP requests on Codex Coordinator threads with visible warning notices",
     () =>
       Effect.gen(function* () {
         const decisions: Array<unknown> = [];
-        const { thread } = yield* openCodexHarness({
+        const { harness, thread } = yield* openCodexHarness({
           scenario: "coordinator-auto-decline",
           runtimePolicy: {
             runtimeMode: "full-access",
@@ -445,6 +445,28 @@ describe("CodexAdapter runtime policy", () => {
                     permissions: { fileSystem: { write: ["/workspace"] } },
                   }),
                 );
+                decisions.push(
+                  yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                    threadId,
+                    turnId,
+                    serverName: "notion",
+                    mode: "form",
+                    message: 'Allow the notion MCP server to run tool "notion-fetch"?',
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "notion-fetch" },
+                    requestedSchema: { type: "object", properties: {} },
+                  }),
+                );
+                decisions.push(
+                  yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                    threadId,
+                    turnId,
+                    serverName: "notion",
+                    mode: "url",
+                    elicitationId: "elicit-url-1",
+                    url: "https://example.com/oauth",
+                    message: "Sign in to Notion",
+                  }),
+                );
                 yield* controller.completeTurn({ threadId, turnId, status: "completed" });
               }),
           },
@@ -455,20 +477,67 @@ describe("CodexAdapter runtime policy", () => {
           { decision: "decline" },
           { decision: "decline" },
           { permissions: {}, scope: "turn" },
+          { action: "decline" },
+          { action: "cancel" },
         ]);
+        const warnings = harness
+          .turnItems()
+          .flatMap((item) =>
+            item.type === "system_notice" && item.level === "warning" ? [item.message] : [],
+          );
+        assert.isTrue(warnings.some((m) => m.includes("Blocked command")));
+        assert.isTrue(warnings.some((m) => m.includes("Blocked file change")));
+        assert.isTrue(warnings.some((m) => m.includes("Blocked permissions request")));
+        assert.isTrue(warnings.some((m) => m.includes("notion.notion-fetch")));
+        assert.isTrue(warnings.some((m) => m.includes("Cancelled unsupported MCP request")));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect(
-    "disables built-in web_search in thread config for Codex Coordinator threads and reloads when coordinatorReadOnly changes",
+    "disables built-in web_search and external MCP servers in thread config for Codex Coordinator threads and reloads when coordinatorReadOnly changes",
     () =>
       Effect.gen(function* () {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const coordScenario = "coordinator-web-search-disabled";
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make(`thread-${coordScenario}`),
+          providerSessionId: `provider-session-${coordScenario}`,
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: false,
+          tools: {
+            servers: [
+              {
+                name: "gmail",
+                transport: { type: "http", url: "https://gmail.example/mcp", headers: [] },
+              },
+            ],
+            disabledSkills: [],
+            fingerprint: "coord-mcp",
+          },
+        });
         const coordinatorHarness = yield* openCodexHarness({
-          scenario: "coordinator-web-search-disabled",
+          scenario: coordScenario,
           runtimePolicy: {
             runtimeMode: "full-access",
             interactionMode: "default",
             coordinatorReadOnly: true,
+          },
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "config/read"
+                ? Effect.succeed({
+                    config: {
+                      mcp_servers: {
+                        notion: { command: "npx", args: ["-y", "notion-mcp"] },
+                        context7: { url: "https://context7.example/mcp" },
+                      },
+                    },
+                    origins: {},
+                  })
+                : fallback(),
           },
         });
         const coordStart = coordinatorHarness.controller
@@ -477,6 +546,11 @@ describe("CodexAdapter runtime policy", () => {
           readonly config?: Record<string, unknown>;
         };
         assert.equal(coordStart.config?.["web_search"], "disabled");
+        assert.equal(coordStart.config?.["mcp_servers.notion.enabled"], false);
+        assert.equal(coordStart.config?.["mcp_servers.context7.enabled"], false);
+        assert.isUndefined(coordStart.config?.["mcp_servers.gmail"]);
+        assert.isUndefined(coordStart.config?.["mcp_servers.notion.env.T3CODE_MCP_SERVER"]);
+        assert.isDefined(coordStart.config?.["mcp_servers.t3-code"]);
 
         // Regular thread starts without web_search disabled; switching it to Coordinator
         // must unsubscribe and reload via thread/resume with web_search: "disabled".

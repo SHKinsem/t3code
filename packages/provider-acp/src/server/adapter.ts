@@ -167,7 +167,10 @@ import {
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildCoordinatorBridgeAnchorNote } from "@t3tools/provider-core/server/coordinatorReadOnly";
+import {
+  buildCoordinatorBridgeAnchorNote,
+  coordinatorDeniedToolReason,
+} from "@t3tools/provider-core/server/coordinatorReadOnly";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -200,6 +203,7 @@ const ACP_DEFERRED_FINALIZE_DEBOUNCE: Duration.Input = "3000 millis";
 const ACP_OPEN_REPLY_QUIET_LIMIT: Duration.Input = "2 minutes";
 // An agent shutting down can answer its prompt `cancelled` just before its process exits.
 const ACP_UNREQUESTED_CANCEL_EXIT_GRACE: Duration.Input = "3 seconds";
+const ACP_UNREQUESTED_CANCEL_REASON = "The provider cancelled this turn without a stop request.";
 const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
 // Agents such as omp advertise a loaded session's commands shortly after answering session/load.
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
@@ -658,6 +662,11 @@ export interface AcpAdapterFlavor {
     policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => AcpPermissionDisposition;
+  /** Optional tool label and explanation shown in the timeline warning when policy auto-denies a request. */
+  readonly permissionDenialReason?: (
+    policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+    request: EffectAcpSchema.RequestPermissionRequest,
+  ) => { readonly toolLabel: string; readonly reason: string } | undefined;
   readonly approvalOptions?: (
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => ReadonlyArray<ProviderApprovalOption>;
@@ -1287,18 +1296,20 @@ export function acpMcpContext(
   deferMcpTools: boolean | "proxy" | undefined,
   callLauncher: string | undefined,
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
+  coordinatorReadOnly = false,
 ): AcpMcpContext {
   if (session === undefined) {
     return { servers: [], acpServers: [], httpServers: [] };
   }
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
+  // Read-only Coordinator sessions expose only T3's own MCP server; external servers stay unmounted.
+  const sourceServers = coordinatorReadOnly ? [] : (session.tools?.servers ?? []);
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
+  const userServers = acpUserMcpServers(sourceServers, resolveCommand);
   // The MCP gateway serves servers T3 signed in to at `<endpoint>/up/<name>`, with the session's
   // own bearer. Agents without HTTP MCP drop those, so they reach them through the stdio bridge.
-  const sourceServers = session.tools?.servers ?? [];
   const isRouted = (server: ResolvedMcpServer) =>
     isGatewayRoutedHttpMcpServer(server, session.endpoint);
   const bridgedUserServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
@@ -1911,11 +1922,27 @@ function selectPermissionOptionId(
 ): string | undefined {
   const optionIdOfKind = (kind: EffectAcpSchema.PermissionOption["kind"]) =>
     request.options.find((option) => option.kind === kind)?.optionId;
-  if (decision === "acceptForSession") {
+  if (decision === "acceptForSession" || decision === "acceptAlways") {
     // Agents may offer only allow_once, and answering "cancelled" would stop the turn the user approved.
     return optionIdOfKind("allow_always") ?? optionIdOfKind("allow_once");
   }
-  return optionIdOfKind(decision === "accept" ? "allow_once" : "reject_once");
+  if (decision === "decline") {
+    // Fall back to reject_always so agents without reject_once still receive an explicit decline
+    // instead of a turn-killing cancelled outcome.
+    return optionIdOfKind("reject_once") ?? optionIdOfKind("reject_always");
+  }
+  return optionIdOfKind("allow_once");
+}
+
+function formatPolicyDenialAbortMessage(
+  denials: ReadonlyArray<{ readonly toolLabel: string; readonly reason: string }>,
+  cancelled: boolean,
+): string {
+  const last = denials.at(-1)!;
+  const prefix = cancelled
+    ? `Turn was cancelled after policy blocked '${last.toolLabel}'.`
+    : `Turn ended without a reply after policy blocked '${last.toolLabel}'.`;
+  return `${prefix} ${last.reason}`;
 }
 
 // Prefer allow-once; allow-always can persist beyond the session.
@@ -2092,6 +2119,8 @@ interface ActiveAcpTurn {
   readonly user: ActiveTextStream;
   readonly assistant: ActiveTextStream;
   readonly reasoning: ActiveTextStream;
+  hasAssistantText: boolean;
+  readonly policyDenials: Array<{ readonly toolLabel: string; readonly reason: string }>;
   /** Assistant segments closed since the last tool call: the replies that end the turn. */
   readonly closingAssistantSegments: Array<ActiveTextSegment>;
   providerRetry?:
@@ -2775,10 +2804,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 : acpMcpProcessEnvironment(session, self, callLauncher),
             ),
           );
-  const readMcpContext = (threadId: ThreadId | null) =>
+  const readMcpContext = (threadId: ThreadId | null, coordinatorReadOnly = false) =>
     threadId === null
       ? Effect.succeed(
-          acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
+          acpMcpContext(
+            undefined,
+            self,
+            flavor.mcpOverHttp,
+            flavor.deferMcpTools,
+            callLauncher,
+            undefined,
+            coordinatorReadOnly,
+          ),
         )
       : Effect.gen(function* () {
           const session = yield* mcpSessions.read(threadId);
@@ -2790,6 +2827,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             flavor.deferMcpTools,
             callLauncher,
             (server, command) => commands.get(server) ?? command,
+            coordinatorReadOnly,
           );
         });
   const driver = flavor.driver;
@@ -2821,15 +2859,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // The workspace's own variables, such as the GitHub login for its repository, reach every
         // process the session starts: the agent, and the terminals it asks for.
         const workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy);
-        const readSessionMcpContext = (threadId: ThreadId | null) =>
-          Object.keys(workspaceEnvironment).length === 0
-            ? readMcpContext(threadId)
-            : readMcpContext(threadId).pipe(
+        const readSessionMcpContext = (threadId: ThreadId | null) => {
+          const coordinatorReadOnly = latestRuntimePolicy.coordinatorReadOnly === true;
+          return Object.keys(workspaceEnvironment).length === 0
+            ? readMcpContext(threadId, coordinatorReadOnly)
+            : readMcpContext(threadId, coordinatorReadOnly).pipe(
                 Effect.map((context): AcpMcpContext => ({
                   ...context,
                   processEnvironment: { ...context.processEnvironment, ...workspaceEnvironment },
                 })),
               );
+        };
         const readSessionTerminalEnvironment = (threadId: ThreadId | null) =>
           Object.keys(workspaceEnvironment).length === 0
             ? readTerminalEnvironment(threadId)
@@ -4695,6 +4735,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             segment.sourceMessageId = sourceMessageId;
           }
           segment.text += text;
+          if (kind === "assistant" && text.trim().length > 0) {
+            context.hasAssistantText = true;
+          }
           yield* publishTextSegment(context, kind);
         });
 
@@ -4713,6 +4756,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             segment = yield* openTextSegment(context, kind, messageId);
           }
           segment.text = text;
+          if (kind === "assistant" && text.trim().length > 0) {
+            context.hasAssistantText = true;
+          }
           yield* publishTextSegment(context, kind);
         });
 
@@ -7023,6 +7069,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
          */
         const noticedSkippedMcpServers = new Map<string, string>();
         const emitSkippedMcpServersNotice = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (context.input.runtimePolicy.coordinatorReadOnly === true) return;
           const setup = yield* Ref.get(activeSessionSetup);
           if (
             setup === null ||
@@ -7615,9 +7662,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             context.promptUsage = addAcpUsage(context.promptUsage, work.usage);
             agentWork = { ...work, usage: null };
           }
+          const policyDenialFailure =
+            !context.interrupted &&
+            context.policyDenials.length > 0 &&
+            (work.stopReason === "cancelled" ||
+              (work.stopReason !== "error" && !context.hasAssistantText))
+              ? makeProviderFailure({
+                  class: "provider_error",
+                  code: "policy_denied",
+                  message: formatPolicyDenialAbortMessage(
+                    context.policyDenials,
+                    work.stopReason === "cancelled",
+                  ),
+                })
+              : undefined;
           const failure = context.interrupted
             ? undefined
-            : stopReasonFailure(work.stopReason, work.error);
+            : (stopReasonFailure(work.stopReason, work.error) ?? policyDenialFailure);
           if (failure !== undefined) yield* terminalizeOpenForegroundTools(context, "failed");
           yield* finalizeTurn(
             context,
@@ -7627,6 +7688,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ? "cancelled"
                 : "completed",
             failure,
+            !context.interrupted && failure === undefined && work.stopReason === "cancelled"
+              ? { reason: ACP_UNREQUESTED_CANCEL_REASON }
+              : undefined,
           );
         });
 
@@ -9274,19 +9338,40 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   const context = followsAgentWorkState
                     ? yield* Ref.get(activeTurn)
                     : yield* activeContext;
-                  const disposition = dispositionFor(
-                    context?.input.runtimePolicy ?? latestRuntimePolicy,
-                    policyRequest(
-                      params.sessionId === (yield* Ref.get(activeSessionId))
-                        ? context?.tools.get(params.toolCall.toolCallId)
-                        : undefined,
-                    ),
+                  const effectivePolicy = context?.input.runtimePolicy ?? latestRuntimePolicy;
+                  const effectiveRequest = policyRequest(
+                    params.sessionId === (yield* Ref.get(activeSessionId))
+                      ? context?.tools.get(params.toolCall.toolCallId)
+                      : undefined,
                   );
+                  const disposition = dispositionFor(effectivePolicy, effectiveRequest);
                   if (disposition !== "ask") {
                     const optionId =
                       disposition === "allow"
                         ? selectAutoApprovedPermissionOption(answerableParams)
                         : selectPermissionOptionId(answerableParams, "decline");
+                    if (disposition === "deny" && context !== null) {
+                      const fallbackToolLabel =
+                        effectiveRequest.toolCall.title?.trim() ||
+                        effectiveRequest.toolCall.kind ||
+                        "tool";
+                      const denial = flavor.permissionDenialReason?.(
+                        effectivePolicy,
+                        effectiveRequest,
+                      ) ?? {
+                        toolLabel: fallbackToolLabel,
+                        reason:
+                          effectivePolicy.coordinatorReadOnly === true
+                            ? coordinatorDeniedToolReason(fallbackToolLabel)
+                            : "Blocked automatically by session permission policy.",
+                      };
+                      context.policyDenials.push(denial);
+                      yield* emitNotice(context, {
+                        severity: "warning",
+                        title: `Blocked tool: ${denial.toolLabel}`,
+                        description: denial.reason,
+                      });
+                    }
                     return { _tag: "Immediate" as const, response: permissionOutcome(optionId) };
                   }
                   const approvalContext = yield* activeContext;
@@ -10550,10 +10635,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           options?: {
             readonly childTurnsContinue?: boolean;
             readonly threadDisposition?: "reusable" | "broken";
+            readonly reason?: string;
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
-          const settledStatus = context.interrupted ? "interrupted" : status;
+          const emptyPolicyDenialAbort =
+            !context.interrupted &&
+            status === "completed" &&
+            failure === undefined &&
+            context.policyDenials.length > 0 &&
+            !context.hasAssistantText;
+          const effectiveStatus = emptyPolicyDenialAbort ? "failed" : status;
+          const effectiveFailure = emptyPolicyDenialAbort
+            ? makeProviderFailure({
+                class: "provider_error",
+                code: "policy_denied",
+                message: formatPolicyDenialAbortMessage(context.policyDenials, false),
+              })
+            : failure;
+          const settledStatus = context.interrupted ? "interrupted" : effectiveStatus;
           const threadDisposition = options?.threadDisposition ?? "reusable";
           context.finalizedStatus = settledStatus;
           context.finalized = true;
@@ -10750,7 +10850,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ),
                   status: settledStatus,
                   ...(childTurnsContinue ? { childTurnsContinue: true } : {}),
-                  failure: failure ?? makeProviderFailure({ class: "provider_error" }),
+                  failure: effectiveFailure ?? makeProviderFailure({ class: "provider_error" }),
                   ...(context.providerRetry === undefined
                     ? {}
                     : {
@@ -10767,6 +10867,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   runOrdinal: context.input.runOrdinal,
                   status: settledStatus,
                   failure: null,
+                  ...(options?.reason === undefined ? {} : { reason: options.reason }),
                   threadDisposition,
                 },
           );
@@ -11848,11 +11949,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   if (hiddenFailure !== undefined) {
                     yield* requireRuntimeRestart;
                   }
+                  const policyDenialCancelFailure =
+                    !context.interrupted &&
+                    result.stopReason === "cancelled" &&
+                    context.policyDenials.length > 0
+                      ? makeProviderFailure({
+                          class: "provider_error",
+                          code: "policy_denied",
+                          message: formatPolicyDenialAbortMessage(context.policyDenials, true),
+                        })
+                      : undefined;
                   const failure =
                     hiddenFailure?.failure ??
                     (context.interrupted
                       ? undefined
-                      : stopReasonFailure(result.stopReason, result.error));
+                      : (stopReasonFailure(result.stopReason, result.error) ??
+                        policyDenialCancelFailure));
                   const status =
                     failure !== undefined
                       ? "failed"
@@ -11927,7 +12039,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         Effect.suspend(() =>
                           context.finalized || context.backgroundFinalizeGeneration !== generation
                             ? Effect.void
-                            : finalizeTurn(context, status),
+                            : finalizeTurn(context, status, undefined, {
+                                reason: ACP_UNREQUESTED_CANCEL_REASON,
+                              }),
                         ),
                       ),
                       Effect.forkIn(sessionScope),
@@ -12212,6 +12326,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               user: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               assistant: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               reasoning: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
+              hasAssistantText: false,
+              policyDenials: [],
               closingAssistantSegments: [],
               contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
               nativeMetadata: initialNativeMetadata,

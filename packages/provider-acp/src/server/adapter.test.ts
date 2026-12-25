@@ -49,6 +49,46 @@ describe("acpMcpContext", () => {
       type: "http",
       url: `${endpoint}/up/notes`,
     });
+
+    // Read-only Coordinator mode excludes all external user MCP servers across every transport list.
+    const coordContext = acpMcpContext(
+      {
+        environmentId: EnvironmentId.make("environment"),
+        threadId: ThreadId.make("thread"),
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("fx"),
+        endpoint,
+        authorizationHeader: "Bearer session",
+        browserToolsAvailable: false,
+        tools: {
+          servers: [
+            {
+              name: McpServerName.make("notes"),
+              transport: {
+                type: "http",
+                url: `${endpoint}/up/notes`,
+                headers: [{ name: "Authorization", value: "Bearer session", sensitive: true }],
+              },
+            },
+            {
+              name: McpServerName.make("notion"),
+              transport: { type: "stdio", command: "npx", args: ["-y", "notion-mcp"], env: [] },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "",
+        },
+      },
+      { command: "/usr/bin/t3", entrypoint: undefined },
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(coordContext.servers.map((server) => server.name)).toEqual(["t3-code"]);
+    expect(coordContext.acpServers.map((server) => server.name)).toEqual(["t3-code"]);
+    expect(coordContext.httpServers.map((server) => server.name)).toEqual(["t3-code"]);
   });
 });
 

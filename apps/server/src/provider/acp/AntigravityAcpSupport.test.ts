@@ -15,6 +15,7 @@ import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
   applyAntigravityAcpModelSelection,
   antigravityAuthMethodId,
+  antigravityPermissionDenialReason,
   antigravityPermissionDisposition,
   antigravityProfileMcpPollSchedule,
   antigravityServesT3Code,
@@ -307,13 +308,37 @@ describe("Antigravity Auto", () => {
       expect(antigravityPermissionDisposition(policy, allowed)).toBe("allow");
     }
 
+    for (const deniedExternalMcp of [
+      makeRequest({
+        title: "MCP Tool notion-fetch",
+        kind: "execute",
+        rawInput: { ServerName: "notion", ToolName: "notion-fetch" },
+      }),
+      makeRequest({
+        title: "Run mcp_notion_notion-fetch?",
+        kind: "execute",
+      }),
+      makeRequest({
+        title: "Run notion.notion-search?",
+        kind: "execute",
+      }),
+      makeRequest({
+        title: "MCP Tool notion_fetch",
+        kind: "other",
+        rawInput: { ServerName: "notion", ToolName: "notion_fetch" },
+      }),
+    ]) {
+      expect(antigravityPermissionDisposition(policy, deniedExternalMcp)).toBe("deny");
+      const denial = antigravityPermissionDenialReason(policy, deniedExternalMcp);
+      expect(denial?.reason).toContain("delegate_task");
+    }
+
     expect(
       antigravityPermissionDisposition(
         policy,
         makeRequest({
-          title: "MCP Tool notion_fetch",
+          title: "Custom helper",
           kind: "other",
-          rawInput: { ServerName: "notion", ToolName: "notion_fetch" },
         }),
       ),
     ).toBe("ask");

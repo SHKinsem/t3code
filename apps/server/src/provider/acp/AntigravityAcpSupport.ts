@@ -28,7 +28,12 @@ import {
   makeAntigravityStdoutTransform,
 } from "../antigravityAuthSupport.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { isCoordinatorToolDenied } from "@t3tools/provider-core/server/coordinatorReadOnly";
+import {
+  coordinatorDeniedExternalMcpReason,
+  coordinatorDeniedToolReason,
+  isCoordinatorExternalMcpToolName,
+  isCoordinatorToolDenied,
+} from "@t3tools/provider-core/server/coordinatorReadOnly";
 import {
   acpPermissionDisposition,
   unknownRecord,
@@ -247,7 +252,9 @@ const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_t3-code_(?<tool>[A-Za-z0-9_]+)\??$/;
 
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
-const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
+const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_.:-]+)\??$/;
+const ANTIGRAVITY_DOTTED_MCP_TOOL =
+  /^(?<server>[A-Za-z0-9][A-Za-z0-9_-]*)\.(?<tool>[A-Za-z0-9][A-Za-z0-9_:-]*)$/;
 
 const isAntigravityT3McpTool = (
   tool: string,
@@ -316,6 +323,84 @@ function isAntigravityCommandRequest(request: EffectAcpSchema.RequestPermissionR
   );
 }
 
+function antigravityExternalMcpTarget(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): string | undefined {
+  if (isAntigravityT3McpRequest(request)) return undefined;
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  const rawServer =
+    typeof rawInput?.ServerName === "string"
+      ? rawInput.ServerName.trim()
+      : typeof rawInput?.serverName === "string"
+        ? rawInput.serverName.trim()
+        : "";
+  const rawTool =
+    typeof rawInput?.ToolName === "string"
+      ? rawInput.ToolName.trim()
+      : typeof rawInput?.toolName === "string"
+        ? rawInput.toolName.trim()
+        : "";
+  if (rawServer.length > 0 && rawServer.toLowerCase() !== "t3-code") {
+    return rawTool.length > 0 ? `${rawServer}.${rawTool}` : rawServer;
+  }
+  const title = request.toolCall.title?.trim() ?? "";
+  const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
+  if (proxiedTool !== undefined) {
+    return rawServer.length > 0 ? `${rawServer}.${proxiedTool}` : proxiedTool;
+  }
+  const namedFromTitle = ANTIGRAVITY_NAMED_TOOL_TITLE.exec(title)?.groups?.tool;
+  for (const candidate of [
+    ...(namedFromTitle === undefined ? [] : [namedFromTitle]),
+    ...(rawTool.length > 0 ? [rawTool] : []),
+    ...antigravityRequestToolCandidates(request),
+  ]) {
+    if (isCoordinatorExternalMcpToolName(candidate)) return candidate;
+  }
+  // Only match `<server>.<tool>` on extracted tool names (never bare file-read titles like "package.json").
+  for (const toolName of [
+    ...(namedFromTitle === undefined ? [] : [namedFromTitle]),
+    ...(rawTool.length > 0 ? [rawTool] : []),
+    ...(typeof rawInput?.name === "string" && rawInput.name.trim().length > 0
+      ? [rawInput.name.trim()]
+      : []),
+    ...(typeof rawInput?.tool === "string" && rawInput.tool.trim().length > 0
+      ? [rawInput.tool.trim()]
+      : []),
+  ]) {
+    const dotted = ANTIGRAVITY_DOTTED_MCP_TOOL.exec(toolName);
+    if (dotted?.groups?.server && dotted.groups.server.toLowerCase() !== "t3-code") {
+      return toolName;
+    }
+  }
+  return undefined;
+}
+
+export function antigravityPermissionDenialReason(
+  policy: AcpRuntimePolicy,
+  request: EffectAcpSchema.RequestPermissionRequest,
+): { readonly toolLabel: string; readonly reason: string } | undefined {
+  if (policy.coordinatorReadOnly !== true) return undefined;
+  const externalMcp = antigravityExternalMcpTarget(request);
+  if (externalMcp !== undefined) {
+    return {
+      toolLabel: externalMcp,
+      reason: coordinatorDeniedExternalMcpReason(externalMcp),
+    };
+  }
+  const deniedCandidate = antigravityRequestToolCandidates(request).find(isCoordinatorToolDenied);
+  if (deniedCandidate !== undefined) {
+    return {
+      toolLabel: deniedCandidate,
+      reason: coordinatorDeniedToolReason(deniedCandidate),
+    };
+  }
+  const title = request.toolCall.title?.trim() || request.toolCall.kind || "tool";
+  return {
+    toolLabel: title,
+    reason: coordinatorDeniedToolReason(title),
+  };
+}
+
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
@@ -323,6 +408,7 @@ export function antigravityPermissionDisposition(
   if (policy.coordinatorReadOnly === true) {
     if (isAntigravityT3McpRequest(request)) return "allow";
     if (
+      antigravityExternalMcpTarget(request) !== undefined ||
       isAntigravityCommandRequest(request) ||
       antigravityRequestToolCandidates(request).some(isCoordinatorToolDenied)
     ) {

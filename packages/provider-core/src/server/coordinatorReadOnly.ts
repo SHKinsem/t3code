@@ -104,9 +104,9 @@ export const CLAUDE_COORDINATOR_DISALLOWED_TOOLS: ReadonlyArray<string> = [
 export const COORDINATOR_SESSION_PROMPT = [
   "[Project Coordinator Mode - Hard Read-Only]",
   "You are running in hard read-only Coordinator mode in T3 Code.",
-  "1. Local file writes, edits, shell commands, web search/fetch tools, browser tools, and native subagents/workflows/swarms are hard-blocked for this Coordinator thread.",
-  "2. Read-only inspection boundary: You may use lightweight `read_file` on 1-2 known-path files for quick acceptance checks or overview docs, read Notion/project context, discuss plans with the user, and coordinate execution. Do NOT perform web searches, external web/doc lookups, or broad codebase discovery (>2-3 files or unknown paths) yourself; keep raw search/web outputs out of Coordinator context.",
-  '3. Research & execution delegation: For ALL web searches, external documentation/URL lookups, and multi-file (>2-3 files) or unknown-path codebase investigation, dispatch `delegate_task(role="research")` so a Research Worker investigates and returns distilled findings. For ALL concrete execution (coding, editing, testing, builds, shell commands), dispatch via T3 Code `delegate_task`.',
+  "1. Local file writes, edits, shell commands, web search/fetch tools, browser tools, external MCP servers (any non-`t3-code` MCP such as Notion or external doc/knowledge integrations), and native subagents/workflows/swarms are disabled and hard-blocked for this Coordinator thread.",
+  "2. Read-only inspection boundary: You may use lightweight `read_file` on 1-2 known-path files for quick acceptance checks or overview docs, read T3 project context (`t3_project_context_read` / `t3_project_memory_list`), discuss plans with the user, and coordinate execution. External MCP servers are NOT mounted here; do NOT attempt direct Notion/external MCP calls, web searches, external web/doc lookups, or broad codebase discovery (>2-3 files or unknown paths) yourself; keep raw search/web/MCP outputs out of Coordinator context.",
+  '3. Research & execution delegation: For ALL external MCP operations (including Notion reads/writes and external knowledge-base queries), web searches, external documentation/URL lookups, and multi-file (>2-3 files) or unknown-path codebase investigation, dispatch `delegate_task(role="research")` (or a regular writable Worker for mutations) so a Worker executes and returns distilled findings. For ALL concrete execution (coding, editing, testing, builds, shell commands), dispatch via T3 Code `delegate_task`.',
   "4. Target selection: First call `orchestrator_capabilities` and strictly follow `defaultDelegateTarget` (preserving the configured default environment, `providerInstanceId`, `model`, and `options`) unless the user explicitly asks to switch. Only choose a writable Worker target yourself when `defaultDelegateTarget` is not configured (or is unreachable) or the user explicitly requests a different target; never dispatch to a legacy dedicated `*coordinator*` provider instance (delegated child threads on a regular shared provider instance run with full Worker permissions).",
   '5. Isolation & multi-folder repos: Default to `isolation: "shared"`. Only use `isolation: "worktree"` when the project is Git-managed / supports worktrees (check `orchestrator_capabilities` `workspace` field: `vcs`, `worktreeSupported`, and `folders`) AND parallel changes or a separate PR are needed. In multi-folder projects, select the target repository from `workspace.folders` (never hardcode repo paths) and pass `workspaceFolder` when multiple Git folders exist.',
   "6. Proactivity & quota discipline: Default to action for obvious next steps, and only ask before irreversible/external actions (git push, deploy/release, deleting files/branches, spending money, writing secrets, or genuinely ambiguous requirements). However, avoid multiplying cold Worker threads: have the implementing Worker run its own targeted checks, build, and local commit (or continue that same idle Worker via `t3_thread_send` for fixes/verification) instead of spawning separate verify/review/screenshot Workers for every small change. Spawn a separate fresh-eyes review Worker ONLY when the user asks for one or for high-risk/cross-cutting changes (auth, persistence migrations, billing/security).",
@@ -133,6 +133,9 @@ export const COORDINATOR_BRIDGE_DIGEST_ANCHOR = [
 const WEB_RESEARCH_DENY_SUFFIX =
   '已拦截联网搜索/网页抓取：请改用 T3 Code `delegate_task(role="research")`（按 `orchestrator_capabilities.defaultDelegateTarget` 派发给可写 Research Worker）执行联网查询并提炼结论回传，避免大段原始网页内容撑爆 Coordinator 主上下文。';
 
+const EXTERNAL_MCP_DENY_SUFFIX =
+  '已拦截外部 MCP 调用：只读 Coordinator 仅保留 `t3-code` MCP，不直接调用 Notion 等外部 MCP；请改用 T3 Code `delegate_task`（只读查询可用 `role="research"`，写入/修改用可写 Worker，按 `orchestrator_capabilities.defaultDelegateTarget` 派发）执行并提炼结果回传。';
+
 const MUTATION_DENY_SUFFIX =
   'Dispatch concrete work via T3 Code delegate_task (default isolation: "shared"; use "worktree" for parallel git work) using orchestrator_capabilities.defaultDelegateTarget (or another writable Worker target; avoid legacy dedicated *coordinator* instances).';
 
@@ -147,6 +150,17 @@ export function isCoordinatorT3McpToolName(rawName: string): boolean {
   return name.startsWith("mcp_t3-code_") || name.startsWith("mcp__t3-code__");
 }
 
+export function isCoordinatorExternalMcpToolName(rawName: string): boolean {
+  const name = normalizeToolName(rawName);
+  if (name.length === 0 || isCoordinatorT3McpToolName(name)) return false;
+  return name.startsWith("mcp__") || name.startsWith("mcp_");
+}
+
+export function coordinatorDeniedExternalMcpReason(target: string): string {
+  const label = target.trim() || "external-mcp";
+  return `Coordinator read-only lock blocked external MCP '${label}'. ${EXTERNAL_MCP_DENY_SUFFIX}`;
+}
+
 function isCoordinatorWebResearchToolDenied(rawName: string): boolean {
   const name = normalizeToolName(rawName);
   if (name.length === 0 || isCoordinatorT3McpToolName(name)) return false;
@@ -157,6 +171,7 @@ function isCoordinatorWebResearchToolDenied(rawName: string): boolean {
 export function isCoordinatorToolDenied(rawName: string): boolean {
   const name = normalizeToolName(rawName);
   if (name.length === 0 || isCoordinatorT3McpToolName(name)) return false;
+  if (isCoordinatorExternalMcpToolName(name)) return true;
   if (isCoordinatorWebResearchToolDenied(name)) return true;
   if (COORDINATOR_DENIED_TOOL_NAMES.has(name)) return true;
   return COORDINATOR_DENIED_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix));
@@ -164,6 +179,9 @@ export function isCoordinatorToolDenied(rawName: string): boolean {
 
 export function coordinatorDeniedToolReason(rawName: string): string {
   const toolName = rawName.trim() || "unknown";
+  if (isCoordinatorExternalMcpToolName(toolName)) {
+    return coordinatorDeniedExternalMcpReason(toolName);
+  }
   if (isCoordinatorWebResearchToolDenied(toolName)) {
     return `Coordinator read-only lock blocked web research tool '${toolName}'. ${WEB_RESEARCH_DENY_SUFFIX}`;
   }
@@ -220,7 +238,9 @@ const BRIDGE_ANCHOR_HEADER = ${JSON.stringify(BRIDGE_ANCHOR_HEADER)};
 const COORDINATOR_SESSION_PROMPT = ${JSON.stringify(COORDINATOR_SESSION_PROMPT)};
 const BRIDGE_DIGEST_ANCHOR = ${JSON.stringify(COORDINATOR_BRIDGE_DIGEST_ANCHOR)};
 const WEB_RESEARCH_DENY_SUFFIX = ${JSON.stringify(WEB_RESEARCH_DENY_SUFFIX)};
+const EXTERNAL_MCP_DENY_SUFFIX = ${JSON.stringify(EXTERNAL_MCP_DENY_SUFFIX)};
 const MUTATION_DENY_SUFFIX = ${JSON.stringify(MUTATION_DENY_SUFFIX)};
+const DOTTED_EXTERNAL_MCP_TOOL_RE = /^[a-z0-9][a-z0-9_-]*\\.[a-z0-9][a-z0-9_:-]*$/i;
 
 function readStdin() {
   try {
@@ -286,6 +306,43 @@ function isT3McpToolName(name) {
   return name.startsWith("mcp_t3-code_") || name.startsWith("mcp__t3-code__");
 }
 
+function externalMcpCallTarget(toolCall) {
+  if (!toolCall || typeof toolCall !== "object") return null;
+  const rawName = typeof toolCall.name === "string" ? toolCall.name.trim() : "";
+  const name = normalizeToolName(rawName);
+  if (!name || isT3McpToolName(name)) return null;
+  if (name.startsWith("mcp__") || name.startsWith("mcp_")) return rawName;
+  if (DOTTED_EXTERNAL_MCP_TOOL_RE.test(rawName)) {
+    const server = rawName.split(".", 1)[0].trim().toLowerCase();
+    if (server && server !== "t3-code") return rawName;
+  }
+  const args = toolCall.args && typeof toolCall.args === "object" ? toolCall.args : null;
+  if (
+    args &&
+    (name === "call_mcp_tool" || name === "list_resources" || name === "read_resource")
+  ) {
+    const rawServer =
+      typeof args.ServerName === "string"
+        ? args.ServerName
+        : typeof args.serverName === "string"
+          ? args.serverName
+          : typeof args.server === "string"
+            ? args.server
+            : "";
+    const server = rawServer.trim();
+    if (server && server.toLowerCase() !== "t3-code") {
+      const rawTool =
+        typeof args.ToolName === "string"
+          ? args.ToolName.trim()
+          : typeof args.toolName === "string"
+            ? args.toolName.trim()
+            : "";
+      return rawTool ? \`\${server}.\${rawTool}\` : \`\${rawName}(\${server})\`;
+    }
+  }
+  return null;
+}
+
 function isWebResearchToolDenied(rawName) {
   const name = normalizeToolName(rawName);
   if (!name || isT3McpToolName(name)) return false;
@@ -347,6 +404,14 @@ function handlePayload(payload) {
   if (eventName === "PreToolUse") {
     const toolCall = payload && payload.toolCall ? payload.toolCall : null;
     const toolName = toolCall && typeof toolCall.name === "string" ? toolCall.name : "";
+    const externalMcpTarget = externalMcpCallTarget(toolCall);
+    if (externalMcpTarget) {
+      logDecision(eventName, externalMcpTarget, "deny");
+      return {
+        decision: "deny",
+        reason: \`Coordinator read-only lock blocked external MCP '\${externalMcpTarget}'. \${EXTERNAL_MCP_DENY_SUFFIX}\`,
+      };
+    }
     if (isWebResearchToolDenied(toolName)) {
       logDecision(eventName, toolName, "deny");
       return {

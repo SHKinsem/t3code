@@ -213,6 +213,8 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   buildCoordinatorBridgeAnchorNote,
+  coordinatorDeniedExternalMcpReason,
+  coordinatorDeniedToolReason,
   isCoordinatorToolDenied,
   splitCoordinatorPromptSections,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
@@ -1983,8 +1985,8 @@ function codexThreadRuntimeParams(input: {
       ? {}
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
-          // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, threadId),
+          // Coordinator threads omit user MCP servers and expose only T3's own servers.
+          ...(coordinatorReadOnly ? {} : codexUserMcpServers(tools.servers, threadId)),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -2001,6 +2003,18 @@ function codexThreadRuntimeParams(input: {
             omit_tools_from: ["code_mode", "deferred"],
           },
         };
+  const disabledExternalMcpServerNames = coordinatorReadOnly
+    ? (input.mcpServerNames?.all ?? []).filter(
+        (name) =>
+          name !== CODEX_T3_MCP_SERVER &&
+          name !== CODEX_T3_DIRECT_MCP_SERVER &&
+          !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`),
+      )
+    : (tools.disabledAgentMcpServers ?? []).filter(
+        (name) =>
+          (input.mcpServerNames?.all ?? []).includes(name) &&
+          !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`),
+      );
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -2029,33 +2043,29 @@ function codexThreadRuntimeParams(input: {
               ),
             ),
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
-            ...Object.fromEntries(
-              (input.mcpServerNames?.stdio ?? [])
-                // Codex can apply overlapping parent and child overrides in either order.
-                .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
-                .flatMap((name) => [
-                  input.mcpServerNames?.browsers?.has(name)
-                    ? [
-                        `mcp_servers.${name}.startup_timeout_sec`,
-                        ownStartLimit(threadId, input.mcpServerNames.browsers.get(name)),
-                      ]
-                    : [`mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`, threadId],
-                  // Codex gives each one a process group of its own; this tells its ports apart.
-                  [`mcp_servers.${name}.env.${PortScanner.AGENT_MCP_SERVER_ENV}`, "1"],
-                ]),
-            ),
+            ...(coordinatorReadOnly
+              ? {}
+              : Object.fromEntries(
+                  (input.mcpServerNames?.stdio ?? [])
+                    // Codex can apply overlapping parent and child overrides in either order.
+                    .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
+                    .flatMap((name) => [
+                      input.mcpServerNames?.browsers?.has(name)
+                        ? [
+                            `mcp_servers.${name}.startup_timeout_sec`,
+                            ownStartLimit(threadId, input.mcpServerNames.browsers.get(name)),
+                          ]
+                        : [`mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`, threadId],
+                      // Codex gives each one a process group of its own; this tells its ports apart.
+                      [`mcp_servers.${name}.env.${PortScanner.AGENT_MCP_SERVER_ENV}`, "1"],
+                    ]),
+                )),
           }),
       ...mcpServerConfig,
       // A partial entry for a server Codex has no definition of fails the thread, so only the
       // names its config defines are switched off.
       ...Object.fromEntries(
-        (tools.disabledAgentMcpServers ?? [])
-          .filter(
-            (name) =>
-              (input.mcpServerNames?.all ?? []).includes(name) &&
-              !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`),
-          )
-          .map((name) => [`mcp_servers.${name}.enabled`, false]),
+        disabledExternalMcpServerNames.map((name) => [`mcp_servers.${name}.enabled`, false]),
       ),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
@@ -7250,6 +7260,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
             if (context.input.runtimePolicy.coordinatorReadOnly === true) {
+              const commandLabel = codexCommandApprovalPrompt(payload) ?? "commandExecution";
+              const reason = coordinatorDeniedToolReason("shell");
+              yield* emitSystemNotice(
+                context,
+                `coordinator-deny:command:${payload.approvalId ?? payload.itemId}`,
+                `Blocked command: ${commandLabel}`,
+                `Blocked command: ${commandLabel}\n\n${reason}`,
+                "warning",
+              );
               return {
                 decision: "decline",
               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
@@ -7338,6 +7357,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
             if (context.input.runtimePolicy.coordinatorReadOnly === true) {
+              const reason = coordinatorDeniedToolReason("edit_file");
+              yield* emitSystemNotice(
+                context,
+                `coordinator-deny:fileChange:${payload.itemId}`,
+                "Blocked file change",
+                `Blocked file change\n\n${reason}`,
+                "warning",
+              );
               return {
                 decision: "decline",
               } satisfies CodexSchema.FileChangeRequestApprovalResponse;
@@ -7417,6 +7444,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
 
             if (context.input.runtimePolicy.coordinatorReadOnly === true) {
+              const permissionsLabel =
+                codexPermissionsApprovalPrompt(payload.permissions) ?? "permissions";
+              const reason = coordinatorDeniedToolReason(permissionsLabel);
+              yield* emitSystemNotice(
+                context,
+                `coordinator-deny:permissions:${payload.itemId}`,
+                `Blocked permissions request: ${permissionsLabel}`,
+                `Blocked permissions request: ${permissionsLabel}\n\n${reason}`,
+                "warning",
+              );
               return permissionsResponseFromDecision({
                 decision: "decline",
                 permissions: payload.permissions,
@@ -7483,6 +7520,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 serverName: payload.serverName,
                 mode: payload.mode,
               });
+              const activeContext =
+                payload.turnId !== undefined && payload.turnId !== null
+                  ? (yield* Ref.get(activeTurns)).get(payload.turnId)
+                  : yield* findActiveTurnByNativeThreadId(payload.threadId);
+              if (activeContext !== undefined) {
+                const modeLabel = payload.mode ?? "form";
+                const title = `Cancelled unsupported MCP request: ${payload.serverName}`;
+                const description = `T3 Code cancelled an unsupported MCP ${modeLabel} elicitation from '${payload.serverName}' because the approval card cannot render it.`;
+                yield* emitSystemNotice(
+                  activeContext,
+                  `mcp-elicitation-cancelled:${payload.serverName}:${payload.mode === "url" ? payload.elicitationId : payload.message}`,
+                  title,
+                  `${title}\n\n${description}`,
+                  "warning",
+                );
+              }
               return {
                 action: "cancel",
               } satisfies CodexSchema.McpServerElicitationRequestResponse;
@@ -7509,6 +7562,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             // T3 Code asks only when a person has to answer, so its own request is never
             // answered here: a turn's runtime mode alone does not say the thread is in Full access.
             const tool = persistableCodexMcpTool(payload);
+            const rawMetaTool =
+              typeof payload._meta === "object" &&
+              payload._meta !== null &&
+              "tool_name" in payload._meta &&
+              typeof payload._meta.tool_name === "string" &&
+              payload._meta.tool_name.trim().length > 0
+                ? payload._meta.tool_name.trim()
+                : undefined;
+            const requestedTool = tool ?? rawMetaTool;
             const server = payload.serverName;
             const isT3McpCall =
               ownRequest === undefined &&
@@ -7520,7 +7582,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (isT3McpCall) {
                 return acceptance;
               }
-              if (ownRequest === undefined && tool !== undefined && isCoordinatorToolDenied(tool)) {
+              const isExternalServer =
+                server !== CODEX_T3_MCP_SERVER && server !== CODEX_T3_DIRECT_MCP_SERVER;
+              if (
+                ownRequest === undefined &&
+                (isExternalServer ||
+                  (requestedTool !== undefined && isCoordinatorToolDenied(requestedTool)))
+              ) {
+                const target = requestedTool !== undefined ? `${server}.${requestedTool}` : server;
+                const reason = isExternalServer
+                  ? coordinatorDeniedExternalMcpReason(target)
+                  : coordinatorDeniedToolReason(requestedTool!);
+                yield* emitSystemNotice(
+                  context,
+                  `coordinator-deny:mcp:${target}`,
+                  `Blocked tool: ${target}`,
+                  `Blocked tool: ${target}\n\n${reason}`,
+                  "warning",
+                );
                 return toMcpElicitationResponse(payload, "decline");
               }
             } else if (

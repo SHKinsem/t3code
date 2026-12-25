@@ -4320,4 +4320,123 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
       expect(legacyCollapsed.some((row) => row.kind === "turn-fold")).toBe(false);
     },
   );
+
+  it("keeps warning system_notice items visible outside turn folds and in Zen mode", () => {
+    const run1 = RunId.make("run-policy-warn");
+    const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+    const warningEntry = {
+      id: "warn-1",
+      kind: "work" as const,
+      createdAt: at(2),
+      entry: {
+        id: "warn-1",
+        createdAt: at(2),
+        runId: run1,
+        itemType: "system_notice" as const,
+        label: "Blocked tool: notion.notion-fetch",
+        tone: "info" as const,
+        projectedItem: {
+          position: 1,
+          visibility: "local" as const,
+          sourceThreadId: "thread-1" as never,
+          sourceItemId: "item-warn-1" as never,
+          item: {
+            id: "item-warn-1" as never,
+            threadId: "thread-1" as never,
+            runId: run1,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "system_notice" as const,
+            level: "warning" as const,
+            status: "completed" as const,
+            title: "Blocked tool: notion.notion-fetch",
+            message: "Blocked tool: notion.notion-fetch",
+            startedAt: DateTime.makeUnsafe(at(2)),
+            completedAt: DateTime.makeUnsafe(at(2)),
+            updatedAt: DateTime.makeUnsafe(at(2)),
+          },
+        },
+      },
+    };
+    const timelineEntries = [
+      {
+        id: "u1",
+        kind: "message" as const,
+        createdAt: at(0),
+        message: {
+          id: "u1" as never,
+          role: "user" as const,
+          text: "Check Notion",
+          runId: run1,
+          createdAt: at(0),
+          updatedAt: at(0),
+          streaming: false,
+        },
+      },
+      {
+        id: "w1",
+        kind: "work" as const,
+        createdAt: at(1),
+        entry: {
+          id: "w1",
+          createdAt: at(1),
+          runId: run1,
+          label: "Read file",
+          tone: "tool" as const,
+        },
+      },
+      warningEntry,
+      {
+        id: "a1",
+        kind: "message" as const,
+        createdAt: at(4),
+        message: {
+          id: "a1" as never,
+          role: "assistant" as const,
+          text: "Delegated to worker.",
+          runId: run1,
+          createdAt: at(4),
+          updatedAt: at(4),
+          streaming: false,
+        },
+      },
+    ];
+    const latestRun = {
+      runId: run1,
+      status: "completed" as const,
+      startedAt: at(0),
+      completedAt: at(4),
+    };
+    const showAllRows = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      toolCallVisibility: "showAll",
+    });
+    expect(
+      showAllRows.some(
+        (row) => row.kind === "work" && row.groupedEntries.some((entry) => entry.id === "warn-1"),
+      ),
+    ).toBe(true);
+
+    const zenRows = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      toolCallVisibility: "zen",
+    });
+    expect(
+      zenRows.some(
+        (row) => row.kind === "work" && row.groupedEntries.some((entry) => entry.id === "warn-1"),
+      ),
+    ).toBe(true);
+  });
 });

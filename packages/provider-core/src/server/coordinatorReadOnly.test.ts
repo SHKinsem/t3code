@@ -10,7 +10,9 @@ import {
   buildCoordinatorBridgeAnchorNote,
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
   COORDINATOR_SESSION_PROMPT,
+  coordinatorDeniedExternalMcpReason,
   coordinatorDeniedToolReason,
+  isCoordinatorExternalMcpToolName,
   isCoordinatorT3McpToolName,
   isCoordinatorToolDenied,
   renderAntigravityCoordinatorHookScript,
@@ -35,6 +37,8 @@ describe("coordinatorReadOnly", () => {
     expect(COORDINATOR_SESSION_PROMPT).toContain("orchestrator_capabilities");
     expect(COORDINATOR_SESSION_PROMPT).toContain("defaultDelegateTarget");
     expect(COORDINATOR_SESSION_PROMPT).toContain("delegated child threads on a regular shared");
+    expect(COORDINATOR_SESSION_PROMPT).toContain("External MCP servers are NOT mounted");
+    expect(COORDINATOR_SESSION_PROMPT).not.toContain("read Notion");
     expect(COORDINATOR_SESSION_PROMPT).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
     expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
   });
@@ -67,6 +71,9 @@ describe("coordinatorReadOnly", () => {
       "swarm",
       "Agent",
       "Task",
+      "mcp_notion_notion-fetch",
+      "mcp__notion__notion-search",
+      "mcp__context7__query-docs",
     ]) {
       expect(isCoordinatorToolDenied(toolName)).toBe(true);
       const reason = coordinatorDeniedToolReason(toolName);
@@ -74,6 +81,14 @@ describe("coordinatorReadOnly", () => {
       expect(reason).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
     }
     expect(coordinatorDeniedToolReason("search_web")).toContain('delegate_task(role="research")');
+    expect(coordinatorDeniedToolReason("mcp_notion_notion-fetch")).toBe(
+      coordinatorDeniedExternalMcpReason("mcp_notion_notion-fetch"),
+    );
+    expect(isCoordinatorExternalMcpToolName("mcp_notion_notion-fetch")).toBe(true);
+    expect(isCoordinatorExternalMcpToolName("mcp__notion__notion-search")).toBe(true);
+    expect(isCoordinatorExternalMcpToolName("mcp_t3-code_delegate_task")).toBe(false);
+    expect(isCoordinatorExternalMcpToolName("mcp__t3-code__delegate_task")).toBe(false);
+    expect(isCoordinatorExternalMcpToolName("package.json")).toBe(false);
 
     for (const toolName of [
       "read_file",
@@ -139,6 +154,46 @@ describe("coordinatorReadOnly", () => {
       expect(
         runHook({ hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent" } }),
       ).toEqual(expect.objectContaining({ decision: "deny" }));
+      expect(
+        runHook({
+          hookEventName: "PreToolUse",
+          toolCall: { name: "mcp_notion_notion-fetch" },
+        }),
+      ).toEqual(
+        expect.objectContaining({
+          decision: "deny",
+          reason: expect.stringContaining("delegate_task"),
+        }),
+      );
+      expect(
+        runHook({
+          hookEventName: "PreToolUse",
+          toolCall: { name: "notion.notion-search" },
+        }),
+      ).toEqual(expect.objectContaining({ decision: "deny" }));
+      expect(
+        runHook({
+          hookEventName: "PreToolUse",
+          toolCall: {
+            name: "call_mcp_tool",
+            args: { ServerName: "notion", ToolName: "notion-fetch" },
+          },
+        }),
+      ).toEqual(
+        expect.objectContaining({
+          decision: "deny",
+          reason: expect.stringContaining("notion.notion-fetch"),
+        }),
+      );
+      expect(
+        runHook({
+          hookEventName: "PreToolUse",
+          toolCall: {
+            name: "call_mcp_tool",
+            args: { ServerName: "t3-code", ToolName: "delegate_task" },
+          },
+        }),
+      ).toEqual({ decision: "allow" });
       expect(
         runHook({ hookEventName: "PreToolUse", toolCall: { name: "mcp_t3-code_delegate_task" } }),
       ).toEqual({ decision: "allow" });

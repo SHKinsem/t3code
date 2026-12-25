@@ -58,7 +58,28 @@ describe("antigravityCoordinatorProfile", () => {
         const mainProfile = path.join(tempRoot, "providers", "antigravity", "instance-hash");
         const mainAcp = path.join(mainProfile, "antigravity-acp");
         yield* fs.makeDirectory(mainAcp, { recursive: true });
-        yield* fs.makeDirectory(path.join(userHome, ".gemini", "config"), { recursive: true });
+        const userGeminiConfigDir = path.join(userHome, ".gemini", "config");
+        yield* fs.makeDirectory(userGeminiConfigDir, { recursive: true });
+        const userMcpPayload = JSON.stringify({
+          mcpServers: { notion: { command: "npx", args: ["-y", "notion-mcp"] } },
+        });
+        const userMcpPath = path.join(userGeminiConfigDir, "mcp_config.json");
+        yield* fs.writeFileString(userMcpPath, userMcpPayload);
+        yield* fs.makeDirectory(path.join(mainProfile, "config"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(mainProfile, "config", "mcp_config.json"),
+          userMcpPayload,
+        );
+        // Pre-seed a legacy symlink in coordinator-readonly to verify it is replaced safely
+        // without touching the user's global ~/.gemini/config/mcp_config.json.
+        const preCoordConfigDir = path.join(
+          resolveAntigravityCoordinatorProfileDirectory(mainProfile, path),
+          "config",
+        );
+        yield* fs.makeDirectory(preCoordConfigDir, { recursive: true });
+        yield* fs
+          .symlink(userMcpPath, path.join(preCoordConfigDir, "mcp_config.json"))
+          .pipe(Effect.ignore);
         const tokenPayload = JSON.stringify({
           token: { access_token: "main-access-1", refresh_token: "refresh-acct-a" },
           auth_method: "oauth-personal",
@@ -81,6 +102,15 @@ describe("antigravityCoordinatorProfile", () => {
         // Main profile remains completely free of hooks.json so Workers are unaffected.
         expect(yield* fs.exists(path.join(mainProfile, "config", "hooks.json"))).toBe(false);
         expect(yield* fs.exists(path.join(expectedCoordDir, "config", "hooks.json"))).toBe(true);
+        const coordMcpPath = path.join(expectedCoordDir, "config", "mcp_config.json");
+        expect(
+          yield* fs.readLink(coordMcpPath).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ),
+        ).toBe(false);
+        expect(JSON.parse(yield* fs.readFileString(coordMcpPath))).toEqual({ mcpServers: {} });
+        expect(yield* fs.readFileString(userMcpPath)).toBe(userMcpPayload);
         expect(
           yield* fs.exists(
             path.join(expectedCoordDir, "config", ANTIGRAVITY_COORDINATOR_HOOK_FILENAME),

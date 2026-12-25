@@ -5486,4 +5486,55 @@ describe("AcpAdapter", () => {
         assert.notInclude(confirmedPrompts[1], "<t3_code_instructions>");
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect.each(["cancelled", "end_turn"] as const)(
+    "emits a warning system_notice on policy auto-deny, falls back to reject_always, and fails a zero-reply %s abort",
+    (stopReason) =>
+      Effect.gen(function* () {
+        let permissionResponse: EffectAcpSchema.RequestPermissionResponse | undefined;
+        const acp = yield* openAcpHarness({
+          flavor: {
+            permissionDisposition: () => "deny",
+            permissionDenialReason: () => ({
+              toolLabel: "notion.notion-fetch",
+              reason: "External MCP blocked; use delegate_task.",
+            }),
+          },
+          runtime: {
+            onPrompt: Effect.fn("policyDeny.onPrompt")(function* (_p, _o, ctrl) {
+              permissionResponse = yield* ctrl.requestPermission({
+                sessionId: SESSION_ID,
+                toolCall: {
+                  toolCallId: "deny-1",
+                  title: "MCP Tool notion-fetch",
+                  kind: "execute",
+                },
+                options: [
+                  { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+                  { optionId: "reject-always", name: "Always Reject", kind: "reject_always" },
+                ],
+              });
+              return { stopReason };
+            }),
+          },
+        });
+        const turn = yield* acp.thread.startTurn("Check Notion.");
+        const terminal = yield* turn.awaitTerminal();
+        assert.deepEqual(permissionResponse?.outcome, {
+          outcome: "selected",
+          optionId: "reject-always",
+        });
+        const warnings = acp
+          .items()
+          .flatMap((item) =>
+            item.type === "system_notice" && item.level === "warning" ? [item] : [],
+          );
+        assert.isAbove(warnings.length, 0);
+        assert.include(warnings[0]?.message ?? "", "notion.notion-fetch");
+        assert.include(warnings[0]?.message ?? "", "delegate_task");
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, "policy_denied");
+        assert.include(terminal.failure?.message ?? "", "notion.notion-fetch");
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

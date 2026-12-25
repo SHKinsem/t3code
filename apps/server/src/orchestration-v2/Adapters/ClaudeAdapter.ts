@@ -241,6 +241,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
+  hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -273,6 +274,7 @@ import {
   buildCoordinatorBridgeAnchorNote,
   CLAUDE_COORDINATOR_DISALLOWED_TOOLS,
   COORDINATOR_SESSION_PROMPT,
+  coordinatorDeniedExternalMcpReason,
   coordinatorDeniedToolReason,
   isCoordinatorT3McpToolName,
   isCoordinatorToolDenied,
@@ -2933,6 +2935,7 @@ export function makeClaudeQueryOptions(input: {
    */
   readonly claudeInChrome?: boolean;
   readonly coordinatorReadOnly?: boolean;
+  readonly managedMcpConfig?: boolean;
   readonly isDelegatedWorker?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
@@ -3034,12 +3037,13 @@ export function makeClaudeQueryOptions(input: {
     input.mcpServers !== undefined &&
     input.deviceToolsAvailable === true;
   const environment =
-    input.coordinatorReadOnly !== true &&
-    input.claudeInChrome === true &&
-    browserInstructions &&
-    input.environment !== undefined
-      ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
-      : input.environment;
+    input.coordinatorReadOnly === true
+      ? input.environment === undefined
+        ? undefined
+        : { ...input.environment, ENABLE_CLAUDEAI_MCP_SERVERS: "false" }
+      : input.claudeInChrome === true && browserInstructions && input.environment !== undefined
+        ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
+        : input.environment;
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
   const effectivePermissionMode =
     input.coordinatorReadOnly === true
@@ -3093,6 +3097,10 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    // Exclude user/project/plugin MCP configs in Coordinator mode; omit when managed-mcp.json forbids the flag.
+    ...(input.coordinatorReadOnly === true && input.managedMcpConfig !== true
+      ? { strictMcpConfig: true }
+      : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -3243,6 +3251,7 @@ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
+  readonly coordinatorReadOnly?: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
@@ -3259,10 +3268,14 @@ export function claudeMcpQueryOverrides(input: {
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
+  // Coordinator mode exposes only T3's own MCP server and omits all external user servers.
+  const { disabledAgentMcpServers: _disabledAgentMcpServers, ...toolsWithoutAgentMcp } = tools;
+  const effectiveTools: McpProviderSession.McpProviderSessionTools =
+    input.coordinatorReadOnly === true ? { ...toolsWithoutAgentMcp, servers: [] } : tools;
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
-      ...claudeUserMcpServers(tools.servers),
+      ...(input.coordinatorReadOnly === true ? {} : claudeUserMcpServers(tools.servers)),
       [CLAUDE_T3_MCP_SERVER]: {
         type: "http",
         url: session.endpoint,
@@ -3272,7 +3285,7 @@ export function claudeMcpQueryOverrides(input: {
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
     },
-    ...claudeToolSwitchSettings(tools),
+    ...claudeToolSwitchSettings(effectiveTools),
   };
 }
 
@@ -15346,12 +15359,68 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           if (context.input.runtimePolicy.coordinatorReadOnly === true) {
+            const emitCoordinatorBlockNotice = Effect.fnUntraced(function* (
+              blockedToolLabel: string,
+              reason: string,
+            ) {
+              const nativeItemId = `${context.nativeTurnId}:policy-deny:${nativeRequestId}`;
+              const now = yield* DateTime.now;
+              yield* emitProviderEvent({
+                type: "turn_item.updated",
+                driver: CLAUDE_PROVIDER,
+                turnItem: {
+                  id: idAllocator.derive.turnItemFromProviderItem({
+                    driver: CLAUDE_PROVIDER,
+                    nativeItemId,
+                  }),
+                  threadId: context.input.threadId,
+                  runId: context.input.runId,
+                  nodeId: context.input.rootNodeId,
+                  providerThreadId: context.input.providerThread.id,
+                  providerTurnId: context.providerTurnId,
+                  nativeItemRef: {
+                    driver: CLAUDE_PROVIDER,
+                    nativeId: nativeItemId,
+                    strength: "weak",
+                  },
+                  parentItemId: null,
+                  ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+                  type: "system_notice",
+                  level: "warning",
+                  status: "completed",
+                  title: `Blocked tool: ${blockedToolLabel}`,
+                  message: `Blocked tool: ${blockedToolLabel}\n\n${reason}`,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              });
+            });
             if (isCoordinatorToolDenied(toolName)) {
+              const reason = coordinatorDeniedToolReason(toolName);
+              yield* emitCoordinatorBlockNotice(toolName, reason);
               return {
                 behavior: "deny",
-                message: coordinatorDeniedToolReason(toolName),
+                message: reason,
                 toolUseID: callbackOptions.toolUseID,
               } satisfies PermissionResult;
+            }
+            if (toolName === "ListMcpResourcesTool" || toolName === "ReadMcpResourceTool") {
+              const server = inputRecordValue(nativeToolInput, "server");
+              if (
+                typeof server === "string" &&
+                server.trim().length > 0 &&
+                server.trim().toLowerCase() !== CLAUDE_T3_MCP_SERVER
+              ) {
+                const target = `${toolName}(${server.trim()})`;
+                const reason = coordinatorDeniedExternalMcpReason(target);
+                yield* emitCoordinatorBlockNotice(target, reason);
+                return {
+                  behavior: "deny",
+                  message: reason,
+                  toolUseID: callbackOptions.toolUseID,
+                } satisfies PermissionResult;
+              }
             }
             if (
               isCoordinatorT3McpToolName(toolName) ||
@@ -15509,10 +15578,87 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 activeTurn: context !== null,
               },
             );
+            if (context !== null) {
+              const nativeItemId = `${context.nativeTurnId}:elicitation-cancelled:${callbackOptions.requestId}`;
+              const now = yield* DateTime.now;
+              const modeLabel = request.mode ?? "form";
+              const title = `Cancelled unsupported MCP request: ${request.serverName}`;
+              const description = `T3 Code cancelled an unsupported MCP ${modeLabel} elicitation from '${request.serverName}' because the approval card cannot render it.`;
+              yield* emitProviderEvent({
+                type: "turn_item.updated",
+                driver: CLAUDE_PROVIDER,
+                turnItem: {
+                  id: idAllocator.derive.turnItemFromProviderItem({
+                    driver: CLAUDE_PROVIDER,
+                    nativeItemId,
+                  }),
+                  threadId: context.input.threadId,
+                  runId: context.input.runId,
+                  nodeId: context.input.rootNodeId,
+                  providerThreadId: context.input.providerThread.id,
+                  providerTurnId: context.providerTurnId,
+                  nativeItemRef: {
+                    driver: CLAUDE_PROVIDER,
+                    nativeId: nativeItemId,
+                    strength: "weak",
+                  },
+                  parentItemId: null,
+                  ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+                  type: "system_notice",
+                  level: "warning",
+                  status: "completed",
+                  title,
+                  message: `${title}\n\n${description}`,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              });
+            }
             // No card was shown, so the user made no choice. MCP reserves
             // "decline" for an explicit no; "cancel" tells the server the
             // request was dismissed and may be asked another way.
             return { action: "cancel" } satisfies ElicitationResult;
+          }
+          if (
+            context.input.runtimePolicy.coordinatorReadOnly === true &&
+            request.serverName !== CLAUDE_T3_MCP_SERVER
+          ) {
+            const nativeItemId = `${context.nativeTurnId}:elicitation-denied:${callbackOptions.requestId}`;
+            const now = yield* DateTime.now;
+            const title = `Blocked external MCP request: ${request.serverName}`;
+            const reason = coordinatorDeniedExternalMcpReason(request.serverName);
+            yield* emitProviderEvent({
+              type: "turn_item.updated",
+              driver: CLAUDE_PROVIDER,
+              turnItem: {
+                id: idAllocator.derive.turnItemFromProviderItem({
+                  driver: CLAUDE_PROVIDER,
+                  nativeItemId,
+                }),
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                nodeId: context.input.rootNodeId,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef: {
+                  driver: CLAUDE_PROVIDER,
+                  nativeId: nativeItemId,
+                  strength: "weak",
+                },
+                parentItemId: null,
+                ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+                type: "system_notice",
+                level: "warning",
+                status: "completed",
+                title,
+                message: `${title}\n\n${reason}`,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            });
+            return { action: "decline" } satisfies ElicitationResult;
           }
           // T3's own tools leave what they ask with the thread's MCP session while they wait.
           // A request is T3's when it is one of those, whatever a server calls itself.
@@ -16002,6 +16148,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             mcpSession,
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
+            coordinatorReadOnly: queryPolicy.coordinatorReadOnly === true,
             ...(queryPolicy.allowedTools === undefined
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
@@ -16219,7 +16366,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           // Read before closing the live process so a bad path leaves it running.
-          const [appendSystemPromptFileText, startupEnvSettings, claudeInChrome] =
+          const [appendSystemPromptFileText, startupEnvSettings, claudeInChrome, managedMcpConfig] =
             yield* Effect.all(
               [
                 readClaudeAppendSystemPromptFile({
@@ -16233,6 +16380,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   mcpSession?.capabilities?.has("preview") === true,
                   turnInput.runtimePolicy.cwd,
                 ),
+                queryPolicy.coordinatorReadOnly === true
+                  ? hasClaudeManagedMcpConfig().pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(HostProcess.Platform, hostPlatform),
+                    )
+                  : Effect.succeed(false),
               ],
               { concurrency: "unbounded" },
             );
@@ -16312,7 +16465,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(queryPolicy.disallowedTools === undefined
               ? {}
               : { disallowedTools: queryPolicy.disallowedTools }),
-            ...(queryPolicy.coordinatorReadOnly === true ? { coordinatorReadOnly: true } : {}),
+            ...(queryPolicy.coordinatorReadOnly === true
+              ? { coordinatorReadOnly: true, managedMcpConfig }
+              : {}),
             ...(queryPolicy.coordinatorReadOnly !== true &&
             isDelegatedAppThread(turnInput.appThread)
               ? { isDelegatedWorker: true }

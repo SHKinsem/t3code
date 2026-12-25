@@ -1069,8 +1069,10 @@ export const layer: Layer.Layer<
                   },
                 ]
               : []),
-            // Codex reports a hook that stops the turn as completed; keep its reason visible.
-            ...(input.terminal.status === "completed" && input.terminal.reason !== undefined
+            // Codex reports a hook that stops the turn as completed; unexpected provider
+            // cancellations also settle with no failure item, so surface both as visible warnings.
+            ...((input.terminal.status === "completed" && input.terminal.reason !== undefined) ||
+            input.terminal.status === "cancelled"
               ? [
                   {
                     id: yield* allocateEventId(),
@@ -1094,13 +1096,18 @@ export const layer: Layer.Layer<
                       parentItemId: null,
                       ordinal: input.run.ordinal * 100 + 98,
                       status: "completed" as const,
-                      title: "Stopped by the provider",
+                      title:
+                        input.terminal.status === "cancelled"
+                          ? "Cancelled by the provider"
+                          : "Stopped by the provider",
                       startedAt: completedAt,
                       completedAt,
                       updatedAt: completedAt,
                       type: "system_notice" as const,
                       level: "warning" as const,
-                      message: input.terminal.reason,
+                      message:
+                        input.terminal.reason ??
+                        "The provider cancelled this turn without a stop request.",
                     },
                   },
                 ]

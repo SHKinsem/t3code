@@ -495,6 +495,7 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   readonly userHome: string;
   readonly platform: NodeJS.Platform;
   readonly linkSkillDirectories: boolean;
+  readonly excludeUserMcpConfig?: boolean;
 }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -527,7 +528,10 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
       if (parentDir !== input.profileDirectory && (yield* isSymlink(fs, parentDir))) return;
       const retireSkillLink =
         !input.linkSkillDirectories && (link === links[0] || link === links[1]);
-      if (retireSkillLink || !(yield* fs.exists(target))) {
+      const retireMcpLink =
+        input.excludeUserMcpConfig === true &&
+        link === path.join(input.profileDirectory, "config", "mcp_config.json");
+      if (retireSkillLink || retireMcpLink || !(yield* fs.exists(target))) {
         // We create absolute links. Normalizing a custom link can collapse ".." across a symlink.
         const previous = yield* fs.readLink(link).pipe(Effect.option);
         if (Option.isSome(previous) && previous.value === target) yield* fs.remove(link);
@@ -575,6 +579,7 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
     readonly profileDirectory: string;
     readonly userHome: string;
     readonly clearLegacySkillsCopy: boolean;
+    readonly excludeUserMcpConfig?: boolean;
   }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -586,8 +591,10 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       ...Option.getOrElse(decodeRuleCopies(manifestText), () => ({})),
     };
     if (input.clearLegacySkillsCopy) delete copies["config/skills.json"];
+    if (input.excludeUserMcpConfig === true) delete copies["config/mcp_config.json"];
     for (const segments of antigravityUserConfigFiles) {
       const key = segments.join("/");
+      if (input.excludeUserMcpConfig === true && key === "config/mcp_config.json") continue;
       const link = path.join(input.profileDirectory, ...segments);
       const target = path.join(input.userHome, ".gemini", ...segments);
       yield* Effect.gen(function* () {
@@ -640,6 +647,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  readonly excludeUserMcpConfig?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -775,12 +783,14 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     userHome,
     platform,
     linkSkillDirectories: skillsSync !== "synced",
+    ...(input.excludeUserMcpConfig === true ? { excludeUserMcpConfig: true } : {}),
   });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({
       profileDirectory: geminiHome,
       userHome,
       clearLegacySkillsCopy: skillsSync !== "failed",
+      ...(input.excludeUserMcpConfig === true ? { excludeUserMcpConfig: true } : {}),
     });
   }
   return profile;

@@ -523,17 +523,35 @@ export function isThreadWokeUnseen(input: {
 }
 
 /**
- * Whether the latest run failed after the user last saw the thread. Only the run dates the
- * failure, since the shell's updatedAt also moves on renames. A failed run without a
- * completion time, from older data, is dated by its start.
+ * A started run the provider cancelled without a user Stop request needs attention,
+ * unlike a queued run cancelled before starting (`startedAt === null`) or a user-stopped run.
+ */
+export function isUnexpectedlyCancelledRun(
+  thread: Pick<EnvironmentThreadShell, "latestRun"> & {
+    readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunStopRequested"> | undefined;
+  },
+): boolean {
+  const run = thread.latestRun;
+  return (
+    run?.status === "cancelled" &&
+    run.startedAt != null &&
+    thread.source?.latestRunStopRequested !== true
+  );
+}
+
+/**
+ * Whether the latest run failed (or was unexpectedly cancelled by the provider) after the user
+ * last saw the thread. Only the run dates the failure, since the shell's updatedAt also moves on
+ * renames. A failed run without a completion time, from older data, is dated by its start.
  */
 export function hasUnseenRunFailure(
   thread: Pick<EnvironmentThreadShell, "latestRun"> & {
     readonly lastVisitedAt?: string | null | undefined;
+    readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunStopRequested"> | undefined;
   },
 ): boolean {
   const run = thread.latestRun;
-  if (run?.status !== "failed") return false;
+  if (!run || (run.status !== "failed" && !isUnexpectedlyCancelledRun(thread))) return false;
   if (!thread.lastVisitedAt) return true;
   const failedAtMs = Date.parse(run.completedAt ?? run.startedAt ?? run.requestedAt ?? "");
   const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);
