@@ -3388,7 +3388,8 @@ it.effect(
           providerInstanceId: modelSelection.instanceId,
         });
 
-        // 1) Initial authorization on a Coordinator thread strips external MCP servers and registers no gateway routes.
+        // 1) Initial authorization and credential reuse on a Coordinator thread strip external MCP
+        // servers and register no gateway routes.
         const coordThreadId = ThreadId.make("thread-psm-coordinator-initial");
         const baseCoordEvent = yield* makeThreadCreatedEvent({
           idAllocator,
@@ -3416,8 +3417,22 @@ it.effect(
         assert.isFalse(yield* gateway.routes(coordThreadId, "notion"));
         assert.notInclude(yield* gateway.threadsOffering("notion"), coordThreadId);
 
-        // 2) Regular thread registers an external gateway route; promoting it to Coordinator and reusing
-        // its credential must strip tools.servers and revoke the live gateway route.
+        yield* manager.detach({ providerSessionId, threadId: coordThreadId });
+        yield* manager.open({
+          threadId: coordThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const reusedCoordSession = yield* mcpSessions.read(coordThreadId);
+        assert.equal(reusedCoordSession?.providerSessionId, coordSession?.providerSessionId);
+        assert.deepEqual(reusedCoordSession?.tools?.servers, []);
+        assert.isUndefined(reusedCoordSession?.mcpProject);
+        assert.isFalse(yield* gateway.routes(coordThreadId, "notion"));
+
+        // 2) Regular thread registers an external gateway route; promoting it to Coordinator must
+        // rotate its MCP credential (since `coordinator` changed from false to true), strip
+        // tools.servers, and revoke the live gateway route.
         const promotedThreadId = ThreadId.make("thread-psm-promoted-reuse");
         yield* eventSink.write({
           events: [
@@ -3441,7 +3456,7 @@ it.effect(
         );
         assert.isTrue(yield* gateway.routes(promotedThreadId, "notion"));
 
-        // Promote thread to Coordinator and re-attach so prepareMcpSession takes the credential-reuse branch.
+        // Promote thread to Coordinator and re-attach so prepareMcpSession rotates the credential.
         const promotedThread = yield* projectionStore.getThread(promotedThreadId);
         yield* eventSink.write({
           events: [
@@ -3462,7 +3477,8 @@ it.effect(
           runtimePolicy,
         });
         const afterPromote = yield* mcpSessions.read(promotedThreadId);
-        assert.equal(afterPromote?.providerSessionId, beforePromote?.providerSessionId);
+        assert.isDefined(afterPromote?.providerSessionId);
+        assert.notEqual(afterPromote?.providerSessionId, beforePromote?.providerSessionId);
         assert.deepEqual(afterPromote?.tools?.servers, []);
         assert.isUndefined(afterPromote?.mcpProject);
         assert.isFalse(yield* gateway.routes(promotedThreadId, "notion"));

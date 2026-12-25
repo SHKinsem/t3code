@@ -387,7 +387,7 @@ function isNotSymlinkReadLinkError(error: PlatformError.PlatformError): boolean 
   );
 }
 
-export function canonicalManagedPathKey(
+function canonicalManagedPathKey(
   filePath: string,
   path: Pick<Path.Path, "resolve">,
   platform: NodeJS.Platform,
@@ -396,7 +396,7 @@ export function canonicalManagedPathKey(
   return platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-export const inspectManagedPathEntry = Effect.fnUntraced(function* (
+const inspectManagedPathEntry = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   targetPath: string,
   label = "Antigravity profile",
