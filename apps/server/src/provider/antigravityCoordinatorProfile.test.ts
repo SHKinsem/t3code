@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 
 import {
   ANTIGRAVITY_COORDINATOR_HOOK_FILENAME,
@@ -545,4 +546,191 @@ describe("antigravityCoordinatorProfile", () => {
         expect(yield* fs.readFileString(hostHooksPath)).toBe(hostHooksPayload);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.live(
+    "fails closed with AcpTransportError when Windows EPERM exhausts retries during OAuth credential replacement",
+    () =>
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* realFs.makeTempDirectoryScoped({
+          prefix: "t3-agy-coord-eperm-replace-",
+        });
+        const userHome = path.join(tempRoot, "home");
+        const mainProfile = path.join(tempRoot, "providers", "antigravity", "inst-eperm-replace");
+        const mainAcpDir = path.join(mainProfile, "antigravity-acp");
+        const coordDir = resolveAntigravityCoordinatorProfileDirectory(mainProfile, path);
+        const coordAcpDir = path.join(coordDir, "antigravity-acp");
+        yield* realFs.makeDirectory(mainAcpDir, { recursive: true });
+        yield* realFs.makeDirectory(coordAcpDir, { recursive: true });
+
+        const oldAccountToken = JSON.stringify({
+          token: { access_token: "acct-a-access", refresh_token: "refresh-acct-a" },
+          auth_method: "oauth-personal",
+        });
+        const newAccountToken = JSON.stringify({
+          token: { access_token: "acct-b-access", refresh_token: "refresh-acct-b" },
+          auth_method: "oauth-personal",
+        });
+        const coordTokenPath = path.join(coordAcpDir, "antigravity-oauth-token");
+        yield* realFs.writeFileString(
+          path.join(mainAcpDir, "antigravity-oauth-token"),
+          newAccountToken,
+        );
+        yield* realFs.writeFileString(coordTokenPath, oldAccountToken);
+
+        let renameAttempts = 0;
+        const lockedRenameFs: FileSystem.FileSystem = {
+          ...realFs,
+          rename: (oldPath, newPath) => {
+            if (path.resolve(newPath) === path.resolve(coordTokenPath)) {
+              renameAttempts += 1;
+              return Effect.fail(simulatedFsError("PermissionDenied", "rename", newPath, "EPERM"));
+            }
+            return realFs.rename(oldPath, newPath);
+          },
+        };
+
+        const err = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: mainProfile,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, lockedRenameFs), Effect.flip);
+
+        expect(err._tag).toBe("AcpTransportError");
+        expect(renameAttempts).toBe(21);
+        expect(yield* realFs.readFileString(coordTokenPath)).toBe(oldAccountToken);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "fails closed with AcpTransportError when stale credential or marker removal hits EPERM, while allowing legitimate NotFound",
+    () =>
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* realFs.makeTempDirectoryScoped({
+          prefix: "t3-agy-coord-eperm-remove-",
+        });
+        const userHome = path.join(tempRoot, "home");
+
+        // Case 1: Stale OAuth credential removal fails with EPERM -> fail closed
+        const main1 = path.join(tempRoot, "providers", "antigravity", "inst-eperm-remove-token");
+        const coordAcp1 = path.join(
+          resolveAntigravityCoordinatorProfileDirectory(main1, path),
+          "antigravity-acp",
+        );
+        yield* realFs.makeDirectory(coordAcp1, { recursive: true });
+        const staleTokenPath = path.join(coordAcp1, "antigravity-oauth-token");
+        const staleTokenPayload = JSON.stringify({
+          token: { access_token: "stale-access", refresh_token: "refresh-stale" },
+          auth_method: "oauth-personal",
+        });
+        yield* realFs.writeFileString(staleTokenPath, staleTokenPayload);
+        const failTokenRemoveFs: FileSystem.FileSystem = {
+          ...realFs,
+          remove: (targetPath, options) =>
+            path.resolve(targetPath) === path.resolve(staleTokenPath)
+              ? Effect.fail(simulatedFsError("PermissionDenied", "remove", targetPath, "EPERM"))
+              : realFs.remove(targetPath, options),
+        };
+        const tokenRemoveErr = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main1,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, failTokenRemoveFs), Effect.flip);
+        expect(tokenRemoveErr._tag).toBe("AcpTransportError");
+        expect(yield* realFs.readFileString(staleTokenPath)).toBe(staleTokenPayload);
+
+        // Case 2: Stale OAuth marker removal fails with EPERM -> fail closed
+        const main2 = path.join(tempRoot, "providers", "antigravity", "inst-eperm-remove-marker");
+        const coordAcp2 = path.join(
+          resolveAntigravityCoordinatorProfileDirectory(main2, path),
+          "antigravity-acp",
+        );
+        yield* realFs.makeDirectory(coordAcp2, { recursive: true });
+        const staleMarkerPath = path.join(coordAcp2, "antigravity-oauth-token-unified-session");
+        yield* realFs.writeFileString(staleMarkerPath, "1\n");
+        const failMarkerRemoveFs: FileSystem.FileSystem = {
+          ...realFs,
+          remove: (targetPath, options) =>
+            path.resolve(targetPath) === path.resolve(staleMarkerPath)
+              ? Effect.fail(simulatedFsError("PermissionDenied", "remove", targetPath, "EPERM"))
+              : realFs.remove(targetPath, options),
+        };
+        const markerRemoveErr = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main2,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, failMarkerRemoveFs), Effect.flip);
+        expect(markerRemoveErr._tag).toBe("AcpTransportError");
+        expect(yield* realFs.readFileString(staleMarkerPath)).toBe("1\n");
+
+        // Case 3: Legitimate empty host profile (no host credentials) starts cleanly
+        const main3 = path.join(tempRoot, "providers", "antigravity", "inst-empty-host");
+        const expectedCoord3 = resolveAntigravityCoordinatorProfileDirectory(main3, path);
+        const profile3 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main3,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        });
+        expect(profile3.geminiHome).toBe(expectedCoord3);
+
+        // Case 4: Target already gone (NotFound) during stale credential & marker cleanup starts cleanly
+        const main4 = path.join(tempRoot, "providers", "antigravity", "inst-notfound-cleanup");
+        const expectedCoord4 = resolveAntigravityCoordinatorProfileDirectory(main4, path);
+        const coordAcp4 = path.join(expectedCoord4, "antigravity-acp");
+        yield* realFs.makeDirectory(coordAcp4, { recursive: true });
+        const vanishedTokenPath = path.join(coordAcp4, "antigravity-oauth-token");
+        const vanishedMarkerPath = path.join(coordAcp4, "antigravity-oauth-token-unified-session");
+        yield* realFs.writeFileString(vanishedTokenPath, staleTokenPayload);
+        yield* realFs.writeFileString(vanishedMarkerPath, "1\n");
+        const vanishedTargets = new Set([
+          path.resolve(vanishedTokenPath),
+          path.resolve(vanishedMarkerPath),
+        ]);
+        let notFoundRemovals = 0;
+        const notFoundRemoveFs: FileSystem.FileSystem = {
+          ...realFs,
+          remove: (targetPath, options) => {
+            if (vanishedTargets.has(path.resolve(targetPath))) {
+              notFoundRemovals += 1;
+              return realFs
+                .remove(targetPath, options)
+                .pipe(
+                  Effect.andThen(
+                    Effect.fail(simulatedFsError("NotFound", "remove", targetPath, "ENOENT")),
+                  ),
+                );
+            }
+            return realFs.remove(targetPath, options);
+          },
+        };
+        const profile4 = yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main4,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, notFoundRemoveFs));
+        expect(profile4.geminiHome).toBe(expectedCoord4);
+        expect(notFoundRemovals).toBe(2);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
+
+const simulatedFsError = (
+  _tag: "PermissionDenied" | "NotFound",
+  method: "rename" | "remove",
+  targetPath: string,
+  code: "EPERM" | "ENOENT",
+) =>
+  PlatformError.systemError({
+    _tag,
+    module: "FileSystem",
+    method,
+    pathOrDescriptor: targetPath,
+    description: `${code}: simulated ${method} failure`,
+    cause: Object.assign(new Error(`${code}: simulated ${method} failure`), { code }),
+  });

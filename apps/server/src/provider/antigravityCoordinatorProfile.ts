@@ -149,8 +149,11 @@ const readOptionalString = (fs: FileSystem.FileSystem, filePath: string) =>
 const statOptionalMtimeMs = (fs: FileSystem.FileSystem, filePath: string) =>
   fs.stat(filePath).pipe(
     Effect.map((info) => info.mtime.valueOrUndefined?.getTime()),
-    Effect.orElseSucceed(() => undefined),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
   );
+
+const removeOptionalFile = (fs: FileSystem.FileSystem, filePath: string) =>
+  fs.remove(filePath).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void));
 
 const writeSecretFileAtomically = Effect.fnUntraced(function* (input: {
   readonly fs: FileSystem.FileSystem;
@@ -220,7 +223,7 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
       const sourceText = yield* readOptionalString(fs, sourcePath);
       if (sourceText === undefined) {
         if (targetKind === "file") {
-          yield* fs.remove(targetPath, { force: true }).pipe(Effect.ignore);
+          yield* removeOptionalFile(fs, targetPath);
         }
         return;
       }
@@ -250,13 +253,13 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
         platform,
       });
     }).pipe(
-      Effect.catchIf(
-        (error) => error._tag !== "AcpTransportError",
-        (error) =>
-          Effect.logWarning("Could not sync Antigravity Coordinator credential file.", {
-            fileName,
-            error,
-          }),
+      Effect.mapError((cause) =>
+        cause._tag === "AcpTransportError"
+          ? cause
+          : coordinatorProfileError(
+              `Could not sync Antigravity Coordinator credential file '${fileName}'.`,
+              cause,
+            ),
       ),
     );
   }
@@ -276,7 +279,7 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
       const sourceText = yield* readOptionalString(fs, sourcePath);
       if (sourceText === undefined) {
         if (targetKind === "file") {
-          yield* fs.remove(targetPath, { force: true }).pipe(Effect.ignore);
+          yield* removeOptionalFile(fs, targetPath);
         }
         return;
       }
@@ -292,13 +295,13 @@ export const syncAntigravityCoordinatorCredentials = Effect.fn(
         platform,
       });
     }).pipe(
-      Effect.catchIf(
-        (error) => error._tag !== "AcpTransportError",
-        (error) =>
-          Effect.logWarning("Could not sync Antigravity Coordinator credential marker.", {
-            fileName,
-            error,
-          }),
+      Effect.mapError((cause) =>
+        cause._tag === "AcpTransportError"
+          ? cause
+          : coordinatorProfileError(
+              `Could not sync Antigravity Coordinator credential marker '${fileName}'.`,
+              cause,
+            ),
       ),
     );
   }
@@ -320,10 +323,24 @@ export const clearAntigravityCoordinatorCredentials = Effect.fn(
     coordinatorProfileDirectory,
     segments: ["antigravity-acp"],
     createMissing: false,
-  }).pipe(Effect.orElseSucceed(() => undefined));
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "Could not verify Antigravity Coordinator credential directory during sign-out.",
+        { error },
+      ).pipe(Effect.as(undefined)),
+    ),
+  );
   if (verifiedAcpDir === undefined) return;
   for (const fileName of [...ANTIGRAVITY_OAUTH_TOKEN_FILES, ...ANTIGRAVITY_OAUTH_MARKER_FILES]) {
-    yield* fs.remove(path.join(verifiedAcpDir.path, fileName), { force: true }).pipe(Effect.ignore);
+    yield* removeOptionalFile(fs, path.join(verifiedAcpDir.path, fileName)).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "Could not remove Antigravity Coordinator credential file during sign-out.",
+          { fileName, error },
+        ),
+      ),
+    );
   }
 });
 
