@@ -140,9 +140,14 @@ export class PeerLinks extends Context.Service<
     readonly unlink: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<{ readonly removed: boolean; readonly endedThere: boolean }, PeerLinkError>;
-    /** An address that answers as the linked peer, with its token, ready to call. */
+    /**
+     * An address that answers as the linked peer, with its token, ready to call.
+     * Pass `{ wakeIfUnreachable: true }` only for explicit caller-initiated operations so
+     * passive probes and background followers never wake a sleeping peer.
+     */
     readonly resolve: (
       environmentId: EnvironmentId,
+      options?: { readonly wakeIfUnreachable?: boolean | undefined },
     ) => Effect.Effect<ResolvedPeerLink, PeerLinkError>;
     /** Records the outcome of a call, so listing shows whether the peer answered last time. */
     readonly recordOutcome: (
@@ -274,8 +279,13 @@ const make = Effect.gen(function* () {
   const isOwnLoopback = yield* LoopbackHost;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   const inFlightWakes = yield* Ref.make<
-    ReadonlyMap<EnvironmentId, Deferred.Deferred<PeerLink, PeerLinkError>>
+    ReadonlyMap<EnvironmentId, Deferred.Deferred<ResolvedPeerLink, PeerLinkError>>
   >(new Map());
+
+  const readWakeCommands = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.peerLinkWakeCommands),
+    Effect.orElseSucceed((): Readonly<Record<EnvironmentId, PeerLinkWakeConfig>> => ({})),
+  );
 
   /** A fresh name for one link's token; the row records it. */
   const newSecretName = random.randomBytes(16).pipe(
@@ -679,32 +689,45 @@ const make = Effect.gen(function* () {
   const statusOf = Effect.fn("PeerLinks.statusOf")(function* (
     link: PeerLink,
     now: DateTime.Utc,
+    hasWakeCommand: boolean,
   ): Effect.fn.Return<PeerLinkSummary> {
-    if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
+    if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) {
+      return { ...link, status: "expired", hasWakeCommand };
+    }
     // A race over no addresses never settles.
-    if (link.urls.length === 0) return { ...link, status: "unreachable" };
+    if (link.urls.length === 0) return { ...link, status: "unreachable", hasWakeCommand };
     const answered = yield* Effect.raceAll(
       link.urls.map((url) =>
         answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
       ),
     ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
-    if (Option.isNone(answered)) return { ...link, status: "unreachable" };
-    return { ...(yield* withLabel(link, answered.value.label)), status: "reachable" };
+    if (Option.isNone(answered)) return { ...link, status: "unreachable", hasWakeCommand };
+    return {
+      ...(yield* withLabel(link, answered.value.label)),
+      status: "reachable",
+      hasWakeCommand,
+    };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
     const links = yield* Effect.forEach(yield* readRows, toLink);
+    const wakeCommands = yield* readWakeCommands;
     const now = yield* DateTime.now;
     if (disabled !== undefined) {
       return links.map((link) => ({
         ...link,
         status: DateTime.isLessThanOrEqualTo(link.expiresAt, now) ? "expired" : "unreachable",
         lastError: disabled,
+        hasWakeCommand: Object.hasOwn(wakeCommands, link.environmentId),
       }));
     }
-    return yield* Effect.forEach(links, (link) => statusOf(link, now), {
-      concurrency: "unbounded",
-    });
+    return yield* Effect.forEach(
+      links,
+      (link) => statusOf(link, now, Object.hasOwn(wakeCommands, link.environmentId)),
+      {
+        concurrency: "unbounded",
+      },
+    );
   });
 
   const names: PeerLinks["Service"]["names"] = Effect.gen(function* () {
@@ -732,15 +755,18 @@ const make = Effect.gen(function* () {
       const row = yield* readRow(environmentId);
       if (Option.isNone(row)) return Option.none();
       const link = yield* toLink(row.value);
+      const wakeCommands = yield* readWakeCommands;
+      const hasWakeCommand = Object.hasOwn(wakeCommands, link.environmentId);
       const now = yield* DateTime.now;
       if (disabled !== undefined) {
         return Option.some({
           ...link,
           status: DateTime.isLessThanOrEqualTo(link.expiresAt, now) ? "expired" : "unreachable",
           lastError: disabled,
+          hasWakeCommand,
         });
       }
-      return Option.some(yield* statusOf(link, now));
+      return Option.some(yield* statusOf(link, now, hasWakeCommand));
     },
   );
 
@@ -804,90 +830,90 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
-    function* (environmentId) {
-      if (disabled !== undefined) {
-        return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+  const resolveOnce = Effect.fn("PeerLinks.resolveOnce")(function* (
+    environmentId: EnvironmentId,
+  ): Effect.fn.Return<ResolvedPeerLink, PeerLinkError> {
+    if (disabled !== undefined) {
+      return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+    }
+    const notLinked = new PeerLinkError({
+      reason: "unknown_link",
+      message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
+    });
+    let row = yield* readRow(environmentId);
+    if (Option.isNone(row)) return yield* notLinked;
+    let link = yield* toLink(row.value);
+    let stored: Option.Option<Uint8Array> = Option.none();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
+        return yield* new PeerLinkError({
+          reason: "expired",
+          message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
+        });
       }
-      const notLinked = new PeerLinkError({
+      stored = yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage));
+      if (Option.isSome(stored)) break;
+      const latest = yield* readRow(environmentId);
+      // An unlink between the two reads removes the row before its secret.
+      if (Option.isNone(latest)) return yield* notLinked;
+      // A concurrent link renewal rotates the secret_name and removes the previous secret.
+      if (latest.value.secret_name !== row.value.secret_name) {
+        row = latest;
+        link = yield* toLink(row.value);
+        continue;
+      }
+      return yield* new PeerLinkError({
         reason: "unknown_link",
-        message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
+        message: `The link to ${link.label} lost its credential. Link it again.`,
       });
-      let row = yield* readRow(environmentId);
-      if (Option.isNone(row)) return yield* notLinked;
-      let link = yield* toLink(row.value);
-      let stored: Option.Option<Uint8Array> = Option.none();
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
-          return yield* new PeerLinkError({
-            reason: "expired",
-            message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
-          });
-        }
-        stored = yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage));
-        if (Option.isSome(stored)) break;
-        const latest = yield* readRow(environmentId);
-        // An unlink between the two reads removes the row before its secret.
-        if (Option.isNone(latest)) return yield* notLinked;
-        // A concurrent link renewal rotates the secret_name and removes the previous secret.
-        if (latest.value.secret_name !== row.value.secret_name) {
-          row = latest;
-          link = yield* toLink(row.value);
-          continue;
-        }
-        return yield* new PeerLinkError({
-          reason: "unknown_link",
-          message: `The link to ${link.label} lost its credential. Link it again.`,
-        });
-      }
-      if (Option.isNone(stored)) {
-        return yield* new PeerLinkError({
-          reason: "unknown_link",
-          message: `The link to ${link.label} lost its credential. Link it again.`,
-        });
-      }
-      // The token goes only to an address that still answers as this peer,
-      // so one that now answers as another machine never receives it. The
-      // addresses race, so a silent one never delays one that answers.
-      const answered =
-        link.urls.length === 0
-          ? Option.none()
-          : yield* Effect.raceAll(
-              link.urls.map((url) =>
-                answersAs(url, environmentId).pipe(
-                  Effect.flatMap(Effect.fromOption),
-                  Effect.map((peer) => ({ url, peer })),
-                ),
+    }
+    if (Option.isNone(stored)) {
+      return yield* new PeerLinkError({
+        reason: "unknown_link",
+        message: `The link to ${link.label} lost its credential. Link it again.`,
+      });
+    }
+    // The token goes only to an address that still answers as this peer,
+    // so one that now answers as another machine never receives it. The
+    // addresses race, so a silent one never delays one that answers.
+    const answered =
+      link.urls.length === 0
+        ? Option.none()
+        : yield* Effect.raceAll(
+            link.urls.map((url) =>
+              answersAs(url, environmentId).pipe(
+                Effect.flatMap(Effect.fromOption),
+                Effect.map((peer) => ({ url, peer })),
               ),
-            ).pipe(Effect.option);
-      if (Option.isNone(answered)) {
-        return yield* new PeerLinkError({
-          reason: "unreachable",
-          message: `${link.label} did not answer at ${link.urls.join(", ")}.`,
-        });
-      }
-      const { url, peer } = answered.value;
-      // A link made before the peer had to fence linked work, or a peer moved
-      // back to such a version, would carry work past those limits.
-      if (!linkLimitsHold(peer)) {
-        return yield* new PeerLinkError({
-          reason: "incompatible",
-          message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
-        });
-      }
-      return {
-        link: yield* withLabel(link, peer.label),
-        url,
-        token: new TextDecoder().decode(stored.value),
-        capabilities: peer.capabilities,
-      };
-    },
-  );
+            ),
+          ).pipe(Effect.option);
+    if (Option.isNone(answered)) {
+      return yield* new PeerLinkError({
+        reason: "unreachable",
+        message: `${link.label} did not answer at ${link.urls.join(", ")}.`,
+      });
+    }
+    const { url, peer } = answered.value;
+    // A link made before the peer had to fence linked work, or a peer moved
+    // back to such a version, would carry work past those limits.
+    if (!linkLimitsHold(peer)) {
+      return yield* new PeerLinkError({
+        reason: "incompatible",
+        message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
+      });
+    }
+    return {
+      link: yield* withLabel(link, peer.label),
+      url,
+      token: new TextDecoder().decode(stored.value),
+      capabilities: peer.capabilities,
+    };
+  });
 
   const wakeAndPoll = Effect.fn("PeerLinks.wakeAndPoll")(function* (
     link: PeerLink,
     wakeConfig: PeerLinkWakeConfig,
-  ): Effect.fn.Return<PeerLink, PeerLinkError> {
+  ): Effect.fn.Return<ResolvedPeerLink, PeerLinkError> {
     const timeoutSeconds = wakeConfig.timeoutSeconds ?? DEFAULT_PEER_LINK_WAKE_TIMEOUT_SECONDS;
     const deadlineMs = (yield* Clock.currentTimeMillis) + timeoutSeconds * 1_000;
     yield* Effect.logInfo("peer-links.wake.start", {
@@ -946,14 +972,14 @@ const make = Effect.gen(function* () {
           message: `${link.label} did not become reachable within ${timeoutSeconds}s after running the wake command.`,
         });
       }
-      const attempt = yield* resolve(link.environmentId).pipe(
+      const attempt = yield* resolveOnce(link.environmentId).pipe(
         Effect.timeoutOption(remaining),
         Effect.result,
       );
       if (Result.isSuccess(attempt)) {
         if (Option.isSome(attempt.success)) {
           yield* Effect.logInfo("peer-links.wake.ready", { environmentId: link.environmentId });
-          return attempt.success.value.link;
+          return attempt.success.value;
         }
         return yield* new PeerLinkError({
           reason: "unreachable",
@@ -974,10 +1000,82 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const wakeWithSingleFlight = Effect.fn("PeerLinks.wakeWithSingleFlight")(function* (
+    environmentId: EnvironmentId,
+    link: PeerLink,
+    wakeConfig: PeerLinkWakeConfig,
+  ): Effect.fn.Return<ResolvedPeerLink, PeerLinkError> {
+    const claimed = yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const existing = (yield* Ref.get(inFlightWakes)).get(environmentId);
+        if (existing !== undefined) {
+          return { owner: false as const, deferred: existing };
+        }
+        const deferred = yield* Deferred.make<ResolvedPeerLink, PeerLinkError>();
+        yield* Ref.update(inFlightWakes, (current) =>
+          new Map(current).set(environmentId, deferred),
+        );
+        return { owner: true as const, deferred };
+      }),
+    );
+    if (!claimed.owner) {
+      return yield* Deferred.await(claimed.deferred);
+    }
+    return yield* wakeAndPoll(link, wakeConfig).pipe(
+      Effect.onExit((exit) =>
+        Ref.update(inFlightWakes, (current) => {
+          const next = new Map(current);
+          next.delete(environmentId);
+          return next;
+        }).pipe(Effect.andThen(Deferred.done(claimed.deferred, exit)), Effect.ignore),
+      ),
+    );
+  });
+
+  const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
+    function* (environmentId, options) {
+      if (options?.wakeIfUnreachable !== true) {
+        return yield* resolveOnce(environmentId);
+      }
+      if (disabled !== undefined) {
+        return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+      }
+      const existing = (yield* Ref.get(inFlightWakes)).get(environmentId);
+      if (existing !== undefined) {
+        return yield* Deferred.await(existing);
+      }
+      const initial = yield* resolveOnce(environmentId).pipe(Effect.result);
+      if (Result.isSuccess(initial)) {
+        return initial.success;
+      }
+      if (initial.failure.reason !== "unreachable") {
+        return yield* initial.failure;
+      }
+      const row = yield* readRow(environmentId);
+      if (Option.isNone(row)) return yield* initial.failure;
+      const link = yield* toLink(row.value);
+      const wakeCommands = yield* readWakeCommands;
+      const wakeConfig = Object.hasOwn(wakeCommands, environmentId)
+        ? wakeCommands[environmentId]
+        : undefined;
+      if (wakeConfig === undefined) {
+        return yield* initial.failure;
+      }
+      return yield* wakeWithSingleFlight(environmentId, link, wakeConfig);
+    },
+  );
+
   const ensureReachable: PeerLinks["Service"]["ensureReachable"] = Effect.fn(
     "PeerLinks.ensureReachable",
   )(function* (environmentId) {
-    const initial = yield* resolve(environmentId).pipe(Effect.result);
+    if (disabled !== undefined) {
+      return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+    }
+    const existing = (yield* Ref.get(inFlightWakes)).get(environmentId);
+    if (existing !== undefined) {
+      return { link: (yield* Deferred.await(existing)).link, woke: true };
+    }
+    const initial = yield* resolveOnce(environmentId).pipe(Effect.result);
     if (Result.isSuccess(initial)) {
       return { link: initial.success.link, woke: false };
     }
@@ -987,40 +1085,18 @@ const make = Effect.gen(function* () {
     const row = yield* readRow(environmentId);
     if (Option.isNone(row)) return yield* initial.failure;
     const link = yield* toLink(row.value);
-    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
-    const wakeConfig = settings?.peerLinkWakeCommands[environmentId];
+    const wakeCommands = yield* readWakeCommands;
+    const wakeConfig = Object.hasOwn(wakeCommands, environmentId)
+      ? wakeCommands[environmentId]
+      : undefined;
     if (wakeConfig === undefined) {
       return yield* new PeerLinkError({
         reason: "unreachable",
         message: `${initial.failure.message} No wake command is configured for ${link.label}.`,
       });
     }
-    const claimed = yield* Effect.uninterruptible(
-      Effect.gen(function* () {
-        const existing = (yield* Ref.get(inFlightWakes)).get(environmentId);
-        if (existing !== undefined) {
-          return { owner: false as const, deferred: existing };
-        }
-        const deferred = yield* Deferred.make<PeerLink, PeerLinkError>();
-        yield* Ref.update(inFlightWakes, (current) =>
-          new Map(current).set(environmentId, deferred),
-        );
-        return { owner: true as const, deferred };
-      }),
-    );
-    if (!claimed.owner) {
-      return { link: yield* Deferred.await(claimed.deferred), woke: true };
-    }
-    const woken = yield* wakeAndPoll(link, wakeConfig).pipe(
-      Effect.onExit((exit) =>
-        Ref.update(inFlightWakes, (current) => {
-          const next = new Map(current);
-          next.delete(environmentId);
-          return next;
-        }).pipe(Effect.andThen(Deferred.done(claimed.deferred, exit)), Effect.ignore),
-      ),
-    );
-    return { link: woken, woke: true };
+    const woken = yield* wakeWithSingleFlight(environmentId, link, wakeConfig);
+    return { link: woken.link, woke: true };
   });
 
   const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>

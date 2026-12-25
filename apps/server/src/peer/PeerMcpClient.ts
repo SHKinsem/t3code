@@ -54,6 +54,11 @@ export class PeerMcpClient extends Context.Service<
       readonly sender?: OrchestrationV2LinkedSender;
       /** Optional client-side timeout for the `tools/call` HTTP request + body read (excludes link resolution and session handshake). */
       readonly requestTimeout?: Duration.Duration | undefined;
+      /**
+       * When true, automatically triggers the peer's configured wake command if initial
+       * reachability fails. Set only for explicit caller-initiated operations.
+       */
+      readonly wakeIfUnreachable?: boolean | undefined;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -257,7 +262,10 @@ const make = Effect.gen(function* () {
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
-      const resolved = yield* links.resolve(input.environmentId);
+      const resolved = yield* links.resolve(
+        input.environmentId,
+        input.wakeIfUnreachable === true ? { wakeIfUnreachable: true } : undefined,
+      );
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };

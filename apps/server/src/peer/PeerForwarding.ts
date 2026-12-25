@@ -94,6 +94,14 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
 const WAIT_RESPONSE_GRACE_MS = 30_000;
 /** Client-side budget for short follower/control calls (`readThread`, `interruptThread`) so a half-open TCP stream cannot stall forever. */
 const SHORT_CALL_TIMEOUT_MS = 60_000;
+/**
+ * Passive remote capability/status probes that must never trigger `peerLinkWakeCommands`
+ * (otherwise probing linked machines to inspect models or host load would wake sleeping VMs).
+ */
+const PASSIVE_PROBE_TOOLS: ReadonlySet<string> = new Set([
+  "orchestrator_capabilities",
+  "t3_environment_read",
+]);
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 
@@ -182,6 +190,7 @@ const make = Effect.gen(function* () {
     options?: {
       readonly questionCursor?: string | undefined;
       readonly requestTimeout?: Duration.Duration | undefined;
+      readonly wakeIfUnreachable?: boolean | undefined;
     },
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
@@ -214,6 +223,7 @@ const make = Effect.gen(function* () {
       tool: toolName,
       questionCursor: options?.questionCursor,
       requestTimeout: options?.requestTimeout,
+      wakeIfUnreachable: options?.wakeIfUnreachable,
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
@@ -247,11 +257,12 @@ const make = Effect.gen(function* () {
       { requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS) },
     );
 
-  const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
-    scope,
-    environmentId,
-    input,
-    questionCursor,
+  const waitForThreadWithOptions = (
+    scope: Scope,
+    environmentId: EnvironmentId,
+    input: OrchestratorMcpThreadWaitInput,
+    questionCursor?: string,
+    options?: { readonly wakeIfUnreachable?: boolean | undefined },
   ) => {
     const timeoutMs = Math.min(
       MAX_WAIT_TIMEOUT_MS,
@@ -270,9 +281,17 @@ const make = Effect.gen(function* () {
       {
         questionCursor,
         requestTimeout: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
+        wakeIfUnreachable: options?.wakeIfUnreachable,
       },
     );
   };
+
+  const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
+    scope,
+    environmentId,
+    input,
+    questionCursor,
+  ) => waitForThreadWithOptions(scope, environmentId, input, questionCursor);
 
   // While a policy turns links off, agents start nothing over them. Tasks already running there
   // keep following through readThread, waitForThread and interruptThread, so they still finish.
@@ -288,35 +307,36 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+  const call: PeerForwarding["Service"]["call"] = Effect.fn("PeerForwarding.call")(function* <
+    T extends Tool.Any,
+  >(scope: Scope, tool: T, environmentId: EnvironmentId, params: Tool.Parameters<T>) {
+    yield* requireEnabled;
     const requestTimeout =
       tool.name === "t3_thread_read" || tool.name === "t3_thread_interrupt"
         ? Duration.millis(SHORT_CALL_TIMEOUT_MS)
         : undefined;
-    const forwardTool = (
-      args: unknown,
-    ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
+    const wakeIfUnreachable = !PASSIVE_PROBE_TOOLS.has(tool.name);
+    const forwardTool = (args: unknown): Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure> =>
       forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args, {
         requestTimeout,
+        wakeIfUnreachable,
       });
+    if (tool.name === "t3_thread_wait") {
+      const waitInput = params as OrchestratorMcpThreadWaitInput;
+      const timeoutMs = yield* validateThreadWaitTimeoutMs(waitInput.timeoutMs);
+      return (yield* waitForThreadWithOptions(
+        scope,
+        environmentId,
+        { ...waitInput, timeoutMs },
+        undefined,
+        { wakeIfUnreachable },
+      )) as Tool.Success<T>;
+    }
     const newest = newestPage(tool.name, params);
-    const forwarded: Effect.Effect<
-      Tool.Success<typeof tool>,
-      OrchestratorMcpFailure
-    > = tool.name === "t3_thread_wait"
-      ? (validateThreadWaitTimeoutMs((params as OrchestratorMcpThreadWaitInput).timeoutMs).pipe(
-          Effect.flatMap((timeoutMs) =>
-            waitForThread(scope, environmentId, {
-              ...(params as OrchestratorMcpThreadWaitInput),
-              timeoutMs,
-            }),
-          ),
-        ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
-      : newest === undefined
-        ? forwardTool(params)
-        : readNewestOrRetry(forwardTool, newest, params);
-    return Effect.andThen(requireEnabled, forwarded);
-  };
+    return newest === undefined
+      ? yield* forwardTool(params)
+      : yield* readNewestOrRetry(forwardTool, newest, params);
+  });
 
   /**
    * The next step for an agent whose machine is not linked: without it, an
@@ -339,6 +359,7 @@ const make = Effect.gen(function* () {
           access: link.access,
           expiresAt: DateTime.formatIso(link.expiresAt),
           lastError: link.lastError,
+          hasWakeCommand: link.hasWakeCommand === true,
         })),
         notListed: NOT_LISTED,
       };

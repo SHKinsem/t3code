@@ -507,3 +507,76 @@ it.effect(
       expect(outcomes).toEqual([null]);
     }),
 );
+
+it.effect("forwards wakeIfUnreachable to PeerLinks.resolve only when requested", () =>
+  Effect.gen(function* () {
+    const box = descriptorOf("environment-box", "Box");
+    const resolveOptions: Array<{ readonly wakeIfUnreachable?: boolean | undefined } | undefined> =
+      [];
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const body =
+          request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+        if (body.includes('"initialize"')) {
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response("", { status: 200, headers: { "mcp-session-id": "s1" } }),
+          );
+        }
+        if (body.includes('"notifications/initialized"')) {
+          return HttpClientResponse.fromWeb(request, new Response("", { status: 202 }));
+        }
+        return HttpClientResponse.fromWeb(request, new Response(probeResult, { status: 200 }));
+      }),
+    );
+    const context = yield* Layer.build(
+      PeerMcpClient.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(HttpClient.HttpClient, http),
+            layerHere,
+            layerFixedPeerLink(box, {
+              resolve: (_environmentId, options) => {
+                resolveOptions.push(options);
+                return Effect.succeed({
+                  link: {
+                    environmentId: box.environmentId,
+                    label: box.label,
+                    urls: ["https://peer.example"],
+                    access: "auto",
+                    linkedAt: DateTime.makeUnsafe(0),
+                    expiresAt: DateTime.makeUnsafe(1),
+                    lastReachedAt: null,
+                    lastError: null,
+                  },
+                  url: "https://peer.example",
+                  token: "fixture",
+                  capabilities: box.capabilities,
+                });
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+    const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+
+    yield* client.call({
+      environmentId: box.environmentId,
+      tool: "probe",
+      arguments: {},
+      limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+      success: Result,
+    });
+    yield* client.call({
+      environmentId: box.environmentId,
+      tool: "probe",
+      arguments: {},
+      limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+      wakeIfUnreachable: true,
+      success: Result,
+    });
+
+    expect(resolveOptions).toEqual([undefined, { wakeIfUnreachable: true }]);
+  }),
+);

@@ -27,7 +27,11 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -574,7 +578,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provide(DocumentText.layer),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerNamedProjectsRoot),
-    Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
+    Layer.provideMerge(McpToolkitSupport.layerMcpToolkitSupport),
     Layer.provide(seedLaptopThreads),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Layer.succeedContext(linking)),
@@ -629,8 +633,34 @@ const makeLaptop = Effect.gen(function* () {
       }),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
-  return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
+  return {
+    links: Context.get(linking, PeerLinks.PeerLinks),
+    settings: Context.get(linking, ServerSettings.ServerSettingsService),
+    forwarding: Context.get(here, PeerForwarding.PeerForwarding),
+    scopeOf,
+    call,
+    callAsClient,
+  };
 });
+
+/** A bare HTTP server on a socket of its own, answering with `handle`. */
+const serveRaw = <E, R>(
+  handle: (
+    request: HttpServerRequest.HttpServerRequest,
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+) =>
+  Layer.build(Layer.fresh(NodeHttpServer.layerTest)).pipe(
+    Effect.flatMap((server) =>
+      Effect.gen(function* () {
+        yield* HttpServer.serve(Effect.flatMap(HttpServerRequest.HttpServerRequest, handle)).pipe(
+          Layer.build,
+        );
+        const address = (yield* HttpServer.HttpServer).address;
+        if (address._tag === "UnixPathAddress") return yield* Effect.die("expected a TCP address");
+        return `http://127.0.0.1:${address.port}`;
+      }).pipe(Effect.provideContext(server)),
+    ),
+  );
 
 const setupLinked = (access: AuthMcpClientAccess = "auto", stalls?: BoxStalls) =>
   Effect.gen(function* () {
@@ -657,7 +687,13 @@ it.effect("an agent here works on a linked environment's threads within its own 
       expect(listed.structuredContent).toMatchObject({
         environmentId: laptop.environmentId,
         links: [
-          { environmentId: box.environmentId, label: "Box", status: "reachable", access: "auto" },
+          {
+            environmentId: box.environmentId,
+            label: "Box",
+            status: "reachable",
+            access: "auto",
+            hasWakeCommand: false,
+          },
         ],
       });
 
@@ -1105,4 +1141,162 @@ it.effect("bounds a stalled t3_thread_read response with a client-side timeout",
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "auto-wakes a sleeping linked environment on explicit t3_thread_send while passive probes stay asleep",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, b, seen } = yield* setupLinked("auto");
+        const wakeCount = yield* Ref.make(0);
+        const wakeUrl = yield* serveRaw(() =>
+          Effect.gen(function* () {
+            yield* Ref.update(wakeCount, (count) => count + 1);
+            yield* Ref.set(b.asleep, false);
+            return HttpServerResponse.empty({ status: 200 });
+          }),
+        );
+        const secretCommandToken = "SUPER_SECRET_WAKE_TOKEN";
+        const wakeScript = `/* ${secretCommandToken} */ fetch(${JSON.stringify(wakeUrl)}).then(r => process.exit(r.ok ? 0 : 1))`;
+        yield* a.settings.updateSettings({
+          peerLinkWakeCommands: {
+            [box.environmentId]: {
+              command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(wakeScript)}`,
+              timeoutSeconds: 15,
+            },
+          },
+        });
+        yield* Ref.set(b.asleep, true);
+
+        // 1) t3_environment_links reports hasWakeCommand: true without leaking the command or waking.
+        const linksFiber = yield* a
+          .call("thread:laptop-full", "t3_environment_links", {})
+          .pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const listed = yield* Fiber.join(linksFiber);
+        expect(listed.isError).toBe(false);
+        expect(listed.structuredContent).toMatchObject({
+          links: [
+            {
+              environmentId: box.environmentId,
+              status: "unreachable",
+              hasWakeCommand: true,
+            },
+          ],
+        });
+        expect(JSON.stringify(listed)).not.toContain(secretCommandToken);
+        expect(yield* Ref.get(wakeCount)).toBe(0);
+
+        // 2) orchestrator_capabilities targeting the sleeping peer must NOT trigger wakeCommand.
+        const capsFiber = yield* a
+          .call("thread:laptop-full", "orchestrator_capabilities", {
+            environmentId: box.environmentId,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const caps = yield* Fiber.join(capsFiber);
+        expect(failureOf(caps)).toMatchObject({ code: "orchestration_error" });
+        expect(yield* Ref.get(wakeCount)).toBe(0);
+
+        // 3) Internal follower reads (PeerForwarding.readThread) must NOT trigger wakeCommand.
+        const followerReadFiber = yield* a.forwarding
+          .readThread(a.scopeOf("thread:laptop-full"), box.environmentId, { threadId: boxThread })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        expect((yield* Fiber.join(followerReadFiber)).code).toBe("orchestration_error");
+        expect(yield* Ref.get(wakeCount)).toBe(0);
+
+        // 4) Explicit t3_thread_send automatically wakes the sleeping peer and delivers the message.
+        const sendFiber = yield* a
+          .call("thread:laptop-full", "t3_thread_send", {
+            environmentId: box.environmentId,
+            threadId: boxThread,
+            message: "Wake up and continue.",
+            clientRequestId: "wake-send-1",
+          })
+          .pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const sent = yield* Fiber.join(sendFiber);
+        expect(sent.isError).toBe(false);
+        expect(sent.structuredContent).toMatchObject({ threadId: boxThread, delivery: "started" });
+        expect((yield* Ref.get(seen)).sends).toHaveLength(1);
+        expect(yield* Ref.get(wakeCount)).toBe(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "deduplicates wakeCommand across concurrent t3_thread_send, t3_thread_read, and ensureReachable",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, b, seen } = yield* setupLinked("auto");
+        const wakeCount = yield* Ref.make(0);
+        const wakeEntered = yield* Deferred.make<void>();
+        const releaseWake = yield* Deferred.make<void>();
+        const wakeUrl = yield* serveRaw(() =>
+          Effect.gen(function* () {
+            yield* Ref.update(wakeCount, (count) => count + 1);
+            yield* Deferred.succeed(wakeEntered, undefined);
+            yield* Deferred.await(releaseWake);
+            yield* Ref.set(b.asleep, false);
+            return HttpServerResponse.empty({ status: 200 });
+          }),
+        );
+        const wakeScript = `fetch(${JSON.stringify(wakeUrl)}).then(r => process.exit(r.ok ? 0 : 1))`;
+        yield* a.settings.updateSettings({
+          peerLinkWakeCommands: {
+            [box.environmentId]: {
+              command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(wakeScript)}`,
+              timeoutSeconds: 15,
+            },
+          },
+        });
+        yield* Ref.set(b.asleep, true);
+
+        const sendFiber = yield* a
+          .call("thread:laptop-full", "t3_thread_send", {
+            environmentId: box.environmentId,
+            threadId: boxThread,
+            message: "Concurrent send while waking.",
+            clientRequestId: "wake-concurrent-send-1",
+          })
+          .pipe(Effect.forkScoped);
+        const readFiber = yield* a
+          .call("thread:laptop-full", "t3_thread_read", {
+            environmentId: box.environmentId,
+            threadId: boxThread,
+          })
+          .pipe(Effect.forkScoped);
+        const ensureFiber = yield* a.links
+          .ensureReachable(box.environmentId)
+          .pipe(Effect.forkScoped);
+
+        // Wait for all three initial probes to hit the sleeping peer, then expire them together.
+        yield* Queue.take(b.unanswered);
+        yield* Queue.take(b.unanswered);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        yield* Deferred.await(wakeEntered);
+        yield* Deferred.succeed(releaseWake, undefined);
+
+        const [sent, read, ensured] = yield* Effect.all([
+          Fiber.join(sendFiber),
+          Fiber.join(readFiber),
+          Fiber.join(ensureFiber),
+        ]);
+        expect(sent.isError).toBe(false);
+        expect(sent.structuredContent).toMatchObject({ threadId: boxThread, delivery: "started" });
+        expect(read.isError).toBe(false);
+        expect(ensured).toMatchObject({ woke: true, link: { environmentId: box.environmentId } });
+        expect((yield* Ref.get(seen)).sends).toHaveLength(1);
+        expect((yield* Ref.get(seen)).reads).toHaveLength(1);
+        expect(yield* Ref.get(wakeCount)).toBe(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
