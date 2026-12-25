@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  NodeId,
   ProviderInstanceId,
   RuntimeRequestId,
   ScheduledTaskId,
@@ -63,6 +64,71 @@ describe("Spec: Steering & Completion Races", () => {
       Story.when(launchNotice("completed")),
       Story.runs(caller, ["running", "queued"]),
     ),
+  );
+
+  it.effect("queues server wakes instead of steering a turn waiting on a live user question", () =>
+    receipts(
+      Story.runningTurn(caller, "coordinate"),
+      Story.emit(Provider.userInputRequest(caller, { id: "live-q-1" })),
+      Story.when(
+        launchNotice("completed"),
+        Thread.queue(caller, "delegated child finished", {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: {
+              kind: "delegated_task",
+              taskIds: [NodeId.make("task:child-1")],
+              childThreadId: Thread.ref("child-1"),
+            },
+            outcome: "completed",
+            summary: "Child finished",
+          },
+        }),
+        Thread.steer(caller, "server steer during question", {
+          createdBy: "agent",
+          creationSource: "server",
+        }),
+      ),
+      Story.runs(caller, ["running", "queued", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "launch completed"),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "delegated child finished"),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "server steer during question"),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.runs(caller, ["completed", "completed", "completed", "completed"]),
+    ),
+  );
+
+  it.effect(
+    "keeps server wakes queued when a live user question interleaves between active-turn check and steer execution",
+    () =>
+      receipts(
+        // Case 1: server wake passes the active-turn check before any question exists, then a live
+        // user question arrives while steerTurn is in flight and the provider declines the steer;
+        // both the requeued follow-up and any concurrent server steer must stay queued until Turn 1 ends.
+        Story.runningTurn(caller, "coordinate"),
+        Story.when(launchNotice("completed")),
+        Story.call(Provider.steerTurn, { threadId: caller, text: "launch completed" }),
+        Story.emit(Provider.userInputRequest(caller, { id: "live-q-race-1" })),
+        Story.when(
+          Thread.steer(caller, "server steer during interleaved question", {
+            createdBy: "agent",
+            creationSource: "server",
+          }),
+        ),
+        Story.emit(Provider.steerUpdated(caller, { status: "cancelled" })),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.runs(caller, ["running", "queued", "queued"]),
+        Story.emit(Provider.turnCompleted(caller)),
+        Story.turnStarts(caller, "launch completed"),
+        Story.emit(Provider.turnCompleted(caller)),
+        Story.turnStarts(caller, "server steer during interleaved question"),
+        Story.emit(Provider.turnCompleted(caller)),
+        Story.runs(caller, ["completed", "completed", "completed"]),
+      ),
   );
 
   it.effect("sends a launch notice the provider refused as the next turn, once", () =>

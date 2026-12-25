@@ -84,6 +84,7 @@ import {
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderInteractionMode,
+  ProviderRequestKind,
   isRuntimeModeAbove,
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
@@ -154,7 +155,10 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
-import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
+import {
+  remoteApprovalMessagePrefix,
+  remoteQuestionMessagePrefix,
+} from "../peer/remoteQuestion.ts";
 import {
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
@@ -2913,11 +2917,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
         ),
       );
+    const isApprovalKind = Schema.is(ProviderRequestKind);
     return !child.runtimeRequests.some(
       (request) =>
-        request.kind === "user_input" &&
         request.status === "pending" &&
-        messageId === `message:delegated-task-question:${threadId}:${request.id}`,
+        ((request.kind === "user_input" &&
+          messageId === `message:delegated-task-question:${threadId}:${request.id}`) ||
+          (isApprovalKind(request.kind) &&
+            request.responseCapability.type === "live" &&
+            messageId === `message:delegated-task-approval:${threadId}:${request.id}`)),
     );
   });
 
@@ -8049,8 +8057,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         input.command.threadId,
         turnStartedModes(input.projection.attempts, targetRun),
       );
-      // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
-      if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
+      // An agent's or server wake's steer never reaches a live question the turn waits on; queued promotions still steer.
+      if (
+        input.command.type === "message.dispatch" &&
+        (input.creationSource === "mcp" || input.creationSource === "server")
+      ) {
         const requestIds = liveQuestionRequestIds({
           runtimeRequests: input.projection.runtimeRequests,
           providerTurns: [providerTurn],
@@ -9395,6 +9406,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             active.modelSelection,
             command.attachments.length > 0,
           )) &&
+        liveQuestionRequestIds({
+          runtimeRequests: projection.runtimeRequests,
+          providerTurns: [activeTurn],
+        }).length === 0 &&
         (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage))
       ) {
         const session = yield* providerSessions
@@ -9480,13 +9495,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
+      const targetActiveTurn =
+        target?.status === "running"
+          ? projection.providerTurns.find(
+              (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
+            )
+          : undefined;
       if (
+        command.creationSource === "server" &&
+        targetActiveTurn !== undefined &&
+        liveQuestionRequestIds({
+          runtimeRequests: projection.runtimeRequests,
+          providerTurns: [targetActiveTurn],
+        }).length > 0
+      ) {
+        dispatchMode = { type: "queue_after_active" };
+      } else if (
         (target?.status === "preparing" ||
           target?.status === "starting" ||
-          (target?.status === "running" &&
-            !projection.providerTurns.some(
-              (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-            ))) &&
+          (target?.status === "running" && targetActiveTurn === undefined)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
         // Such a caller's message waits for its own turn instead.
@@ -12823,8 +12850,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const questionPrefix = remoteQuestionMessagePrefix(task.id);
+    const approvalPrefix = remoteApprovalMessagePrefix(task.id);
     const queuedQuestionRuns = parentProjection.runs.filter(
-      (run) => run.status === "queued" && run.userMessageId?.startsWith(questionPrefix) === true,
+      (run) =>
+        run.status === "queued" &&
+        (run.userMessageId?.startsWith(questionPrefix) === true ||
+          run.userMessageId?.startsWith(approvalPrefix) === true),
     );
     if (queuedQuestionRuns.length > 0) {
       const questionRecords = yield* projectionStore
@@ -14640,13 +14671,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         now,
       });
     }
+    const targetActiveTurn =
+      target?.status === "running"
+        ? projection.providerTurns.find(
+            (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
+          )
+        : undefined;
+    if (
+      queuedRun.steerWhenReadyRunId !== undefined &&
+      (queuedMessage.creationSource === "server" || queuedMessage.creationSource === "mcp") &&
+      targetActiveTurn !== undefined &&
+      liveQuestionRequestIds({
+        runtimeRequests: projection.runtimeRequests,
+        providerTurns: [targetActiveTurn],
+      }).length > 0
+    ) {
+      const { steerWhenReadyRunId: _cleared, ...queued } = queuedRun;
+      yield* emitEvent({
+        type: "run.updated",
+        threadId: command.threadId,
+        runId: queuedRun.id,
+        nodeId: queuedRootNode.id,
+        providerInstanceId: queuedRun.providerInstanceId,
+        occurredAt: now,
+        payload: queued,
+      });
+      return;
+    }
     if (
       (target?.status === "preparing" ||
         target?.status === "starting" ||
-        (target?.status === "running" &&
-          !projection.providerTurns.some(
-            (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-          ))) &&
+        (target?.status === "running" && targetActiveTurn === undefined)) &&
       !(yield* stopReachedRun(command, command.threadId, target.id))
     ) {
       if (yield* limitForbidsParkedSteer) {

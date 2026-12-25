@@ -1179,6 +1179,530 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
     }),
   );
 
+  it.effect(
+    "returns next on tracked local follow-up and remote running task, and blocks Coordinator t3_thread_wait on active tracked tasks while preserving independent, outputSchema, completed, and peer waits",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-coord-wait-parent");
+        const childThreadId = ThreadId.make("thread:mcp-coord-wait-child");
+        const independentThreadId = ThreadId.make("thread:mcp-coord-wait-independent");
+        const taskId = NodeId.make("node:mcp-coord-wait-task");
+        const remoteTaskId = NodeId.make("node:mcp-coord-wait-remote");
+        const parentRunId = RunId.make("run:mcp-coord-wait-parent");
+        const childRunId = RunId.make("run:mcp-coord-wait-child");
+        const remoteRunId = RunId.make("run:mcp-coord-wait-remote");
+        const remoteHistoricalRunId = RunId.make("run:mcp-coord-wait-remote-old");
+        const now = yield* DateTime.now;
+        let childFinished = false;
+        let childHasOutputSchema = false;
+        let remoteFinished = false;
+        let remoteHasOutputSchema = false;
+        let remoteHasRunId = true;
+        let remoteRunStatus: OrchestrationV2Run["status"] | null = "running";
+        let waitCalls = 0;
+
+        const childRun = (): OrchestrationV2Run =>
+          makeRun({
+            id: childRunId,
+            threadId: childThreadId,
+            delegatedTaskId: taskId,
+            status: childFinished ? "completed" : "running",
+            completedAt: childFinished ? now : null,
+            ...(childHasOutputSchema ? { outputSchema: { type: "object" } } : {}),
+          });
+        const independentRun = makeRun({
+          id: RunId.make("run:mcp-coord-wait-independent"),
+          threadId: independentThreadId,
+          status: "running",
+        });
+        const parentProjection = () =>
+          makeThreadProjection(parentThreadId, {
+            thread: { title: "[Coordinator] Main" },
+            runs: [makeRun({ id: parentRunId, threadId: parentThreadId, status: "running" })],
+            subagents: [
+              makeSubagent({
+                id: taskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                childThreadId,
+                status: childFinished ? "completed" : "running",
+                result: childFinished ? "Done." : null,
+                completedAt: childFinished ? now : null,
+                completionDelivery: { state: "pending", observedByRunId: null },
+              }),
+              makeSubagent({
+                id: remoteTaskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                childThreadId: null,
+                remoteChild: {
+                  environmentId: EnvironmentId.make("env:cloud"),
+                  threadId: ThreadId.make("thread:remote-child"),
+                  label: "Cloud",
+                  title: "Remote worker",
+                  ...(remoteHasRunId ? { runId: remoteRunId } : {}),
+                  ...(remoteHasOutputSchema ? { hasOutputSchema: true } : {}),
+                },
+                status: remoteFinished ? "completed" : "running",
+                result: remoteFinished ? "Remote done." : null,
+                completedAt: remoteFinished ? now : null,
+                completionDelivery: { state: "pending", observedByRunId: null },
+              }),
+            ],
+          });
+        const childProjection = () =>
+          makeThreadProjection(childThreadId, {
+            thread: {
+              title: "Child worker",
+              lineage: {
+                rootThreadId: parentThreadId,
+                parentThreadId,
+                relationshipToParent: "subagent",
+              },
+              forkedFrom: { type: "node", nodeId: taskId },
+            },
+            runs: [childRun()],
+          });
+        const independentProjection = makeThreadProjection(independentThreadId, {
+          thread: { title: "Independent thread" },
+          runs: [independentRun],
+        });
+
+        const coordinatorScope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-coord-wait"),
+          requestNamespace: "provider-session:mcp-coord-wait",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-coord-wait",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            coordinator: true,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const linkedPeerScope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-coord-wait"),
+          requestNamespace: "peer-session:mcp-coord-wait",
+          thread: undefined,
+          client: {
+            sessionId: "peer-session:mcp-coord-wait",
+            label: "Peer",
+            access: "full-access",
+            linked: true,
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          // Remote task read returns `next` while running, omits once terminal.
+          const remoteRunning = yield* service.taskStatus(coordinatorScope, remoteTaskId);
+          assert.equal(remoteRunning.status, "running");
+          assert.equal(remoteRunning.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+          remoteFinished = true;
+          const remoteDone = yield* service.taskStatus(coordinatorScope, remoteTaskId);
+          assert.equal(remoteDone.status, "completed");
+          assert.notProperty(remoteDone, "next");
+          remoteFinished = false;
+
+          // Local tracked sendToThread returns `next`.
+          const sent = yield* service.sendToThread(coordinatorScope, {
+            threadId: childThreadId,
+            message: "Follow up on tests.",
+          });
+          assert.equal(sent.taskId, taskId);
+          assert.equal(sent.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+
+          // Coordinator waitForThread on active local tracked task fails immediately without waiting.
+          const blockedLocal = yield* Effect.flip(
+            service.waitForThread(coordinatorScope, { threadId: childThreadId }),
+          );
+          assert.equal(blockedLocal.code, "invalid_request");
+          assert.include(blockedLocal.message, "Do not call t3_thread_wait");
+          assert.equal(waitCalls, 0);
+
+          // Coordinator pre-forward guard blocks remote tracked task wait when confirmed active.
+          const blockedRemote = yield* Effect.flip(
+            service.assertRemoteThreadWaitAllowed(
+              coordinatorScope,
+              EnvironmentId.make("env:cloud"),
+              { threadId: ThreadId.make("thread:remote-child") },
+            ),
+          );
+          assert.equal(blockedRemote.code, "invalid_request");
+          assert.include(blockedRemote.message, "Do not call t3_thread_wait");
+
+          const blockedRemoteExplicitRun = yield* Effect.flip(
+            service.assertRemoteThreadWaitAllowed(
+              coordinatorScope,
+              EnvironmentId.make("env:cloud"),
+              { threadId: ThreadId.make("thread:remote-child"), runId: remoteRunId },
+            ),
+          );
+          assert.equal(blockedRemoteExplicitRun.code, "invalid_request");
+
+          // Carve-out 1a: remote wait with `untilOutput: true` is allowed.
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), untilOutput: true },
+          );
+
+          // Carve-out 1b: remote tracked task sent with `outputSchema` is allowed (and omits `next`).
+          remoteHasOutputSchema = true;
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child") },
+          );
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteRunId },
+          );
+          const decoratedSchemaWait = yield* service.decorateRemoteThreadWaitResult(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteRunId },
+            {
+              threadId: ThreadId.make("thread:remote-child"),
+              runId: remoteRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(decoratedSchemaWait, "next");
+          remoteHasOutputSchema = false;
+
+          // Carve-out 1c: remote wait targeting a historical runId is allowed.
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteHistoricalRunId },
+          );
+
+          // Carve-out 1d: remote task missing persisted runId cannot be confirmed active and is allowed.
+          remoteHasRunId = false;
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child") },
+          );
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteHistoricalRunId },
+          );
+          remoteHasRunId = true;
+
+          // Carve-out 1e: remote run already finished remotely while local completion callback lags is allowed.
+          remoteRunStatus = "completed";
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child") },
+          );
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child"), runId: remoteRunId },
+          );
+          // Unconfirmed remote status (e.g. unreachable or superseded latestRunId) also does not false-block.
+          remoteRunStatus = null;
+          yield* service.assertRemoteThreadWaitAllowed(
+            coordinatorScope,
+            EnvironmentId.make("env:cloud"),
+            { threadId: ThreadId.make("thread:remote-child") },
+          );
+          remoteRunStatus = "running";
+
+          // Carve-out 2: independent top-level thread wait is allowed.
+          const independentWaited = yield* service.waitForThread(coordinatorScope, {
+            threadId: independentThreadId,
+          });
+          assert.equal(independentWaited.threadId, independentThreadId);
+          assert.equal(waitCalls, 1);
+
+          // Carve-out 3: tracked child wait with `untilOutput: true` or `outputSchema` is allowed.
+          yield* service.waitForThread(coordinatorScope, {
+            threadId: childThreadId,
+            untilOutput: true,
+          });
+          assert.equal(waitCalls, 2);
+          childHasOutputSchema = true;
+          yield* service.waitForThread(coordinatorScope, { threadId: childThreadId });
+          assert.equal(waitCalls, 3);
+          childHasOutputSchema = false;
+
+          // Carve-out 4: peer follower wait is always allowed.
+          yield* service.waitForThread(linkedPeerScope, { threadId: childThreadId });
+          assert.equal(waitCalls, 4);
+
+          // Carve-out 5: already-completed tracked child returns immediately without refusal.
+          childFinished = true;
+          const completedWaited = yield* service.waitForThread(coordinatorScope, {
+            threadId: childThreadId,
+          });
+          assert.equal(completedWaited.status, "completed");
+          assert.equal(waitCalls, 5);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapRemoteDelegation: (real) =>
+                RemoteDelegation.RemoteDelegation.of({
+                  ...real,
+                  runStatus: () => Effect.succeed(remoteRunStatus),
+                }),
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection()
+                        : threadId === childThreadId
+                          ? childProjection()
+                          : independentProjection,
+                    ),
+                  getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+                  getProjectThreadRecords: (input) =>
+                    Effect.succeed(
+                      input.threadId === childThreadId ? childProjection() : independentProjection,
+                    ),
+                  sendToThread: () =>
+                    Effect.succeed({
+                      dispatch: emptyDispatchResult,
+                      message: makeMessage({
+                        id: MessageId.make("message:mcp-coord-send"),
+                        threadId: childThreadId,
+                        runId: childRunId,
+                        text: "Follow up on tests.",
+                      }),
+                      run: childRun(),
+                      turnItem: null,
+                      delivery: "started",
+                    }),
+                  waitForThread: (input) =>
+                    Effect.sync(() => {
+                      waitCalls += 1;
+                      return {
+                        threadId: input.threadId,
+                        run: input.threadId === childThreadId ? childRun() : independentRun,
+                        timedOut: input.threadId === childThreadId ? !childFinished : true,
+                      };
+                    }),
+                  dispatch: () => Effect.succeed(emptyDispatchResult),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "does not wildcard-match legacy runId-less remote tasks when decorating structured-output or ambiguous remote waits",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-remote-decorate-parent");
+        const parentRunId = RunId.make("run:mcp-remote-decorate-parent");
+        const remoteEnvId = EnvironmentId.make("env:cloud");
+        const remoteThreadId = ThreadId.make("thread:mcp-remote-decorate-child");
+        const schemaRunId = RunId.make("run:mcp-remote-decorate-schema");
+        const normalRunId = RunId.make("run:mcp-remote-decorate-normal");
+        const now = yield* DateTime.now;
+        const earlier = DateTime.subtract(now, { seconds: 30 });
+
+        const legacyTask = makeSubagent({
+          id: NodeId.make("node:mcp-remote-decorate-legacy"),
+          threadId: parentThreadId,
+          runId: parentRunId,
+          childThreadId: null,
+          remoteChild: {
+            environmentId: remoteEnvId,
+            threadId: remoteThreadId,
+            label: "Cloud",
+            title: "Legacy remote worker",
+          },
+          status: "running",
+          result: null,
+          startedAt: earlier,
+          completionDelivery: { state: "pending", observedByRunId: null },
+        });
+        const schemaTask = makeSubagent({
+          id: NodeId.make("node:mcp-remote-decorate-schema"),
+          threadId: parentThreadId,
+          runId: parentRunId,
+          childThreadId: null,
+          remoteChild: {
+            environmentId: remoteEnvId,
+            threadId: remoteThreadId,
+            label: "Cloud",
+            title: "Structured remote worker",
+            runId: schemaRunId,
+            hasOutputSchema: true,
+          },
+          status: "running",
+          result: null,
+          startedAt: now,
+          completionDelivery: { state: "pending", observedByRunId: null },
+        });
+        const normalTask = makeSubagent({
+          id: NodeId.make("node:mcp-remote-decorate-normal"),
+          threadId: parentThreadId,
+          runId: parentRunId,
+          childThreadId: null,
+          remoteChild: {
+            environmentId: remoteEnvId,
+            threadId: remoteThreadId,
+            label: "Cloud",
+            title: "Normal remote worker",
+            runId: normalRunId,
+          },
+          status: "running",
+          result: null,
+          startedAt: now,
+          completionDelivery: { state: "pending", observedByRunId: null },
+        });
+
+        let subagents: ReadonlyArray<OrchestrationV2Subagent> = [legacyTask, schemaTask];
+        const parentProjection = () =>
+          makeThreadProjection(parentThreadId, {
+            thread: { title: "[Coordinator] Main" },
+            runs: [makeRun({ id: parentRunId, threadId: parentThreadId, status: "running" })],
+            subagents,
+          });
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-remote-decorate"),
+          requestNamespace: "provider-session:mcp-remote-decorate",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-remote-decorate",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            coordinator: true,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          // Legacy runId-less task on the same thread must not wildcard-match a structured-output run.
+          const schemaWaitWithoutInputRunId = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId },
+            {
+              threadId: remoteThreadId,
+              runId: schemaRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(schemaWaitWithoutInputRunId, "next");
+
+          const schemaWaitWithInputRunId = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId, runId: schemaRunId },
+            {
+              threadId: remoteThreadId,
+              runId: schemaRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(schemaWaitWithInputRunId, "next");
+
+          // A legacy runId-less task alone cannot confirm which remote run timed out.
+          subagents = [legacyTask];
+          const legacyOnlyWait = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId },
+            {
+              threadId: remoteThreadId,
+              runId: schemaRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(legacyOnlyWait, "next");
+
+          // With both a legacy record and a normal run-scoped task, exact runId matching still adds `next`.
+          subagents = [legacyTask, normalTask];
+          const normalExactMatch = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId },
+            {
+              threadId: remoteThreadId,
+              runId: normalRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.equal(normalExactMatch.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+
+          // Explicit `untilOutput: true`, submitted `output`, or unconfirmed `runId: null` preserve original result.
+          const untilOutputWait = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId, runId: normalRunId, untilOutput: true },
+            {
+              threadId: remoteThreadId,
+              runId: normalRunId,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(untilOutputWait, "next");
+
+          const outputPresentWait = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId, runId: normalRunId },
+            {
+              threadId: remoteThreadId,
+              runId: normalRunId,
+              status: "running",
+              timedOut: true,
+              output: { ok: true },
+            },
+          );
+          assert.notProperty(outputPresentWait, "next");
+
+          const unknownRunWait = yield* service.decorateRemoteThreadWaitResult(
+            scope,
+            remoteEnvId,
+            { threadId: remoteThreadId },
+            {
+              threadId: remoteThreadId,
+              runId: null,
+              status: "running",
+              timedOut: true,
+            },
+          );
+          assert.notProperty(unknownRunWait, "next");
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: () => Effect.succeed(parentProjection()),
+                  getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
   it.effect.each(["no runs", "a finished run"] as const)(
     "cancels an orphaned follow-up through its parent when the child has %s",
     (childState) =>

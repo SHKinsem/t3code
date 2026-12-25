@@ -726,6 +726,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
+  next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
@@ -751,8 +752,18 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
+export const OrchestratorMcpThreadWaitPendingApproval = Schema.Struct({
+  requestId: RuntimeRequestId,
+  kind: ProviderRequestKind,
+});
+export type OrchestratorMcpThreadWaitPendingApproval =
+  typeof OrchestratorMcpThreadWaitPendingApproval.Type;
+
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  /** Subset of `pendingQuestionRequestIds` whose child kept working (non-blocking message questions). */
+  pendingNonBlockingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  pendingApprovals: Schema.optional(Schema.Array(OrchestratorMcpThreadWaitPendingApproval)),
   watchdog: Schema.optional(Schema.NullOr(OrchestrationV2ThreadWatchdog)),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),

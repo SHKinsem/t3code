@@ -18,6 +18,7 @@ import {
   NodeId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -1420,6 +1421,62 @@ describe("applyOrchestrationV2ThreadTextDelta", () => {
     expect(
       afterDelta.turnItems.find((item) => item.id === bgCmdItem.id)?.nativeItemRef?.nativeId,
     ).toBe("bg_task_1");
+  });
+
+  it("keeps user_input_request items below the partial timeline window", () => {
+    const questionItem: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("item-old-question"),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 2,
+      status: "waiting",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "user_input_request",
+      requestId: RuntimeRequestId.make("req-below-window"),
+      questions: [
+        {
+          id: "q1",
+          header: "Choice",
+          question: "Continue?",
+          options: [{ label: "Yes", description: "Proceed" }],
+        },
+      ],
+    };
+    const projection: OrchestrationV2ThreadProjection = {
+      ...emptyProjection,
+      runs: [run],
+      turnItems: [commandItem("item-newer", "done", 10)],
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("item-newer"),
+          item: commandItem("item-newer", "done", 10),
+        },
+      ],
+    };
+    const updated = applyOrchestrationV2ProjectionEvent(
+      projection,
+      {
+        id: EventId.make("ev-old-question"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: questionItem,
+      },
+      { partialTimeline: true, latestLocalTurnOrdinal: 10 },
+    )!;
+    expect(updated.turnItems.some((item) => item.id === questionItem.id)).toBe(true);
+    expect(updated.visibleTurnItems.some((row) => row.sourceItemId === questionItem.id)).toBe(true);
   });
 });
 

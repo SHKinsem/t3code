@@ -164,6 +164,23 @@ describe("Antigravity Auto", () => {
     );
   });
 
+  it("never auto-approves interaction_* user-input requests even under full-access", () => {
+    const request = {
+      sessionId: "session-1",
+      toolCall: { toolCallId: "interaction_empty", title: "Pick one", kind: "other" },
+      options: [],
+    } satisfies EffectAcpSchema.RequestPermissionRequest;
+    expect(
+      antigravityPermissionDisposition({ runtimeMode: "full-access", cwd: null }, request),
+    ).toBe("deny");
+    expect(
+      antigravityPermissionDisposition(
+        { runtimeMode: "full-access", cwd: null, coordinatorReadOnly: true },
+        request,
+      ),
+    ).toBe("deny");
+  });
+
   it.each([{ type: "readOnly" }, { type: "workspaceWrite", writableRoots: [] }])(
     "keeps the $type sandbox's denials in Auto",
     (sandboxPolicy) => {

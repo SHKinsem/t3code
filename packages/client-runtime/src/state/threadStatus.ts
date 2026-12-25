@@ -28,7 +28,9 @@ export type ThreadListStatusInput = Pick<
   | "remoteWorking"
 > & {
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
+  readonly source?:
+    | Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest" | "pendingUserInputRequest">
+    | undefined;
 };
 
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
@@ -66,6 +68,7 @@ export function waitsOnlyOnUserAction(
   return (
     thread.pendingSubagentRequest !== "user_input" &&
     thread.source?.pendingRuntimeRequest?.kind !== "user_input" &&
+    thread.source?.pendingUserInputRequest === undefined &&
     (thread.pendingBackgroundTasks ?? []).some((task) => task.needsUserAction === true)
   );
 }

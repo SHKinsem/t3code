@@ -551,6 +551,16 @@ describe("CodexAdapter runtime policy", () => {
         assert.isUndefined(coordStart.config?.["mcp_servers.gmail"]);
         assert.isUndefined(coordStart.config?.["mcp_servers.notion.env.T3CODE_MCP_SERVER"]);
         assert.isDefined(coordStart.config?.["mcp_servers.t3-code"]);
+        assert.deepEqual(
+          (coordStart.config?.["mcp_servers.t3-code"] as Record<string, unknown> | undefined)
+            ?.disabled_tools,
+          ["delegate_task"],
+        );
+        assert.deepEqual(
+          (coordStart.config?.["mcp_servers.t3-code-direct"] as Record<string, unknown> | undefined)
+            ?.enabled_tools,
+          ["delegate_task"],
+        );
 
         // Regular thread starts without web_search disabled; switching it to Coordinator
         // must unsubscribe and reload via thread/resume with web_search: "disabled".
@@ -2723,6 +2733,176 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* turn.awaitTerminal();
       assert.deepEqual(answerPayload, { answers: { " choice ": { answers: ["A"] } } });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "rejects empty Codex user-input requests with a warning notice instead of deadlocking",
+    () =>
+      Effect.gen(function* () {
+        let answerPayload: unknown;
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "question-empty",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                answerPayload = yield* controller.sendServerRequest("item/tool/requestUserInput", {
+                  threadId,
+                  turnId,
+                  itemId: "empty-question-item",
+                  isBlocking: true,
+                  questions: [],
+                });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Pick one.");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(answerPayload, { answers: {} });
+        assert.isEmpty(harness.eventsOf("runtime_request.updated"));
+        assert.isFalse(harness.turnItems().some((item) => item.type === "user_input_request"));
+        assert.isTrue(
+          harness
+            .turnItems()
+            .some(
+              (item) =>
+                item.type === "system_notice" &&
+                item.level === "warning" &&
+                item.title === "Skipped empty question request",
+            ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "scopes empty Codex user-input notices by providerTurnId so identical itemIds across threads do not collide",
+    () =>
+      Effect.gen(function* () {
+        const { harness } = yield* openCodexHarness({
+          scenario: "question-empty-cross-thread",
+          ensureThread: false,
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                yield* controller.emitNotification("item/completed", {
+                  threadId,
+                  turnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "shared-empty-async-item",
+                    text: "",
+                    delivery: "async",
+                    questions: [],
+                  },
+                });
+                const answer = yield* controller.sendServerRequest("item/tool/requestUserInput", {
+                  threadId,
+                  turnId,
+                  itemId: "shared-empty-sync-item",
+                  isBlocking: true,
+                  questions: [],
+                });
+                assert.deepEqual(answer, { answers: {} });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const firstThread = yield* harness.ensureThread({
+          threadId: ThreadId.make("thread-empty-question-1"),
+        });
+        const secondThread = yield* harness.ensureThread({
+          threadId: ThreadId.make("thread-empty-question-2"),
+        });
+        const firstTurn = yield* firstThread.startTurn("First thread");
+        assert.equal((yield* firstTurn.awaitTerminal()).status, "completed");
+        const secondTurn = yield* secondThread.startTurn("Second thread");
+        assert.equal((yield* secondTurn.awaitTerminal()).status, "completed");
+
+        const notices = harness
+          .eventsOf("turn_item.updated")
+          .map((event) => event.turnItem)
+          .filter(
+            (item) =>
+              item.type === "system_notice" &&
+              item.level === "warning" &&
+              item.title === "Skipped empty question request",
+          );
+        assert.lengthOf(notices, 4);
+        assert.equal(new Set(notices.map((notice) => notice.id)).size, 4);
+        for (const notice of notices) {
+          assert.isNotNull(notice.providerTurnId);
+          assert.include(notice.nativeItemRef?.nativeId ?? "", String(notice.providerTurnId));
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "declines steering a Codex turn waiting on a live user-input question without blocking other threads",
+    () =>
+      Effect.gen(function* () {
+        const threadBStarted = yield* Deferred.make<void>();
+        const releaseThreadB = yield* Deferred.make<void>();
+        let nativeThreadA = "";
+        const { harness, controller } = yield* openCodexHarness({
+          scenario: "steer-declined-during-live-question",
+          ensureThread: false,
+          client: {
+            onTurnStart: ({ threadId, turnId, controller: ctrl }) =>
+              Effect.gen(function* () {
+                if (threadId === nativeThreadA) {
+                  yield* ctrl.sendServerRequest("item/tool/requestUserInput", {
+                    threadId,
+                    turnId,
+                    itemId: "live-question-item",
+                    isBlocking: true,
+                    questions: [
+                      {
+                        id: "choice",
+                        header: "Choice",
+                        question: "Which option?",
+                        options: [{ label: "A", description: "Option A" }],
+                      },
+                    ],
+                  });
+                } else {
+                  yield* Deferred.succeed(threadBStarted, undefined);
+                  yield* Deferred.await(releaseThreadB);
+                }
+                yield* ctrl.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const threadA = yield* harness.ensureThread({
+          threadId: ThreadId.make("thread-codex-question-steer-a"),
+        });
+        const threadB = yield* harness.ensureThread({
+          threadId: ThreadId.make("thread-codex-question-steer-b"),
+        });
+        nativeThreadA = threadA.currentProviderThread().nativeThreadRef?.nativeId ?? "";
+
+        const turnA = yield* threadA.startTurn("Ask user");
+        const request = yield* turnA.awaitRequest();
+        const turnB = yield* threadB.startTurn("Keep running");
+        yield* Deferred.await(threadBStarted);
+
+        const declined = yield* Effect.flip(turnA.steer("Do not steer into waiting question"));
+        assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
+        assert.isEmpty(controller.requests().filter((req) => req.method === "turn/steer"));
+
+        yield* turnB.steer("Steer unrelated thread");
+        assert.lengthOf(
+          controller.requests().filter((req) => req.method === "turn/steer"),
+          1,
+        );
+
+        const questionItem = harness.turnItems().find((item) => item.type === "user_input_request");
+        const publishedId =
+          questionItem?.type === "user_input_request" ? questionItem.questions[0]!.id : "choice";
+        yield* turnA.respond({ requestId: request.id, answers: { [publishedId]: ["A"] } });
+        yield* Deferred.succeed(releaseThreadB, undefined);
+        assert.equal((yield* turnA.awaitTerminal()).status, "completed");
+        assert.equal((yield* turnB.awaitTerminal()).status, "completed");
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("signs a Codex MCP server in only while it isn't connected in the thread", () =>

@@ -6507,6 +6507,7 @@ type PendingClaudeRuntimeRequest =
     }
   | {
       readonly type: "user_input";
+      readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
     };
 
@@ -15286,6 +15287,52 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           if (toolName === "AskUserQuestion") {
             const questions = claudeUserInputQuestions(nativeToolInput);
+            if (questions.length === 0) {
+              const now = yield* DateTime.now;
+              const noticeItemId = `${nativeRequestId}:empty-questions`;
+              yield* Effect.logWarning("claude.user-input.empty-questions").pipe(
+                Effect.annotateLogs({
+                  threadId: context.input.threadId,
+                  nativeRequestId,
+                }),
+              );
+              yield* emitProviderEvent({
+                type: "turn_item.updated",
+                driver: CLAUDE_PROVIDER,
+                turnItem: {
+                  id: idAllocator.derive.turnItemFromProviderItem({
+                    driver: CLAUDE_PROVIDER,
+                    nativeItemId: noticeItemId,
+                  }),
+                  threadId: context.input.threadId,
+                  runId: context.input.runId,
+                  nodeId: context.input.rootNodeId,
+                  providerThreadId: context.input.providerThread.id,
+                  providerTurnId: context.providerTurnId,
+                  nativeItemRef: {
+                    driver: CLAUDE_PROVIDER,
+                    nativeId: noticeItemId,
+                    strength: "weak",
+                  },
+                  parentItemId: null,
+                  ordinal: yield* resolveItemOrdinal(context, noticeItemId),
+                  type: "system_notice",
+                  status: "completed",
+                  level: "warning",
+                  title: "Skipped empty question request",
+                  message: "AskUserQuestion contained no valid questions to display.",
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              });
+              return {
+                behavior: "deny",
+                message:
+                  "AskUserQuestion contained no valid questions to display. Ask again with at least one valid question.",
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
             const artifacts = yield* buildApprovalRequestArtifacts({
               context,
               nativeItemId: nativeRequestId,
@@ -15302,6 +15349,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
+                providerTurnId: context.providerTurnId,
                 answers,
               });
               return updated;
@@ -17498,6 +17546,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,
               });
             }
+            const hasPendingUserInput = (targetProviderTurnId: OrchestrationV2ProviderTurn["id"]) =>
+              Ref.get(pendingRuntimeRequests).pipe(
+                Effect.map((current) =>
+                  Array.from(current.values()).some(
+                    (entry) =>
+                      entry.type === "user_input" && entry.providerTurnId === targetProviderTurnId,
+                  ),
+                ),
+              );
+            if (yield* hasPendingUserInput(currentTurn.providerTurnId)) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: CLAUDE_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
+            }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             if (hasClaudeSkillMention(turnInput.message.text)) {
@@ -17599,6 +17663,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             };
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
+            }
+            if (yield* hasPendingUserInput(currentTurn.providerTurnId)) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: CLAUDE_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
             }
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never

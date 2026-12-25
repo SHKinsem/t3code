@@ -36,6 +36,8 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** A read-only Coordinator root thread. */
+  readonly coordinator?: boolean;
 }
 
 export interface McpClientCaller {
@@ -83,6 +85,8 @@ export const SENDER_THREAD_HEADER = "t3-sender-thread";
 
 /** A header because older peers reject unknown tool arguments. */
 export const QUESTION_CURSOR_HEADER = "t3-question-cursor";
+/** A header because older peers reject unknown tool arguments. */
+export const APPROVAL_CURSOR_HEADER = "t3-approval-cursor";
 
 /**
  * `T3-Link-Label: <URI-encoded name>`: a linked environment's current name. The
@@ -160,6 +164,7 @@ export const withRuntimeModeCeiling = (
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
   readonly questionCursor?: string | undefined;
+  readonly approvalCursor?: string | undefined;
   readonly environmentId: EnvironmentId;
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;

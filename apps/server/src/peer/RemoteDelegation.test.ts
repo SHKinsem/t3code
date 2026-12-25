@@ -11,6 +11,7 @@ import {
   type ModelSelection,
   NodeId,
   NonNegativeInt,
+  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadWatchdog,
@@ -675,7 +676,12 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
               ? runOf("queued", boxQueuedRunId, 2, input.messageId)
               : runOf("running", boxLaterRunId, 2, input.messageId),
           turnItem: null,
-          delivery: input.mode === "queue" ? ("queued" as const) : ("started" as const),
+          delivery:
+            input.mode === "queue"
+              ? ("queued" as const)
+              : input.mode === "steer"
+                ? ("steered" as const)
+                : ("started" as const),
         }),
       ),
   } satisfies Partial<Threads>;
@@ -924,6 +930,9 @@ const makeLaptop = (
     readonly workspaceRoot?: string;
     readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly projectContextPrompt?: string;
+    readonly wrapThreads?: (
+      threads: ThreadManagement.ThreadManagementService["Service"],
+    ) => ThreadManagement.ThreadManagementService["Service"];
   },
 ) =>
   Effect.gen(function* () {
@@ -992,10 +1001,12 @@ const makeLaptop = (
               ThreadManagement.ThreadManagementService,
               Effect.gen(function* () {
                 const threads = yield* ThreadManagement.ThreadManagementService;
+                const wrapped =
+                  options?.wrapThreads === undefined ? threads : options.wrapThreads(threads);
                 return {
-                  ...threads,
+                  ...wrapped,
                   getThreadEventSequence: (threadId: ThreadId) =>
-                    beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
+                    beforeFollow.pipe(Effect.andThen(wrapped.getThreadEventSequence(threadId))),
                 };
               }),
             ),
@@ -3269,6 +3280,699 @@ it.effect("a linked question wakes its parent once and an answer withdraws the q
       expect(parent.subagents.find((task) => task.id === started)?.result).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "wakes parent once for a remote approval and remote non-blocking question, withdraws on resolve, and returns next on remote delegate and follow-up",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+        const taskStatus = yield* a.call("task_status", { taskId: started });
+        expect(taskStatus.isError, JSON.stringify(taskStatus.content)).toBe(false);
+        expect(taskStatus.structuredContent).toMatchObject({
+          taskId: started,
+          next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        });
+
+        const run = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        const approvalRequest = {
+          id: RuntimeRequestId.make("request:remote-cmd-approval"),
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:box"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+        } as const;
+        const approvalEvent = {
+          id: EventId.make("event:remote-approval-pending"),
+          type: "runtime-request.updated",
+          threadId: remoteThreadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: approvalRequest,
+        } as const;
+        yield* a.sink.write({ events: [approvalEvent] });
+        const approvalWake = yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "message.updated",
+          })
+          .pipe(
+            Stream.filterMap(({ event }) =>
+              event.type === "message.updated" && event.payload.text.includes(approvalRequest.id)
+                ? Result.succeed(event.payload)
+                : Result.failVoid,
+            ),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+        expect(approvalWake.text).toContain("waiting for user approval (command)");
+        expect(approvalWake.text).toContain(box.environmentId);
+        expect(approvalWake.text).toContain(remoteThreadId);
+        expect(approvalWake.notification?.summary).toBe("Delegated task needs approval");
+
+        // Resolving the remote approval withdraws the queued wake in the parent.
+        yield* a.sink.write({
+          events: [
+            {
+              ...approvalEvent,
+              id: EventId.make("event:remote-approval-resolved"),
+              payload: { ...approvalRequest, status: "resolved", resolvedAt: now },
+            },
+          ],
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === approvalWake.id &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.runHead,
+          );
+
+        // A non-blocking remote question (responseCapability: message) also wakes the parent.
+        const asyncQuestion = {
+          id: RuntimeRequestId.make("request:remote-async-question"),
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        } as const;
+        const asyncQuestionEvent = {
+          id: EventId.make("event:remote-async-question-pending"),
+          type: "runtime-request.updated",
+          threadId: remoteThreadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: asyncQuestion,
+        } as const;
+        yield* a.sink.write({ events: [asyncQuestionEvent] });
+        const asyncWake = yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "message.updated",
+          })
+          .pipe(
+            Stream.filterMap(({ event }) =>
+              event.type === "message.updated" && event.payload.text.includes(asyncQuestion.id)
+                ? Result.succeed(event.payload)
+                : Result.failVoid,
+            ),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+        expect(asyncWake.text).toContain("asked a question and is still working");
+        expect(asyncWake.text).toContain(box.environmentId);
+
+        // Dismissing the non-blocking question withdraws its queued wake.
+        yield* a.sink.write({
+          events: [
+            {
+              ...asyncQuestionEvent,
+              id: EventId.make("event:remote-async-question-dismissed"),
+              payload: { ...asyncQuestion, status: "cancelled", resolvedAt: now },
+            },
+          ],
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === asyncWake.id &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.runHead,
+          );
+
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(
+          parent.messages.filter((message) => message.text.includes(approvalRequest.id)),
+        ).toHaveLength(1);
+        expect(
+          parent.messages.filter((message) => message.text.includes(asyncQuestion.id)),
+        ).toHaveLength(1);
+
+        // Tracked remote follow-up via t3_thread_send returns both taskId and next.
+        const followUpSend = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Queue a follow-up check.",
+          mode: "queue",
+        });
+        expect(followUpSend.isError, JSON.stringify(followUpSend.content)).toBe(false);
+        expect(followUpSend.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          delivery: "queued",
+          next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        });
+        expect((followUpSend.structuredContent as { taskId?: NodeId }).taskId).toBeDefined();
+
+        // Tracked remote follow-up with outputSchema persists hasOutputSchema and omits next.
+        const schemaFollowUp = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Return structured summary.",
+          mode: "queue",
+          outputSchema: {
+            type: "object",
+            properties: { ok: { type: "boolean" } },
+            required: ["ok"],
+          },
+        });
+        expect(schemaFollowUp.isError, JSON.stringify(schemaFollowUp.content)).toBe(false);
+        const schemaTaskId = (schemaFollowUp.structuredContent as { taskId?: NodeId }).taskId;
+        expect(schemaTaskId).toBeDefined();
+        expect(schemaFollowUp.structuredContent).not.toHaveProperty("next");
+        const schemaTask = (yield* a.orchestrator.getThreadProjection(
+          parentThreadId,
+        )).subagents.find((task) => task.id === schemaTaskId);
+        expect(schemaTask?.remoteChild?.hasOutputSchema).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "omits next when steering a running remote outputSchema task, even alongside a legacy runId-less remote record",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "Run 1 done.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const remoteThreadId = delegated.remoteChild.threadId;
+
+        const schemaStarted = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Return structured summary.",
+          outputSchema: {
+            type: "object",
+            properties: { ok: { type: "boolean" } },
+            required: ["ok"],
+          },
+        });
+        expect(schemaStarted.isError, JSON.stringify(schemaStarted.content)).toBe(false);
+        expect(schemaStarted.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "started",
+        });
+        expect(schemaStarted.structuredContent).not.toHaveProperty("next");
+
+        // Add a legacy open remote record missing `runId` on the same remote thread to ensure
+        // it cannot wildcard-match the steered structured-output run.
+        const now = yield* DateTime.now;
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:legacy-remote-task-no-run-id"),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              runId: parentRunId,
+              occurredAt: now,
+              payload: {
+                id: NodeId.make("node:legacy-remote-task-no-run-id"),
+                threadId: parentThreadId,
+                runId: parentRunId,
+                parentNodeId: NodeId.make("node:parent-root"),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("remote"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                remoteChild: {
+                  environmentId: box.environmentId,
+                  threadId: remoteThreadId,
+                  label: box.label,
+                },
+                prompt: "Legacy remote task without runId",
+                title: "Legacy task",
+                model: "gpt-5.4",
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+                completionDelivery: { state: "pending", observedByRunId: null },
+              },
+            },
+          ],
+        });
+
+        const steeredSchema = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Keep the JSON payload concise.",
+          mode: "steer",
+        });
+        expect(steeredSchema.isError, JSON.stringify(steeredSchema.content)).toBe(false);
+        expect(steeredSchema.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "steered",
+        });
+        expect(steeredSchema.structuredContent).not.toHaveProperty("next");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "omits next when steering a remote thread tracked only by a legacy record missing runId",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: false });
+        yield* Ref.set(thread.runless, true);
+        const legacyDelegated = yield* delegateToBox(a);
+        const remoteThreadId = legacyDelegated.remoteChild.threadId;
+
+        const steeredLegacyOnly = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Steer unconfirmed run.",
+          mode: "steer",
+        });
+        expect(steeredLegacyOnly.isError, JSON.stringify(steeredLegacyOnly.content)).toBe(false);
+        expect(steeredLegacyOnly.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "steered",
+        });
+        expect(steeredLegacyOnly.structuredContent).not.toHaveProperty("next");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "keeps next when steering a normal tracked remote task unless outputSchema is requested",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "Run 1 done.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const remoteThreadId = delegated.remoteChild.threadId;
+
+        const normalStarted = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Run the normal follow-up.",
+        });
+        expect(normalStarted.isError, JSON.stringify(normalStarted.content)).toBe(false);
+        expect(normalStarted.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "started",
+          next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        });
+
+        const steeredNormal = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Focus on unit tests.",
+          mode: "steer",
+        });
+        expect(steeredNormal.isError, JSON.stringify(steeredNormal.content)).toBe(false);
+        expect(steeredNormal.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "steered",
+          next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        });
+
+        const steeredWithOutputSchema = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Return JSON instead.",
+          mode: "steer",
+          outputSchema: {
+            type: "object",
+            properties: { ok: { type: "boolean" } },
+            required: ["ok"],
+          },
+        });
+        expect(
+          steeredWithOutputSchema.isError,
+          JSON.stringify(steeredWithOutputSchema.content),
+        ).toBe(false);
+        expect(steeredWithOutputSchema.structuredContent).toMatchObject({
+          threadId: remoteThreadId,
+          runId: boxLaterRunId,
+          delivery: "steered",
+        });
+        expect(steeredWithOutputSchema.structuredContent).not.toHaveProperty("next");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "blocks without tight polling on mixed-case concurrent remote approvals and wakes on change",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+        const run = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        const upperId = RuntimeRequestId.make("request:ZebraApproval");
+        const lowerId = RuntimeRequestId.make("request:alphaApproval");
+        const makeApproval = (id: RuntimeRequestId, status: "pending" | "resolved") => ({
+          id,
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command" as const,
+          status,
+          responseCapability: {
+            type: "live" as const,
+            providerSessionId: ProviderSessionId.make("session:box-mixed"),
+          },
+          createdAt: now,
+          resolvedAt: status === "resolved" ? now : null,
+        });
+
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:remote-mixed-approval-lower"),
+              type: "runtime-request.updated",
+              threadId: remoteThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: makeApproval(lowerId, "pending"),
+            },
+            {
+              id: EventId.make("event:remote-mixed-approval-upper"),
+              type: "runtime-request.updated",
+              threadId: remoteThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: makeApproval(upperId, "pending"),
+            },
+          ],
+        });
+
+        const awaitWakeFor = (requestId: RuntimeRequestId) =>
+          a.orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: 0,
+              eventType: "message.updated",
+            })
+            .pipe(
+              Stream.filterMap(({ event }) =>
+                event.type === "message.updated" && event.payload.text.includes(requestId)
+                  ? Result.succeed(event.payload)
+                  : Result.failVoid,
+              ),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            );
+
+        const [lowerWake, upperWake] = yield* Effect.all([
+          awaitWakeFor(lowerId),
+          awaitWakeFor(upperId),
+        ]);
+
+        // After syncing both mixed-case approvals, the follower must stay blocked on a single
+        // long-poll rather than spinning in a tight cursor-mismatch loop.
+        const waitsAfterSync = (yield* Ref.get(thread.waitedFor)).length;
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const waitsAfterIdle = (yield* Ref.get(thread.waitedFor)).length;
+        expect(waitsAfterIdle - waitsAfterSync).toBeLessThanOrEqual(1);
+
+        // Resolving one approval wakes the blocked follower immediately and cancels only its wake.
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:remote-mixed-approval-lower-resolved"),
+              type: "runtime-request.updated",
+              threadId: remoteThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: makeApproval(lowerId, "resolved"),
+            },
+          ],
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === lowerWake.id &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.runHead,
+          );
+
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(
+          parent.runs.find((candidate) => candidate.userMessageId === upperWake.id)?.status,
+        ).toBe("queued");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "retries initial restart recovery when reading queued runs fails so resolved remote approvals are still withdrawn",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linksBefore = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        yield* linkTo(Context.get(linksBefore, PeerLinks.PeerLinks), b, "full-access");
+
+        // Before the restart: delegate, raise a remote approval wake in the parent, then shut down.
+        const remoteThreadId = ThreadId.make("thread:box:restart-approval-retry");
+        const before = yield* makeLaptop(database, offers, linksBefore);
+        yield* seedParent(before);
+        yield* before.orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("command:create:box-restart-approval"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: remoteThreadId,
+          projectId: boxProject,
+          title: "Box approval restart",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const now = yield* DateTime.now;
+        const boxRootNodeId = NodeId.make(`node:root:${boxRunId}`);
+        const boxUserMessageId = MessageId.make(`msg:${boxRunId}`);
+        yield* before.sink.write({
+          commandId: CommandId.make("command:seed:box-restart-approval-run"),
+          events: [
+            {
+              id: EventId.make("event:seed-box-restart-node"),
+              type: "node.updated",
+              threadId: remoteThreadId,
+              runId: boxRunId,
+              nodeId: boxRootNodeId,
+              driver,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: boxRootNodeId,
+                threadId: remoteThreadId,
+                runId: boxRunId,
+                parentNodeId: null,
+                rootNodeId: boxRootNodeId,
+                kind: "root_turn",
+                status: "running",
+                countsForRun: true,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            {
+              id: EventId.make("event:seed-box-restart-run"),
+              type: "run.updated",
+              threadId: remoteThreadId,
+              runId: boxRunId,
+              nodeId: boxRootNodeId,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: boxRunId,
+                threadId: remoteThreadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: boxUserMessageId,
+                rootNodeId: boxRootNodeId,
+                activeAttemptId: RunAttemptId.make("attempt:box-restart:1"),
+                status: "running",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        yield* Ref.set(thread.launched, remoteThreadId);
+        yield* Ref.set(thread.real, before.threads);
+
+        // Record the open remote task and a pre-restart queued approval wake in the parent.
+        const taskCommandId = CommandId.make("command:remote-task:restart-approval-retry");
+        const recorded = yield* before.orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: taskCommandId,
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Run remote migration",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild: {
+            environmentId: box.environmentId,
+            threadId: remoteThreadId,
+            label: "Box",
+            runId: boxRunId,
+          },
+          completionWake: "always",
+        });
+        const taskEvent = recorded.storedEvents.find(
+          (stored) => stored.event.type === "subagent.updated",
+        );
+        const taskId =
+          taskEvent?.event.type === "subagent.updated"
+            ? taskEvent.event.payload.id
+            : yield* Effect.die("expected subagent.updated");
+        const approvalId = RuntimeRequestId.make("request:pre-restart-approval");
+        const approvalWakeMessageId = MessageId.make(
+          `message:remote-approval:${encodeURIComponent(taskId)}:${approvalId}`,
+        );
+        yield* before.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:seed-pre-restart-approval-wake"),
+          threadId: parentThreadId,
+          messageId: approvalWakeMessageId,
+          text: `Delegated task ${taskId} is blocked waiting for user approval (command) (requestId ${approvalId}).`,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+
+        // After restart: the approval is already resolved on the box (no pending approvals left),
+        // and the first queued-runs read during startup reconciliation fails transiently.
+        const reconcile = yield* steppedRetries;
+        let queuedReadAttempts = 0;
+        const after = yield* makeLaptop(database, offers, linksBefore, Effect.void, {
+          wrapThreads: (real) => ({
+            ...real,
+            getThreadRecords: ((threadId, fields, filter) => {
+              if (
+                threadId === parentThreadId &&
+                (fields as ReadonlyArray<string>).includes("runs") &&
+                filter?.runStatuses?.includes("queued")
+              ) {
+                queuedReadAttempts += 1;
+                if (queuedReadAttempts === 1) {
+                  return Effect.fail(
+                    new Orchestrator.OrchestratorProjectionError({
+                      threadId: parentThreadId,
+                      cause: "transient-startup-queued-read-failure",
+                    }),
+                  );
+                }
+              }
+              return real.getThreadRecords(threadId, fields, filter);
+            }) as ThreadManagement.ThreadManagementService["Service"]["getThreadRecords"],
+          }),
+        }).pipe(
+          Effect.provideService(RemoteDelegation.FollowReconcileSchedule, reconcile.schedule),
+        );
+        yield* Ref.set(thread.real, after.threads);
+        yield* after.remote.start();
+
+        // First startup scan failed reading queued runs: wake stays queued and scan is NOT marked done.
+        yield* Queue.take(reconcile.failed);
+        expect(queuedReadAttempts).toBe(1);
+        expect(
+          (yield* after.orchestrator.getThreadProjection(parentThreadId)).runs.find(
+            (candidate) => candidate.userMessageId === approvalWakeMessageId,
+          )?.status,
+        ).toBe("queued");
+
+        // Second scan retries queued-run recovery, succeeds, and withdraws the resolved approval wake.
+        yield* Queue.offer(reconcile.retry, undefined);
+        yield* after.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === approvalWakeMessageId &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.runHead,
+          );
+        expect(queuedReadAttempts).toBe(2);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect(

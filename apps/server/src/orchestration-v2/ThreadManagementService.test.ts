@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2TurnItem,
   ProjectId,
@@ -14,6 +15,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -43,16 +45,19 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import {
   makeMessage,
+  makeNode,
   makeProviderSession,
   makeProviderThread,
   makeRun,
   makeThread,
   messageUpdatedEvent,
+  nodeUpdatedEvent,
   providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+import { runtimeRequestCursor } from "../peer/remoteQuestion.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -956,3 +961,111 @@ it.effect("item, timeline and transcript reads carry a running command's live ou
     }),
   );
 });
+
+it.effect(
+  "waitForThread blocks when approvalCursor matches mixed-case concurrent approvals and wakes immediately on change",
+  () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("thread:mixed-case-approvals"), now);
+      const rootNodeId = NodeId.make("node:mixed-case-approvals:root");
+      const run = makeRun(thread.id, RunId.make("run:mixed-case-approvals"), now, {
+        status: "running",
+        rootNodeId,
+      });
+      const rootNode = makeNode(thread.id, rootNodeId, now, {
+        runId: run.id,
+        rootNodeId,
+        status: "running",
+      });
+      // Mixed-case IDs whose localeCompare order ("request:alpha" < "request:Zebra")
+      // opposes strict code-point order ("request:Zebra" < "request:alpha").
+      const upperId = RuntimeRequestId.make("request:Zebra");
+      const lowerId = RuntimeRequestId.make("request:alpha");
+      const approvalPayload = (id: RuntimeRequestId, status: "pending" | "resolved") => ({
+        id,
+        nodeId: rootNode.id,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command" as const,
+        status,
+        responseCapability: {
+          type: "live" as const,
+          providerSessionId: ProviderSessionId.make("session:mixed-case"),
+        },
+        createdAt: now,
+        resolvedAt: status === "resolved" ? now : null,
+      });
+
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("thread", thread, now),
+          nodeUpdatedEvent("root-node", rootNode, now),
+          runEvent("run", "run.created", run, now),
+          {
+            id: EventId.make("event:approval-lower"),
+            type: "runtime-request.updated",
+            threadId: thread.id,
+            runId: run.id,
+            nodeId: rootNode.id,
+            occurredAt: now,
+            payload: approvalPayload(lowerId, "pending"),
+          },
+          {
+            id: EventId.make("event:approval-upper"),
+            type: "runtime-request.updated",
+            threadId: thread.id,
+            runId: run.id,
+            nodeId: rootNode.id,
+            occurredAt: now,
+            payload: approvalPayload(upperId, "pending"),
+          },
+        ],
+      });
+
+      // Matching cursor calculated with the shared helper must block instead of returning immediately.
+      const matchingCursor = runtimeRequestCursor([lowerId, upperId]);
+      const waiter = yield* threads
+        .waitForThread({
+          threadId: thread.id,
+          projectId: thread.projectId,
+          runId: run.id,
+          approvalCursor: matchingCursor,
+          timeoutMs: 15_000,
+        })
+        .pipe(Effect.forkChild);
+
+      yield* TestClock.adjust(5_000);
+      expect(waiter.pollUnsafe()).toBeUndefined();
+
+      // Resolving one approval wakes the blocked wait immediately with the remaining approval.
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:approval-lower-resolved"),
+            type: "runtime-request.updated",
+            threadId: thread.id,
+            runId: run.id,
+            nodeId: rootNode.id,
+            occurredAt: now,
+            payload: approvalPayload(lowerId, "resolved"),
+          },
+        ],
+      });
+      const woke = yield* Fiber.join(waiter);
+      expect(woke.timedOut).toBe(false);
+      expect(woke.pendingApprovals).toEqual([{ requestId: upperId, kind: "command" }]);
+
+      // An initial wait with an empty cursor returns both approvals in deterministic code-point order.
+      const reopened = yield* threads.waitForThread({
+        threadId: thread.id,
+        projectId: thread.projectId,
+        runId: run.id,
+        approvalCursor: runtimeRequestCursor([]),
+        timeoutMs: 15_000,
+      });
+      expect(reopened.pendingApprovals).toEqual([{ requestId: upperId, kind: "command" }]);
+    }).pipe(Effect.provide(makeLayer())),
+);

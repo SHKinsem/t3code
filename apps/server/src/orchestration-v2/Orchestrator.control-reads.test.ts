@@ -1883,6 +1883,182 @@ it.effect("an answered question reads only the parent's queued runs", () => {
   }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layer))));
 });
 
+it.effect(
+  "wakes parent once for a local child approval, withdraws on resolve or settle, and catches up settled_only approvals",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const parentThreadId = ThreadId.make("thread:approval-reactor-parent");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-approval-reactor-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:approval-reactor"),
+        title: "[Coordinator] Approval",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-approval-reactor-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:approval-reactor-parent"),
+        text: "Run a child task",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-approval-async"),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Run migration script",
+        title: "Migration",
+        completionWake: "always",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-approval-sync"),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Check sync approval",
+        title: "Sync check",
+        completionWake: "settled_only",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const tasks = (yield* projections.getThreadProjection(parentThreadId)).subagents;
+      const asyncTask = tasks.find((task) => task.title === "Migration")!;
+      const syncTask = tasks.find((task) => task.title === "Sync check")!;
+      const asyncChildRun = (yield* projections.getThreadRecords(asyncTask.childThreadId!, [
+        "runs",
+      ])).runs[0]!;
+      const syncChildRun = (yield* projections.getThreadRecords(syncTask.childThreadId!, ["runs"]))
+        .runs[0]!;
+      const now = yield* DateTime.now;
+
+      const asyncApprovalEvent = {
+        id: EventId.make("event:async-approval-pending"),
+        type: "runtime-request.updated",
+        threadId: asyncTask.childThreadId!,
+        runId: asyncChildRun.id,
+        occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make("request:async-approval"),
+          nodeId: asyncChildRun.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:async-child"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      } satisfies OrchestrationV2DomainEvent;
+      yield* eventSink.write({ events: [asyncApprovalEvent] });
+      // Handling twice must dedupe via commandId.
+      yield* reactor.handle(asyncApprovalEvent);
+      yield* reactor.handle(asyncApprovalEvent);
+
+      const expectedMsgId = MessageId.make(
+        `message:delegated-task-approval:${parentThreadId}:${asyncApprovalEvent.payload.id}`,
+      );
+      const afterWake = yield* projections.getThreadProjection(parentThreadId);
+      const approvalMessages = afterWake.messages.filter((m) => m.id === expectedMsgId);
+      assert.equal(approvalMessages.length, 1);
+      assert.include(approvalMessages[0]?.text, "waiting for user approval (command)");
+      assert.include(approvalMessages[0]?.text, "Agents cannot approve permission requests");
+      assert.equal(afterWake.runs.find((r) => r.userMessageId === expectedMsgId)?.status, "queued");
+
+      // Resolving the approval cancels the queued wake in the parent.
+      const resolvedAsync = {
+        ...asyncApprovalEvent,
+        id: EventId.make("event:async-approval-resolved"),
+        payload: { ...asyncApprovalEvent.payload, status: "resolved" as const, resolvedAt: now },
+      };
+      yield* eventSink.write({ events: [resolvedAsync] });
+      yield* reactor.handle(resolvedAsync);
+      assert.equal(
+        (yield* projections.getThreadProjection(parentThreadId)).runs.find(
+          (r) => r.userMessageId === expectedMsgId,
+        )?.status,
+        "cancelled",
+      );
+
+      // A settled_only live approval is suppressed while the parent run is active, then caught up when parent completes.
+      const syncApprovalEvent = {
+        id: EventId.make("event:sync-approval-pending"),
+        type: "runtime-request.updated",
+        threadId: syncTask.childThreadId!,
+        runId: syncChildRun.id,
+        occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make("request:sync-approval"),
+          nodeId: syncChildRun.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "file-change",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:sync-child"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      } satisfies OrchestrationV2DomainEvent;
+      yield* eventSink.write({ events: [syncApprovalEvent] });
+      yield* reactor.handle(syncApprovalEvent);
+      const syncMsgId = MessageId.make(
+        `message:delegated-task-approval:${parentThreadId}:${syncApprovalEvent.payload.id}`,
+      );
+      assert.isUndefined(
+        (yield* projections.getThreadProjection(parentThreadId)).messages.find(
+          (m) => m.id === syncMsgId,
+        ),
+      );
+
+      const parentCompleted = {
+        id: EventId.make("event:approval-parent-completed"),
+        type: "run.updated",
+        threadId: parentThreadId,
+        runId: parentRun.id,
+        occurredAt: now,
+        payload: { ...parentRun, status: "completed" as const, completedAt: now },
+      } satisfies OrchestrationV2DomainEvent;
+      yield* eventSink.write({ events: [parentCompleted] });
+      yield* reactor.handle(parentCompleted);
+      // Re-handling catch-up must not duplicate.
+      yield* reactor.handle(parentCompleted);
+      const afterCatchUp = yield* projections.getThreadProjection(parentThreadId);
+      assert.equal(afterCatchUp.messages.filter((m) => m.id === syncMsgId).length, 1);
+    }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
+);
+
 it.effect("ending a wait on a delegated task does not read the parent's old messages", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -21,6 +21,11 @@ export const CODEX_DIRECT_ONLY_T3_TOOLS = ["t3_thread_wait", "delegate_task"] as
 export const CODEX_DIRECT_ONLY_T3_TOOL_SET: ReadonlySet<string> = new Set(
   CODEX_DIRECT_ONLY_T3_TOOLS,
 );
+/** Coordinators avoid polling tracked children with `t3_thread_wait`, so only `delegate_task` stays direct. */
+export const CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOLS = ["delegate_task"] as const;
+export const CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOL_SET: ReadonlySet<string> = new Set(
+  CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOLS,
+);
 
 export type McpToolExposureMode = "deferred" | "deferred-proxy";
 

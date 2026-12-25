@@ -669,6 +669,10 @@ export interface AcpAdapterFlavor {
       cwd: string | null,
     ) => Effect.Effect<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError>;
   };
+  /** Identifies permission-transport user-input prompts so malformed ones cancel instead of falling through to approval policy. */
+  readonly isPermissionUserInputRequest?: (
+    request: EffectAcpSchema.RequestPermissionRequest,
+  ) => boolean;
   readonly extractPermissionQuestion?: (request: EffectAcpSchema.RequestPermissionRequest) =>
     | {
         readonly question: OrchestrationV2UserInputQuestion;
@@ -2397,6 +2401,7 @@ interface AcpNativeChildSession {
   activityUnset: boolean;
   subagent: ActiveAcpSubagent | undefined;
   owner: ActiveAcpTurn | undefined;
+  announcedInTurn: ActiveAcpTurn | undefined;
   readonly pending: Array<EffectAcpSchema.SessionNotification>;
 }
 
@@ -5884,6 +5889,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               activityUnset: false,
               subagent: undefined,
               owner: undefined,
+              announcedInTurn: undefined,
               pending: [],
             };
             nativeChildren.set(sessionId, child);
@@ -5919,6 +5925,59 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             child = nativeChildren.get(sessionId);
           }
         };
+
+        const isActiveNativeChildForTurn = (
+          sessionId: string,
+          rootSessionId: string | null,
+          turn: ActiveAcpTurn | null,
+        ): boolean => {
+          if (rootSessionId === null) return false;
+          const child = nativeChildren.get(sessionId);
+          if (child === undefined || child.status !== "running") return false;
+          const visited = new Set<string>();
+          let currentId: string | null = sessionId;
+          let current: AcpNativeChildSession | undefined = child;
+          let subagentOwner: AcpNativeChildSession | undefined;
+          while (current !== undefined && currentId !== null && !visited.has(currentId)) {
+            visited.add(currentId);
+            if (current.subagent !== undefined && subagentOwner === undefined) {
+              subagentOwner = current;
+            }
+            if (current.parentSessionId === rootSessionId) {
+              const owningChild = subagentOwner ?? current;
+              if (owningChild.status !== "running") return false;
+              if (
+                owningChild.subagent !== undefined &&
+                acpSubagentStatusIsTerminal(owningChild.subagent.task.status)
+              ) {
+                return false;
+              }
+              const owningTurn = owningChild.owner ?? owningChild.announcedInTurn;
+              if (turn !== null) {
+                return owningTurn !== undefined
+                  ? owningTurn === turn
+                  : turn.nativeThreadId === rootSessionId;
+              }
+              return owningTurn === undefined || !owningTurn.finalized;
+            }
+            currentId = current.parentSessionId;
+            current = currentId === null ? undefined : nativeChildren.get(currentId);
+          }
+          return false;
+        };
+
+        const isAllowedElicitationSession = Effect.fnUntraced(function* (
+          requestSessionId: string | undefined,
+          turn: ActiveAcpTurn | null,
+        ) {
+          if (requestSessionId === undefined) return true;
+          const currentSessionId = yield* Ref.get(activeSessionId);
+          if (currentSessionId === null) return false;
+          if (requestSessionId === currentSessionId) {
+            return turn === null || turn.nativeThreadId === currentSessionId;
+          }
+          return isActiveNativeChildForTurn(requestSessionId, currentSessionId, turn);
+        });
 
         const hasWorkingDescendant = (sessionId: string) => {
           for (const [id, child] of nativeChildren) {
@@ -6158,6 +6217,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (event.status !== undefined) {
                 child.activityUnset = false;
                 yield* setNativeChildState(child, event.status, event.result);
+                if (context !== null && event.status === "running" && child.owner === undefined) {
+                  child.announcedInTurn = context;
+                }
               } else if (!known) {
                 child.activityUnset = true;
                 child.status = "completed";
@@ -6168,6 +6230,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (child.activityUnset) {
                 child.activityUnset = false;
                 child.status = "running";
+              }
+              if (context !== null && child.owner === undefined) {
+                child.announcedInTurn = context;
               }
             }
             if (context !== null) yield* syncNativeChildren(context);
@@ -6211,6 +6276,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (trafficChild.activityUnset) {
             trafficChild.activityUnset = false;
             trafficChild.status = "running";
+            if (context !== null && trafficChild.owner === undefined) {
+              trafficChild.announcedInTurn = context;
+            }
           }
           if (update.sessionUpdate === "state_update") {
             const child = nativeChild(notification.sessionId);
@@ -8642,16 +8710,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             generation: number,
             makeRequest: (context: ActiveAcpTurn) => Effect.Effect<AcpAdapterUserInputRequest>,
             transportRequestId: string,
+            shouldAdmit?: (context: ActiveAcpTurn) => Effect.Effect<boolean>,
           ) {
             if (!(yield* awaitRequestTurn(generation))) {
               return { answers: null, acknowledgeNativeResponse: Effect.void };
             }
             return yield* runRuntimeCallbackAtGeneration(
               generation,
-              beginUserInputRequest(makeRequest, generation, transportRequestId),
+              Effect.gen(function* () {
+                const context = yield* activeContext;
+                if (shouldAdmit !== undefined && !(yield* shouldAdmit(context))) {
+                  return null;
+                }
+                return yield* beginUserInputRequest(makeRequest, generation, transportRequestId);
+              }),
             ).pipe(
               Effect.flatMap((pending) => {
                 if (Option.isNone(pending)) return Effect.never;
+                if (pending.value === null) {
+                  return Effect.succeed({
+                    answers: null,
+                    acknowledgeNativeResponse: Effect.void,
+                  });
+                }
                 const { answers, requestId } = pending.value;
                 return Deferred.await(answers).pipe(
                   Effect.flatMap((result) =>
@@ -9410,6 +9491,31 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* userInput.acknowledgeNativeResponse;
                 return response ?? ({ outcome: { outcome: "cancelled" } } as const);
               }
+              if (flavor.isPermissionUserInputRequest?.(params) === true) {
+                yield* Effect.logWarning("acp.permission-question.malformed").pipe(
+                  Effect.annotateLogs({
+                    driver,
+                    sessionId: params.sessionId,
+                    toolCallId: params.toolCall.toolCallId,
+                    optionCount: params.options.length,
+                    transportRequestId,
+                  }),
+                );
+                yield* runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    const context = yield* Ref.get(activeTurn);
+                    if (context !== null) {
+                      yield* emitNotice(context, {
+                        severity: "warning",
+                        title: "Skipped malformed question request",
+                        description: `Agent sent a question (${params.toolCall.toolCallId}) with invalid options; cancelled instead of auto-approving.`,
+                      });
+                    }
+                  }),
+                );
+                return { outcome: { outcome: "cancelled" } } as const;
+              }
               const answerableParams =
                 flavor.answerablePermissionOptions === undefined
                   ? params
@@ -9579,6 +9685,53 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* targetRuntime.handleElicitation((params, requestContext) =>
             Effect.gen(function* () {
               const transportRequestId = requestContext.requestId;
+              const requestSessionId =
+                "sessionId" in params && typeof params.sessionId === "string"
+                  ? params.sessionId
+                  : undefined;
+              if (requestSessionId !== undefined) {
+                const currentTurn = yield* Ref.get(activeTurn);
+                if (!(yield* isAllowedElicitationSession(requestSessionId, currentTurn))) {
+                  const currentSessionId = yield* Ref.get(activeSessionId);
+                  yield* Effect.logWarning("acp.elicitation.session-mismatch").pipe(
+                    Effect.annotateLogs({
+                      driver,
+                      requestSessionId,
+                      activeSessionId: currentSessionId ?? "none",
+                      transportRequestId,
+                    }),
+                  );
+                  return { action: "cancel" } as const;
+                }
+              }
+              const declineWithNotice = Effect.fn("AcpAdapter.declineElicitation")(function* (
+                reason: string,
+                description: string,
+              ) {
+                yield* Effect.logWarning("acp.elicitation.declined").pipe(
+                  Effect.annotateLogs({
+                    driver,
+                    reason,
+                    mode: params.mode,
+                    ...(requestSessionId === undefined ? {} : { sessionId: requestSessionId }),
+                    transportRequestId,
+                  }),
+                );
+                yield* runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    const context = yield* Ref.get(activeTurn);
+                    if (context !== null) {
+                      yield* emitNotice(context, {
+                        severity: "warning",
+                        title: "Skipped invalid question form",
+                        description,
+                      });
+                    }
+                  }),
+                );
+                return { action: "decline" } as const;
+              });
               if (
                 params.mode === "form" &&
                 (unknownRecord(params._meta)?.codex_approval_kind === "mcp_tool_call" ||
@@ -9649,7 +9802,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 return admitted.value;
               }
               if (params.mode !== "form" || !("requestedSchema" in params)) {
-                return { action: "decline" } as const;
+                return yield* declineWithNotice(
+                  "unsupported_mode",
+                  `Agent requested an unsupported elicitation mode (${params.mode}); declined so the turn can continue.`,
+                );
               }
               const nativeForm = flavor.extractElicitationForm?.(params);
               const parsedForm =
@@ -9672,7 +9828,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                             : { action: "accept", content };
                         },
                       };
-              if (form === undefined) return { action: "decline" } as const;
+              if (form === undefined || form.questions.length === 0) {
+                return yield* declineWithNotice(
+                  form === undefined ? "unparseable_form" : "empty_questions",
+                  "Agent sent a question form with no valid questions to display; declined so the turn can continue.",
+                );
+              }
 
               const userInput = yield* requestUserInputWithAdmission(
                 handlerGeneration,
@@ -9692,6 +9853,27 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     };
                   }),
                 transportRequestId,
+                requestSessionId === undefined
+                  ? undefined
+                  : (context) =>
+                      isAllowedElicitationSession(requestSessionId, context).pipe(
+                        Effect.tap((allowed) =>
+                          allowed
+                            ? Effect.void
+                            : Ref.get(activeSessionId).pipe(
+                                Effect.flatMap((currentSessionId) =>
+                                  Effect.logWarning("acp.elicitation.session-mismatch").pipe(
+                                    Effect.annotateLogs({
+                                      driver,
+                                      requestSessionId,
+                                      activeSessionId: currentSessionId ?? "none",
+                                      transportRequestId,
+                                    }),
+                                  ),
+                                ),
+                              ),
+                        ),
+                      ),
               );
               const response =
                 userInput.answers === null
@@ -13422,6 +13604,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   detail: `Provider turn ${turnInput.providerTurnId} is not active and cannot be steered.`,
                 });
               }
+              const hasPendingUserInput = (
+                targetProviderTurnId: ProviderAdapter.ProviderAdapterSteerInput["providerTurnId"],
+              ) =>
+                Ref.get(pendingRuntimeRequests).pipe(
+                  Effect.map((current) =>
+                    Array.from(current.values()).some(
+                      (entry) =>
+                        entry.type === "user_input" &&
+                        entry.runtimeRequest.providerTurnId === targetProviderTurnId,
+                    ),
+                  ),
+                );
+              if (yield* hasPendingUserInput(context.providerTurnId)) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              }
               // An agent that drops an early cancel drops an early steer too.
               const startHold = flavor.cancelAfterPromptStarts;
               if (startHold !== undefined) {
@@ -13460,6 +13661,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     : appContextEntries.map(formatAcpAppContextEntry).join("\n");
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
+              if (yield* hasPendingUserInput(context.providerTurnId)) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              }
               const steerId = yield* steering.send(
                 runtime,
                 context.nativeThreadId,

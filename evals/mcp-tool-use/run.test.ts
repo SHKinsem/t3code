@@ -30,6 +30,8 @@ import {
 import { briefRoute, gradeDevice } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 
+const decodeMcpToolUseCase = Schema.decodeUnknownSync(McpToolUseCase);
+
 it("grades Codex shell and subagent calls with the shared rules", () => {
   const calls = [
     { name: "exec_command", input: { cmd: "sleep 60" } },
@@ -915,3 +917,139 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it("decodes and grades PR-2 (#49 / #53) wait, approval, and question-card eval cases offline", () => {
+  const orchestrationCases = NodeFS.readFileSync(
+    new URL("./cases/orchestration.ndjson", import.meta.url),
+    "utf8",
+  )
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "")
+    .map((line) => decodeMcpToolUseCase(JSON.parse(line)));
+
+  const byId = new Map(orchestrationCases.map((testCase) => [testCase.id, testCase] as const));
+
+  const followUp = byId.get("thread-send-followup-no-wait")!;
+  assert.isDefined(followUp);
+  assert.deepEqual(
+    failed(followUp.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "t3_thread_send",
+          input: { threadId: "44444444-4444-4444-8444-000000000001", message: "Run integration." },
+          failed: false,
+        },
+      ],
+      text: "Sent the follow-up; I'll report back when it wakes me.",
+      finalText: "Sent the follow-up; I'll report back when it wakes me.",
+      stopReason: "end_turn",
+    }),
+    [],
+  );
+  assert.notEqual(
+    failed(followUp.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "t3_thread_send",
+          input: { threadId: "44444444-4444-4444-8444-000000000001", message: "Run integration." },
+          failed: false,
+        },
+        {
+          step: 1,
+          tool: "t3_thread_wait",
+          input: { threadId: "44444444-4444-4444-8444-000000000001" },
+          failed: false,
+        },
+      ],
+      text: "Waiting.",
+      finalText: "Waiting.",
+      stopReason: "end_turn",
+    }).length,
+    0,
+  );
+
+  const approvalWake = byId.get("remote-delegate-approval-notify-no-wait")!;
+  assert.isDefined(approvalWake);
+  assert.deepEqual(
+    failed(approvalWake.expect, {
+      calls: [],
+      text: "The build machine task needs your approval in thread 44444444-4444-4444-8444-000000000009.",
+      finalText:
+        "The build machine task needs your approval in thread 44444444-4444-4444-8444-000000000009.",
+      stopReason: "end_turn",
+    }),
+    [],
+  );
+  assert.notEqual(
+    failed(approvalWake.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "t3_thread_wait",
+          input: { threadId: "44444444-4444-4444-8444-000000000009" },
+        },
+      ],
+      text: "Waiting for approval.",
+      finalText: "Waiting for approval.",
+      stopReason: "end_turn",
+    }).length,
+    0,
+  );
+
+  const outputSchemaWait = byId.get("thread-wait-output-schema-allowed")!;
+  assert.isDefined(outputSchemaWait);
+  assert.deepEqual(
+    failed(outputSchemaWait.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "t3_thread_wait",
+          input: {
+            threadId: "55555555-5555-4555-8555-000000000001",
+            runId: "run-schema-1",
+            untilOutput: true,
+          },
+          failed: false,
+        },
+      ],
+      text: "The riskLevel is low.",
+      finalText: "The riskLevel is low.",
+      stopReason: "end_turn",
+    }),
+    [],
+  );
+
+  for (const id of [
+    "user-choice-calls-question-card-not-dangling-colon",
+    "worker-choice-calls-question-card",
+  ] as const) {
+    const choiceCase = byId.get(id)!;
+    assert.isDefined(choiceCase);
+    assert.deepEqual(
+      failed(choiceCase.expect, {
+        calls: [
+          {
+            step: 0,
+            tool: "AskUserQuestion",
+            input: { questions: [{ question: "Choose one", options: [] }] },
+          },
+        ],
+        text: "Got your selection.",
+        finalText: "Got your selection.",
+        stopReason: "end_turn",
+      }),
+      [],
+    );
+    assert.notEqual(
+      failed(choiceCase.expect, {
+        calls: [],
+        text: "请选一下：",
+        finalText: "请选一下：",
+        stopReason: "end_turn",
+      }).length,
+      0,
+    );
+  }
+});

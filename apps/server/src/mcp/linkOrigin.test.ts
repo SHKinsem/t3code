@@ -14,6 +14,9 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -874,6 +877,190 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");
+    }),
+  );
+
+  it.effect("refuses t3_queue promote_to_steer while target turn waits on a live question", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:queue-promote-live-question");
+      const sessionId = ProviderSessionId.make("session:queue-promote-live-question");
+      const providerThreadId = ProviderThreadId.make("provider-thread:queue-promote-live-question");
+      const providerTurnId = ProviderTurnId.make("provider-turn:queue-promote-live-question");
+      const targetRunId = RunId.make("run:queue-promote-active");
+      const targetAttemptId = RunAttemptId.make("attempt:queue-promote-active");
+      const targetNodeId = NodeId.make("node:queue-promote-active");
+      const targetMessageId = MessageId.make("message:queue-promote-active");
+      const queuedRunId = RunId.make("run:queue-promote-queued");
+      const queuedNodeId = NodeId.make("node:queue-promote-queued");
+      const queuedMessageId = MessageId.make("message:queue-promote-queued");
+      const requestId = RuntimeRequestId.make("request:queue-promote-live-question");
+      const now = yield* DateTime.now;
+      const modelSelection = { instanceId, model: "gpt-5" };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:queue-promote-live-question"),
+        threadId,
+        projectId,
+        title: "Queue promote during live question",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const event = { threadId, occurredAt: now };
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("queue-promote-live-question:session"),
+        type: "provider-session.attached",
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: "gpt-5",
+          capabilities: CodexProviderCapabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("queue-promote-live-question:provider-thread"),
+        type: "provider-thread.updated",
+        payload: {
+          id: providerThreadId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          providerSessionId: sessionId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("queue-promote-live-question:active-run"),
+        type: "run.created",
+        payload: {
+          id: targetRunId,
+          threadId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          modelSelection,
+          providerThreadId,
+          userMessageId: targetMessageId,
+          rootNodeId: targetNodeId,
+          activeAttemptId: targetAttemptId,
+          status: "running",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("queue-promote-live-question:active-attempt"),
+        type: "run-attempt.created",
+        payload: {
+          id: targetAttemptId,
+          runId: targetRunId,
+          attemptOrdinal: 1,
+          rootNodeId: targetNodeId,
+          providerInstanceId: instanceId,
+          providerThreadId,
+          providerTurnId,
+          reason: "initial",
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("queue-promote-live-question:active-turn"),
+        type: "provider-turn.updated",
+        payload: {
+          id: providerTurnId,
+          providerThreadId,
+          nodeId: targetNodeId,
+          runAttemptId: targetAttemptId,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("queue-promote-live-question:queued-run"),
+        type: "run.created",
+        payload: {
+          id: queuedRunId,
+          threadId,
+          ordinal: 2,
+          providerInstanceId: instanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: queuedMessageId,
+          rootNodeId: queuedNodeId,
+          activeAttemptId: null,
+          status: "queued",
+          queuePosition: 1,
+          requestedAt: now,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("queue-promote-live-question:request"),
+        type: "runtime-request.updated",
+        payload: {
+          id: requestId,
+          nodeId: targetNodeId,
+          providerTurnId,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: sessionId },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+
+      const promoted = yield* call(trusted, "t3_queue", {
+        action: "promote_to_steer",
+        threadId,
+        queuedRunId,
+        targetRunId,
+      });
+      assert.equal(promoted.isError, true, JSON.stringify(promoted.content));
+      assert.include(JSON.stringify(promoted.content), String(requestId));
+
+      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+        runIds: [queuedRunId],
+      });
+      assert.equal(runs[0]?.status, "queued");
     }),
   );
 });

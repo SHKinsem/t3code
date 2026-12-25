@@ -50,6 +50,7 @@ export class PeerMcpClient extends Context.Service<
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
       readonly questionCursor?: string | undefined;
+      readonly approvalCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
       /** Optional client-side timeout for the `tools/call` HTTP request + body read (excludes link resolution and session handshake). */
@@ -306,6 +307,9 @@ const make = Effect.gen(function* () {
             ...(input.questionCursor === undefined
               ? {}
               : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
+            ...(input.approvalCursor === undefined
+              ? {}
+              : { [McpInvocationContext.APPROVAL_CURSOR_HEADER]: input.approvalCursor }),
             ...labelHeader,
             "mcp-session-id": sessionId,
             "mcp-protocol-version": PROTOCOL_VERSION,

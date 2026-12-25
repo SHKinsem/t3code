@@ -1,6 +1,7 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
+  liveQuestionRequestIds,
   MessageId,
   type ModelSelection,
   type NodeId,
@@ -436,6 +437,36 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          if (storedMessage.creationSource === "server" || storedMessage.creationSource === "mcp") {
+            const { runtimeRequests, providerTurns } = yield* projections.getThreadRecords(
+              input.threadId,
+              ["runtimeRequests", "providerTurns"],
+              { runtimeRequestStatuses: ["pending"], runningProviderTurnsOnly: true },
+            );
+            const targetTurns = providerTurns.filter(
+              (turn) =>
+                turn.id === loaded.providerTurn.id ||
+                (loaded.providerTurn.runAttemptId !== null &&
+                  turn.runAttemptId === loaded.providerTurn.runAttemptId),
+            );
+            if (
+              liveQuestionRequestIds({
+                runtimeRequests,
+                providerTurns: targetTurns,
+              }).length > 0
+            ) {
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "steer",
+                providerTurnId: input.providerTurnId,
+                steerDeclined: true,
+                cause:
+                  storedMessage.creationSource === "mcp"
+                    ? "A live user question arrived before the agent steer was sent."
+                    : "A live user question arrived before the server wake was steered.",
+              });
+            }
+          }
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

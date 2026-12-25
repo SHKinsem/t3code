@@ -1805,6 +1805,7 @@ type PendingCodexRuntimeRequest =
     }
   | {
       readonly type: "user_input";
+      readonly providerTurnId: ProviderTurnId;
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
     };
 
@@ -1868,6 +1869,9 @@ const CODEX_T3_MCP_SERVERS: ReadonlySet<string> = new Set([
   CODEX_T3_DIRECT_MCP_SERVER,
 ]);
 const CODEX_DIRECT_ONLY_T3_TOOLS = [...McpProviderSession.CODEX_DIRECT_ONLY_T3_TOOLS];
+const CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOLS = [
+  ...McpProviderSession.CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOLS,
+];
 
 /**
  * A command and its arguments, one per line, where a package runner starts the Playwright or Chrome
@@ -1990,6 +1994,9 @@ function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const directOnlyTools = coordinatorReadOnly
+    ? CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOLS
+    : CODEX_DIRECT_ONLY_T3_TOOLS;
   const mcpServerConfig: Record<string, Schema.Json> =
     t3Server === undefined
       ? {}
@@ -1999,7 +2006,7 @@ function codexThreadRuntimeParams(input: {
           ...(coordinatorReadOnly ? {} : codexUserMcpServers(tools.servers, threadId)),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
-            disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+            disabled_tools: directOnlyTools,
           },
           // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
           // keeps polling it. A second, direct-only registration makes it a plain tool call.
@@ -2009,7 +2016,7 @@ function codexThreadRuntimeParams(input: {
               ...t3Server.http_headers,
               [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
             },
-            enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+            enabled_tools: directOnlyTools,
             omit_tools_from: ["code_mode", "deferred"],
           },
         };
@@ -7188,6 +7195,27 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
 
+            if (
+              payload.item.delivery === "async" &&
+              Array.isArray(payload.item.questions) &&
+              payload.item.questions.length === 0
+            ) {
+              yield* Effect.logWarning("codex.user-input-async.empty-questions").pipe(
+                Effect.annotateLogs({
+                  threadId: context.projectionThreadId,
+                  itemId: payload.item.id,
+                  turnId: payload.turnId,
+                }),
+              );
+              yield* emitSystemNotice(
+                context,
+                `empty-async-user-input:${context.providerTurnId}:${payload.item.id}`,
+                "Skipped empty question request",
+                "Codex sent an async user-input prompt with no valid questions to display.",
+                "warning",
+              );
+            }
+
             if (payload.item.delivery === "async" && payload.item.questions?.length) {
               const artifacts = yield* buildUserInputRequestArtifacts({
                 context,
@@ -7918,6 +7946,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
 
+            if (payload.questions.length === 0) {
+              yield* Effect.logWarning("codex.user-input.empty-questions").pipe(
+                Effect.annotateLogs({
+                  threadId: context.projectionThreadId,
+                  itemId: payload.itemId,
+                  turnId: payload.turnId,
+                }),
+              );
+              yield* emitSystemNotice(
+                context,
+                `empty-user-input:${context.providerTurnId}:${payload.itemId}`,
+                "Skipped empty question request",
+                "Codex requested user input with no valid questions to display.",
+                "warning",
+              );
+              return { answers: {} } satisfies CodexSchema.ToolRequestUserInputResponse;
+            }
+
             const artifacts = yield* buildUserInputRequestArtifacts({
               context,
               nativeItemId: payload.itemId,
@@ -7929,6 +7975,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
+                providerTurnId: context.providerTurnId,
                 answers,
               });
               return updated;
@@ -10480,6 +10527,23 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   `Provider turn ${turnInput.providerTurnId} is not active and cannot be steered.`,
                 );
               }
+              const hasPendingUserInput = (targetProviderTurnId: ProviderTurnId) =>
+                Ref.get(pendingRuntimeRequests).pipe(
+                  Effect.map((current) =>
+                    Array.from(current.values()).some(
+                      (entry) =>
+                        entry.type === "user_input" &&
+                        entry.providerTurnId === targetProviderTurnId,
+                    ),
+                  ),
+                );
+              if (yield* hasPendingUserInput(activeTurn.providerTurnId)) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver: CODEX_PROVIDER,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              }
 
               yield* applyServiceTier(threadId, turnInput.modelSelection);
               const codexInput = yield* toCodexInput(
@@ -10493,6 +10557,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const unsentNotes = (turnInput.appContext ?? []).filter(
                 (entry) => sentContext?.[entry.key]?.value !== entry.text,
               );
+              if (yield* hasPendingUserInput(activeTurn.providerTurnId)) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver: CODEX_PROVIDER,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              }
               // Register before sending: Codex can record the steer before it answers the request.
               const clientUserMessageId = turnInput.message.messageId;
               const pendingSteers = (activeTurn.pendingSteers ??= new Map());
@@ -10552,14 +10623,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             },
             (effect, turnInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterSteerRunError({
-                      driver: CODEX_PROVIDER,
-                      providerThreadId: turnInput.providerThread.id,
-                      providerTurnId: turnInput.providerTurnId,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "ProviderAdapterSteerDeclinedError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterSteerRunError({
+                        driver: CODEX_PROVIDER,
+                        providerThreadId: turnInput.providerThread.id,
+                        providerTurnId: turnInput.providerTurnId,
+                        cause,
+                      }),
                 ),
               ),
           ),

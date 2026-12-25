@@ -227,6 +227,12 @@ describe("parseElicitationForm", () => {
     );
     assert.isUndefined(form.content({ extras: "true", tier: "pro" }));
   });
+
+  it("declines forms with no askable properties", () => {
+    assert.isUndefined(
+      parseElicitationForm({ type: "object", properties: {} }, "Empty question form"),
+    );
+  });
 });
 
 describe("withOptionalChoices", () => {

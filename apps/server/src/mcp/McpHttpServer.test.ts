@@ -2235,3 +2235,115 @@ it.effect("records direct MCP tool listing only on tools/list, not on tools/call
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("omits t3_thread_wait from Codex direct-only tool listing for Coordinator threads", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const registryContext = yield* Layer.build(layerSessionRegistry);
+      const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+      const regularCred = yield* registry.issue({
+        threadId: ThreadId.make("thread-direct-regular"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(["orchestration"]),
+      });
+      const coordinatorCred = yield* registry.issue({
+        threadId: ThreadId.make("thread-direct-coordinator"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(["orchestration"]),
+        coordinator: true,
+      });
+
+      const DirectToolkit = Toolkit.make(
+        Tool.make("delegate_task", {
+          description: "Delegate.",
+          parameters: Schema.Struct({ id: Schema.optional(Schema.String) }),
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: Schema.Never,
+        }),
+        Tool.make("t3_thread_wait", {
+          description: "Wait.",
+          parameters: Schema.Struct({ id: Schema.optional(Schema.String) }),
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: Schema.Never,
+        }),
+        Tool.make("t3_thread_read", {
+          description: "Read.",
+          parameters: Schema.Struct({ id: Schema.optional(Schema.String) }),
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: Schema.Never,
+        }),
+      );
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(
+            DirectToolkit,
+            McpToolAccess.toLayer(DirectToolkit, {
+              delegate_task: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+              t3_thread_wait: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+              t3_thread_read: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+            }),
+          ),
+          McpHttpServer.layerToolSearch,
+        ),
+      ).pipe(
+        Layer.provide(layerLiveThreadShell),
+        Layer.provide(makeLayerMcpSupport("t3-mcp-direct-coord-test-")),
+        Layer.provide(Layer.succeedContext(registryContext)),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const listTools = (authorization: string, directOnly: boolean) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization,
+            ...(directOnly ? { "t3-direct-tools": "1" } : {}),
+          };
+          const init = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "initialize",
+                params: {
+                  protocolVersion: "2025-06-18",
+                  capabilities: {},
+                  clientInfo: { name: "codex-client", version: "1.0.0" },
+                },
+              }),
+              "application/json",
+            ),
+          });
+          const sessionId = init.headers["mcp-session-id"] ?? "";
+          yield* init.text;
+          const response = yield* httpClient.post("/mcp", {
+            headers: { ...headers, "mcp-session-id": sessionId },
+            body: HttpBody.text(
+              JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+              "application/json",
+            ),
+          });
+          const parsed = (yield* response.json) as {
+            readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }> };
+          };
+          return (parsed.result?.tools ?? []).map((tool) => tool.name).toSorted();
+        });
+
+      expect(yield* listTools(regularCred.config.authorizationHeader, true)).toEqual([
+        "delegate_task",
+        "t3_thread_wait",
+      ]);
+      expect(yield* listTools(coordinatorCred.config.authorizationHeader, true)).toEqual([
+        "delegate_task",
+      ]);
+      expect(yield* listTools(coordinatorCred.config.authorizationHeader, false)).toEqual([
+        "delegate_task",
+        "t3_thread_read",
+        "t3_thread_wait",
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

@@ -979,10 +979,19 @@ export const layerWithOptions = (
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const subagent = yield* projectionStore.getThread(threadId).pipe(
-              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-              Effect.orElseSucceed(() => false),
-            );
+            const threadRecord = yield* projectionStore.getThread(threadId).pipe(Effect.option);
+            const subagent = Option.isSome(threadRecord)
+              ? threadRecord.value.lineage.relationshipToParent === "subagent"
+              : false;
+            const settingsForCoordinator = Option.isSome(serverSettings)
+              ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+              : undefined;
+            const coordinator = Option.isSome(threadRecord)
+              ? isCoordinatorThread(
+                  threadRecord.value,
+                  settingsForCoordinator?.providerInstances[providerInstanceId]?.displayName,
+                )
+              : false;
             const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -1008,7 +1017,8 @@ export const layerWithOptions = (
                 (Option.isNone(backgroundWait) ||
                   resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                 // A credential issued while the lineage read failed is replaced once it works.
-                (resolved.thread.subagent === true) === subagent
+                (resolved.thread.subagent === true) === subagent &&
+                (resolved.thread.coordinator === true) === coordinator
               ) {
                 // The credential stays; the user's tools are re-read on
                 // every prepare so a reopened process picks up an edit. Routing reads the
@@ -1053,6 +1063,7 @@ export const layerWithOptions = (
               browserToolsAvailable,
               capabilities,
               subagent,
+              coordinator,
             });
             yield* mcpSessions.set({
               ...credential.config,

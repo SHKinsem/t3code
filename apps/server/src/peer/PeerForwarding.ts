@@ -49,6 +49,7 @@ export interface PeerForwardingCallOptions {
 
 export interface PeerForwardingWaitOptions extends PeerForwardingCallOptions {
   readonly questionCursor?: string | undefined;
+  readonly approvalCursor?: string | undefined;
 }
 
 /**
@@ -208,6 +209,7 @@ const make = Effect.gen(function* () {
     params: unknown,
     options?: {
       readonly questionCursor?: string | undefined;
+      readonly approvalCursor?: string | undefined;
       readonly requestTimeout?: Duration.Duration | undefined;
       readonly wakeIfUnreachable?: boolean | undefined;
     },
@@ -241,6 +243,7 @@ const make = Effect.gen(function* () {
       environmentId,
       tool: toolName,
       questionCursor: options?.questionCursor,
+      approvalCursor: options?.approvalCursor,
       requestTimeout: options?.requestTimeout,
       wakeIfUnreachable: options?.wakeIfUnreachable,
       arguments: args,
@@ -310,6 +313,7 @@ const make = Effect.gen(function* () {
       },
       {
         questionCursor: options?.questionCursor,
+        approvalCursor: options?.approvalCursor,
         requestTimeout: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),
         wakeIfUnreachable: options?.wakeIfUnreachable === true,
       },

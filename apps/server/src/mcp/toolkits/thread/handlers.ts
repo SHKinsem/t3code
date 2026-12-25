@@ -2,6 +2,8 @@ import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
 import {
   type CommandId,
+  liveQuestionRequestIds,
+  orchestratorMcpQuestionBlocksSend,
   type ProviderUserInputAnswers,
   type RuntimeRequestId,
   ThreadId,
@@ -478,12 +480,46 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           }
           case "promote_to_steer": {
             const targetRunId = yield* required(input.targetRunId, "targetRunId");
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-message.promote-to-steer",
-              queuedRunId: runId,
-              targetRunId,
-            }));
+            const { threads, projection } = yield* readThread(
+              input.threadId,
+              ["runs", "providerTurns", "runtimeRequests"],
+              {
+                runStatuses: ["running"],
+                runningProviderTurnsOnly: true,
+                runtimeRequestStatuses: ["pending"],
+              },
+            );
+            const targetRun = projection.runs.find((run) => run.id === targetRunId);
+            const targetActiveTurn =
+              targetRun?.status === "running"
+                ? projection.providerTurns.find(
+                    (turn) =>
+                      turn.runAttemptId === targetRun.activeAttemptId && turn.status === "running",
+                  )
+                : undefined;
+            const requestIds =
+              targetActiveTurn === undefined
+                ? []
+                : liveQuestionRequestIds({
+                    runtimeRequests: projection.runtimeRequests,
+                    providerTurns: [targetActiveTurn],
+                  });
+            if (requestIds.length > 0) {
+              return yield* new OrchestratorMcpFailure({
+                code: "thread_not_sendable",
+                message: orchestratorMcpQuestionBlocksSend(projection.thread.id, requestIds),
+              });
+            }
+            const result = yield* threads
+              .dispatch({
+                commandId: yield* newCommandId(),
+                threadId: projection.thread.id,
+                type: "queued-message.promote-to-steer",
+                queuedRunId: runId,
+                targetRunId,
+              })
+              .pipe(Effect.mapError(dispatchFailure));
+            return { sequence: result.sequence };
           }
           default:
             return yield* dispatch(input.threadId, (common) => ({
