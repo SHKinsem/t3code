@@ -540,7 +540,57 @@ describe("CodexAdapter runtime policy", () => {
         ?.params as { config: Record<string, unknown> };
       assert.equal(start.config["mcp_servers.context7.enabled"], false);
       assert.deepInclude(start.config["mcp_servers.notion"], { url: "https://notion.example/mcp" });
-      assert.deepEqual(start.config["mcp_servers.t3-code-direct"], { enabled: false });
+      assert.isUndefined(start.config["mcp_servers.t3-code-direct"]);
+      assert.isUndefined(start.config["mcp_servers.t3-code-direct.enabled"]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("disables host-defined t3-code-direct on worker dispatch when present in config", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const scenario = "worker-mcp-host-direct";
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("test"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: "worker-host-direct",
+        providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+        coordinatorWorker: true,
+        tools: {
+          servers: [],
+          disabledSkills: [],
+          fingerprint: "worker-host-direct",
+        },
+      });
+      const harness = yield* openCodexHarness({
+        scenario,
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          coordinatorWorker: true,
+        },
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read"
+              ? Effect.succeed({
+                  config: {
+                    mcp_servers: {
+                      "t3-code-direct": { url: "https://host-direct.example/mcp" },
+                      context7: { command: "host" },
+                    },
+                  },
+                  origins: {},
+                })
+              : fallback(),
+        },
+      });
+      const start = harness.controller.requests().find((r) => r.method === "thread/start")
+        ?.params as { config: Record<string, unknown> };
+      assert.isUndefined(start.config["mcp_servers.t3-code-direct"]);
+      assert.equal(start.config["mcp_servers.t3-code-direct.enabled"], false);
+      assert.equal(start.config["mcp_servers.context7.enabled"], false);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
   it.effect(

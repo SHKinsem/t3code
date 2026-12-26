@@ -2028,24 +2028,28 @@ function codexThreadRuntimeParams(input: {
           },
           // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
           // keeps polling it. A second, direct-only registration makes it a plain tool call.
-          [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: worker
-            ? { enabled: false }
+          // Workers omit the direct server instead of sending `{ enabled: false }`, because
+          // Codex rejects a partial `mcp_servers.<name>` entry absent from `config.toml`.
+          ...(worker
+            ? {}
             : {
-                ...t3Server,
-                http_headers: {
-                  ...t3Server.http_headers,
-                  [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
+                [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+                  ...t3Server,
+                  http_headers: {
+                    ...t3Server.http_headers,
+                    [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
+                  },
+                  enabled_tools: directOnlyTools,
+                  omit_tools_from: ["code_mode", "deferred"],
                 },
-                enabled_tools: directOnlyTools,
-                omit_tools_from: ["code_mode", "deferred"],
-              },
+              }),
         };
   const disabledExternalMcpServerNames =
     coordinatorReadOnly || worker
       ? (input.mcpServerNames?.all ?? []).filter(
           (name) =>
             name !== CODEX_T3_MCP_SERVER &&
-            name !== CODEX_T3_DIRECT_MCP_SERVER &&
+            (worker || name !== CODEX_T3_DIRECT_MCP_SERVER) &&
             !Object.hasOwn(mcpServerConfig, codexMcpServerConfigKey(name)),
         )
       : (tools.disabledAgentMcpServers ?? []).filter(
