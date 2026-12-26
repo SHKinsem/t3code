@@ -150,7 +150,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as ProjectContextService from "../project/ProjectContextService.ts";
+import * as DelegationEnvelope from "./DelegationEnvelope.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -172,7 +172,6 @@ import {
   resolveInteractionMode,
   resolveRuntimeMode,
   runtimeModeRank,
-  taskPrompt,
   withoutAgentModePicks,
 } from "./delegatedTaskModes.ts";
 import {
@@ -278,6 +277,11 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadReadInput,
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
+  readonly prepareRemoteSend: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpThreadSendInput,
+    environmentId: EnvironmentId,
+  ) => Effect.Effect<OrchestratorMcpThreadSendInput, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
@@ -1656,7 +1660,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
-  const projectContext = yield* Effect.serviceOption(ProjectContextService.ProjectContextService);
+  const envelopes = yield* DelegationEnvelope.make;
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2626,6 +2630,11 @@ const make = Effect.gen(function* () {
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
+      ...(task.report !== undefined
+        ? { output: task.report }
+        : executionRun?.output
+          ? { output: executionRun.output.value }
+          : {}),
       link: formatThreadLink(
         { environmentId: scope.environmentId, threadId: task.childThreadId },
         childControls.thread.title,
@@ -2848,6 +2857,7 @@ const make = Effect.gen(function* () {
       ...(task.executedModel == null ? {} : { executedModel: task.executedModel }),
       ...(modelOptions.length === 0 ? {} : { options: modelOptions }),
       ...(task.result === null ? {} : { summary: task.result }),
+      ...(task.report === undefined ? {} : { output: task.report }),
       ...(terminal
         ? {
             latestTerminalStatus: status as NonNullable<
@@ -4129,25 +4139,12 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const selectedContextBlock =
-        input.contextIds !== undefined &&
-        input.contextIds.length > 0 &&
-        Option.isSome(projectContext)
-          ? yield* projectContext.value
-              .formatSelectedContextForPrompt({
-                projectId: parent.thread.projectId,
-                ids: input.contextIds,
-              })
-              .pipe(
-                Effect.tapError((cause) =>
-                  Effect.logWarning("orchestrator-mcp.project-context-select-failed", {
-                    projectId: parent.thread.projectId,
-                    cause,
-                  }),
-                ),
-                Effect.orElseSucceed(() => ""),
-              )
-          : "";
+      const envelope = yield* envelopes.prepare(
+        scope,
+        input,
+        { threadId: IdAllocator.derive.delegatedTaskThread({ commandId }) },
+        parent.thread.projectId,
+      );
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
@@ -4166,7 +4163,10 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: input.task,
-              childPrompt: taskPrompt(input, selectedContextBlock),
+              childPrompt: envelope.text,
+              childContext: envelope.context,
+              childAttachments: envelope.attachments,
+              childOutputSchema: envelope.outputSchema,
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,
@@ -5070,12 +5070,40 @@ const make = Effect.gen(function* () {
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       } satisfies OrchestratorMcpThreadReadResult;
     }),
+    prepareRemoteSend: Effect.fn("OrchestratorMcpService.prepareRemoteSend")(
+      function* (scope, input, environmentId) {
+        if (input.peerEnvelope !== undefined)
+          return yield* failure("invalid_request", "Only the server can assemble a peer envelope.");
+        const { parent } = yield* loadCaller(scope, []);
+        const envelope = yield* envelopes.prepare(
+          scope,
+          input,
+          { environmentId },
+          parent?.thread.projectId,
+        );
+        return {
+          threadId: input.threadId,
+          clientRequestId: input.clientRequestId,
+          message: envelope.text,
+          mode: input.mode,
+          freshContext: input.freshContext,
+          outputSchema: envelope.outputSchema,
+          peerEnvelope: envelope.peerEnvelope,
+        };
+      },
+    ),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
+      const envelope = yield* envelopes.prepare(
+        scope,
+        input,
+        { threadId: input.threadId },
+        parent?.thread.projectId,
+      );
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
@@ -5098,11 +5126,12 @@ const make = Effect.gen(function* () {
             ? { linkedSender: scope.client.senderThread }
             : {}),
           messageId,
-          text: input.message,
-          attachments: [],
+          text: envelope.text,
+          context: envelope.context,
+          attachments: envelope.attachments,
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+          ...(envelope.outputSchema === undefined ? {} : { outputSchema: envelope.outputSchema }),
           createdBy: "agent",
           creationSource: "mcp",
         })
@@ -5128,7 +5157,7 @@ const make = Effect.gen(function* () {
       if (
         result.dispatch.replayed === true &&
         sent?.type === "message.updated" &&
-        sent.payload.text !== input.message
+        sent.payload.text !== envelope.text
       ) {
         return yield* failure(
           "invalid_request",

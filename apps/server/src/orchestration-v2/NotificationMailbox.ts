@@ -40,6 +40,8 @@ function isThreadMessage(message: PromptMessage, opensThread: boolean) {
     !opensThread &&
     // t3_thread_read returns the stored text without attached composer records.
     !message.context?.records.length &&
+    !message.context?.delegation &&
+    !message.attachments.length &&
     message.createdBy === "agent" &&
     (message.senderThreadId !== undefined || message.linkedSender !== undefined) &&
     withMessageSenderNote(message, message.text) !== message.text
@@ -48,11 +50,12 @@ function isThreadMessage(message: PromptMessage, opensThread: boolean) {
 
 export function withMessageReferences<Message extends PromptMessage>(
   message: Message,
-  session: ProviderAdapterSessionRuntime,
+  session: Pick<ProviderAdapterSessionRuntime, "prefersMessageReferences">,
   opensThread: boolean,
 ): Message {
   if (session.prefersMessageReferences !== true) return message;
   if ("delegatedCompletion" in message && message.delegatedCompletion !== undefined) {
+    if (message.text.includes("Use task_status with taskId")) return message;
     return { ...message, text: delegatedCompletionText(message.delegatedCompletion.taskIds) };
   }
   if (!isThreadMessage(message, opensThread)) return message;

@@ -15,6 +15,7 @@ import {
   type OrchestratorMcpThreadContextSignal,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
+  type OrchestratorMcpThreadWaitResult,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitPendingApproval,
@@ -49,7 +50,6 @@ import {
   providerOptionDescriptors,
   resolveInteractionMode,
   resolveRuntimeMode,
-  taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
@@ -65,6 +65,7 @@ import {
 } from "../orchestration-v2/WaitingThreadWatchdog.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as DelegationEnvelope from "../mcp/DelegationEnvelope.ts";
 import * as ProjectContextService from "../project/ProjectContextService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -340,6 +341,7 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const envelopes = yield* DelegationEnvelope.make;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
   const projectContext = yield* Effect.serviceOption(ProjectContextService.ProjectContextService);
@@ -693,7 +695,14 @@ const make = Effect.gen(function* () {
               )
           : "",
       );
-      const launchMessage = taskPrompt(input, projectContextBlock);
+      const envelope = yield* envelopes.prepare(
+        scope,
+        input,
+        { environmentId: target.environmentId },
+        parent.thread.projectId,
+        projectContextBlock,
+      );
+      const launchMessage = envelope.text;
       if (launchMessage.length > THREAD_LAUNCH_MESSAGE_LIMIT) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -716,6 +725,8 @@ const make = Effect.gen(function* () {
                 ? { type: "worktree" as const, startFromOrigin: true }
                 : { type: "root" as const },
             message: launchMessage,
+            ...(envelope.peerEnvelope ? { peerEnvelope: envelope.peerEnvelope } : {}),
+            ...(envelope.outputSchema ? { outputSchema: envelope.outputSchema } : {}),
             clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
             // The thread there shows it is this thread's subagent, with a way back.
             delegatedFrom: {
@@ -771,6 +782,7 @@ const make = Effect.gen(function* () {
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,
+        ...(envelope.outputSchema ? { hasOutputSchema: true } : {}),
         label: link?.label ?? target.environmentId,
         title,
         ...(launched.runId === null ? {} : { runId: launched.runId }),
@@ -974,6 +986,7 @@ const make = Effect.gen(function* () {
     answer?: {
       readonly runId: RunId;
       readonly executedModel: string | undefined;
+      readonly report?: OrchestratorMcpThreadWaitResult["output"];
     },
     context?: {
       readonly contextSignal?: OrchestratorMcpThreadContextSignal | undefined;
@@ -997,6 +1010,7 @@ const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),
+        ...(answer?.report === undefined ? {} : { report: answer.report }),
         ...(answer?.executedModel === undefined ? {} : { executedModel: answer.executedModel }),
         ...(context?.contextSignal === undefined ? {} : { contextSignal: context.contextSignal }),
         ...(guardrailNote === undefined ? {} : { contextGuardrailNote: guardrailNote }),
@@ -1729,7 +1743,7 @@ const make = Effect.gen(function* () {
           reply.text ?? noReply,
           "ran-out",
           undefined,
-          { runId, executedModel: reply.executedModel },
+          { runId, executedModel: reply.executedModel, report: waited.output ?? owner?.report },
           contextSignal === undefined && contextGuardrailNote === undefined
             ? undefined
             : { contextSignal, contextGuardrailNote },

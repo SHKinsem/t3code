@@ -488,6 +488,8 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         const combined = delegatedCompletionWakeDetail([task1.id, task2.id], [task1, task2]);
         expect(utf8Bytes(combined)).toBeLessThanOrEqual(DELEGATED_RESULT_INLINE_BYTES);
         expect(combined).toContain("a".repeat(100));
+        expect(combined).not.toContain("a".repeat(700));
+        expect(combined).toContain("Use task_status with taskId task-a");
         expect(combined).toContain("Use task_status with taskId task-b");
         expect(combined).toContain("[Context guardrail: 5 runs, ~130k ctx.");
       }),

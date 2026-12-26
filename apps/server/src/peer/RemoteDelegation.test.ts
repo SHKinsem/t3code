@@ -2279,10 +2279,14 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
         environmentId: box.environmentId,
         threadId: delegated.remoteChild.threadId,
         message: "Now run the slow suite too.",
+        userRequest: "**Keep** the filter.",
+        reportMode: "brief",
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUpId = (sent.structuredContent as { taskId: NodeId }).taskId;
-      expect(yield* Ref.get(thread.sent)).toEqual(["Now run the slow suite too."]);
+      expect((yield* Ref.get(thread.sent))[0]).toMatch(
+        /一句话[\s\S]*\*\*Keep\*\* the filter[\s\S]*Now run the slow suite too/u,
+      );
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
 
       yield* a.threads.stopDelegatedTasks({

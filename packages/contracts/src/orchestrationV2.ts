@@ -1272,6 +1272,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
   /** The remote run that answered this task, even if other sends joined that run. */
   remoteResultRunId: Schema.optional(RunId),
+  report: Schema.optional(Schema.Json),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
@@ -4248,6 +4249,9 @@ export const OrchestrationV2Command = Schema.Union([
     task: TrimmedNonEmptyString,
     // Keep worker instructions out of the parent's task card and generated title.
     childPrompt: Schema.optional(TrimmedNonEmptyString),
+    childContext: Schema.optional(OrchestrationMessageContext),
+    childAttachments: Schema.optional(Schema.Array(ChatAttachment)),
+    childOutputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
@@ -4467,6 +4471,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
     remoteResultRunId: Schema.optional(RunId),
+    report: Schema.optional(Schema.Json),
     /**
      * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
      * sets `remoteChild.stoppedThere` on a task this report completes. On a task already

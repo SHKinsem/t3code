@@ -188,6 +188,7 @@ export interface ThreadManagementSendInput {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
+  readonly context?: OrchestrationV2ConversationMessage["context"];
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
@@ -1087,6 +1088,7 @@ const make = Effect.gen(function* () {
         role: "user",
         text: input.text,
         attachments: input.attachments,
+        ...(input.context ? { context: input.context } : {}),
       })
     ) {
       yield* worktreeRestore

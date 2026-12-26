@@ -77,7 +77,7 @@ let remoteCheckOf: <Handler>(declaration: Declaration<Handler>) => RemoteCheck<n
 type BeforeForwarding<P, E, R> = (
   params: P,
   environmentId: EnvironmentId,
-) => Effect.Effect<void, E, R>;
+) => Effect.Effect<void | P, E, R>;
 let beforeForwardingOf: <Handler>(
   declaration: Declaration<Handler>,
 ) => BeforeForwarding<never, unknown, unknown> | undefined;
@@ -533,19 +533,20 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
-        if (before !== undefined) yield* before(params, target);
+        const prepared =
+          (before === undefined ? undefined : yield* before(params, target)) ?? params;
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const result = yield* forwarding.value.call(
           scope,
           tool,
           target,
           {
-            ...params,
+            ...prepared,
             environmentId,
           },
           { wakeIfUnreachable: !PeerForwarding.isPassiveProbeTool(tool.name) },
         );
-        return forwarded === undefined ? result : yield* forwarded(params, target, result);
+        return forwarded === undefined ? result : yield* forwarded(prepared, target, result);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.

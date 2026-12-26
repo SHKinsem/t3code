@@ -3621,7 +3621,9 @@ export const layer: Layer.Layer<
             const attemptRunIdById = new Map(
               projection.attempts.map((runAttempt) => [runAttempt.id, runAttempt.runId]),
             );
-            const preExpandedIds: ReadonlyArray<string> = isDelegatedAppThread(projection.thread)
+            const previousPreExpandedIds: ReadonlyArray<string> = isDelegatedAppThread(
+              projection.thread,
+            )
               ? survivingDeliveredTurns.length === 0
                 ? extractDelegatedPreExpandedProjectContextIds(userText)
                 : projection.thread.delegatedFrom != null
@@ -3667,6 +3669,14 @@ export const layer: Layer.Layer<
                     })()
                   : []
               : [];
+            const preExpandedIds = [
+              ...new Set([
+                ...previousPreExpandedIds,
+                ...(isDelegatedAppThread(projection.thread) && survivingDeliveredTurns.length
+                  ? extractDelegatedPreExpandedProjectContextIds(userText)
+                  : []),
+              ]),
+            ];
             const attemptStartedAtById = new Map(
               projection.attempts.map((runAttempt) => [runAttempt.id, runAttempt.startedAt]),
             );

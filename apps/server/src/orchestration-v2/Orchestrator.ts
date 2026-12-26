@@ -120,7 +120,7 @@ import {
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
-import { outputRequestProblem } from "./runOutput.ts";
+import { needsReportRepair, outputRequestProblem, reportHeadline } from "./runOutput.ts";
 import {
   evaluateThreadContextSignal,
   formatThreadContextGuardrailNote,
@@ -1220,7 +1220,17 @@ export function delegatedCompletionWakeDetail(
       task?.contextGuardrailNote === undefined ? "" : `\n${task.contextGuardrailNote}`;
     const fallback = `${label}. Use task_status with taskId ${taskId} to read the result.${guardrailSuffix}`;
     const fallbackBytes = Buffer.byteLength(fallback, "utf8");
-    const detail = task?.result != null ? `${label}:\n${task.result}${guardrailSuffix}` : undefined;
+    const headline = reportHeadline(task?.report);
+    const body =
+      headline ??
+      (task?.result && Buffer.byteLength(task.result) <= DELEGATED_RESULT_INLINE_BYTES
+        ? task.result
+        : undefined);
+    const brief =
+      body && (headline !== undefined || body.length > 640)
+        ? `${body.slice(0, 640)}\nUse task_status with taskId ${taskId} for details.`
+        : body;
+    const detail = brief != null ? `${label}:\n${brief}${guardrailSuffix}` : undefined;
     const detailBytes = detail === undefined ? undefined : Buffer.byteLength(detail, "utf8");
     return { fallback, fallbackBytes, detail, detailBytes };
   });
@@ -12124,7 +12134,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
         text: childTaskText,
-        attachments: [],
+        attachments: command.childAttachments ?? [],
+        ...(command.childContext ? { context: command.childContext } : {}),
+        ...(command.childOutputSchema ? { outputSchema: command.childOutputSchema } : {}),
         modelSelection: command.modelSelection,
         dispatchMode:
           command.workspaceStrategy === undefined
@@ -12911,6 +12923,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       remoteChild,
       status: command.status,
       result: command.result,
+      ...(command.report === undefined ? {} : { report: command.report }),
       ...(command.remoteResultRunId === undefined
         ? {}
         : { remoteResultRunId: command.remoteResultRunId }),
@@ -12971,7 +12984,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...item,
           status: command.status,
-          result: command.result,
+          result: reportHeadline(command.report) ?? command.result,
           completedAt: now,
           updatedAt: now,
         } as OrchestrationV2TurnItem,
@@ -18515,6 +18528,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const report =
+        childRun.output?.value ??
+        taskRuns.findLast((run) => run.output !== undefined)?.output?.value;
       // Read full runs + compaction items so completion wake counts match full/tail reads after compaction.
       const activeChildPtId = childControls.thread.activeProviderThreadId;
       const childGuardRecords = yield* projectionStore.getThreadRecords(
@@ -18552,6 +18568,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
         result: result.text,
+        ...(report === undefined ? {} : { report }),
         completedAt: now,
         updatedAt: now,
         ...(shouldSurfaceThreadContextSignal(childContextSignal)
@@ -18650,7 +18667,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 payload: {
                   ...parentTurnItem,
                   status: terminalStatus,
-                  result: result.text,
+                  result: reportHeadline(report) ?? result.text,
                   completedAt: now,
                   updatedAt: now,
                 },
@@ -20651,6 +20668,48 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // Startup recovery ends by cancelling every unsettled provider start, so a queued run
         // promoted before that would never start.
         yield* activated;
+        // A repair has no schema of its own. submitOutput credits the original run
+        // and a second omission falls back to the worker's text.
+        if (
+          run.status === "completed" &&
+          run.outputSchema?.title === "T3 strict report" &&
+          !run.output
+        ) {
+          yield* threadDispatch
+            .withLock(
+              threadId,
+              Effect.gen(function* () {
+                const current = yield* projectionStore.getThreadRecords(
+                  threadId,
+                  ["runs", "messages"],
+                  { messageIds: [run.userMessageId] },
+                );
+                if (
+                  current.thread.archivedAt ||
+                  current.thread.deletedAt ||
+                  !needsReportRepair(run, current.runs, current.messages[0])
+                )
+                  return;
+                yield* dispatchWithReceiptEffect({
+                  type: "message.dispatch",
+                  commandId: CommandId.make(`command:strict-report:${run.id}`),
+                  threadId,
+                  messageId: MessageId.make(`message:strict-report:${run.id}`),
+                  text: "请用 t3_submit_output 补交本轮结构化结果，无需重做任务。",
+                  attachments: [],
+                  createdBy: "agent",
+                  creationSource: "server",
+                  senderThreadId: threadId,
+                  dispatchMode: { type: "queue_after_active" },
+                });
+              }),
+            )
+            .pipe(
+              Effect.catch(() =>
+                Effect.logWarning("Strict report repair unavailable, retaining text."),
+              ),
+            );
+        }
         if (run.restartContinuationOfRunId !== undefined) {
           // Before the parent hears of the failure: a pending continuation keeps the task open.
           const retries =

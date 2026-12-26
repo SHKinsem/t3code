@@ -1,5 +1,7 @@
 import {
   type ModelSelection,
+  type OrchestrationMessageContext,
+  type OrchestratorMcpThreadSendInput,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpInteractionMode,
@@ -151,11 +153,8 @@ export const providerOptionDescriptors = (
   provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
 const workerProtocol = [
-  "只做分配给你的部分。拆解与用户原意冲突时以原意为准，有歧义先澄清。",
-  "需用户拍板或做选择时，同轮必须真正调用提问卡片工具（ask_question / AskUserQuestion / request_user_input），严禁只写「请选一下：」或纯文本 A/B/C 选项后结束（仅当无提问卡片工具时用简短纯文本说明），让选项卡回到 Coordinator。",
-  "执行可能耗时的非 daemon 命令时显式设置合理唤醒超时（如 NotificationTimeoutSeconds），避免无超时静默等待。",
-  "大段编译日志、全量测试输出或整份大文件不要直接灌入上下文：先重定向到临时文件或切片读取，仅在上下文保留头尾摘要、关键报错与文件路径/行号。",
-  "默认首行用一句中文纯文本概括用户能看到的结果，供看板展示。随后依次写「用户可见变化」（前后差异）、「偏差与未测盲区」、「技术附录」（文件、提交、验证结果）。",
+  "只做派单内容，以用户原意为准。需用户决定时立即用提问卡片（ask_question / request_user_input 等），无工具再用文字。",
+  "长命令设唤醒超时，日志落盘，只回关键行。",
 ].join("\n");
 
 const roleInstructions = {
@@ -171,18 +170,126 @@ export const DELEGATED_WORKER_PROTOCOL = workerProtocol;
 export const DELEGATED_ROLE_INSTRUCTIONS: Readonly<Record<OrchestratorMcpTaskRole, string>> =
   roleInstructions;
 
-// Keep all task-specific text after the shared and per-role cache prefixes.
-export function taskPrompt(input: OrchestratorMcpDelegateTaskInput, context = ""): string {
-  // Providers run a native slash command only when the prompt starts with one.
-  if (SLASH_COMMAND_PATTERN.test(input.task.trimStart())) {
-    return input.task;
+type EnvelopeInput = OrchestratorMcpDelegateTaskInput | OrchestratorMcpThreadSendInput;
+type Envelope = NonNullable<OrchestrationMessageContext["delegation"]>;
+const reports = {
+  brief: "一句话结果和必要链接。",
+  standard: "先说结论，再列改动或证据及必要的未测项。",
+  strict: "提交结构化结论、证据、验证、盲区和阻塞点，首行为中文摘要。",
+};
+
+function reportMode(input: EnvelopeInput): Envelope["reportMode"] {
+  switch (input.reportMode) {
+    case "light":
+      return "brief";
+    case "rigorous":
+      return "strict";
+    case undefined: {
+      const task = "task" in input ? input.task : input.message;
+      if (
+        input.role === "review" ||
+        /高风险|严谨审查|深度调研|high[- ]risk|in.depth research/iu.test(task)
+      )
+        return "strict";
+      return task.length < 120 &&
+        /^(?:请)?(?:建单|查状态|查询状态|check status|create (?:an? )?(?:issue|ticket))/iu.test(
+          task.trim(),
+        )
+        ? "brief"
+        : "standard";
+    }
+    default:
+      return input.reportMode;
   }
+}
+
+const extensions = {
+  implementation: "changes",
+  review: "findings",
+  research: "sources",
+  test: "steps",
+  design: "tradeoffs",
+  general: "assumptions",
+};
+
+export function reportSchema(role: OrchestratorMcpTaskRole) {
+  const fields = [
+    "headline",
+    "conclusion",
+    "evidence",
+    "verification",
+    "blindSpots",
+    "blockers",
+    extensions[role],
+  ];
+  return {
+    title: "T3 strict report",
+    type: "object",
+    required: fields,
+    properties: Object.fromEntries(
+      fields.map((name) => [
+        name,
+        {
+          type: "string",
+          ...(name === "headline" || name === "conclusion" ? { minLength: 1 } : {}),
+          ...(name === "headline" ? { maxLength: 160 } : {}),
+        },
+      ]),
+    ),
+    additionalProperties: false,
+  };
+}
+
+export function assembleEnvelope(
+  input: EnvelopeInput,
+  context = "",
+  messageIds: Envelope["messageIds"] = [],
+) {
+  const first = "task" in input;
+  const task = first ? input.task : input.message;
   const role = input.role ?? "general";
-  const brief =
-    input.userRequest === undefined
-      ? input.task
-      : `## Verbatim User Request\n${input.userRequest}\n\n## Coordinator Brief\n${input.task}`;
-  return [workerProtocol, `${role}: ${roleInstructions[role]}`, context, brief]
-    .filter(Boolean)
-    .join("\n\n");
+  const protocol =
+    first ||
+    input.freshContext === true ||
+    input.role !== undefined ||
+    input.includeProtocol === true;
+  const mode = reportMode(input);
+  const sections: Array<Envelope["sections"][number]> = [];
+  let text = "";
+  const add = (kind: Envelope["sections"][number]["kind"], value: string) => {
+    if (!value) return;
+    if (text) text += "\n\n";
+    const start = text.length;
+    text += value;
+    sections.push({ kind, start, end: text.length });
+  };
+  const slash = SLASH_COMMAND_PATTERN.test(task.trimStart());
+  const wrap =
+    input.userRequest !== undefined ||
+    !!context ||
+    messageIds.length > 0 ||
+    input.reportMode !== undefined;
+  if (slash) add("brief", task);
+  if (!slash || wrap) {
+    const prefix = protocol ? [workerProtocol, `${role}: ${roleInstructions[role]}`] : [];
+    if (protocol || input.reportMode !== undefined) prefix.push(reports[mode]);
+    add("protocol", prefix.join("\n"));
+    add("context", context);
+    if (input.userRequest !== undefined)
+      add("request", `## Verbatim User Request\n${input.userRequest}`);
+    if (!slash)
+      add("brief", input.userRequest === undefined ? task : `## Coordinator Brief\n${task}`);
+  }
+  const delegation = { role, reportMode: mode, messageIds, sections } satisfies Envelope;
+  return {
+    text,
+    delegation,
+    ...(mode === "strict" && (protocol || input.reportMode !== undefined) && (!slash || wrap)
+      ? { outputSchema: reportSchema(role) }
+      : {}),
+  };
+}
+
+export function taskPrompt(input: OrchestratorMcpDelegateTaskInput, context = "") {
+  return assembleEnvelope(input, context).text;
 }

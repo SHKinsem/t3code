@@ -29,6 +29,7 @@ import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts"
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import * as DelegationEnvelope from "../../DelegationEnvelope.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
@@ -362,7 +363,11 @@ const launchesThread = McpToolAccess.startsThreads(
           : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
       const threadId = ThreadId.make(commandId);
       const messageId = MessageId.make(commandId);
-      const attachments = input.attachments ?? [];
+      const envelope =
+        input.peerEnvelope === undefined
+          ? undefined
+          : yield* DelegationEnvelope.receive(scope, input.peerEnvelope);
+      const attachments = envelope?.attachments ?? input.attachments ?? [];
       if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -373,7 +378,7 @@ const launchesThread = McpToolAccess.startsThreads(
           ? null
           : outputRequestProblem(input.outputSchema, {
               text: input.message ?? "",
-              attachments: input.attachments,
+              attachments,
             });
       if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message?.trim()))
         return yield* new OrchestratorMcpFailure({
@@ -667,6 +672,7 @@ const launchesThread = McpToolAccess.startsThreads(
                   ? { linkedSender: scope.client.senderThread }
                   : {}),
                 text: input.message ?? "",
+                ...(envelope ? { context: envelope.context } : {}),
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },

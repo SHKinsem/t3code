@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   ForwardCompatibleArray,
   GuestMessageId,
+  MessageId,
   GuestShareId,
   NonNegativeInt,
   PositiveInt,
@@ -331,6 +332,20 @@ export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
+  delegation: Schema.optional(
+    Schema.Struct({
+      role: Schema.String,
+      reportMode: Schema.Literals(["brief", "standard", "strict"]),
+      messageIds: Schema.Array(MessageId).check(Schema.isMaxLength(8)),
+      sections: Schema.Array(
+        Schema.Struct({
+          kind: Schema.Literals(["protocol", "context", "request", "brief"]),
+          start: NonNegativeInt,
+          end: NonNegativeInt,
+        }),
+      ).check(Schema.isMaxLength(4)),
+    }),
+  ),
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),

@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  ComposerContextId,
   ContextTransferId,
   EnvironmentId,
   EventId,
@@ -105,7 +106,17 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
+import { withMessageReferences } from "../orchestration-v2/NotificationMailbox.ts";
+import { checkOutput, reportHeadline, needsReportRepair } from "../orchestration-v2/runOutput.ts";
+import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
+import { pendingUploadOwner } from "./McpInvocationContext.ts";
+import {
+  createAttachmentId,
+  createPendingAttachmentId,
+  resolveAttachmentPath,
+} from "../attachmentStore.ts";
+import * as DelegationEnvelope from "./DelegationEnvelope.ts";
+import { assembleEnvelope, resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
@@ -622,7 +633,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       const prefix = legacy.slice(0, -"First brief".length);
       assert.include(prefix, role);
       assert.match(prefix, /ask_question.*request_user_input/);
-      assert.match(prefix, /用户可见变化.*偏差与未测盲区.*技术附录/);
+      assert.notInclude(prefix, "技术附录");
       prefixes.add(prefix);
       assert.equal(
         taskPrompt({ role, task: "New brief", userRequest, clientRequestId: "new-request" }),
@@ -8149,6 +8160,227 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.equal(childProjection.thread.title, "Edit README.md");
           assert.isTrue(childProjection.messages[0]?.text.startsWith(childPrompt));
         }).pipe(Effect.provide(layerTest));
+      }),
+  );
+});
+
+it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
+  it.effect(
+    "uses independent report levels for sends and launches and validates strict submissions",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:worker");
+        const follow = { threadId, message: "Check again" };
+        assert.equal(assembleEnvelope(follow).text, follow.message);
+        assert.include(assembleEnvelope({ ...follow, freshContext: true }).text, "ask_question");
+        for (const reportMode of ["brief", "standard", "strict"] as const) {
+          const first = assembleEnvelope({ task: "Check", role: "review", reportMode });
+          const send = assembleEnvelope({ ...follow, reportMode });
+          assert.equal(first.delegation.reportMode, reportMode);
+          assert.equal(send.delegation.reportMode, reportMode);
+          assert.notInclude(send.text, "ask_question");
+          assert.equal(!!first.outputSchema, reportMode === "strict");
+          assert.equal(!!send.outputSchema, reportMode === "strict");
+          if (reportMode === "brief") assert.include(send.text, "一句话");
+          if (first.outputSchema) {
+            const report = {
+              headline: "Ready",
+              conclusion: "Works",
+              evidence: "trace",
+              verification: "replay",
+              blindSpots: "",
+              blockers: "",
+              findings: "none",
+            };
+            assert.isTrue(
+              Result.isSuccess(yield* checkOutput(first.outputSchema, JSON.stringify(report))),
+            );
+            assert.isTrue(
+              Result.isFailure(
+                yield* checkOutput(
+                  first.outputSchema,
+                  JSON.stringify({ ...report, findings: undefined }),
+                ),
+              ),
+            );
+            assert.equal(reportHeadline(report), "Ready\nWorks");
+            const run = makeRun({
+              id: RunId.make("strict"),
+              threadId: follow.threadId,
+              status: "completed",
+              outputSchema: first.outputSchema,
+            });
+            const original = makeMessage({
+              id: run.userMessageId,
+              threadId: run.threadId,
+              text: first.text,
+              context: { version: 1, records: [], delegation: first.delegation },
+            });
+            assert.isTrue(needsReportRepair(run, [run], original));
+            assert.isFalse(
+              needsReportRepair(run, [run, { ...run, ordinal: run.ordinal + 1 }], original),
+            );
+            assert.isFalse(needsReportRepair(run, [run]));
+            assert.isUndefined(reportHeadline("legacy text"));
+          }
+        }
+        assert.equal(assembleEnvelope({ task: "建单" }).delegation.reportMode, "brief");
+        assert.equal(
+          assembleEnvelope({ task: "Review", role: "review" }).delegation.reportMode,
+          "strict",
+        );
+        const slash = assembleEnvelope({ task: "/probe", userRequest: "markdown" }, "memory");
+        assert.match(slash.text, /^\/probe[\s\S]*memory[\s\S]*markdown/u);
+      }),
+  );
+  it.effect(
+    "copies only caller-owned user attachments, remaps inline records and refuses sensitive messages",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const caller = ThreadId.make("thread:caller");
+        const target = ThreadId.make("thread:child");
+        const scope: McpInvocationScope = {
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: "session",
+          thread: {
+            threadId: caller,
+            providerSessionId: "session",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          issuedAt: 1,
+          capabilities: new Set(["orchestration"]),
+        };
+        const attachment = {
+          id: createAttachmentId(caller, "txt")!,
+          type: "file" as const,
+          name: "sample.txt",
+          mimeType: "text/plain",
+          sizeBytes: 4,
+        };
+        yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+        yield* fs.writeFileString(resolveAttachmentPath({ attachmentsDir, attachment })!, "test");
+        const id = MessageId.make("message:human");
+        const message = makeMessage({
+          id,
+          threadId: caller,
+          text: "  **exact** [sample](t3-context://file_a)  ",
+          createdBy: "user",
+          role: "user",
+          attachments: [attachment],
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "file",
+                contextId: ComposerContextId.make("file_a"),
+                label: "sample",
+                attachmentId: attachment.id,
+                name: attachment.name,
+                mimeType: attachment.mimeType,
+                sizeBytes: 4,
+              },
+            ],
+          },
+        });
+        const agentMessage = { ...message, createdBy: "agent" as const, senderThreadId: target };
+        assert.equal(
+          withMessageReferences(agentMessage, { prefersMessageReferences: true }, false).text,
+          message.text,
+        );
+        const rows = [
+          message,
+          makeMessage({ ...message, id: MessageId.make("message:agent"), createdBy: "agent" }),
+          makeMessage({ ...message, id: MessageId.make("message:other"), threadId: target }),
+        ];
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const envelopes = yield* DelegationEnvelope.make.pipe(
+          Effect.provideService(ThreadManagementService.ThreadManagementService, {
+            ...threads,
+            getThreadRecords: (threadId) =>
+              Effect.succeed(makeThreadProjection(threadId, { messages: rows })),
+          }),
+        );
+        const sent = yield* envelopes.prepare(
+          scope,
+          { threadId: target, message: "follow", forwardUserRequest: "latest" },
+          { threadId: target },
+        );
+        assert.include(sent.text, message.text);
+        assert.deepEqual(sent.context?.delegation?.messageIds, [id]);
+        const copy = sent.attachments[0]!;
+        assert.notEqual(copy.id, attachment.id);
+        assert.equal(
+          yield* fs.readFileString(resolveAttachmentPath({ attachmentsDir, attachment: copy })!),
+          "test",
+        );
+        assert.include(sent.context?.records[0], { attachmentId: copy.id });
+        const first = yield* envelopes.prepare(
+          scope,
+          { task: "first", forwardUserRequest: [id] },
+          { threadId: target },
+        );
+        assert.include(first.text, message.text);
+        const linked: McpInvocationScope = {
+          ...scope,
+          thread: undefined,
+          client: {
+            sessionId: "link-1",
+            label: "Laptop",
+            linked: true,
+            access: "auto",
+            senderThread: {
+              threadId: caller,
+              environmentId: scope.environmentId,
+              title: "Laptop parent",
+            },
+          },
+        };
+        const remote = yield* envelopes.prepare(
+          scope,
+          { threadId: target, message: "follow", reportMode: "standard", userRequest: "**exact**" },
+          { environmentId: EnvironmentId.make("peer") },
+        );
+        const received = yield* DelegationEnvelope.receive(linked, remote.peerEnvelope!);
+        assert.deepEqual(received.context, remote.context);
+        assert.isTrue(
+          Result.isFailure(
+            yield* Effect.result(DelegationEnvelope.receive(scope, remote.peerEnvelope!)),
+          ),
+        );
+        const pending = { ...attachment, id: createPendingAttachmentId("txt") };
+        const wire = JSON.stringify({ context: received.context, attachments: [pending] });
+        yield* Effect.gen(function* () {
+          const owners = yield* PendingUploadOwners.PendingUploadOwners;
+          assert.isTrue(
+            Result.isFailure(yield* Effect.result(DelegationEnvelope.receive(linked, wire))),
+          );
+          yield* owners.record(pending.id, pendingUploadOwner(linked));
+          assert.deepEqual((yield* DelegationEnvelope.receive(linked, wire)).attachments, [
+            pending,
+          ]);
+        }).pipe(Effect.provide(PendingUploadOwners.layer));
+        for (const ref of ["message:other", "message:agent"]) {
+          const refused = yield* Effect.result(
+            envelopes.prepare(
+              scope,
+              { task: "first", forwardUserRequest: [MessageId.make(ref)] },
+              { threadId: target },
+            ),
+          );
+          assert.isTrue(Result.isFailure(refused));
+        }
+        const refused = yield* Effect.result(
+          envelopes.prepare(
+            scope,
+            { task: "first", userRequest: "sk-" + "x".repeat(32) },
+            { threadId: target },
+          ),
+        );
+        assert.isTrue(Result.isFailure(refused));
       }),
   );
 });
