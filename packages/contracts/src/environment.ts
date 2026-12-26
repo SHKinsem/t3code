@@ -227,6 +227,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** `t3_thread_wait` with `untilDelegatedWorkSettled` names the waited run's own answer as
       `resultRun`, never a run another send started or its restart. */
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),
+  /** Accepts model, options and providerInstanceId on t3_thread_send. */
+  threadSendModelSelection: Schema.optionalKey(Schema.Boolean),
   /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */
   threadImport: Schema.optionalKey(Schema.Boolean),
   /** Mints pairing codes that approve one agent sign-in at a set level (`AUTO-…`). */

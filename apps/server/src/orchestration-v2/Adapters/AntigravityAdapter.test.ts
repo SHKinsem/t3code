@@ -965,6 +965,43 @@ describe("AntigravityAdapter profile MCP wait", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("applies thought_level changes to the same Antigravity session", () =>
+    Effect.gen(function* () {
+      const agy = yield* openAgyHarness({
+        runtime: {
+          configOptions: [
+            ...agyConfigOptions(),
+            {
+              id: "thought_level",
+              category: "thought_level",
+              name: "Thought level",
+              type: "select",
+              currentValue: "low",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        },
+      });
+      for (const value of ["low", "high", "low"]) {
+        yield* agy.thread.turn("Next", {
+          modelSelection: { ...agy.modelSelection, options: [{ id: "thought_level", value }] },
+        });
+      }
+      assert.equal(agy.spawnCount(), 1);
+      assert.deepEqual(
+        agy
+          .controller()
+          .configWrites()
+          .filter((w) => w.configId === "thought_level")
+          .map((w) => w.value),
+        ["high", "low"],
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   // regression: #57798 agy takes concurrent prompts in any order, so dispatch alone was too early
   it.effect("holds a steer until agy works on the prompt before it", () =>
     Effect.gen(function* () {

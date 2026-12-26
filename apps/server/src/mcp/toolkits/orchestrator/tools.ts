@@ -289,7 +289,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Send within your modes. For readOnly use parent. Auto starts, steers or queues. Restart interrupts. Finished child starts a new task. Follow next, never poll.",
+    "Send within your modes. For readOnly use parent. Auto starts, steers or queues. Model/options apply to a new turn, never steer. Restart interrupts. Finished child starts a new task. Follow next, never poll.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

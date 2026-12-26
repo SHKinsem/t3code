@@ -192,6 +192,7 @@ export interface ThreadManagementSendInput {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
+  readonly expectedModelSelection?: ModelSelection;
   readonly mode: ThreadManagementSendMode;
   /** Start a new provider session; the orchestrator queues it instead of steering. */
   readonly freshContext?: boolean;
@@ -381,6 +382,15 @@ export class ThreadManagementProjectThreadsListError extends Schema.TaggedError<
   }
 }
 
+export class ThreadManagementSendConflictError extends Schema.TaggedError<ThreadManagementSendConflictError>()(
+  "ThreadManagementSendConflictError",
+  {},
+) {
+  override get message(): string {
+    return "This clientRequestId was already used for another send. Use a new key to change the selection.";
+  }
+}
+
 export class ThreadManagementDurableRunProjectionError extends Schema.TaggedError<ThreadManagementDurableRunProjectionError>()(
   "ThreadManagementDurableRunProjectionError",
   {
@@ -459,6 +469,7 @@ export const ThreadManagementError = Schema.Union([
   ThreadManagementProjectionLoadError,
   ThreadManagementProjectThreadsListError,
   ThreadManagementDurableRunProjectionError,
+  ThreadManagementSendConflictError,
   ThreadManagementProviderInstanceDisabledError,
   ThreadManagementWorktreeRestoreError,
 ]);
@@ -1120,6 +1131,9 @@ const make = Effect.gen(function* () {
       attachments: input.attachments,
       ...(input.context === undefined ? {} : { context: input.context }),
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+      ...(input.expectedModelSelection === undefined
+        ? {}
+        : { expectedModelSelection: input.expectedModelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       dispatchMode,
@@ -1134,6 +1148,9 @@ const make = Effect.gen(function* () {
       firstUserMessageItemForMessageId: input.messageId,
     });
     const message = projection.messages.find((candidate) => candidate.id === input.messageId);
+    if (input.creationSource === "mcp" && dispatched.replayed && message === undefined) {
+      return yield* new ThreadManagementSendConflictError();
+    }
     const run =
       message?.runId === null || message?.runId === undefined
         ? undefined

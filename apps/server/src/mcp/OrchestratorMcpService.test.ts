@@ -136,6 +136,29 @@ const defaultEnvDescriptor: ExecutionEnvironmentDescriptor = {
   },
 };
 
+const providerSnapshot = (input: {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: ProviderDriverKind;
+  readonly model?: string;
+  readonly enabled?: boolean;
+}): ServerProvider => ({
+  instanceId: input.instanceId,
+  driver: input.driver,
+  enabled: input.enabled ?? true,
+  installed: input.enabled !== false,
+  version: input.enabled === false ? null : "test",
+  status: input.enabled === false ? "disabled" : "ready",
+  auth: { status: input.enabled === false ? "unknown" : "authenticated" },
+  ...(input.enabled === false ? { message: "Provider is disabled in T3 Code settings." } : {}),
+  checkedAt: "2026-09-13T00:00:00.000Z",
+  models:
+    input.model === undefined
+      ? []
+      : [{ slug: input.model, name: input.model, isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+});
+
 const makeStubAdapter = (
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind = ProviderDriverKind.make("codex"),
@@ -2819,29 +2842,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     capabilities: new Set(["orchestration"]),
     issuedAt: 1,
   };
-
-  const providerSnapshot = (input: {
-    readonly instanceId: ProviderInstanceId;
-    readonly driver: ProviderDriverKind;
-    readonly model?: string;
-    readonly enabled?: boolean;
-  }): ServerProvider => ({
-    instanceId: input.instanceId,
-    driver: input.driver,
-    enabled: input.enabled ?? true,
-    installed: input.enabled !== false,
-    version: input.enabled === false ? null : "test",
-    status: input.enabled === false ? "disabled" : "ready",
-    auth: { status: input.enabled === false ? "unknown" : "authenticated" },
-    ...(input.enabled === false ? { message: "Provider is disabled in T3 Code settings." } : {}),
-    checkedAt: "2026-09-13T00:00:00.000Z",
-    models:
-      input.model === undefined
-        ? []
-        : [{ slug: input.model, name: input.model, isCustom: false, capabilities: null }],
-    slashCommands: [],
-    skills: [],
-  });
 
   const parentProjection = (
     subagents: ReadonlyArray<OrchestrationV2Subagent>,
@@ -7763,6 +7763,222 @@ describe("OrchestratorMcpService thread stop", () => {
           const expected = ["Stopped by an agent: Make room", stopper];
           assert.deepEqual(yield* interrupts(threadId), [expected]);
           assert.deepEqual(yield* interrupts(childThreadId), [expected]);
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "t3_thread_send pins model changes to new turns and reuses the provider conversation",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-switch");
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const other = ProviderInstanceId.make("other");
+        const effort = (value: string) => [{ id: "reasoningEffort", value }];
+        const models = [modelSelection.model, "second"].map((slug) => ({
+          slug,
+          name: slug,
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Reasoning",
+                type: "select" as const,
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "high", label: "High" },
+                ],
+              },
+              { id: "fast", label: "Fast", type: "boolean" as const },
+            ],
+          },
+        }));
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-switch",
+          runtimePolicyOverride: { cwd },
+          adapters: [
+            McpToolkitSupport.makeScriptedProviderAdapter({
+              instanceId,
+              driver,
+              model: modelSelection.model,
+              cwd,
+              capabilities: CodexProviderCapabilities,
+              turns,
+              onInterrupt: ({ providerTurnId }) => {
+                const { turn, events } = turns.at(-1)!;
+                return Queue.offer(events, {
+                  type: "turn.terminal",
+                  driver,
+                  providerTurnId,
+                  providerThreadId: turn.providerThread.id,
+                  runOrdinal: turn.runOrdinal,
+                  status: "interrupted",
+                  failure: null,
+                  threadDisposition: "reusable",
+                }).pipe(Effect.asVoid);
+              },
+            }),
+            makeStubAdapter(other),
+          ],
+          providers: [instanceId, other].map((id) => ({
+            ...providerSnapshot({ instanceId: id, driver }),
+            models,
+          })),
+          settings: { providerInstances: { [other]: { driver: "codex", enabled: true } } },
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const projection = () => orchestrator.getThreadProjection(threadId);
+          const watch = Effect.fn("watch")(function* (
+            predicate: (event: OrchestrationV2StoredEvent["event"]) => boolean,
+          ) {
+            const afterSequence = yield* orchestrator.getThreadEventSequence(threadId);
+            return yield* orchestrator.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+              Stream.filter(({ event }) => predicate(event)),
+              Stream.take(1),
+              Stream.runDrain,
+              Effect.forkScoped,
+            );
+          });
+          const running = () =>
+            watch(
+              (event) =>
+                event.type === "provider-turn.updated" && event.payload.status === "running",
+            );
+          const finish = Effect.fn("finish")(function* () {
+            const { turn, events } = turns.at(-1)!;
+            const providerTurn = (yield* projection()).providerTurns.find(
+              (entry) => entry.runAttemptId === turn.attemptId,
+            )!;
+            const settled = yield* watch(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.status !== "running" &&
+                event.payload.id === turn.runId,
+            );
+            yield* Queue.offer(events, {
+              type: "provider_turn.updated",
+              driver,
+              providerTurn: {
+                ...providerTurn,
+                status: "completed",
+                completedAt: yield* DateTime.now,
+              },
+            });
+            yield* Queue.offer(events, {
+              type: "turn.terminal",
+              driver,
+              providerThreadId: providerTurn.providerThreadId,
+              providerTurnId: providerTurn.id,
+              runOrdinal: turn.runOrdinal,
+              status: "completed",
+              failure: null,
+              threadDisposition: "reusable",
+            });
+            yield* Fiber.join(settled);
+            yield* worker.drain();
+          });
+          const fast = { id: "fast", value: true };
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create"),
+            threadId,
+            projectId: ProjectId.make("project:switch"),
+            title: "Switch",
+            modelSelection: { ...modelSelection, options: [fast, ...effort("low")] },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+
+          const first = yield* running();
+          yield* service.sendToThread(client, { threadId, message: "Start" });
+          yield* worker.drain();
+          yield* Fiber.join(first);
+          yield* finish();
+          const upgrade = {
+            threadId,
+            message: "Think harder",
+            options: effort("high"),
+            clientRequestId: "upgrade",
+          };
+          for (const patch of [
+            { model: "unknown" },
+            { options: effort("unknown") },
+            { options: [{ id: "unknown", value: true }] },
+            { mode: "steer" as const },
+            { providerInstanceId: other },
+          ]) {
+            const error = yield* service
+              .sendToThread(client, { ...upgrade, ...patch })
+              .pipe(Effect.flip);
+            assert.include(["model_unavailable", "invalid_request"], error.code);
+          }
+          assert.equal((yield* projection()).runs.length, 1);
+          const second = yield* running();
+          const upgraded = yield* service.sendToThread(client, upgrade);
+          yield* worker.drain();
+          yield* Fiber.join(second);
+          const high = { ...modelSelection, options: [fast, ...effort("high")] };
+          assert.deepEqual(turns[1]?.turn.modelSelection, high);
+          assert.equal(turns[1]?.turn.providerThread.id, turns[0]?.turn.providerThread.id);
+          assert.equal(turns[1]?.events, turns[0]?.events);
+          const next = { ...modelSelection, model: "second", options: effort("low") };
+          const queued = yield* service.sendToThread(client, {
+            threadId,
+            message: "Switch",
+            model: next.model,
+            options: next.options,
+          });
+          assert.equal(queued.delivery, "queued");
+          assert.deepEqual((yield* projection()).thread.modelSelection, high);
+          const third = yield* running();
+          yield* finish();
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+          yield* Fiber.join(third);
+          assert.deepEqual(turns[2]?.turn.modelSelection, next);
+          const read = yield* service.readThread(client, { threadId });
+          assert.equal(read.thread.model, next.model);
+          assert.deepEqual(read.thread.options, next.options);
+          assert.equal((yield* service.sendToThread(client, upgrade)).runId, upgraded.runId);
+          const conflict = yield* service
+            .sendToThread(client, { ...upgrade, options: effort("low") })
+            .pipe(Effect.flip);
+          assert.equal(conflict.code, "invalid_request");
+          yield* finish();
+          const continued = yield* running();
+          yield* service.sendToThread(client, { threadId, message: "Continue" });
+          yield* worker.drain();
+          yield* Fiber.join(continued);
+          assert.deepEqual(turns[3]?.turn.modelSelection, next);
+          const resumed = yield* running();
+          const restart = yield* service.sendToThread(client, {
+            threadId,
+            message: "Restart with more effort",
+            mode: "restart",
+            options: effort("high"),
+          });
+          assert.equal(restart.delivery, "restarted");
+          yield* worker.drain();
+          yield* Fiber.join(resumed);
+          assert.deepEqual(turns[4]?.turn.modelSelection, { ...next, options: effort("high") });
+          yield* finish();
+          const fresh = yield* service.sendToThread(client, {
+            threadId,
+            message: "Handoff",
+            providerInstanceId: other,
+            freshContext: true,
+            model: "second",
+          });
+          assert.deepEqual(fresh.modelSelection, { instanceId: other, model: "second" });
+          assert.equal((yield* projection()).runs.at(-1)?.freshContext, true);
         }).pipe(Effect.provide(layerTest));
       }),
   );

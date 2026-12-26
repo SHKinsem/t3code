@@ -97,7 +97,10 @@ import * as RemoteDelegation from "./RemoteDelegation.ts";
 // would for a local child.
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box", { runScopedThreadWait: true });
+const box = descriptorOf("environment-box", "Box", {
+  runScopedThreadWait: true,
+  threadSendModelSelection: true,
+});
 /** The box on a version whose thread waits name the thread's latest answer, whoever sent it. */
 const olderBox = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
@@ -734,10 +737,17 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
             createdAt: DateTime.makeUnsafe(0),
             updatedAt: DateTime.makeUnsafe(0),
           },
-          run:
-            input.mode === "queue"
+          run: {
+            ...(input.mode === "queue"
               ? runOf("queued", boxQueuedRunId, 2, input.messageId)
-              : runOf("running", boxLaterRunId, 2, input.messageId),
+              : runOf("running", boxLaterRunId, 2, input.messageId)),
+            ...(input.modelSelection === undefined
+              ? {}
+              : {
+                  modelSelection: input.modelSelection,
+                  providerInstanceId: input.modelSelection.instanceId,
+                }),
+          },
           turnItem: null,
           delivery:
             input.mode === "queue"
@@ -960,7 +970,21 @@ const boxClaude: ServerProvider = {
   auth: { status: "authenticated" },
   checkedAt: "2026-09-13T00:00:00.000Z",
   models: [
-    { slug: "claude-sonnet-4-6", name: "Claude Sonnet", isCustom: false, capabilities: null },
+    {
+      slug: "claude-sonnet-4-6",
+      name: "Claude Sonnet",
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Effort",
+            type: "select",
+            options: [{ id: "high", label: "High" }],
+          },
+        ],
+      },
+    },
   ],
   slashCommands: [],
   skills: [],
@@ -2314,6 +2338,50 @@ const stoppedThere = (
           : undefined,
       ),
     );
+
+it.effect(
+  "t3_thread_send checks the peer before switching and tracks the selection resolved there",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a, b } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.reply, "Ready.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const input = {
+          environmentId: box.environmentId,
+          threadId: delegated.remoteChild.threadId,
+          message: "Review again.",
+          providerInstanceId: boxClaude.instanceId,
+          model: boxClaude.models[0]!.slug,
+          options: { effort: "high" },
+          freshContext: true,
+          clientRequestId: "follow-up",
+        };
+        yield* Ref.set(b.descriptor, olderBox);
+        const refused = yield* a.call("t3_thread_send", input);
+        expect(refused.isError).toBe(true);
+        expect(JSON.stringify(refused.content)).toContain("Upgrade the linked environment");
+        expect(yield* Ref.get(thread.sent)).toEqual([]);
+        yield* Ref.set(b.descriptor, box);
+        const sent = yield* a.call("t3_thread_send", input);
+        expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+        const followUpId = (sent.structuredContent as { taskId: NodeId }).taskId;
+        const { subagents } = yield* a.threads.getThreadRecords(parentThreadId, ["subagents"]);
+        expect(subagents.find((task) => task.id === followUpId)).toMatchObject({
+          driver: boxClaude.driver,
+          modelSelection: {
+            instanceId: boxClaude.instanceId,
+            model: input.model,
+            options: [{ id: "effort", value: "high" }],
+          },
+        });
+        expect(yield* Ref.get(thread.sent)).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("stopping the parent stops follow-up work on a task there that has its result", () =>
   Effect.scoped(

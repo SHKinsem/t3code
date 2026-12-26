@@ -916,8 +916,11 @@ const make = Effect.gen(function* () {
           parentNodeId: parentRun.rootNodeId,
           task: request.message,
           ...(existing.title === null ? {} : { title: existing.title }),
-          driver: existing.driver,
-          modelSelection: { instanceId: existing.providerInstanceId, model: existing.model },
+          driver: sent.driverKind ?? existing.driver,
+          modelSelection: sent.modelSelection ?? {
+            instanceId: existing.providerInstanceId,
+            model: existing.model,
+          },
           remoteChild: {
             environmentId,
             threadId: sent.threadId,
