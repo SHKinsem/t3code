@@ -8123,6 +8123,38 @@ describe("OrchestratorMcpService thread stop", () => {
           Result.isFailure(reused) || texts.includes("Message B"),
           `Message B was neither refused nor delivered: ${JSON.stringify({ reused, texts })}`,
         );
+
+        const plainToFreshConflict = yield* service
+          .sendToThread(client, {
+            threadId,
+            message: "Message A",
+            mode: "queue",
+            freshContext: true,
+            clientRequestId: "k1",
+          })
+          .pipe(Effect.flip);
+        assert.equal(plainToFreshConflict.code, "invalid_request");
+
+        const freshSend = {
+          threadId,
+          message: "Fresh message",
+          mode: "queue" as const,
+          freshContext: true,
+          clientRequestId: "k-fresh",
+        };
+        const freshFirst = yield* service.sendToThread(client, freshSend);
+        assert.equal(freshFirst.delivery, "queued");
+        const freshRetried = yield* service.sendToThread(client, freshSend);
+        assert.equal(freshRetried.runId, freshFirst.runId);
+        const freshToPlainConflict = yield* service
+          .sendToThread(client, {
+            threadId,
+            message: "Fresh message",
+            mode: "queue",
+            clientRequestId: "k-fresh",
+          })
+          .pipe(Effect.flip);
+        assert.equal(freshToPlainConflict.code, "invalid_request");
       }).pipe(Effect.provide(layerTest));
     }),
   );

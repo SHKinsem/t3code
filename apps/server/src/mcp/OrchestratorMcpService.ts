@@ -5202,7 +5202,7 @@ const make = Effect.gen(function* () {
         ? yield* resolveSendSelection(target, input, commandId)
         : undefined;
       const operation =
-        changesSelection && input.clientRequestId !== undefined
+        (changesSelection || input.freshContext === true) && input.clientRequestId !== undefined
           ? yield* sendSelectionOperation(input)
           : "thread-send";
       const messageId = stableOperationMessageId({ scope, requestKey: key, operation });
