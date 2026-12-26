@@ -43,6 +43,7 @@ import {
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -369,10 +370,11 @@ it.effect.each([
   }).pipe(Effect.provide(layer));
 });
 
-it.effect.each(["submitted", "omitted", "failed", "checkpoint", "restart"] as const)(
+it.effect.each(["submitted", "omitted", "failed", "checkpoint", "restart", "pending"] as const)(
   "settles a strict child only after its single repair (%s)",
   (result) => {
-    const recovery = result === "checkpoint" || result === "restart";
+    const pending = result === "pending";
+    const recovery = pending || result === "checkpoint" || result === "restart";
     const activated = Deferred.makeUnsafe<void>();
     return Effect.gen(function* () {
       const submitted = result === "submitted" || recovery;
@@ -445,6 +447,22 @@ it.effect.each(["submitted", "omitted", "failed", "checkpoint", "restart"] as co
           timeoutMs: 30_000,
         })
         .pipe(Effect.forkChild);
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const effectId = `effect:checkpoint.capture:${first.id}`;
+      if (pending) {
+        yield* outbox.enqueue([
+          {
+            id: effectId,
+            commandId: CommandId.make("strict:capture"),
+            threadId,
+            request: {
+              type: "checkpoint.capture",
+              runId: first.id,
+              scopeId: (yield* child).checkpointScopes[0]!.id,
+            },
+          },
+        ]);
+      }
       yield* sink.write({
         events: [
           messageUpdatedEvent(
@@ -456,13 +474,34 @@ it.effect.each(["submitted", "omitted", "failed", "checkpoint", "restart"] as co
           ),
           runEvent("strict:first-done", "run.updated", {
             ...first,
-            checkpointId: recovery ? CheckpointId.make("strict:checkpoint") : null,
+            checkpointId: recovery && !pending ? CheckpointId.make("strict:checkpoint") : null,
             status: "completed",
             startedAt: now,
             completedAt: now,
           }),
         ],
       });
+      if (pending) {
+        yield* orchestrator.recoverDelegatedTasks;
+        expect((yield* parentTask).status).toBe(task.status);
+        expect((yield* parentTask).result).toBeNull();
+        expect((yield* child).runs).toHaveLength(1);
+        yield* sink.write({
+          events: [
+            runEvent("strict:captured", "run.updated", {
+              ...(yield* child).runs[0]!,
+              checkpointId: CheckpointId.make("strict:checkpoint"),
+            }),
+          ],
+        });
+        expect(
+          yield* outbox.cancelUnsettled({
+            threadId,
+            effectTypes: ["checkpoint.capture"],
+            reason: "Checkpoint already recorded by the test",
+          }),
+        ).toEqual([effectId]);
+      }
       if (recovery) {
         // Keep the live run reaction parked until recovery has handled the captured run.
         const recover =

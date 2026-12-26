@@ -18011,20 +18011,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  const childAwaitsFollowUp = (
+  const childAwaitsFollowUp = Effect.fnUntraced(function* (
     child: Pick<DelegatedChildControls, "runs" | "turnItems">,
     runs: ReadonlyArray<OrchestrationV2Run>,
     resultRun: OrchestrationV2Run,
     settledContinuationOf?: RunId,
     onPendingContinuation?: (run: OrchestrationV2Run) => void,
-  ) => {
+  ) {
     // A background task can settle before the terminal reaction has queued an unread steer.
     // The same snapshot must show either the pending steer or its follow-up run.
     if (child.turnItems.some((item) => item.runId === resultRun.id && isUnreadSteer(item))) {
-      return Effect.succeed(true);
+      return true;
     }
+    if (
+      resultRun.status === "completed" &&
+      resultRun.outputSchema?.title === "T3 strict report" &&
+      resultRun.reportRepairOfRunId === undefined &&
+      !resultRun.output &&
+      !(yield* projectionStore.hasRunInterruptRequest(resultRun.threadId, resultRun.id)) &&
+      (yield* awaitsCheckpointCapture(resultRun))
+    )
+      return true;
     const runIds = new Set(runs.map((run) => run.id));
-    return Effect.findFirst(
+    return yield* Effect.findFirst(
       child.runs.filter(
         (run) =>
           run.id !== settledContinuationOf &&
@@ -18040,7 +18049,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return true;
       }),
     );
-  };
+  });
 
   const planDelegatedCompletionDelivery = Effect.fn(
     "orchestrationV2.planDelegatedCompletionDelivery",
