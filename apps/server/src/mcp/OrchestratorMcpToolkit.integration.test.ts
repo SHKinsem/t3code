@@ -312,6 +312,7 @@ describe("orchestrator MCP toolkit", () => {
 
         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
         const delegatedCall = yield* invoke("delegate_task", {
+          icon: "cpu",
           task: delegatedPrompt,
           target: {
             providerInstanceId: codexInstanceId,
@@ -331,6 +332,14 @@ describe("orchestrator MCP toolkit", () => {
             (task) => task.id === delegatedStart.taskId,
           )?.childThreadId ?? null,
         );
+        expect((yield* orchestrator.getThreadProjection(fullChildId)).thread.lineage.icon).toBe(
+          "cpu",
+        );
+        expect(
+          (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+            (task) => task.id === delegatedStart.taskId,
+          )?.icon,
+        ).toBe("cpu");
         yield* orchestrator
           .streamStoredEventsFrom({
             threadId: parentThreadId,

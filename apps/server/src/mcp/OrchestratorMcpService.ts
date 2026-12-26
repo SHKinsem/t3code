@@ -1,3 +1,4 @@
+import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
@@ -4253,6 +4254,8 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: input.task,
+              role: input.role,
+              icon: delegatedTaskIcon(input),
               childPrompt: envelope.text,
               childContext: envelope.context,
               childAttachments: envelope.attachments,

@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import { useGT } from "gt-react";
 import type {
   EditorId,
@@ -12,7 +13,7 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, use, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
@@ -409,7 +410,9 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
         </Suspense>
       );
     case "subagents":
-      return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
+      return use(CoordinatorHubContext) ? null : (
+        <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />
+      );
     case "thread":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (

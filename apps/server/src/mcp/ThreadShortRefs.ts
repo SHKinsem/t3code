@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   type ThreadCodeQuery,
+  type DelegatedTaskIcon,
   type ThreadCodeResult,
   type PeerLinkError,
   type OrchestrationV2RunStatus,
@@ -50,9 +51,11 @@ export const readThreadCodes = Effect.fn("ThreadShortRefs.readThreadCodes")(func
     environmentId: EnvironmentId;
     threadId: ThreadId;
     title: string | null;
+    icon: DelegatedTaskIcon | null;
     runStatus: OrchestrationV2RunStatus | null;
   }>`SELECT q.value->>'index' AS idx, r.environment_id AS environmentId, r.thread_id AS threadId,
-      t.title, (SELECT status FROM orchestration_v2_projection_runs
+      t.title, coalesce(t.payload_json->>'$.lineage.icon', t.payload_json->>'$.delegatedFrom.icon') AS icon,
+      (SELECT status FROM orchestration_v2_projection_runs
         WHERE thread_id=t.thread_id ORDER BY requested_at DESC, run_id DESC LIMIT 1) AS runStatus
     FROM json_each(${encodeRefs(allowed)}) q CROSS JOIN thread_short_refs r
     LEFT JOIN orchestration_v2_projection_threads t ON r.environment_id=${local}
@@ -68,10 +71,11 @@ export const readThreadCodes = Effect.fn("ThreadShortRefs.readThreadCodes")(func
       )
     : undefined;
   const seen = new Set<number>();
-  for (const { idx, ...row } of rows) {
+  for (const { idx, icon, ...row } of rows) {
     if (seen.has(idx)) results[idx] = { status: "ambiguous" };
     else if (row.environmentId === local) {
-      if (row.title !== null) results[idx] = { status: "resolved", ...row };
+      if (row.title !== null)
+        results[idx] = { status: "resolved", ...row, ...(icon ? { icon } : {}) };
     } else {
       const environmentLabel = linked?.get(row.environmentId);
       if (environmentLabel !== undefined)

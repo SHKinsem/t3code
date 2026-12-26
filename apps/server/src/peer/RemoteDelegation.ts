@@ -1,3 +1,4 @@
+import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
 import {
   canonicalJsonDigest,
   CommandId,
@@ -709,6 +710,7 @@ const make = Effect.gen(function* () {
           message: `Remote launch exceeds ${THREAD_LAUNCH_MESSAGE_LIMIT} characters including project context and worker instructions. Shorten the brief or forward only the relevant verbatim passage.`,
         });
       }
+      const appearance = { role: input.role, icon: delegatedTaskIcon(input) };
       const title = input.title ?? parent.thread.title;
       const launchWith = (modelSelection: ModelSelection) =>
         forwarding
@@ -730,6 +732,7 @@ const make = Effect.gen(function* () {
             clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
             // The thread there shows it is this thread's subagent, with a way back.
             delegatedFrom: {
+              ...appearance,
               ...(scope.thread.coordinator ? { workerMcpServers: input.mcpServers ?? [] } : {}),
               environmentId: hereId,
               threadId: parent.thread.id,
@@ -796,6 +799,7 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId,
           task: input.task,
+          ...appearance,
           ...(input.title === undefined ? {} : { title: input.title }),
           // The driver runs there; this side only labels the task with it.
           driver: ProviderDriverKind.make("remote"),
@@ -915,6 +919,8 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task: request.message,
+          icon: existing.icon,
+          role: existing.role,
           ...(existing.title === null ? {} : { title: existing.title }),
           driver: sent.driverKind ?? existing.driver,
           modelSelection: sent.modelSelection ?? {

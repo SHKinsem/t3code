@@ -65,6 +65,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 }));
 
 vi.mock(import("../../state/entities"), () => ({
+  readThreadShell: () => null,
   useReopenedRemoteTasks: () => new Set(),
   useQuietThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId } | null) =>
     ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null) as never,
@@ -119,6 +120,7 @@ import { isMacPlatform } from "../../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 
 const environmentId = EnvironmentId.make("environment");
@@ -288,6 +290,25 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
     expect(screen.router?.state.location.pathname).toBe("/local/omitted-child"),
   );
   expect(panel().surfaces).toHaveLength(1);
+});
+
+it("opens a nested Hub thread's parent in the workbench", async () => {
+  setup();
+  const openWorker = vi.fn();
+  await using screen = await render(
+    <CoordinatorHubContext value={{ openWorker }}>
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage
+        showSideChats
+      />
+    </CoordinatorHubContext>,
+    { router: "/coordinator/project" },
+  );
+  await screen.getByText("Source", { exact: true }).click();
+  expect(openWorker).toHaveBeenCalledWith(scopeThreadRef(environmentId, ThreadId.make("source")));
+  expect(screen.router?.state.location.pathname).toBe("/coordinator/project");
 });
 
 it("lays a right-to-left parent thread title out right to left", async () => {

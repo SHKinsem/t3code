@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -557,7 +558,6 @@ type ChatViewProps =
         readonly container: HTMLElement | null;
       };
       extraBubbledThreads?: ReadonlyArray<ChildPendingThreadSource>;
-      onInspectChildThread?: (threadRef: ScopedThreadRef) => void;
       embeddedUsage?: {
         readonly handle: ReturnType<typeof PopoverCreateHandle>;
         readonly workers: ReadonlyMap<string, string | null>;
@@ -718,7 +718,7 @@ export default function ChatView(props: ChatViewProps) {
       (embeddedPanelHost !== undefined && !embeddedPanelDocked));
   const embeddedPanelEnabled = embeddedPanelDocked || embeddedPanelSheet;
   const extraBubbledThreads = routeKind === "server" ? props.extraBubbledThreads : undefined;
-  const onInspectChildThread = routeKind === "server" ? props.onInspectChildThread : undefined;
+  const onInspectChildThread = use(CoordinatorHubContext)?.openWorker;
   const view = useOwnerWindow();
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
   // only the main window's chat follows the app's route and takes app-wide actions.
@@ -2519,7 +2519,9 @@ export default function ChatView(props: ChatViewProps) {
   const { eligible: projectedSubagents, rolledBackOnlyChildThreadIds } =
     partitionProjectionSubagents(serverProjection);
   const delegated = delegatedThreads(routeThreadRef, projectedSubagents);
-  const bannerTasks = backgroundTasksForBanner(pendingBackgroundTasks, delegated);
+  const bannerTasks = onInspectChildThread
+    ? pendingBackgroundTasks.filter((task) => task.kind !== "subagent")
+    : backgroundTasksForBanner(pendingBackgroundTasks, delegated);
   const stopDelegatedTask = useStableCallback(
     async (target: ScopedThreadRef, subagentId?: NodeId) => {
       if (!readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) return;
@@ -2551,6 +2553,7 @@ export default function ChatView(props: ChatViewProps) {
     reopenedRemoteTaskIds: reopenedRemoteTasks,
   });
   const subagentsSurfaceAvailable =
+    !onInspectChildThread &&
     isServerThread &&
     activeThreadId !== null &&
     (pendingSubagentTasks.length > 0 ||
@@ -3151,6 +3154,7 @@ export default function ChatView(props: ChatViewProps) {
         ? {}
         : {
             open: (): void => {
+              if (onInspectChildThread) return onInspectChildThread(ref);
               if (coordinatorOriginHubRoute !== null) {
                 bindAndOpenCoordinatorHub(navigate, coordinatorOriginHubRoute);
                 return;
@@ -5182,7 +5186,9 @@ export default function ChatView(props: ChatViewProps) {
                 onAddPullRequest={addPullRequestSurfaceStable}
                 onAddPullRequests={addPullRequestsSurfaceStable}
                 onAddDevice={addDeviceSurfaceStable}
-                onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+                onAddSubagents={
+                  isServerThread && !onInspectChildThread ? addSubagentsSurfaceStable : undefined
+                }
                 onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
                 browserAvailable={canOperatePreview && browserAvailable}
                 terminalAvailable={activeProject !== null && canOperateTerminal}

@@ -1,3 +1,5 @@
+import { use } from "react";
+import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
@@ -69,6 +71,7 @@ export function useLinkedThreadOpener(
   readonly open: (intent: SideThreadOpenIntent) => void;
 } | null {
   const navigate = useNavigate();
+  const hub = use(CoordinatorHubContext);
   const viaEnvironmentId = panelRef.environmentId;
   const ownLabel = useEnvironmentLabel(thread?.environmentId ?? null);
   const mode = useLinkedThreadOpen(viaEnvironmentId, thread?.environmentId ?? null);
@@ -76,6 +79,7 @@ export function useLinkedThreadOpener(
   return {
     mode,
     open: (intent) => {
+      if (hub) return hub.openWorker(scopeThreadRef(thread.environmentId, thread.threadId));
       if (mode === "linked") {
         openLinkedThreadRead({
           panelRef,

@@ -1,3 +1,5 @@
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
+import { CoordinatorThreadPill } from "../coordinator/CoordinatorThreadPill";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import {
@@ -9,7 +11,7 @@ import {
 import { formatHostedThreadLink } from "@t3tools/shared/threadLinks";
 import { useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon, SquareIcon } from "lucide-react";
-import { createContext, useState } from "react";
+import { createContext, use, useState, type MouseEvent } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useConnectedEnvironmentIds } from "../../state/environments";
 import { useEnvironmentScope } from "../../state/session";
@@ -72,6 +74,37 @@ export function DelegatedThreadPill({
   const connected = useConnectedEnvironmentIds().includes(ref.environmentId);
   const stopsAll = !!task.remoteChild && !(canStopRemote && connected);
   const stopLabel = stopsAll ? gt`Stop all` : gt`Stop subagent ${{ threadTitle: title }}`;
+  const stop = async (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    setStopping(true);
+    if (!task.remoteChild) {
+      await delegation.stop?.(delegation.parent, task.id);
+    } else if (!stopsAll) {
+      await delegation.stop?.(ref);
+    } else if (
+      await requestConfirmDialog(
+        gt`This connection cannot stop just this worker. Stop the parent thread and all its tasks?`,
+        { variant: "destructive" },
+        event.currentTarget.ownerDocument.defaultView ?? window,
+      )
+    ) {
+      await delegation.stop?.(delegation.parent);
+    }
+    setStopping(false);
+  };
+  const hub = use(CoordinatorHubContext);
+  if (hub)
+    return (
+      <CoordinatorThreadPill
+        threadRef={ref}
+        title={task.title || task.remoteChild?.title || title}
+        task={task}
+        openWorker={hub.openWorker}
+        stop={delegation.stop ? stop : undefined}
+        stopping={stopping}
+        stopsAll={stopsAll}
+      />
+    );
   return (
     <ContextChip
       kind="thread"
@@ -129,24 +162,7 @@ export function DelegatedThreadPill({
               className="m-0 size-6 hover:text-destructive disabled:opacity-50"
               aria-label={stopLabel}
               disabled={stopping}
-              onClick={async (event) => {
-                event.stopPropagation();
-                setStopping(true);
-                if (!task.remoteChild) {
-                  await delegation.stop?.(delegation.parent, task.id);
-                } else if (!stopsAll) {
-                  await delegation.stop?.(ref);
-                } else if (
-                  await requestConfirmDialog(
-                    gt`This connection cannot stop just this worker. Stop the parent thread and all its tasks?`,
-                    { variant: "destructive" },
-                    event.currentTarget.ownerDocument.defaultView ?? window,
-                  )
-                ) {
-                  await delegation.stop?.(delegation.parent);
-                }
-                setStopping(false);
-              }}
+              onClick={stop}
             >
               <SquareIcon aria-hidden fill="currentColor" />
             </ContextChipAction>

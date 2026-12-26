@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import { type M, msg, useGT, useMessages } from "gt-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -42,7 +43,7 @@ import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "./composerFocusRedirect";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { canMarkLatestRunUnread } from "../threadActionMenu.logic";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { type SetStateAction, useRef, useState } from "react";
+import { type SetStateAction, use, useRef, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -502,6 +503,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const handleStopBackgroundWorkStable = useStableCallback(handleStopBackgroundWork);
   const openRelatedThreadGenerationRef = useRef(0);
   const readThreadTitles = useAtomCommand(threadTitlesRead, { reportFailure: false });
+  const hub = use(CoordinatorHubContext);
   // A task delegated to a linked environment opens there; the default is this thread's own.
   // `intent` comes from the rows that open a subagent, and says the thread is one. Without it the
   // link leads to any thread, such as where a message came from, which may be out of reach or gone.
@@ -512,6 +514,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   ) => {
     const generation = ++openRelatedThreadGenerationRef.current;
     const threadRef = scopeThreadRef(threadEnvironmentId, threadId);
+    if (hub) return hub.openWorker(threadRef);
     const location = router.latestLocation;
     const superseded = () =>
       generation !== openRelatedThreadGenerationRef.current ||
@@ -593,17 +596,21 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     });
   };
   const onOpenRelatedThreadStable = useStableCallback(onOpenRelatedThread);
-  const childThreadInputs = useChildThreadInputs(activeThreadRef);
-  const childInputNow = childInputNowItem(
-    {
-      childThreadInputs,
-      parentAwaitingUser: Boolean(
-        activePendingApproval || activePendingUserInput || activeThreadShell?.hasPendingUserInput,
-      ),
-      onOpenThread: onOpenRelatedThreadStable,
-    },
-    messages,
-  );
+  const childThreadInputs = useChildThreadInputs(hub ? null : activeThreadRef);
+  const childInputNow = hub
+    ? null
+    : childInputNowItem(
+        {
+          childThreadInputs,
+          parentAwaitingUser: Boolean(
+            activePendingApproval ||
+            activePendingUserInput ||
+            activeThreadShell?.hasPendingUserInput,
+          ),
+          onOpenThread: onOpenRelatedThreadStable,
+        },
+        messages,
+      );
 
   const sendStandaloneCommand = async (text: string, failureMessage: string) => {
     if (!activeThread || !clientSettingsHydrated || sendInFlightRef.current) return;

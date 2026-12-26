@@ -1,3 +1,5 @@
+import { delegatedThreads } from "../coordinator/coordinatorHub.logic";
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import type { LegendListRef } from "@legendapp/list/react";
 import {
   deriveRunlessWorkStartedAt,
@@ -10,7 +12,7 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
-import { useRef, useState, type ReactNode } from "react";
+import { use, useRef, useState, type ReactNode } from "react";
 
 import { useIncrementalTimelineEntries } from "~/hooks/useIncrementalTimelineEntries";
 import { SideThreadsOpenContext } from "~/hooks/useSideThreadTrigger";
@@ -47,6 +49,7 @@ const ignore = () => {};
 export function ReadOnlyThreadTimeline(props: {
   /** Keys the list. It holds no ":" so the timeline finds no environment thread behind it. */
   readonly threadKey: string;
+  readonly linkedEnvironmentId?: EnvironmentId;
   readonly projection: OrchestrationV2ThreadProjection;
   readonly historyControls: MessagesTimelineHistoryControls | undefined;
   /** Where expanded rows read an item's detail. */
@@ -63,6 +66,11 @@ export function ReadOnlyThreadTimeline(props: {
   readonly children: (controls: { readonly scrollToEnd: () => void }) => ReactNode;
 }) {
   const { threadKey, projection } = props;
+  const hub = use(CoordinatorHubContext);
+  const linkedEnvironmentId = hub ? props.linkedEnvironmentId : undefined;
+  const parent = linkedEnvironmentId
+    ? { environmentId: linkedEnvironmentId, threadId: projection.thread.id }
+    : null;
   const listRef = useRef<LegendListRef | null>(null);
   const composerSlotRef = useRef<HTMLDivElement | null>(null);
   const ownerWindow = useOwnerWindow();
@@ -110,7 +118,7 @@ export function ReadOnlyThreadTimeline(props: {
           lockSelectionDuringTimelineDrag(composerSlotRef.current, ownerWindow);
         }}
       >
-        <SideThreadsOpenContext value={false}>
+        <SideThreadsOpenContext value={!!linkedEnvironmentId}>
           <MessagesTimeline
             listRef={listRef}
             timelineEntries={entries}
@@ -122,6 +130,18 @@ export function ReadOnlyThreadTimeline(props: {
             runs={projection.runs}
             routeThreadKey={threadKey}
             onOpenThread={ignore}
+            delegation={
+              parent && hub
+                ? {
+                    parent,
+                    projectId: projection.thread.projectId,
+                    byChild: delegatedThreads(parent, projection.subagents),
+                    inspect: hub.openWorker,
+                    open: ignore,
+                    stop: undefined,
+                  }
+                : undefined
+            }
             supportsConversationRollback={false}
             onRevertToTurnCount={ignore}
             isRevertingCheckpoint={false}
@@ -131,7 +151,7 @@ export function ReadOnlyThreadTimeline(props: {
             renderHtmlRender={props.renderHtmlRender}
             turnItemSource={props.turnItemSource}
             historyControls={props.historyControls}
-            activeThreadEnvironmentId={NO_ENVIRONMENT_ID}
+            activeThreadEnvironmentId={linkedEnvironmentId ?? NO_ENVIRONMENT_ID}
             markdownCwd={undefined}
             resolvedTheme={resolvedTheme}
             timestampFormat="locale"

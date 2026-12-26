@@ -1,3 +1,5 @@
+import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
+import { WorkerIcon } from "./WorkerIcon";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { T, useGT, Var } from "gt-react";
 import {
@@ -5,7 +7,6 @@ import {
   ArrowRightIcon,
   ArrowUpRightIcon,
   BellIcon,
-  BotIcon,
   CornerLeftUpIcon,
   FileDiffIcon,
   GitBranchIcon,
@@ -125,20 +126,11 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
     >
       <div className="flex items-start gap-2.5">
         <span className="relative mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
-          {providerEntry ? (
-            <ProviderInstanceIcon
-              driverKind={providerEntry.driverKind}
-              displayName={providerEntry.displayName}
-              accentColor={providerEntry.accentColor}
-              acpRegistryAgentId={providerEntry.acpRegistryAgentId}
-              acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
-              size="compact"
-              iconClassName="size-4 shrink-0 text-muted-foreground"
-              className="z-auto"
-            />
-          ) : (
-            <BotIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-          )}
+          <WorkerIcon
+            icon={delegatedTaskIcon(
+              card.subagent ?? card.delegatedFrom ?? card.childShell?.lineage,
+            )}
+          />
           <span
             aria-hidden
             className={cn(
@@ -285,6 +277,18 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
 
       <div className="flex items-center justify-between gap-2 pt-0.5">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-2xs text-muted-foreground">
+          {providerEntry && (
+            <ProviderInstanceIcon
+              driverKind={providerEntry.driverKind}
+              displayName={providerEntry.displayName}
+              accentColor={providerEntry.accentColor}
+              acpRegistryAgentId={providerEntry.acpRegistryAgentId}
+              acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
+              size="compact"
+              iconClassName="size-3 shrink-0 text-muted-foreground"
+              className="z-auto"
+            />
+          )}
           {modelLabel || providerEntry?.displayName ? (
             <span className="min-w-12 truncate">{modelLabel ?? providerEntry?.displayName}</span>
           ) : null}

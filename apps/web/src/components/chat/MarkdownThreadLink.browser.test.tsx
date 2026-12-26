@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId, type ThreadCodeResult } from "@t3tools/contracts";
@@ -69,6 +70,7 @@ vi.mock(import("../../state/threads"), async () => {
   };
 });
 vi.mock(import("../../state/entities"), () => ({
+  useQuietThreadShell: () => null,
   readThreadShell: ((ref: { environmentId: string } | null) =>
     ref?.environmentId === "remote"
       ? state.remote
@@ -277,6 +279,58 @@ it("replaces a short link's label with the live title and status and opens the f
   await act(() => registry.set(result, AsyncResult.success({ status: "ambiguous" })));
   await expect.element(screen.getByText("Written")).toBeVisible();
   expect(screen.container.querySelector("a")).toBeNull();
+});
+
+it("keeps a resolved short code and an offline machine link inside the nested Hub", async () => {
+  const { registry, result } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const openWorker = vi.fn();
+  const threadId = ThreadId.make("archived-worker");
+  const target = { environmentId: HERE.environmentId, threadId };
+  const offline = { environmentId: EnvironmentId.make("saved-vm"), threadId };
+  registry.set(
+    result,
+    AsyncResult.success({
+      status: "resolved",
+      ...target,
+      title: "Archived",
+      runStatus: "completed",
+      icon: "git",
+    }),
+  );
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <CoordinatorHubContext value={{ openWorker }}>
+        <MarkdownThreadLink
+          threadRef={HERE}
+          environmentId={HERE.environmentId}
+          link={{ code: "abc123", projectId: undefined }}
+          label={null}
+        />
+        <MarkdownThreadLink
+          threadRef={HERE}
+          environmentId={HERE.environmentId}
+          link={{ ...offline, hosted: true }}
+          label="Offline worker"
+        />
+      </CoordinatorHubContext>
+    </RegistryContext>,
+    { router: "/coordinator/project" },
+  );
+  const pill = screen.getByRole("button", { name: "Open Archived" });
+  await expect.element(pill).toBeVisible();
+  expect(pill.element().querySelector('[data-worker-icon="git"]')).not.toBeNull();
+  expect(
+    pill
+      .element()
+      .querySelector('[data-thread-status="completed"]')
+      ?.classList.contains("bg-success"),
+  ).toBe(true);
+  await pill.click();
+  expect(openWorker).toHaveBeenCalledWith(target);
+  await screen.getByRole("button", { name: "Open Offline worker" }).click();
+  expect(openWorker).toHaveBeenLastCalledWith(offline);
+  expect(screen.router?.state.location.pathname).toBe("/coordinator/project");
 });
 
 it("inspects an archived worker without direct children and opens a linked Coordinator in its Hub", async () => {

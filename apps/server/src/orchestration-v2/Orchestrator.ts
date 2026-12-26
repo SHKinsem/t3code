@@ -12033,6 +12033,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
+          icon: command.icon,
+          role: command.role,
           parentThread: parentProjection.thread,
           childThreadId,
           parentNodeId: taskNodeId,
@@ -12065,6 +12067,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nativeTaskRef: null,
         prompt: command.task,
         title: command.title ?? null,
+        icon: command.icon,
+        role: command.role,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.isolationFallback === undefined
@@ -12825,6 +12829,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nativeTaskRef: null,
         prompt: command.task,
         title: command.title ?? null,
+        icon: command.icon,
+        role: command.role,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),

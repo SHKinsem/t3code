@@ -52,7 +52,15 @@ describe("CoordinatorWorkerCard watchdog alert", () => {
     using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T11:05:00.000Z"));
     const onWakeCheck = vi.fn();
     const onInspectThread = vi.fn();
-    const card = makeCard();
+    const card = makeCard({
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("parent"),
+        threadId: ThreadId.make("coordinator"),
+        title: "Coordinator",
+        role: "design",
+        icon: "cpu",
+      },
+    });
 
     await using screen = await render(
       <CoordinatorWorkerCard
@@ -72,6 +80,7 @@ describe("CoordinatorWorkerCard watchdog alert", () => {
       { locale: "zh" },
     );
 
+    expect(screen.container.querySelector('[data-worker-icon="cpu"]')).not.toBeNull();
     const alert = screen.getByTestId("worker-watchdog-alert");
     await expect.element(alert).toBeVisible();
     await expect.element(screen.getByText("可能卡住（已静默 65 分钟）")).toBeVisible();

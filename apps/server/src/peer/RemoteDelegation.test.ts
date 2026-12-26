@@ -1424,6 +1424,7 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       expect(delegated.link).toBe(`t3://${delegated.remoteChild.threadId}`);
       // ...naming the parent here, so the thread there links back to it.
       expect(yield* Ref.get(thread.delegatedFrom)).toEqual({
+        icon: "doc",
         environmentId: laptop.environmentId,
         threadId: parentThreadId,
         title: "Laptop parent",
@@ -1432,7 +1433,9 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       // A retry with the same key launches nothing new and records nothing new.
       const retried = yield* delegateToBox(a);
       expect(retried.taskId).toBe(delegated.taskId);
-      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toMatchObject([
+        { icon: "doc" },
+      ]);
 
       // Its provider there has not started the turn yet.
       yield* Ref.set(thread.status, "starting");

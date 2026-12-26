@@ -1,3 +1,6 @@
+import { use } from "react";
+import { CoordinatorHubContext } from "./coordinator/CoordinatorHubContext";
+import { CoordinatorThreadPill } from "./coordinator/CoordinatorThreadPill";
 import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { useEnvironmentLabel } from "~/state/environments";
 import { useAtomValue } from "@effect/atom-react";
@@ -105,6 +108,16 @@ export function ThreadContextChip(props: {
   const title = shellTitle || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
   const view = useOwnerWindow();
+  const hub = use(CoordinatorHubContext);
+  if (hub)
+    return (
+      <CoordinatorThreadPill
+        threadRef={threadRef}
+        title={title}
+        runStatus={props.runStatus}
+        openWorker={hub.openWorker}
+      />
+    );
   return (
     <Tooltip>
       <TooltipTrigger

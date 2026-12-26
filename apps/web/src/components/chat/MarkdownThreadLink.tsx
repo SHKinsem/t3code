@@ -1,3 +1,5 @@
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
+import { CoordinatorThreadPill } from "../coordinator/CoordinatorThreadPill";
 import { use } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -188,6 +190,19 @@ function RegularThreadLink(props: MarkdownThreadLinkProps) {
     : null;
   const remote = useThreadLinkShellSummary(remoteRef);
   const resolved = target ?? (remoteRef && remote ? { ref: remoteRef, metadata: remote } : null);
+  const hub = use(CoordinatorHubContext);
+  if (hub && (resolved || linked || props.short || props.link.environmentId !== null)) {
+    return (
+      <CoordinatorThreadPill
+        threadRef={resolved?.ref ?? writtenRef}
+        title={resolved?.metadata.title.trim() || props.label || gt`Thread`}
+        runStatus={props.short?.runStatus}
+        icon={props.short?.icon}
+        environmentLabel={linkedLabel}
+        openWorker={hub.openWorker}
+      />
+    );
+  }
   if (linked && linkedLabel !== undefined) {
     const knownTitle = written?.title.trim() || props.label || null;
     const title = knownTitle ?? gt`Thread on ${{ label: linkedLabel }}`;

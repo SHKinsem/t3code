@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import { DelegatedThreadFallback, DelegationContext, type Delegation } from "./DelegatedThreadPill";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
@@ -784,13 +785,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
+  const hub = use(CoordinatorHubContext);
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
     pendingApprovalRequestIds,
     latestRun,
     runningRunId,
     expandedRunIds: visibleExpandedRunIds,
-    hiddenDelegatedCards: delegatedCardIds(timelineEntries, delegation),
+    hiddenDelegatedCards: hub ? "coordinator" : delegatedCardIds(timelineEntries, delegation),
     subagentRequests,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds: paintedExpandedWorkGroupIds,
@@ -896,7 +898,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     : -1;
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
-  const unlinked = unlinkedActiveChildren(rows, delegation);
+  const unlinked = hub ? [] : unlinkedActiveChildren(rows, delegation);
   const empty =
     unlinked.length === 0 &&
     rows.length === 0 &&
@@ -1548,7 +1550,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onFileDownload,
     openPullRequest,
     onOpenToolDiff,
-    onOpenThread,
+    onOpenThread: hub
+      ? (threadId, environmentId = activeThreadEnvironmentId) =>
+          hub.openWorker({ threadId, environmentId })
+      : onOpenThread,
     subagentRequests,
     renderHtmlRender,
     turnItemSource,

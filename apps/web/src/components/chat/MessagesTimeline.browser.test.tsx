@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { threadCode } from "@t3tools/shared/threadShortId";
 import { AudioPreview } from "../files/AudioPreview";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
@@ -649,6 +650,124 @@ describe("MessagesTimeline work rows", () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "keeps only the inline worker in the Hub, including raw short codes (remote=%s)",
+    async (remote) => {
+      setup();
+      const parent = { environmentId: ENVIRONMENT_ID, threadId: ThreadId.make("thread-1") };
+      const ref = {
+        environmentId: remote ? EnvironmentId.make("peer") : ENVIRONMENT_ID,
+        threadId: ThreadId.make("child"),
+      };
+      const title = "Review a very long worker title ".repeat(6).trim();
+      const task: OrchestrationV2Subagent = {
+        id: NodeId.make("worker"),
+        parentNodeId: NodeId.make("parent-root"),
+        createdBy: "agent",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerThreadId: null,
+        nativeTaskRef: null,
+        prompt: title,
+        model: "gpt-5",
+        result: null,
+        updatedAt: DateTime.makeUnsafe(CREATED_AT),
+        threadId: parent.threadId,
+        runId: RunId.make("run-1"),
+        title,
+        origin: "app_owned",
+        icon: "shield",
+        status: "running",
+        progress: "Checked all routes.",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+        startedAt: DateTime.makeUnsafe(CREATED_AT),
+        completedAt: null,
+        childThreadId: remote ? null : ref.threadId,
+        ...(remote ? { remoteChild: { ...ref, label: "Cloud" } } : {}),
+      };
+      const byChild = delegatedThreads(parent, [task]);
+      const stop = vi.fn(async () => {});
+      const openWorker = vi.fn();
+      const open = vi.fn();
+      const props = baseProps();
+      const timeline = (text: string) => (
+        <CoordinatorHubContext value={{ openWorker }}>
+          <MessagesTimeline
+            {...props}
+            delegation={{ parent, byChild, stop, inspect: openWorker, open }}
+            timelineEntries={[
+              {
+                id: "agent",
+                kind: "event",
+                createdAt: CREATED_AT,
+                projectedItem: v2Item("subagent", { ...task, subagentId: task.id }),
+              },
+              work("notification", {
+                label: "Redundant notification",
+                tone: "info",
+                itemType: "notification",
+                projectedItem: v2Item("notification", {
+                  source: {
+                    kind: "delegated_task",
+                    childThreadId: ref.threadId,
+                    taskIds: [task.id],
+                  },
+                  outcome: "completed",
+                  summary: "Redundant notification",
+                }),
+              }),
+              message(text, { role: "assistant", runId: task.runId }),
+            ]}
+          />
+        </CoordinatorHubContext>
+      );
+      await using screen = await renderElement(timeline("No link yet"));
+      screen.container.style.height = "360px";
+      screen.container.style.width = "320px";
+      expect(screen.text()).not.toContain("Redundant notification");
+      expect(screen.buttons(/Open Review/)).toHaveLength(0);
+      const code = threadCode(ref.environmentId, ref.threadId).slice(0, 6);
+      await screen.rerender(timeline("| Task |\n|---|\n| t3://" + code + " |"));
+      const pill = screen.getByRole("button", { name: "Open " + title });
+      await expect.element(pill).toBeVisible();
+      expect(pill.element().textContent).toBe(title);
+      expect(pill.element().getAttribute("aria-description")).toBe("Running");
+      expect(pill.element().querySelector('[data-worker-icon="shield"]')).not.toBeNull();
+      const label = pill.element().querySelector<HTMLElement>("[data-slot=context-chip-label]")!;
+      expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
+      expect(getComputedStyle(label).whiteSpace).toBe("nowrap");
+      expect(screen.container.querySelector('[data-v2-item-type="subagent"]')).toBeNull();
+      expect(screen.text()).not.toContain("Cloud");
+      if (remote) await userEvent.hover(pill);
+      else {
+        await userEvent.keyboard("{Tab}");
+        pill.element().focus();
+      }
+      const view = page.getByRole("button", { name: "View in right panel" });
+      await expect.element(view).toBeVisible();
+      const popup = view.element().closest("[data-slot=preview-card-popup]")!;
+      expect(popup.textContent).toContain("Checked all routes.");
+      expect(popup.textContent).toContain("GPT-5 · high");
+      expect(popup.querySelector(".tabular-nums")?.textContent).toMatch(/\d+[smh]/);
+      expect(popup.textContent).toContain("Running");
+      if (remote) {
+        expect(popup.textContent).toContain("Cloud");
+        await userEvent.hover(view);
+        await view.click();
+      } else {
+        await page.getByRole("button", { name: "Stop", exact: true }).click();
+        expect(stop).toHaveBeenCalledWith(parent, task.id);
+        await pill.click();
+      }
+      expect(openWorker).toHaveBeenCalledWith(ref);
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["delegated", "legacy", "missing"] as const)(
     "uses the reported task for %s completion notifications",
     async (source) => {
@@ -1047,7 +1166,7 @@ describe("MessagesTimeline work rows", () => {
       }),
       { workspaceRoot: "/repo", markdownCwd: "/worktrees/feature" },
     );
-    const toggle = screen.button(/^Read .*missing\.txt/);
+    const toggle = screen.button(/^Failed to read .*missing\.txt/);
     await click(toggle);
     const details = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
     await vi.waitFor(() => {

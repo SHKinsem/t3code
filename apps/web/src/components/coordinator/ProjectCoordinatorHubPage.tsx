@@ -1,3 +1,5 @@
+import { CoordinatorHubScope } from "./CoordinatorHubContext";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Equal from "effect/Equal";
@@ -94,7 +96,7 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { BackgroundThreadContext, HiddenThreadContext } from "../chat/backgroundThread";
+import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { ChatTerminalDrawers } from "../chat/ChatTerminalDrawers";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import type { ChildPendingThreadSource } from "../chat/ChildThreadUserInputs";
@@ -639,6 +641,8 @@ export function ProjectCoordinatorHubPage(props: {
     setRightPaneMode({ kind: "thread", workerRef: threadRef });
   };
 
+  const openWorker = useStableCallback(handleInspectBubbledThread);
+
   const libraryEnvironments = environments.map((env) => ({
     id: env.environmentId,
     label: env.label,
@@ -836,6 +840,12 @@ export function ProjectCoordinatorHubPage(props: {
       });
     }
   };
+
+  const stopWorker = useStableCallback(handleStopWorker);
+  const cardsByThread = new Map<string, CoordinatorWorkerCardModel>();
+  for (const card of allProjectCards) {
+    if (card.threadRef) cardsByThread.set(scopedThreadKey(card.threadRef), card);
+  }
 
   const handleWakeCheckWorker = async (card: CoordinatorWorkerCardModel) => {
     if (!card.threadRef || wakingCardIds.has(card.id)) return;
@@ -1049,7 +1059,11 @@ export function ProjectCoordinatorHubPage(props: {
     coordinatorThread !== null || selectableProjectRootThreads.length > 0;
 
   return (
-    <HiddenThreadContext value={background}>
+    <CoordinatorHubScope
+      openWorker={openWorker}
+      background={background}
+      workers={{ cards: cardsByThread, operable: operableEnvironmentIds, stop: stopWorker }}
+    >
       <SidebarInset
         ref={setInsetElement}
         {...contentArea}
@@ -1368,7 +1382,6 @@ export function ProjectCoordinatorHubPage(props: {
                       container: dockedPanelSlotElement,
                     }}
                     extraBubbledThreads={extraBubbledThreads}
-                    onInspectChildThread={handleInspectBubbledThread}
                     embeddedUsage={{ handle: usageHandle, workers: workerModels }}
                   />
                 </BackgroundThreadContext>
@@ -1781,6 +1794,6 @@ export function ProjectCoordinatorHubPage(props: {
           </RightPanelSheet>
         ) : null}
       </SidebarInset>
-    </HiddenThreadContext>
+    </CoordinatorHubScope>
   );
 }

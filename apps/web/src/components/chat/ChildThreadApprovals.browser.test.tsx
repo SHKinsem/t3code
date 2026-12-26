@@ -61,6 +61,18 @@ function setup() {
   return thread;
 }
 
+it("opens a worker from the title without collapsing its approval controls", async () => {
+  const thread = setup();
+  const inspect = vi.fn();
+  await using screen = await render(
+    <ChildThreadRequests threadRef={thread} onInspectThread={inspect} />,
+  );
+  await screen.getByRole("button", { name: "Compile task", exact: true }).click();
+  await screen.getByRole("button", { name: "Open Compile task" }).click();
+  expect(inspect).toHaveBeenCalledWith(thread);
+  await expect.element(screen.getByText("Run compiler")).toBeVisible();
+});
+
 it("shows a failed decision and clears the error when the user retries", async () => {
   const thread = setup();
   await using screen = await render(

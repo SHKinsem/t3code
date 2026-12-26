@@ -1802,27 +1802,43 @@ export function unlinkedActiveChildren(
 // Hide delegation rows only when task ids identify durable child cards; prompts can repeat.
 function withoutSubagentDelegationRows(
   entries: ReadonlyArray<TimelineEntry>,
-  hidden?: ReadonlySet<string>,
+  hidden?: ReadonlySet<string> | "coordinator",
 ) {
+  const represented = new Set<string>();
   const childrenByRun = new Map<RunId, Set<string>>();
   for (const entry of entries) {
     if (entry.kind !== "event" || entry.projectedItem.item.type !== "subagent") continue;
     const item = entry.projectedItem.item;
+    if (hidden === "coordinator" && (item.childThreadId || item.remoteChild))
+      represented.add(item.subagentId);
     if (item.origin !== "app_owned" || item.runId === null) continue;
     const children = childrenByRun.get(item.runId) ?? new Set<string>();
     children.add(item.subagentId);
     childrenByRun.set(item.runId, children);
   }
-  if (childrenByRun.size === 0) return entries;
+  if (childrenByRun.size === 0 && hidden !== "coordinator") return entries;
 
   return entries.filter((entry) => {
-    if (
-      entry.kind === "event" &&
-      entry.projectedItem.item.type === "subagent" &&
-      entry.projectedItem.visibility === "local" &&
-      hidden?.has(entry.projectedItem.item.subagentId)
-    )
-      return false;
+    if (entry.kind === "event" && entry.projectedItem.item.type === "subagent") {
+      const agent = entry.projectedItem.item;
+      if (hidden === "coordinator") {
+        if (agent.childThreadId || agent.remoteChild) return false;
+      } else if (entry.projectedItem.visibility === "local" && hidden?.has(agent.subagentId)) {
+        return false;
+      }
+    }
+    if (hidden === "coordinator" && entry.kind === "work") {
+      const notice = entry.entry.projectedItem?.item ?? entry.entry.structuredPayload;
+      if (notice?.type === "notification") {
+        const source = notice.source;
+        if (source.kind === "subagent" && source.childThreadId) return false;
+        if (
+          source.kind === "delegated_task" &&
+          (source.childThreadId || source.taskIds.some((id) => represented.has(id)))
+        )
+          return false;
+      }
+    }
     if (entry.kind !== "work" || workEntryDisplayIndicatesToolFailure(entry.entry)) return true;
     const item = entry.entry.projectedItem?.item ?? entry.entry.structuredPayload;
     if (
@@ -2046,7 +2062,7 @@ export function deriveMessagesTimelineRows(
     latestRun?: TimelineLatestRun | null;
     runningRunId?: RunId | null;
     expandedRunIds?: ReadonlySet<RunId>;
-    hiddenDelegatedCards?: ReadonlySet<string> | undefined;
+    hiddenDelegatedCards?: ReadonlySet<string> | "coordinator" | undefined;
     subagentRequests?: ReadonlyMap<ThreadId, "approval" | "user_input"> | undefined;
     expandedAttemptIds?: ReadonlySet<RunAttemptId>;
     expandedWorkGroupIds?: ReadonlySet<string>;
@@ -3060,7 +3076,7 @@ export function deriveMessagesTimelineRows(
       nextRows.push(...viewedImagesRows(groupId, failedGroupAnchor.createdAt, groupedEntries));
     } else {
       const waitingOn =
-        unsettledRunId === null
+        unsettledRunId === null || input.hiddenDelegatedCards === "coordinator"
           ? 0
           : runningSubagentsAtRunTail(
               withoutSubagentDelegationRows(input.timelineEntries),

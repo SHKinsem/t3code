@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { t3ToolResultIndicatesFailure } from "@t3tools/client-runtime/t3ToolSummary";
 import {
@@ -12,7 +13,7 @@ import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as DateTime from "effect/DateTime";
 import { useGT, T } from "gt-react";
 import { CloudIcon, ClockIcon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { use, useState } from "react";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { peerLinkEnvironment } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
@@ -220,7 +221,8 @@ export function RemoteThreadActivity({
   runId: RunId;
   onRetry: RetryWake | null;
 }) {
-  const { peers, waits } = remoteThreadActivity(items, runId, host);
+  const { peers, waits: pending } = remoteThreadActivity(items, runId, host);
+  const waits = use(CoordinatorHubContext) ? [] : pending;
   const permitted = useEnvironmentScope(host, AuthAccessReadScope);
   // This read only probes reachability. The explicit MCP operation owns wake and replay.
   const links = useEnvironmentQuery(
