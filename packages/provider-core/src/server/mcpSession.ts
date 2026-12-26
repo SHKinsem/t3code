@@ -65,6 +65,10 @@ export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly subagent?: boolean;
+  /** Set only from the authenticated dispatch, never from provider headers. */
+  readonly coordinatorWorker?: boolean;
+  /** Revalidated server-side, never serialized to the provider. */
+  readonly deferredServers?: Effect.Effect<ReadonlyArray<ResolvedMcpServer>>;
   readonly providerSessionId: string;
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;

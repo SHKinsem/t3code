@@ -24,6 +24,9 @@ import {
 } from "./antigravityAuthSupport.ts";
 
 export const ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR = "coordinator-readonly";
+const WORKER_PROFILE_SUBDIR = "coordinator-worker";
+export const workerProfileDirectory = (profileDirectory: string, path: Pick<Path.Path, "join">) =>
+  path.join(profileDirectory, WORKER_PROFILE_SUBDIR);
 export const ANTIGRAVITY_COORDINATOR_HOOK_FILENAME = "coordinator-readonly-hook.cjs";
 
 const ANTIGRAVITY_OAUTH_TOKEN_FILES = [
@@ -119,7 +122,11 @@ const verifyCoordinatorDirectoryPath = (input: {
       ? {}
       : {
           expectedParentDirectory: input.mainProfileDirectory,
-          expectedBasename: ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR,
+          expectedBasename:
+            input.coordinatorProfileDirectory ===
+            workerProfileDirectory(input.mainProfileDirectory, input.path)
+              ? WORKER_PROFILE_SUBDIR
+              : ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR,
         }),
     segments: input.segments,
     createMissing: input.createMissing,
@@ -591,16 +598,23 @@ const isolateAntigravityCoordinatorMcpConfig = Effect.fn("isolateAntigravityCoor
   },
 );
 
-export const prepareAntigravityCoordinatorProfile = Effect.fn(
-  "prepareAntigravityCoordinatorProfile",
-)(function* (input: {
+interface ManagedProfileInput {
   readonly mainProfileDirectory: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly runtimeExecutablePath?: string;
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
-}): Effect.fn.Return<
+}
+
+export const prepareAntigravityCoordinatorProfile = (input: ManagedProfileInput) =>
+  prepareIsolatedProfile(input, false);
+export const prepareAntigravityWorkerProfile = (input: ManagedProfileInput) =>
+  prepareIsolatedProfile(input, true);
+const prepareIsolatedProfile = Effect.fn("prepareIsolatedProfile")(function* (
+  input: ManagedProfileInput,
+  worker: boolean,
+): Effect.fn.Return<
   AntigravityProfile,
   AcpErrors.AcpError,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
@@ -608,10 +622,9 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = input.platform ?? (yield* HostProcess.Platform);
-  const coordinatorProfileDirectory = resolveAntigravityCoordinatorProfileDirectory(
-    input.mainProfileDirectory,
-    path,
-  );
+  const coordinatorProfileDirectory = worker
+    ? workerProfileDirectory(input.mainProfileDirectory, path)
+    : resolveAntigravityCoordinatorProfileDirectory(input.mainProfileDirectory, path);
 
   // Fail closed before preparing the profile if any managed directory is a symlink, junction,
   // redirected mount, or non-directory so host files under ~/.gemini are never modified.
@@ -727,6 +740,8 @@ export const prepareAntigravityCoordinatorProfile = Effect.fn(
     platform,
   });
 
+  // Workers have separate storage so they neither inherit nor change the Coordinator's hooks.
+  if (worker) return profile;
   const verifiedConfigDir = yield* verifyCoordinatorDirectoryPath({
     fs,
     path,

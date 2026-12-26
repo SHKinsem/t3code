@@ -81,6 +81,7 @@ import {
 import {
   clearAntigravityCoordinatorCredentials,
   prepareAntigravityCoordinatorProfile,
+  prepareAntigravityWorkerProfile,
   resolveAntigravityCoordinatorProfileDirectory,
 } from "../antigravityCoordinatorProfile.ts";
 import type { AntigravityAcpRuntimeInput } from "../acp/AntigravityAcpSupport.ts";
@@ -639,6 +640,7 @@ export const AntigravityDriver: ProviderDriver<
       baseEnv: NodeJS.ProcessEnv,
       profileMcpLogFile?: string,
       coordinatorReadOnly = false,
+      coordinatorWorker = false,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -668,8 +670,10 @@ export const AntigravityDriver: ProviderDriver<
         ),
       );
       const profile = yield* (
-        coordinatorReadOnly
-          ? prepareAntigravityCoordinatorProfile({
+        coordinatorReadOnly || coordinatorWorker
+          ? (coordinatorReadOnly
+              ? prepareAntigravityCoordinatorProfile
+              : prepareAntigravityWorkerProfile)({
               mainProfileDirectory: profileDirectory,
               baseEnv: processEnvironment,
               platform: hostPlatform,
@@ -708,26 +712,27 @@ export const AntigravityDriver: ProviderDriver<
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
       // Coordinator mode verifies isolation strictly and refuses to launch if any external MCP server remains.
       const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
-      const profileMcpNames = coordinatorReadOnly
-        ? yield* readAntigravityProfileMcpNames(profile.geminiHome, { strict: true }).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, path),
-            Effect.flatMap((names) =>
-              names.length === 0
-                ? Effect.succeed(names as ReadonlyArray<string>)
-                : Effect.fail(
-                    new AcpErrors.AcpTransportError({
-                      detail: `Antigravity Coordinator profile still exposes external MCP servers: ${names.join(", ")}.`,
-                      cause: undefined,
-                    }),
-                  ),
-            ),
-          )
-        : yield* readAntigravityProfileMcpNames(profile.geminiHome).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, path),
-            Effect.orElseSucceed((): ReadonlyArray<string> => []),
-          );
+      const profileMcpNames =
+        coordinatorReadOnly || coordinatorWorker
+          ? yield* readAntigravityProfileMcpNames(profile.geminiHome, { strict: true }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.flatMap((names) =>
+                names.length === 0
+                  ? Effect.succeed(names as ReadonlyArray<string>)
+                  : Effect.fail(
+                      new AcpErrors.AcpTransportError({
+                        detail: `Antigravity Coordinator profile still exposes external MCP servers: ${names.join(", ")}.`,
+                        cause: undefined,
+                      }),
+                    ),
+              ),
+            )
+          : yield* readAntigravityProfileMcpNames(profile.geminiHome).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.orElseSucceed((): ReadonlyArray<string> => []),
+            );
       const logFile =
         profileMcpLogFile === undefined
           ? undefined
@@ -815,6 +820,7 @@ export const AntigravityDriver: ProviderDriver<
         processEnvironment: threadEnvironment,
         profileMcpLogFile,
         coordinatorReadOnly,
+        coordinatorWorker,
         onProfileMcpNames,
         ...runtimeInput
       } = input;
@@ -825,6 +831,7 @@ export const AntigravityDriver: ProviderDriver<
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
         coordinatorReadOnly === true,
+        coordinatorWorker === true,
       );
       onProfileMcpNames?.(profileMcpNames);
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;

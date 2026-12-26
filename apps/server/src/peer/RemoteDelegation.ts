@@ -730,6 +730,7 @@ const make = Effect.gen(function* () {
             clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
             // The thread there shows it is this thread's subagent, with a way back.
             delegatedFrom: {
+              ...(scope.thread.coordinator ? { workerMcpServers: input.mcpServers ?? [] } : {}),
               environmentId: hereId,
               threadId: parent.thread.id,
               title: parent.thread.title,

@@ -3430,6 +3430,37 @@ it.effect(
         assert.isUndefined(reusedCoordSession?.mcpProject);
         assert.isFalse(yield* gateway.routes(coordThreadId, "notion"));
 
+        // Worker registration is derived from persisted dispatch, never provider headers.
+        for (const requested of [[], ["notion", "disabled"]]) {
+          const threadId = ThreadId.make("worker-" + requested.length);
+          const event = yield* makeThreadCreatedEvent({
+            idAllocator,
+            threadId,
+            now,
+            delegatedBy: coordThreadId,
+          });
+          yield* eventSink.write({
+            events: [{ ...event, payload: { ...event.payload, workerMcpServers: requested } }],
+          });
+          yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+          const worker = yield* mcpSessions.read(threadId);
+          assert.isTrue(worker?.coordinatorWorker);
+          assert.deepEqual(
+            worker?.tools?.servers.map((s) => s.name),
+            requested.length ? ["notion"] : [],
+          );
+          assert.deepEqual(
+            (yield* worker!.deferredServers!).map((s) => s.name),
+            requested.length ? [] : ["notion"],
+          );
+          const refreshed = yield* worker!.refreshGatewayTools!(
+            yield* projectionStore.getThread(threadId),
+          );
+          assert.deepEqual(
+            refreshed?.tools?.servers.map((s) => s.name),
+            requested.length ? ["notion"] : [],
+          );
+        }
         // 2) Regular thread registers an external gateway route; promoting it to Coordinator must
         // rotate its MCP credential (since `coordinator` changed from false to true), strip
         // tools.servers, and revoke the live gateway route.

@@ -55,6 +55,7 @@ import {
   ThreadContextRolloverReason,
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
+  WorkerMcpServers,
 } from "./orchestrationV2.ts";
 import {
   ProviderOptionSelection,
@@ -226,6 +227,11 @@ const envelopeFields = {
 };
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
+  mcpServers: Schema.optional(
+    WorkerMcpServers.annotate({
+      description: "Coordinator only. Preload named servers on the worker.",
+    }),
+  ),
   ...envelopeFields,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
@@ -1038,6 +1044,7 @@ export const OrchestratorMcpDefaultDelegateTarget = Schema.Struct({
 export type OrchestratorMcpDefaultDelegateTarget = typeof OrchestratorMcpDefaultDelegateTarget.Type;
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+  mcpServers: Schema.optional(Schema.Array(Schema.String)),
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),

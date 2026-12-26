@@ -2945,6 +2945,7 @@ export function makeClaudeQueryOptions(input: {
   readonly coordinatorReadOnly?: boolean;
   readonly managedMcpConfig?: boolean;
   readonly isDelegatedWorker?: boolean;
+  readonly coordinatorWorker?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -2979,7 +2980,7 @@ export function makeClaudeQueryOptions(input: {
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
-  if (input.coordinatorReadOnly === true) {
+  if (input.coordinatorReadOnly || input.coordinatorWorker) {
     // Strip user-supplied MCP config and strict-mode override flags so Coordinator threads
     // never load external MCP servers from launchArgs.
     for (const key of Object.keys(extraArgs)) {
@@ -3054,7 +3055,7 @@ export function makeClaudeQueryOptions(input: {
     input.mcpServers !== undefined &&
     input.deviceToolsAvailable === true;
   const environment =
-    input.coordinatorReadOnly === true
+    input.coordinatorReadOnly || input.coordinatorWorker
       ? input.environment === undefined
         ? undefined
         : { ...input.environment, ENABLE_CLAUDEAI_MCP_SERVERS: "false" }
@@ -3116,7 +3117,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
     // Always enforce strict MCP mode in Coordinator threads, even if managed-mcp.json exists,
     // so user/project/plugin/managed MCP configs cannot expose external servers.
-    ...(input.coordinatorReadOnly === true ? { strictMcpConfig: true } : {}),
+    ...(input.coordinatorReadOnly || input.coordinatorWorker ? { strictMcpConfig: true } : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -3129,16 +3130,18 @@ export function makeClaudeQueryOptions(input: {
           CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
-            : t3CodeOrchestrationInstructions({
-                widgetRouting: input.homeWidgetsAvailable === true,
-                isDelegatedWorker,
-              }) +
-              CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-              CLAUDE_SEND_TO_USER_INSTRUCTIONS +
-              (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
-              (deviceInstructions
-                ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
-                : "")),
+            : input.coordinatorWorker && !input.coordinatorReadOnly
+              ? t3CodeOrchestrationInstructions({ coordinatorWorker: true })
+              : t3CodeOrchestrationInstructions({
+                  widgetRouting: input.homeWidgetsAvailable === true,
+                  isDelegatedWorker,
+                }) +
+                CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+                CLAUDE_SEND_TO_USER_INSTRUCTIONS +
+                (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
+                (deviceInstructions
+                  ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+                  : "")),
         ...(input.coordinatorReadOnly === true ? [COORDINATOR_SESSION_PROMPT] : []),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
@@ -16524,6 +16527,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { disallowedTools: queryPolicy.disallowedTools }),
             ...(queryPolicy.coordinatorReadOnly === true ? { coordinatorReadOnly: true } : {}),
+            ...(mcpSession?.coordinatorWorker && !queryPolicy.coordinatorReadOnly
+              ? { coordinatorWorker: true }
+              : {}),
             ...(queryPolicy.coordinatorReadOnly !== true &&
             isDelegatedAppThread(turnInput.appThread)
               ? { isDelegatedWorker: true }

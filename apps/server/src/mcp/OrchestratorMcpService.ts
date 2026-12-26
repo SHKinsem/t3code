@@ -155,6 +155,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { resolveAgentTools } from "./resolveAgentTools.ts";
 import {
   callerThread,
   clientModeCeiling,
@@ -3623,6 +3624,15 @@ const make = Effect.gen(function* () {
               })),
             };
       return {
+        ...(scope.thread?.coordinator && parent
+          ? {
+              mcpServers: resolveAgentTools(
+                settings,
+                parent.thread.projectId,
+                parent.thread.toolOverrides,
+              ).servers.map((s) => s.name),
+            }
+          : {}),
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
         inheritedModel: inherited?.model ?? null,
@@ -4166,6 +4176,7 @@ const make = Effect.gen(function* () {
               childPrompt: envelope.text,
               childContext: envelope.context,
               childAttachments: envelope.attachments,
+              ...(scope.thread.coordinator ? { workerMcpServers: input.mcpServers ?? [] } : {}),
               childOutputSchema: envelope.outputSchema,
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,

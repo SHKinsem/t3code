@@ -56,7 +56,7 @@ import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
-import { ThreadToolOverrides } from "./agentTools.ts";
+import { McpServerName, ThreadToolOverrides } from "./agentTools.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -150,7 +150,9 @@ export const isMovedThreadId = (threadId: string) => threadId.startsWith("thread
  * The thread in a linked environment that delegated this one, when it did:
  * this thread is that parent's subagent, run here instead of there.
  */
+export const WorkerMcpServers = Schema.Array(McpServerName).check(Schema.isMaxLength(32));
 export const OrchestrationV2DelegatedFrom = Schema.Struct({
+  workerMcpServers: Schema.optional(WorkerMcpServers),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,
@@ -648,6 +650,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+  /** Present only on Coordinator dispatch. An empty array selects discovery only. */
+  workerMcpServers: Schema.optional(WorkerMcpServers),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   /** The thread whose agent launched this one as a thread of its own. Not on shells. */
   launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
@@ -749,6 +753,12 @@ export function applyOrchestrationV2ThreadVisit<Thread extends OrchestrationV2Ap
 }
 
 /** A thread another agent drives: a local subagent or a task delegated from a linked environment. */
+export const coordinatorWorkerServers = (
+  thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom" | "workerMcpServers">,
+) =>
+  thread.delegatedFrom?.workerMcpServers ??
+  (thread.lineage.relationshipToParent === "subagent" ? thread.workerMcpServers : undefined);
+
 export const isDelegatedAppThread = (
   thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">,
 ): boolean =>
@@ -1498,6 +1508,7 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
       hasBrowserTools: Schema.Boolean,
       toolExposure: Schema.optional(Schema.Literals(["deferred", "deferred-proxy"])),
       isDelegatedWorker: Schema.optional(Schema.Boolean),
+      coordinatorWorker: Schema.optional(Schema.Boolean),
       directMcpConnected: Schema.optional(Schema.Boolean),
       templateDigest: Schema.optional(TrimmedNonEmptyString),
     }),
@@ -4251,6 +4262,7 @@ export const OrchestrationV2Command = Schema.Union([
     childPrompt: Schema.optional(TrimmedNonEmptyString),
     childContext: Schema.optional(OrchestrationMessageContext),
     childAttachments: Schema.optional(Schema.Array(ChatAttachment)),
+    workerMcpServers: Schema.optional(WorkerMcpServers),
     childOutputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,

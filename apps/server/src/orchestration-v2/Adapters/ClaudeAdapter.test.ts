@@ -1016,6 +1016,33 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it("uses a strict MCP list and a compact prompt on Coordinator dispatch", () => {
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "worker",
+      resume: false,
+      cwd: "/workspace",
+      isDelegatedWorker: true,
+      coordinatorWorker: true,
+      managedMcpConfig: true,
+      settings: {
+        ...AUTO_COMPACT_CLAUDE_SETTINGS,
+        launchArgs: "--mcp-config /tmp/host.json --no-strict-mcp-config",
+      },
+      mcpServers: {
+        ...T3_MCP_SERVERS,
+        notion: { type: "http", url: "https://notion.example/mcp" },
+      },
+    });
+    assert.isTrue(options.strictMcpConfig);
+    assert.notInclude(JSON.stringify(options.extraArgs), "host.json");
+    assert.include(JSON.stringify(options.systemPrompt), "tool_search");
+    assert.notMatch(
+      JSON.stringify(options.systemPrompt),
+      /delegate_task|task_status|orchestrator_capabilities/u,
+    );
+    assert.deepEqual(Object.keys(options.mcpServers ?? {}).sort(), ["notion", "t3-code"]);
+  });
   it("strips --mcp-config and strict-MCP override launchArgs and keeps strictMcpConfig even when managedMcpConfig is present", () => {
     const options = ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,

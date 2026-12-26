@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -10,6 +10,7 @@ import {
   clearAntigravityCoordinatorCredentials,
   formatAntigravityCoordinatorHookCommand,
   prepareAntigravityCoordinatorProfile,
+  prepareAntigravityWorkerProfile,
   resolveAntigravityCoordinatorProfileDirectory,
   syncAntigravityCoordinatorCredentials,
 } from "./antigravityCoordinatorProfile.ts";
@@ -92,6 +93,20 @@ describe("antigravityCoordinatorProfile", () => {
           "1\n",
         );
 
+        const worker = yield* prepareAntigravityWorkerProfile({
+          mainProfileDirectory: mainProfile,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        });
+        assert.notEqual(
+          worker.geminiHome,
+          resolveAntigravityCoordinatorProfileDirectory(mainProfile, path),
+        );
+        assert.isFalse(yield* fs.exists(path.join(worker.geminiHome, "config", "hooks.json")));
+        assert.notInclude(
+          yield* fs.readFileString(path.join(worker.geminiHome, "config", "mcp_config.json")),
+          "notion",
+        );
         const profile = yield* prepareAntigravityCoordinatorProfile({
           mainProfileDirectory: mainProfile,
           userHome,

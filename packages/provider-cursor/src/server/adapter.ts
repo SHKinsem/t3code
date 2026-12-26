@@ -3064,6 +3064,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             browserInstructionsDelivered: delivered.browser,
+            coordinatorWorker: turnInput.runtimePolicy.coordinatorWorker === true,
             isDelegatedWorker:
               turnInput.runtimePolicy.coordinatorReadOnly !== true &&
               isDelegatedAppThread(turnInput.appThread),

@@ -1,7 +1,9 @@
 {
+  "coordinatorWorkerToolsBytes": 919,
+  "coordinatorWorkerAcpBytes": 137,
   "claudeSystemAppendBytes": 7283,
   "codexAdditionalContextBytes": 9074,
-  "mcpToolListJsonBytes": 72102,
+  "mcpToolListJsonBytes": 72319,
   "delegatedWorkerProtocolBytes": 413,
   "delegatedWakeFallbackTemplateBytes": 578
 }

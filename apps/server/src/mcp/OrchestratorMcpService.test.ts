@@ -4339,12 +4339,17 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               userRequest: "只改错字。",
               role: "implementation",
             } as const;
-            const delegated = yield* service.delegateTask(scope, {
+            const coordinator = { ...scope, thread: { ...scope.thread!, coordinator: true } };
+            assert.deepEqual((yield* service.capabilities(coordinator)).mcpServers, []);
+            assert.isUndefined((yield* service.capabilities(scope)).mcpServers);
+            const delegated = yield* service.delegateTask(coordinator, {
               ...brief,
+              mcpServers: ["notion"],
               isolation: "worktree",
               mode: "async",
               clientRequestId: "non-git-zero-repos",
             });
+            assert.deepEqual(commands[0]?.workerMcpServers, ["notion"]);
             assert.equal(commands[0]?.workspaceStrategy, undefined);
             assert.equal(commands[0]?.task, brief.task);
             assert.equal(commands[0]?.childPrompt, taskPrompt(brief));

@@ -1755,11 +1755,17 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       });
       expect(tooLong.isError).toBe(true);
       expect(JSON.stringify(tooLong.content)).toContain("Remote launch exceeds");
-      const result = yield* a.call("delegate_task", {
-        ...brief,
-        target: { environmentId: box.environmentId },
-        clientRequestId: "review-on-box",
-      });
+      const result = yield* a.call(
+        "delegate_task",
+        {
+          ...brief,
+          target: { environmentId: box.environmentId },
+          clientRequestId: "review-on-box",
+          mcpServers: ["notion"],
+        },
+        { ...parentScope, thread: { ...parentScope.thread!, coordinator: true } },
+      );
+      expect(yield* Ref.get(thread.delegatedFrom)).toMatchObject({ workerMcpServers: ["notion"] });
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       const { taskId } = result.structuredContent as { taskId: NodeId };
       expect(yield* Ref.get(thread.message)).toBe(taskPrompt(brief));
