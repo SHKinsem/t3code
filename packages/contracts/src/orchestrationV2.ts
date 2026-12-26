@@ -151,7 +151,40 @@ export const isMovedThreadId = (threadId: string) => threadId.startsWith("thread
  * this thread is that parent's subagent, run here instead of there.
  */
 export const WorkerMcpServers = Schema.Array(McpServerName).check(Schema.isMaxLength(32));
+export const OrchestratorMcpTaskRole = Schema.Literals([
+  "implementation",
+  "research",
+  "review",
+  "design",
+  "test",
+  "general",
+]);
+export type OrchestratorMcpTaskRole = typeof OrchestratorMcpTaskRole.Type;
+
+export const DelegatedTaskIcon = Schema.Literals([
+  "search",
+  "bug",
+  "code",
+  "wrench",
+  "review",
+  "test",
+  "doc",
+  "git",
+  "cpu",
+  "palette",
+  "database",
+  "rocket",
+  "transfer",
+  "shield",
+]);
+export type DelegatedTaskIcon = typeof DelegatedTaskIcon.Type;
+const taskAppearance = {
+  icon: Schema.optional(DelegatedTaskIcon),
+  role: Schema.optional(OrchestratorMcpTaskRole),
+};
+
 export const OrchestrationV2DelegatedFrom = Schema.Struct({
+  ...taskAppearance,
   workerMcpServers: Schema.optional(WorkerMcpServers),
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -260,6 +293,7 @@ export const OrchestrationV2ProviderRef = Schema.Struct({
 export type OrchestrationV2ProviderRef = typeof OrchestrationV2ProviderRef.Type;
 
 export const OrchestrationV2AppThreadLineage = Schema.Struct({
+  ...taskAppearance,
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
@@ -1271,6 +1305,7 @@ export const OrchestrationV2IsolationFallback = Schema.Struct({
 export type OrchestrationV2IsolationFallback = typeof OrchestrationV2IsolationFallback.Type;
 
 export const OrchestrationV2Subagent = Schema.Struct({
+  ...taskAppearance,
   id: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -4254,6 +4289,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    ...taskAppearance,
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -4450,6 +4486,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.request"),
+    ...taskAppearance,
     commandId: CommandId,
     parentThreadId: ThreadId,
     parentRunId: RunId,
@@ -4899,6 +4936,7 @@ export const ThreadCodeResult = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("resolved"),
     environmentId: EnvironmentId,
+    icon: Schema.optionalKey(DelegatedTaskIcon),
     environmentLabel: Schema.optionalKey(Schema.String),
     threadId: ThreadId,
     title: Schema.NullOr(Schema.String),

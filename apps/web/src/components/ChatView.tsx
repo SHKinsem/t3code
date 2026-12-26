@@ -1,4 +1,8 @@
 import {
+  CoordinatorHubContext,
+  isHubCoordinator,
+} from "~/components/coordinator/CoordinatorHubContext";
+import {
   composerRequiresModifier,
   composerShortcutEmpty,
 } from "@t3tools/client-runtime/composer-shortcut-context";
@@ -557,7 +561,6 @@ type ChatViewProps =
         readonly container: HTMLElement | null;
       };
       extraBubbledThreads?: ReadonlyArray<ChildPendingThreadSource>;
-      onInspectChildThread?: (threadRef: ScopedThreadRef) => void;
       embeddedUsage?: {
         readonly handle: ReturnType<typeof PopoverCreateHandle>;
         readonly workers: ReadonlyMap<string, string | null>;
@@ -718,7 +721,8 @@ export default function ChatView(props: ChatViewProps) {
       (embeddedPanelHost !== undefined && !embeddedPanelDocked));
   const embeddedPanelEnabled = embeddedPanelDocked || embeddedPanelSheet;
   const extraBubbledThreads = routeKind === "server" ? props.extraBubbledThreads : undefined;
-  const onInspectChildThread = routeKind === "server" ? props.onInspectChildThread : undefined;
+  const hub = use(CoordinatorHubContext);
+  const onInspectChildThread = hub?.openWorker;
   const view = useOwnerWindow();
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
   // only the main window's chat follows the app's route and takes app-wide actions.
@@ -732,6 +736,7 @@ export default function ChatView(props: ChatViewProps) {
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
+  const coordinatorTimeline = isHubCoordinator(hub, routeThreadRef);
   const routeThreadKey = scopedThreadKey(routeThreadRef);
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
@@ -2519,7 +2524,9 @@ export default function ChatView(props: ChatViewProps) {
   const { eligible: projectedSubagents, rolledBackOnlyChildThreadIds } =
     partitionProjectionSubagents(serverProjection);
   const delegated = delegatedThreads(routeThreadRef, projectedSubagents);
-  const bannerTasks = backgroundTasksForBanner(pendingBackgroundTasks, delegated);
+  const bannerTasks = coordinatorTimeline
+    ? pendingBackgroundTasks.filter((task) => task.kind !== "subagent")
+    : backgroundTasksForBanner(pendingBackgroundTasks, delegated);
   const stopDelegatedTask = useStableCallback(
     async (target: ScopedThreadRef, subagentId?: NodeId) => {
       if (!readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) return;
@@ -2551,6 +2558,7 @@ export default function ChatView(props: ChatViewProps) {
     reopenedRemoteTaskIds: reopenedRemoteTasks,
   });
   const subagentsSurfaceAvailable =
+    !coordinatorTimeline &&
     isServerThread &&
     activeThreadId !== null &&
     (pendingSubagentTasks.length > 0 ||
@@ -3151,6 +3159,7 @@ export default function ChatView(props: ChatViewProps) {
         ? {}
         : {
             open: (): void => {
+              if (onInspectChildThread) return onInspectChildThread(ref);
               if (coordinatorOriginHubRoute !== null) {
                 bindAndOpenCoordinatorHub(navigate, coordinatorOriginHubRoute);
                 return;
@@ -4416,6 +4425,7 @@ export default function ChatView(props: ChatViewProps) {
 
         {!backgroundThread && serverProjection && serverActivityRun ? (
           <RemoteThreadActivity
+            hideWaits={coordinatorTimeline}
             key={serverActivityRun.runId}
             items={serverProjection.turnItems}
             host={environmentId}
@@ -5182,7 +5192,9 @@ export default function ChatView(props: ChatViewProps) {
                 onAddPullRequest={addPullRequestSurfaceStable}
                 onAddPullRequests={addPullRequestsSurfaceStable}
                 onAddDevice={addDeviceSurfaceStable}
-                onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+                onAddSubagents={
+                  isServerThread && !coordinatorTimeline ? addSubagentsSurfaceStable : undefined
+                }
                 onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
                 browserAvailable={canOperatePreview && browserAvailable}
                 terminalAvailable={activeProject !== null && canOperateTerminal}

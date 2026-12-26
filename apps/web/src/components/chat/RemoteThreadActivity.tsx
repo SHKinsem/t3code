@@ -210,17 +210,20 @@ export function PeerActivity({
 }
 
 export function RemoteThreadActivity({
+  hideWaits,
   items,
   host,
   runId,
   onRetry,
 }: {
+  hideWaits?: boolean;
   items: ThreadStructure["turnItems"];
   host: EnvironmentId;
   runId: RunId;
   onRetry: RetryWake | null;
 }) {
-  const { peers, waits } = remoteThreadActivity(items, runId, host);
+  const { peers, waits: pending } = remoteThreadActivity(items, runId, host);
+  const waits = hideWaits ? [] : pending;
   const permitted = useEnvironmentScope(host, AuthAccessReadScope);
   // This read only probes reachability. The explicit MCP operation owns wake and replay.
   const links = useEnvironmentQuery(

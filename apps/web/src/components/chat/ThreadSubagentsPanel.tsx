@@ -77,6 +77,7 @@ import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { useOpenThreadFamily } from "../ThreadRouteView";
 import { Button } from "../ui/button";
@@ -851,6 +852,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
+  const hub = use(CoordinatorHubContext);
   const { environmentId, threadId } = threadRef;
 
   useOpenThreadFamily(threadRef, true);
@@ -916,6 +918,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   }
   const openInMain = (targetThreadId: ThreadId) => {
     if (targetThreadId === threadId) return;
+    if (hub) return hub.openWorker(scopeThreadRef(environmentId, targetThreadId));
     void navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(environmentId, targetThreadId)),
@@ -1007,6 +1010,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           canOperate,
           canOperateWorkflow,
           openSideThread: (targetThreadId, intent) => {
+            if (hub) return hub.openWorker(scopeThreadRef(environmentId, targetThreadId));
             const target = openSideThread({
               threadRef: scopeThreadRef(environmentId, targetThreadId),
               panelRef: threadRef,

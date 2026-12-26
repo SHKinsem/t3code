@@ -223,19 +223,33 @@ function ChildRequestRow({
   onInspectThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
 }) {
+  const gt = useGT();
   const environment = useEnvironment(entry.thread.environmentId);
   const approval = "approval" in entry;
   const Icon = approval ? ShieldCheckIcon : MessageCircleQuestionIcon;
   return (
     <div className="border-t border-border/60">
-      <button
-        type="button"
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent/50"
-        aria-expanded={expanded}
-        onClick={toggle}
-      >
+      <div className="relative flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent/50">
         <Icon aria-hidden className="size-3.5 shrink-0 text-warning" />
-        <strong className="min-w-0 truncate font-medium">{entry.title}</strong>
+        {onInspectThread ? (
+          <button
+            type="button"
+            aria-label={gt`Open ${{ title: entry.title }}`}
+            className="relative z-10 min-w-0 cursor-pointer truncate font-medium hover:underline"
+            onClick={() => onInspectThread(entry.thread)}
+          >
+            {entry.title}
+          </button>
+        ) : (
+          <strong className="min-w-0 truncate font-medium">{entry.title}</strong>
+        )}
+        <button
+          type="button"
+          className="absolute inset-0 cursor-pointer"
+          aria-label={entry.title}
+          aria-expanded={expanded}
+          onClick={toggle}
+        />
         <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-2xs text-warning-foreground">
           {approval ? (
             <T>Needs approval</T>
@@ -252,7 +266,7 @@ function ChildRequestRow({
           aria-hidden
           className={expanded ? "size-3.5 shrink-0 rotate-180" : "size-3.5 shrink-0"}
         />
-      </button>
+      </div>
       <div hidden={!expanded}>
         {expanded && entry.linked ? <ConnectWorker entry={entry} linked={entry.linked} /> : null}
         {approval ? (

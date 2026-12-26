@@ -1802,7 +1802,7 @@ export function unlinkedActiveChildren(
 // Hide delegation rows only when task ids identify durable child cards; prompts can repeat.
 function withoutSubagentDelegationRows(
   entries: ReadonlyArray<TimelineEntry>,
-  hidden?: ReadonlySet<string>,
+  hidden?: ReadonlySet<string> | "coordinator",
 ) {
   const childrenByRun = new Map<RunId, Set<string>>();
   for (const entry of entries) {
@@ -1813,16 +1813,26 @@ function withoutSubagentDelegationRows(
     children.add(item.subagentId);
     childrenByRun.set(item.runId, children);
   }
-  if (childrenByRun.size === 0) return entries;
+  if (childrenByRun.size === 0 && hidden !== "coordinator") return entries;
 
   return entries.filter((entry) => {
-    if (
-      entry.kind === "event" &&
-      entry.projectedItem.item.type === "subagent" &&
-      entry.projectedItem.visibility === "local" &&
-      hidden?.has(entry.projectedItem.item.subagentId)
-    )
-      return false;
+    if (entry.kind === "event" && entry.projectedItem.item.type === "subagent") {
+      const agent = entry.projectedItem.item;
+      if (hidden === "coordinator") {
+        if (agent.childThreadId || agent.remoteChild) return false;
+      } else if (entry.projectedItem.visibility === "local" && hidden?.has(agent.subagentId)) {
+        return false;
+      }
+    }
+    if (hidden === "coordinator" && entry.kind === "work") {
+      const notice = entry.entry.projectedItem?.item ?? entry.entry.structuredPayload;
+      if (notice?.type === "notification") {
+        const source = notice.source;
+        if (source.kind === "subagent" && source.childThreadId) return false;
+        // Remote and batched wakes may have no child id, with dispatch on a previous page.
+        if (source.kind === "delegated_task") return false;
+      }
+    }
     if (entry.kind !== "work" || workEntryDisplayIndicatesToolFailure(entry.entry)) return true;
     const item = entry.entry.projectedItem?.item ?? entry.entry.structuredPayload;
     if (
@@ -2046,7 +2056,7 @@ export function deriveMessagesTimelineRows(
     latestRun?: TimelineLatestRun | null;
     runningRunId?: RunId | null;
     expandedRunIds?: ReadonlySet<RunId>;
-    hiddenDelegatedCards?: ReadonlySet<string> | undefined;
+    hiddenDelegatedCards?: ReadonlySet<string> | "coordinator" | undefined;
     subagentRequests?: ReadonlyMap<ThreadId, "approval" | "user_input"> | undefined;
     expandedAttemptIds?: ReadonlySet<RunAttemptId>;
     expandedWorkGroupIds?: ReadonlySet<string>;
@@ -3060,7 +3070,7 @@ export function deriveMessagesTimelineRows(
       nextRows.push(...viewedImagesRows(groupId, failedGroupAnchor.createdAt, groupedEntries));
     } else {
       const waitingOn =
-        unsettledRunId === null
+        unsettledRunId === null || input.hiddenDelegatedCards === "coordinator"
           ? 0
           : runningSubagentsAtRunTail(
               withoutSubagentDelegationRows(input.timelineEntries),

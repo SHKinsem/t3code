@@ -14,11 +14,13 @@ function PreviewCardPopup({
   align = "start",
   side = "top",
   sideOffset = 6,
+  variant = "default",
   ...props
 }: PreviewCardPrimitive.Popup.Props & {
   align?: PreviewCardPrimitive.Positioner.Props["align"];
   side?: PreviewCardPrimitive.Positioner.Props["side"];
   sideOffset?: PreviewCardPrimitive.Positioner.Props["sideOffset"];
+  variant?: "default" | "glass";
 }) {
   return (
     <PreviewCardPrimitive.Portal container={usePortalContainer()}>
@@ -32,6 +34,7 @@ function PreviewCardPopup({
         <PreviewCardPrimitive.Popup
           className={cn(
             "origin-(--transform-origin) rounded-lg border bg-popover text-popover-foreground shadow-lg outline-none transition-[scale,opacity] data-ending-style:scale-98 data-starting-style:scale-98 data-ending-style:opacity-0 data-starting-style:opacity-0",
+            variant === "glass" && "bg-popover/95 backdrop-blur-xl",
             className,
           )}
           data-slot="preview-card-popup"

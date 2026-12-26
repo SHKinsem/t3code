@@ -1,3 +1,4 @@
+import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
 import { expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
@@ -76,6 +77,43 @@ const advertisedOptions = (
   }
   return node;
 };
+
+it("restricts delegate_task icons and derives the same defaults for historical records", () => {
+  const tool = OrchestratorToolkit.tools.delegate_task;
+  const decode = Schema.decodeUnknownSync(tool.parametersSchema);
+  const icons = [
+    "search",
+    "bug",
+    "code",
+    "wrench",
+    "review",
+    "test",
+    "doc",
+    "git",
+    "cpu",
+    "palette",
+    "database",
+    "rocket",
+    "transfer",
+    "shield",
+  ];
+  expect(advertisedOptions(tool, ["icon"])).toMatchObject({ enum: icons });
+  for (const icon of icons) {
+    expect(delegatedTaskIcon(decode({ task: "Test", icon, role: "review" }))).toBe(icon);
+  }
+  expect(() => decode({ task: "Test", icon: "random" })).toThrow();
+  expect(delegatedTaskIcon(decode({ task: "Test" }))).toBe("doc");
+  for (const [role, icon] of Object.entries({
+    research: "search",
+    implementation: "code",
+    review: "review",
+    test: "test",
+    design: "palette",
+    general: "doc",
+  })) {
+    expect(delegatedTaskIcon(decode({ task: "Test", role }))).toBe(icon);
+  }
+});
 
 const optionObjectMap = {
   type: "object",

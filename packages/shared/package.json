@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./delegatedTaskIcon": "./src/delegatedTaskIcon.ts",
     "./cloudProjectEnv": "./src/cloudProjectEnv.ts",
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",

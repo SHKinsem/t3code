@@ -4381,6 +4381,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               clientRequestId: "non-git-zero-repos",
             });
             assert.deepEqual(commands[0]?.workerMcpServers, ["notion"]);
+            assert.equal(commands[0]?.icon, "code");
             assert.equal(commands[0]?.workspaceStrategy, undefined);
             assert.equal(commands[0]?.task, brief.task);
             assert.equal(commands[0]?.childPrompt, taskPrompt(brief));

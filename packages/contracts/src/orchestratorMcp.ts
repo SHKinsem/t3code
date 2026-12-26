@@ -58,6 +58,8 @@ import {
   ThreadContextRolloverReason,
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
+  OrchestratorMcpTaskRole,
+  DelegatedTaskIcon,
   WorkerMcpServers,
 } from "./orchestrationV2.ts";
 import {
@@ -173,16 +175,6 @@ export const OrchestratorMcpInteractionMode = Schema.Union([
 ]);
 export type OrchestratorMcpInteractionMode = typeof OrchestratorMcpInteractionMode.Type;
 
-export const OrchestratorMcpTaskRole = Schema.Literals([
-  "implementation",
-  "research",
-  "review",
-  "design",
-  "test",
-  "general",
-]);
-export type OrchestratorMcpTaskRole = typeof OrchestratorMcpTaskRole.Type;
-
 export const OrchestratorMcpDelegatedTaskStatus = Schema.Literals([
   "queued",
   "starting",
@@ -230,6 +222,7 @@ const envelopeFields = {
   ),
 };
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  icon: Schema.optional(DelegatedTaskIcon),
   task: OrchestratorMcpPrompt,
   mcpServers: Schema.optional(
     WorkerMcpServers.annotate({

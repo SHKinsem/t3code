@@ -1,3 +1,4 @@
+import { CoordinatorHubContext, isHubCoordinator } from "../coordinator/CoordinatorHubContext";
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
@@ -62,7 +63,7 @@ import {
   UnplugIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { memo, use, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { MessageResolver } from "~/i18n/messages";
 
 import {
@@ -462,6 +463,7 @@ function DelegatedFromRow(props: {
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const hub = use(CoordinatorHubContext);
   const router = useRouter();
   const { delegatedFrom } = props;
   const environment = useEnvironment(delegatedFrom.environmentId);
@@ -514,6 +516,7 @@ function DelegatedFromRow(props: {
   // The parent may have been deleted there since delegation, and the shell can't
   // tell a deleted parent from one this client never loaded, so ask its environment.
   const openParent = async () => {
+    if (hub) return hub.openWorker(parentRef);
     if (opening) return;
     if (canOpenLinked) {
       void navigate({
@@ -710,6 +713,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       : null;
   const parentProjection = useQuietThreadProjection(parentRef)?.projection;
   const navigate = useNavigate();
+  const hub = use(CoordinatorHubContext);
   const view = useOwnerWindow();
   const subagentsOpen = useRightPanelStore((state) => {
     const stored = selectThreadRightPanelState(state.byThreadKey, rightPanelHostRef(ref));
@@ -961,6 +965,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   // Idle children can be omitted from the shell; opening one loads its own detail.
   const openThread = (threadId: ThreadId) => {
     const requestedRef = scopeThreadRef(props.environmentId, threadId);
+    if (hub) return hub.openWorker(requestedRef);
     const requestedShell = graph.nodes.get(threadId)?.thread ?? null;
     const routeRef = resolveThreadOpenRoute(requestedRef, requestedShell, view !== window);
     if (routeRef.threadId === ref.threadId) return;
@@ -984,6 +989,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
 
   // A subagent or side chat of this thread opens beside it or in its place, as the click asks.
   const openSideThreadRow = (threadId: ThreadId, intent: SideThreadOpenIntent) => {
+    if (hub) return hub.openWorker(scopeThreadRef(props.environmentId, threadId));
     openSideThread({
       threadRef: scopeThreadRef(props.environmentId, threadId),
       panelRef: ref,
@@ -1349,7 +1355,8 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
 
   // Previous rows include archived children, which the Subagents panel leaves out.
   const hasSubagents =
-    subagentsOpen || active.length > 0 || remoteActive.length > 0 || threadHasSubagents;
+    !isHubCoordinator(hub, ref) &&
+    (subagentsOpen || active.length > 0 || remoteActive.length > 0 || threadHasSubagents);
   const panelLabel = subagentsOpen ? gt`Close right panel` : gt`Open subagents in panel`;
 
   return (

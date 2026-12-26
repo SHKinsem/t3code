@@ -15,6 +15,7 @@ import { page } from "vite-plus/test/browser";
 import "~/index.css";
 
 const state = vi.hoisted(() => ({
+  hasSubagents: false,
   projection: null as unknown,
   commandSucceeds: false,
   relatedShells: [] as unknown[],
@@ -65,6 +66,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 }));
 
 vi.mock(import("../../state/entities"), () => ({
+  readThreadShell: () => null,
   useReopenedRemoteTasks: () => new Set(),
   useQuietThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId } | null) =>
     ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null) as never,
@@ -84,7 +86,7 @@ vi.mock(import("../../state/entities"), () => ({
   useProjects: (() => []) as never,
   useHiddenThreadKeys: (() => new Set()) as never,
   useAnyEnvironmentHiding: (() => false) as never,
-  useThreadHasSubagents: (() => false) as never,
+  useThreadHasSubagents: () => state.hasSubagents,
 }));
 vi.mock(import("../../state/environments"), () => ({
   // The click rule reads the client setting, whose module asks for these.
@@ -119,12 +121,14 @@ import { isMacPlatform } from "../../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("fork");
 
 function setup() {
+  state.hasSubagents = false;
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   state.commandSucceeds = false;
   state.relatedShells = [];
@@ -288,6 +292,32 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
     expect(screen.router?.state.location.pathname).toBe("/local/omitted-child"),
   );
   expect(panel().surfaces).toHaveLength(1);
+});
+
+it("opens a nested Hub thread's parent in the workbench", async () => {
+  setup();
+  const openWorker = vi.fn();
+  state.hasSubagents = true;
+  const panel = (coordinatorId: ThreadId) => (
+    <CoordinatorHubContext
+      value={{ openWorker, coordinatorRef: scopeThreadRef(environmentId, coordinatorId) }}
+    >
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage
+        showSideChats
+      />
+    </CoordinatorHubContext>
+  );
+  await using screen = await render(panel(threadId), { router: "/coordinator/project" });
+  const drawer = screen.getByRole("button", { name: "Open subagents in panel" });
+  await expect.element(drawer).not.toBeInTheDocument();
+  await screen.rerender(panel(ThreadId.make("source")));
+  await expect.element(drawer).toBeVisible();
+  await screen.getByText("Source", { exact: true }).click();
+  expect(openWorker).toHaveBeenCalledWith(scopeThreadRef(environmentId, ThreadId.make("source")));
+  expect(screen.router?.state.location.pathname).toBe("/coordinator/project");
 });
 
 it("lays a right-to-left parent thread title out right to left", async () => {

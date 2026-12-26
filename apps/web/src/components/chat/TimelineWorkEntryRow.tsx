@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import { shortThreadLinks } from "../../state/orchestration";
 import { CoordinatorProfileHelp } from "./ThreadErrorBanner";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
@@ -204,6 +205,7 @@ export function ThreadReadLabel({
     linked && label.checkLinkedRoute ? label.sourceEnvironmentId : null,
     linked && label.checkLinkedRoute ? label.environmentId : undefined,
   );
+  const hub = use(CoordinatorHubContext);
   const dir = textDirection(label.title);
   const linkProps = {
     className:
@@ -219,6 +221,15 @@ export function ThreadReadLabel({
     <span className="min-w-0 overflow-clip text-ellipsis whitespace-nowrap" dir={dir}>
       {label.title}
     </span>
+  ) : hub ? (
+    <button
+      {...linkProps}
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation();
+        hub.openWorker(scopeThreadRef(label.environmentId, label.threadId));
+      }}
+    />
   ) : label.useLinkedRoute || links.has(label.environmentId) ? (
     <Link
       {...linkProps}
@@ -439,11 +450,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const m = useMessages();
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
-  const threadTarget = useThreadReadTarget(
-    workEntry,
-    ctx.activeThreadEnvironmentId,
-    ctx.threadRef !== null,
-  );
+  const canReadThread = ctx.threadRef !== null || !!use(CoordinatorHubContext);
+  const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId, canReadThread);
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
       ? workEntry.projectedItem.item
@@ -900,7 +908,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   <span className="shrink-0">{commandNotice.suffix}</span>
                 </>
               ) : threadLabel ? (
-                <ThreadReadLabel label={threadLabel} linked={ctx.threadRef !== null} />
+                <ThreadReadLabel label={threadLabel} linked={canReadThread} />
               ) : (
                 threadNames.parts.map((part) =>
                   typeof part === "string" ? part : threadLink(part),

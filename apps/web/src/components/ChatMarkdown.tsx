@@ -98,6 +98,7 @@ import { parseMarkdownThreadLink } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
+import { DelegationContext } from "./chat/DelegatedThreadPill";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { chatThreadLinkOrigins, pendingThreadCode } from "./chat/chatThreadLinks";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
@@ -1626,9 +1627,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const written = hastPlainTextDeep(node);
       // An autolink's text is its own URL, which is no label.
       const label = written && parseMarkdownThreadLink(written, origins) === null ? written : null;
-      return environmentId ? (
+      const linkEnvironmentId = environmentId ?? use(DelegationContext)?.parent.environmentId;
+      return linkEnvironmentId ? (
         <MarkdownThreadLink
-          environmentId={environmentId}
+          environmentId={linkEnvironmentId}
           threadRef={threadRef}
           link={threadLink}
           label={label}
