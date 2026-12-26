@@ -423,6 +423,7 @@ function normalizeToolCallStatus(
       return "inProgress";
     case "completed":
       return "completed";
+    case "error":
     case "failed":
     case "cancelled":
       return "failed";

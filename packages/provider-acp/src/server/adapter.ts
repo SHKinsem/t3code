@@ -632,11 +632,12 @@ export interface AcpAdapterFlavor {
   /** How long an idle session stays open before T3 releases the agent process. */
   readonly idleTimeoutMs?: number;
   /**
-   * Cancel a freshly resumed session before its first restart-continuation prompt when no detached
-   * subagents are running, clearing any auto-resume the agent started before `session/resume`
-   * attached client MCP servers.
+   * Clear auto-resumed work that started before client MCP servers attached, unless
+   * a detached subagent is still working.
    */
-  readonly cancelResumedSessionBeforeRestartContinuation?: boolean;
+  readonly cancelResumedSessionBeforePrompt?: (
+    turn: ProviderAdapter.ProviderAdapterTurnInput,
+  ) => boolean;
   readonly applyModelSelection?: (input: {
     readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
     readonly startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult;
@@ -1967,6 +1968,20 @@ function selectPermissionOptionId(
   return optionIdOfKind("allow_once");
 }
 
+const coordinatorDeliveries = new Set([
+  "delegate_task",
+  "t3_thread_send",
+  "t3_thread_send_attachments",
+  "t3_thread_launch",
+  "create_threads",
+  "t3_thread_start",
+  "t3_submit_output",
+  "send_to_user",
+  HTML_RENDER_TOOL_NAME,
+  "schedule_task",
+  "t3_pending_request_respond",
+]);
+
 function formatPolicyDenialAbortMessage(
   denials: ReadonlyArray<{ readonly toolLabel: string; readonly reason: string }>,
   cancelled: boolean,
@@ -2153,6 +2168,7 @@ interface ActiveAcpTurn {
   readonly assistant: ActiveTextStream;
   readonly reasoning: ActiveTextStream;
   hasAssistantText: boolean;
+  readonly toolOutcomes: Map<string, "failed" | "delivered">;
   readonly policyDenials: Array<{ readonly toolLabel: string; readonly reason: string }>;
   readonly recordedPolicyDenialKeys: Set<string>;
   hookPolicyDenials?: AcpHookPolicyDenialWatcher | undefined;
@@ -3338,6 +3354,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const recorded = metadata.acpDeliveredInstructionState;
             const candidateState: T3AcpInstructionState = {
               interactionMode: recorded.interactionMode,
+              coordinatorReadOnly: latestRuntimePolicy.coordinatorReadOnly,
               hasT3Mcp: recorded.hasT3Mcp,
               hasDeviceTools: recorded.hasDeviceTools,
               hasBrowserTools: recorded.hasBrowserTools,
@@ -6933,6 +6950,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               compactDynamicToolOutput(rawOutput)?.isError === true ||
               compactDynamicToolOutput(rawOutputRecord?.result)?.isError === true;
             if (outputIsError) {
+              context.toolOutcomes.set(toolCall.toolCallId, "failed");
               const denialTexts = [
                 textFromUnknown(rawOutput),
                 textFromUnknown(toolCall.data.content),
@@ -6952,6 +6970,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 }
               }
               yield* syncHookPolicyDenials(context);
+            } else if (
+              projectedStatus === undefined &&
+              status === "completed" &&
+              mcpIdentity?.server === "t3-code" &&
+              coordinatorDeliveries.has(mcpIdentity.tool)
+            ) {
+              context.toolOutcomes.set(toolCall.toolCallId, "delivered");
             }
           }
           let turnItem: OrchestrationV2TurnItem;
@@ -7984,15 +8009,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const policyDenialFailure =
             !context.interrupted &&
             context.policyDenials.length > 0 &&
-            (work.stopReason === "cancelled" ||
-              (work.stopReason !== "error" && !context.hasAssistantText))
+            work.stopReason === "cancelled"
               ? makeProviderFailure({
                   class: "provider_error",
                   code: "policy_denied",
-                  message: formatPolicyDenialAbortMessage(
-                    context.policyDenials,
-                    work.stopReason === "cancelled",
-                  ),
+                  message: formatPolicyDenialAbortMessage(context.policyDenials, true),
                 })
               : undefined;
           const failure = context.interrupted
@@ -11105,20 +11126,36 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
           yield* syncHookPolicyDenials(context);
-          const emptyPolicyDenialAbort =
-            !context.interrupted &&
+          let effectiveFailure = failure;
+          if (
             status === "completed" &&
-            failure === undefined &&
-            context.policyDenials.length > 0 &&
-            !context.hasAssistantText;
-          const effectiveStatus = emptyPolicyDenialAbort ? "failed" : status;
-          const effectiveFailure = emptyPolicyDenialAbort
-            ? makeProviderFailure({
-                class: "provider_error",
-                code: "policy_denied",
-                message: formatPolicyDenialAbortMessage(context.policyDenials, false),
-              })
-            : failure;
+            !context.interrupted &&
+            !failure &&
+            !context.hasAssistantText &&
+            (context.policyDenials.length > 0 || context.toolOutcomes.size > 0) &&
+            ![...context.toolOutcomes.values()].some((outcome) => outcome === "delivered") &&
+            !hasSurvivingBackgroundWork(context) &&
+            ![...context.tools.values()].some((tool) => tool.status === "requiresAction") &&
+            ![...(yield* Ref.get(pendingRuntimeRequests)).values()].some(
+              (request) => request.turnItem.runId === context.input.runId,
+            )
+          ) {
+            effectiveFailure =
+              context.policyDenials.length > 0
+                ? makeProviderFailure({
+                    class: "provider_error",
+                    code: "policy_denied",
+                    message: formatPolicyDenialAbortMessage(context.policyDenials, false),
+                  })
+                : makeProviderFailure({
+                    class: "provider_error",
+                    code: "tool_failed_without_reply",
+                    message:
+                      "A tool call failed and the model returned no reply. Check the failed tool and retry.",
+                  });
+            yield* terminalizeOpenForegroundTools(context, "failed");
+          }
+          const effectiveStatus = effectiveFailure === undefined ? status : "failed";
           const settledStatus = context.interrupted ? "interrupted" : effectiveStatus;
           const threadDisposition = options?.threadDisposition ?? "reusable";
           context.finalizedStatus = settledStatus;
@@ -12051,6 +12088,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
+            coordinatorReadOnly: turnInput.runtimePolicy.coordinatorReadOnly,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -12724,11 +12762,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 (sessionId) =>
                   sessionId === requestedSessionId ? [true, null] : [false, sessionId],
               );
-              if (
-                freshlyResumed &&
-                flavor.cancelResumedSessionBeforeRestartContinuation === true &&
-                turnInput.restartContinuationOfRunId !== undefined
-              ) {
+              if (freshlyResumed && flavor.cancelResumedSessionBeforePrompt?.(turnInput) === true) {
                 const detachedSubagents =
                   flavor.outlivingSubagentsAtWork === undefined
                     ? []
@@ -12803,6 +12837,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               assistant: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               reasoning: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               hasAssistantText: false,
+              toolOutcomes: new Map(),
               policyDenials: [],
               recordedPolicyDenialKeys: new Set(),
               hookPolicyDenials:

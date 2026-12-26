@@ -976,6 +976,28 @@ describe("buildThreadFeed", () => {
     expect(items[0]).toMatchObject({ output: rawOutput });
   });
 
+  it("keeps failed reads out of successful read counts and labels", () => {
+    const failed: OrchestrationV2TurnItem = {
+      ...base("failed-read", "2026-06-20T00:00:04.000Z", 3),
+      type: "dynamic_tool",
+      status: "failed",
+      title: "Read file",
+      toolName: "read_file",
+      input: { path: "src/missing.ts" },
+    };
+    const activity = buildThreadFeed([projected(failed, 0)]).flatMap((entry) =>
+      entry.type === "activity-group" ? entry.activities : [],
+    )[0]!;
+    expect(activity.summary).toBe("Failed to read src/missing.ts");
+    expect(workEntryRowLabel(activity.workEntry)).toBe(activity.summary);
+    expect(
+      summarizeToolGroup([activity.workEntry, { ...activity.workEntry, id: "retry" }]),
+    ).toEqual({
+      summary: "Failed to read 1 file",
+      hasFailure: true,
+    });
+  });
+
   it("counts every file of a multi-file patch", () => {
     const item: OrchestrationV2TurnItem = {
       ...base("multi-file-change", "2026-06-20T00:00:04.000Z", 3),

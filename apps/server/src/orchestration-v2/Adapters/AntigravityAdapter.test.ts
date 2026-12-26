@@ -4244,6 +4244,159 @@ describe("AntigravityAdapter forwarded child tool calls", () => {
 
 describe("AntigravityAdapter Coordinator read-only enforcement", () => {
   it.effect(
+    "binds the T3 context proxy before the first ordinary Coordinator prompt after session/resume",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const instanceId = ProviderInstanceId.make("agy-resume");
+        const threadId = ThreadId.make("thread-agy-resume");
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("env-agy-resume"),
+          threadId,
+          providerInstanceId: instanceId,
+          providerSessionId: "mcp-resume",
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: false,
+        });
+        const ops: string[] = [];
+        const runtimePolicy = { coordinatorReadOnly: true };
+        const agy = yield* openAgyHarness({
+          instanceId,
+          threadId,
+          initialNativeThreadId: SESSION_ID,
+          runtimePolicy,
+          agentVersion: "1.5.29",
+          runtime: (_index, input) => {
+            assert.equal(input.resumeSessionId, SESSION_ID);
+            assert.deepEqual(input.eagerMcpServers, ["t3-code"]);
+            assert.deepEqual(
+              input.mcpServers?.map((server) => server.name),
+              ["t3-code"],
+            );
+            return {
+              onCancel: () => Effect.sync(() => void ops.push("cancel")),
+              onPrompt: (params, _opts, ctrl) =>
+                Effect.gen(function* () {
+                  const text = params.prompt
+                    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                    .join("\n");
+                  assert.notInclude(text, "T3_ACP_MCP_");
+                  if (!ops.includes("prompt")) {
+                    assert.include(text, "call_mcp_tool");
+                    assert.include(text, "t3_project_context_read");
+                    yield* ctrl.emitSessionUpdate(
+                      u.tc("context", "MCP Tool tool_call", "execute", "completed", {
+                        ServerName: "t3-code",
+                        ToolName: "tool_call",
+                        Arguments: {
+                          name: "t3_project_context_read",
+                          arguments: { memoryIds: ["memory"] },
+                        },
+                      }),
+                    );
+                  }
+                  ops.push("prompt");
+                  yield* ctrl.emitSessionUpdate(u.msg("Done."));
+                  return END_TURN;
+                }),
+            };
+          },
+        });
+        for (const message of ["Resume", "Continue"]) {
+          assert.equal(
+            (yield* agy.thread.turn(message, { runtimePolicy })).terminal.status,
+            "completed",
+          );
+        }
+        assert.deepEqual(ops, ["cancel", "prompt", "prompt"]);
+        assert.isTrue(
+          agy.harness
+            .turnItems()
+            .some(
+              (item) =>
+                item.type === "dynamic_tool" &&
+                item.toolName === "t3-code.t3_project_context_read" &&
+                item.status === "completed",
+            ),
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  const failedRead = u.tc("read", "Read file", "read", "failed", { path: "/missing" });
+  const dispatch = u.tc("dispatch", "Run mcp_t3-code_tool_call", "other", "in_progress", {
+    name: "delegate_task",
+    arguments: { task: "Check" },
+  });
+  const delegated = u.tcu("dispatch", "completed", { rawOutput: { taskId: "child" } });
+  const lookup = u.tc("lookup", "Run mcp_t3-code_tool_search", "other", "completed", {
+    query: "task",
+  });
+  const failedDispatch = u.tcu("dispatch", "completed", {
+    rawOutput: { result: { isError: true, content: [] } },
+  });
+  const blocked = u.tc(
+    "blocked",
+    "run_command",
+    "execute",
+    "failed",
+    {},
+    {
+      error: "Coordinator read-only lock blocked 'run_command'.",
+    },
+  );
+  it.effect.each([
+    { scenario: "failed read", updates: [failedRead, u.msg("  ")], expected: "failed" },
+    { scenario: "MCP error envelope", updates: [dispatch, failedDispatch], expected: "failed" },
+    { scenario: "lookup after failure", updates: [failedRead, lookup], expected: "failed" },
+    { scenario: "delegation only", updates: [dispatch, delegated], expected: "completed" },
+    {
+      scenario: "delegation after failure",
+      updates: [failedRead, dispatch, delegated],
+      expected: "completed",
+    },
+    {
+      scenario: "direct delegation before denial",
+      updates: [
+        u.tc("task", "Run mcp_t3-code_delegate_task", "other", "completed", { task: "Check" }),
+        blocked,
+      ],
+      expected: "completed",
+    },
+    {
+      scenario: "visible delivery",
+      updates: [failedRead, u.tc("reply", "Run mcp_t3-code_send_to_user", "other", "completed")],
+      expected: "completed",
+    },
+    {
+      scenario: "reply after failure",
+      updates: [failedRead, u.msg("Read failed.")],
+      expected: "completed",
+    },
+  ] as const)("settles a read-only turn with $scenario", ({ updates, expected }) =>
+    Effect.gen(function* () {
+      const agy = yield* openAgyHarness({
+        runtimePolicy: { coordinatorReadOnly: true },
+        runtime: {
+          onPrompt: (_params, _opts, ctrl) =>
+            Effect.gen(function* () {
+              for (const update of updates) yield* ctrl.emitSessionUpdate(update);
+              return END_TURN;
+            }),
+        },
+      });
+      const { terminal } = yield* agy.thread.turn("Check", {
+        runtimePolicy: { coordinatorReadOnly: true },
+      });
+      assert.equal(terminal.status, expected);
+      if (expected === "failed") {
+        assert.equal(terminal.failure?.code, "tool_failed_without_reply");
+        assert.include(terminal.failure?.message ?? "", "retry");
+      }
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
     "merges Coordinator protocol into sessionSystemPromptAppend, locks mode to default, denies forbidden tools, and injects bridge anchor on worker wakeups",
     () =>
       Effect.gen(function* () {

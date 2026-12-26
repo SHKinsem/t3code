@@ -571,9 +571,11 @@ export function makeAntigravityAcpAdapterFlavor(
     // Loading history replays tool calls; resume avoids replay.
     preferResumeSession: true,
     idleTimeoutMs: ANTIGRAVITY_SESSION_IDLE_TIMEOUT_MS,
-    // agy auto-resumes interrupted sessions during startup before session/resume attaches T3 MCP;
-    // cancelling before the restart continuation keeps MCP tools bound to the resumed turn.
-    cancelResumedSessionBeforeRestartContinuation: true,
+    // agy can start work before session/resume attaches MCP. A Coordinator prompt sent
+    // into that work becomes a steer with the old frozen toolbox, even on a normal wake.
+    cancelResumedSessionBeforePrompt: (turn) =>
+      turn.restartContinuationOfRunId !== undefined ||
+      turn.runtimePolicy.coordinatorReadOnly === true,
     subagentsIdleOnTurnCompletion: true,
     // A finished background command or timer wakes the agent with no prompt open: it streams a
     // reply and asks for permissions, and no prompt response ever ends that reply.

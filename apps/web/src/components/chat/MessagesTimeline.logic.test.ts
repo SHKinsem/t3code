@@ -38,6 +38,23 @@ import {
 } from "./MessagesTimeline.logic";
 
 describe("deriveMessagesTimelineRows", () => {
+  it("uses the workspace-relative path and outcome for read_file", () => {
+    const read: WorkLogEntry = {
+      id: "read",
+      createdAt: "2026-01-01T00:00:00Z",
+      label: "Read file",
+      tone: "tool",
+      itemType: "dynamic_tool",
+      toolTitle: "read_file",
+      changedFiles: ["/repo/src/a.ts"],
+      toolLifecycleStatus: "failed",
+    };
+    expect(workEntryDisplayLabel(read, "/repo")).toBe("Failed to read repo/src/a.ts");
+    expect(workEntryDisplayLabel({ ...read, toolLifecycleStatus: "completed" }, "/repo")).toBe(
+      "Read repo/src/a.ts",
+    );
+  });
+
   it.each(["waiting"] as const)(
     "groups approval and user-input requests with commands without expanding them when %s",
     (status) => {

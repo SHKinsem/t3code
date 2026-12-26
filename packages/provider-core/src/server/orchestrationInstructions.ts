@@ -132,6 +132,7 @@ export interface T3AcpInstructionState {
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly isDelegatedWorker?: boolean | undefined;
   readonly directMcpConnected?: boolean | undefined;
+  readonly coordinatorReadOnly?: boolean | undefined;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -142,6 +143,7 @@ export function t3AcpPromptWithInstructions(input: {
 }): string {
   const previous = input.previousState;
   const isDelegatedWorker = input.state.isDelegatedWorker === true;
+  const coordinatorReadOnly = input.state.coordinatorReadOnly === true;
   const directMcpConnected = input.state.directMcpConnected === true;
   if (
     previous !== undefined &&
@@ -151,7 +153,9 @@ export function t3AcpPromptWithInstructions(input: {
     (isDelegatedWorker || previous.hasBrowserTools === input.state.hasBrowserTools) &&
     previous.toolExposure === input.state.toolExposure &&
     (previous.isDelegatedWorker === true) === isDelegatedWorker &&
-    ((previous.directMcpConnected === true) === directMcpConnected ||
+    (previous.coordinatorReadOnly === true) === coordinatorReadOnly &&
+    (coordinatorReadOnly ||
+      (previous.directMcpConnected === true) === directMcpConnected ||
       // Once fallback instructions were already delivered on an earlier turn, confirming direct MCP
       // later needs no resend (the reverse — losing direct MCP — still resends with fallback).
       (previous.directMcpConnected !== true && directMcpConnected))
@@ -176,9 +180,21 @@ export function t3AcpPromptWithInstructions(input: {
                 isDelegatedWorker
                   ? T3_CODE_ACP_WORKER_DEFERRED_PROXY_INSTRUCTIONS
                   : T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS,
+                ...(coordinatorReadOnly
+                  ? [
+                      'Use only currently listed tool names. Project context reads go through tool_call with name "t3_project_context_read". If only call_mcp_tool is listed, use ServerName "t3-code", ToolName "tool_call", Arguments {name, arguments}.',
+                    ]
+                  : []),
               ]
             : []),
-          ...(directMcpConnected ? [] : [T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS]),
+          ...(directMcpConnected || coordinatorReadOnly
+            ? []
+            : [T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS]),
+        ]
+      : []),
+    ...(coordinatorReadOnly
+      ? [
+          "Read-only Coordinator: never run terminal commands. If a T3 MCP tool is unavailable or fails, report the error to the user and stop.",
         ]
       : []),
   ];

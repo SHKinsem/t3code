@@ -547,6 +547,12 @@ export function workEntryFileAction(entry: WorkLogPresentationEntry) {
   return action === "create" || action === "edit" ? action : undefined;
 }
 
+export function failedReadLabel(path: string | undefined, resolve: M): string {
+  return path?.trim()
+    ? resolve(msg`Failed to read ${{ path }}`)
+    : resolve(msg("Failed to read file"));
+}
+
 export function workEntryFileLabel(
   entry: WorkLogPresentationEntry,
   resolve: M,
@@ -775,7 +781,11 @@ function toolGroupActionCount(
   return files.size + entriesWithoutFiles;
 }
 
-function toolGroupActionLabel(action: ToolGroupAction, count: number, resolve: M): string {
+function toolGroupActionLabel(
+  action: ToolGroupAction | "failed-read",
+  count: number,
+  resolve: M,
+): string {
   switch (action) {
     case "link-pr":
       return resolve(
@@ -824,6 +834,16 @@ function toolGroupActionLabel(action: ToolGroupAction, count: number, resolve: M
           {
             "=1": "Checked linked pull requests",
             other: part`Checked linked pull requests ${{ count }} times`,
+          },
+        )}`,
+      );
+    case "failed-read":
+      return resolve(
+        msg`${plural(
+          { count },
+          {
+            one: part`Failed to read ${{ count }} file`,
+            other: part`Failed to read ${{ count }} files`,
           },
         )}`,
       );
@@ -1033,7 +1053,7 @@ export function summarizeToolGroup(
   }
   entries = summarizedSteps(toolEntries);
   const groups = new Map<
-    ToolGroupAction | T3McpToolSummaryAction,
+    ToolGroupAction | T3McpToolSummaryAction | "failed-read",
     {
       action: ToolGroupAction;
       t3Action: T3McpToolSummaryAction | null;
@@ -1051,7 +1071,9 @@ export function summarizeToolGroup(
       continue;
     }
     const action = toolGroupAction(entry);
-    const key = t3Action ?? action;
+    const key =
+      t3Action ??
+      (action === "read" && workEntryDisplayIndicatesToolFailure(entry) ? "failed-read" : action);
     const group = groups.get(key);
     if (group) group.entries.push(entry);
     else groups.set(key, { action, t3Action, entries: [entry] });
@@ -1059,12 +1081,12 @@ export function summarizeToolGroup(
   const summaries = [...groups].map(([action, group], index) => ({
     index,
     count: group.entries.length,
-    priority: summaryActionPriority(action),
+    priority: summaryActionPriority(group.t3Action ?? group.action),
     ...(group.t3Action
       ? summarizeT3ToolCalls(group.t3Action, group.entries.map(t3ToolSummaryCall), resolve)
       : {
           label: toolGroupActionLabel(
-            group.action,
+            action === "failed-read" ? action : group.action,
             toolGroupActionCount(group.action, group.entries),
             resolve,
           ),

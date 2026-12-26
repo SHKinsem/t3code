@@ -168,7 +168,7 @@ describe("AcpRuntimeModel", () => {
     }
   });
 
-  it("ends a tool call that ACP reports as cancelled", () => {
+  it("ends a tool call that ACP reports as cancelled or errored", () => {
     const toolCall = (status: EffectAcpSchema.ToolCallStatus) => {
       const parsed = parseSessionUpdateEvent({
         sessionId: "session-1",
@@ -190,6 +190,7 @@ describe("AcpRuntimeModel", () => {
     const running = toolCall("in_progress");
     const cancelled = mergeToolCallState(running, toolCall("cancelled"));
     expect(cancelled.status).toBe("failed");
+    expect(mergeToolCallState(running, toolCall("error")).status).toBe("failed");
   });
 
   it("projects typed ACP plan updates", () => {

@@ -317,6 +317,15 @@ describe("Antigravity Auto", () => {
         rawInput: { ServerName: "t3-code", ToolName: "delegate_task" },
       }),
       makeRequest({
+        title: "MCP Tool tool_call",
+        kind: "execute",
+        rawInput: {
+          ServerName: "t3-code",
+          ToolName: "tool_call",
+          Arguments: { name: "t3_project_context_read", arguments: {} },
+        },
+      }),
+      makeRequest({
         title: "Run mcp_t3-code_tool_call?",
         kind: "execute",
         rawInput: { name: "t3_thread_read", arguments: {} },
@@ -820,7 +829,12 @@ describe("readAntigravityProfileMcpNames", () => {
         );
         const logs = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ag-profile-mcp-" });
         const requestLog = path.join(logs, "requests.ndjson");
-        const t3 = { name: "t3-code", command: "t3", args: [], env: [] };
+        const t3 = {
+          name: "t3-code",
+          command: "t3",
+          args: [],
+          env: [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred-proxy" }],
+        };
         const echoes = { name: "echoes", command: "node", args: ["echoes.mjs"], env: [] };
         const other = { name: "other", command: "node", args: ["other.mjs"], env: [] };
         const runtime = yield* makeAntigravityAcpRuntime({
@@ -830,14 +844,20 @@ describe("readAntigravityProfileMcpNames", () => {
             command: process.execPath,
             args: [mockAgentPath],
             cwd: logs,
-            env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_REQUEST_LOG_PATH: requestLog },
+            env: {
+              T3_ACP_ANTIGRAVITY: "1",
+              T3_ACP_REQUEST_LOG_PATH: requestLog,
+              T3_ACP_AGENT_VERSION: "1.5.29",
+            },
           },
           mcpServers: [t3, echoes, other],
           profileMcpNames: ["echoes"],
+          eagerMcpServers: ["t3-code"],
         });
         yield* runtime.start();
         yield* runtime.newSession({ mcpServers: [t3, echoes, other] });
-        const sessionNews = (yield* fs.readFileString(requestLog))
+        yield* runtime.resumeSession("resumed", { mcpServers: [t3, echoes, other] });
+        const requests = (yield* fs.readFileString(requestLog))
           .trim()
           .split("\n")
           .map(
@@ -846,7 +866,15 @@ describe("readAntigravityProfileMcpNames", () => {
                 method?: string;
                 params?: { mcpServers?: ReadonlyArray<{ name: string }> };
               },
-          )
+          );
+        expect(
+          requests.find((request) => request.method === "session/resume")?.params,
+        ).toMatchObject({
+          sessionId: "resumed",
+          _meta: { antigravity: { eagerMcpServers: ["t3-code"] } },
+          mcpServers: [{ name: "t3-code", env: t3.env }, { name: "other" }],
+        });
+        const sessionNews = requests
           .filter((request) => request.method === "session/new")
           .map((request) => request.params?.mcpServers?.map((server) => server.name));
         expect(sessionNews).toEqual([

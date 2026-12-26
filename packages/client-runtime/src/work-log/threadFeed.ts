@@ -39,6 +39,7 @@ import {
   liveActivityToolStatus,
   toolGroupAction,
   workEntryFileAction,
+  failedReadLabel,
   workEntryFileLabel,
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
@@ -396,6 +397,7 @@ export function workEntryRowLabel(
   }
   if (isToolRead) {
     const [firstPath] = entry.changedFiles ?? collectToolFilePaths(entry.toolData);
+    if (workEntryDisplayIndicatesToolFailure(entry)) return failedReadLabel(firstPath, resolve);
     if (firstPath) {
       return formatReadToolLabel(
         firstPath,
@@ -742,6 +744,16 @@ function itemSummary(
       : undefined) ?? item.title?.trim();
   if (item.type === "subagent")
     return formatSubagentDisplayTitle(title || resolve(msg("Subagent")));
+  if (
+    item.type === "dynamic_tool" &&
+    item.status === "failed" &&
+    classifyToolActivity({
+      itemType: "dynamic_tool_call",
+      data: { toolName: item.toolName ?? undefined, input: item.input },
+    }) === "read"
+  ) {
+    return failedReadLabel(collectToolFilePaths({ input: item.input })[0], resolve);
+  }
   if (title) return toolPresentation?.displayName ?? capitalizePhrase(title);
   switch (item.type) {
     case "reasoning":

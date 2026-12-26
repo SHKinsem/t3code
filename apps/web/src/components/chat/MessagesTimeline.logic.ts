@@ -43,6 +43,7 @@ import {
   summarizeToolGroup,
   toolGroupAction,
   workEntryFileAction,
+  failedReadLabel,
   workEntryFileLabel,
   toolGroupSummaryKind,
   contextCompactionTokenCounts,
@@ -131,6 +132,8 @@ function singleToolCallLabel(entry: WorkLogEntry, resolve: MessageResolver): str
   if (entry.itemType === "reasoning") {
     return entry.detail?.trim().replace(/\s+/g, " ") || resolve(msg("Thought"));
   }
+  if (toolGroupAction(entry) === "read" && workEntryDisplayIndicatesToolFailure(entry))
+    return undefined;
   const toolPresentation = resolveWorkEntryToolPresentation(entry, "completed", resolve);
   if (toolPresentation) return toolPresentation.displayName;
   const item = entry.structuredPayload;
@@ -202,6 +205,9 @@ export function workEntryDisplayLabel(
     if (searchLabel) return searchLabel;
   }
   const readPaths = action === "read" ? workEntryReadPaths(entry, workspaceRoot) : [];
+  if (action === "read" && workEntryDisplayIndicatesToolFailure(entry)) {
+    return failedReadLabel(readPaths[0], resolve);
+  }
   if (action === "read" && readPaths[0]) {
     return formatReadToolLabel(readPaths[0], readPaths.length - 1, resolve);
   }

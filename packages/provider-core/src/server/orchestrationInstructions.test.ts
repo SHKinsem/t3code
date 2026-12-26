@@ -278,6 +278,21 @@ describe("T3 device instructions", () => {
     assert.include(withFallback, "ACP fallback:");
     assert.notInclude(direct, "ACP fallback:");
     assert.isAtLeast(withFallback.length - direct.length, 650);
+    const readOnly = { ...baseState, coordinatorReadOnly: true };
+    for (const directMcpConnected of [false, true]) {
+      const prompt = t3AcpPromptWithInstructions({
+        prompt: "Resume",
+        previousState: baseState,
+        state: { ...readOnly, directMcpConnected },
+      });
+      assert.notInclude(prompt, "ACP fallback:");
+      assert.notInclude(prompt, "T3_ACP_MCP_");
+      assert.include(prompt, "report the error to the user and stop");
+    }
+    assert.include(
+      t3AcpPromptWithInstructions({ prompt: "Resume", previousState: readOnly, state: baseState }),
+      "ACP fallback:",
+    );
 
     // Confirming direct MCP after Turn 1 already delivered fallback does not resend instructions.
     assert.equal(
