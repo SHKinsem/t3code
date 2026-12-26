@@ -8,6 +8,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ChatFileAttachment,
   EnvironmentId,
+  hasOnlyPairedSurrogates,
   MessageId,
   type ModelSelection,
   type OrchestrationV2TurnItem,
@@ -44,6 +45,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import { spillOversizedTextOutput } from "../../mcp/ToolOutputGuard.ts";
 import {
   compactDynamicToolOutput,
   htmlRenderFromToolItem,
@@ -1215,6 +1217,78 @@ describe("AntigravityAdapter client file system", () => {
       );
     }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "grants readTextFile access only to this session's own isolated (project, thread) spill directory",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const host = yield* ProviderHost.ProviderHost;
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-spill-ws-" });
+        const projectA = ProjectId.make("project:spill-alpha");
+        const projectB = ProjectId.make("project:spill-beta");
+        const threadA = ThreadId.make("thread:spill-a");
+        const threadB = ThreadId.make("thread:spill-b");
+
+        const payload = Array.from({ length: 300 }, (_, i) => `spill line ${i + 1}`).join("\n");
+        const ownSpill = yield* spillOversizedTextOutput({
+          text: payload,
+          stateDir: host.paths.stateDir,
+          projectId: projectA,
+          threadId: threadA,
+          toolName: "own_logs",
+          maxInlineLines: 50,
+          maxInlineBytes: 1_000,
+        });
+        const siblingThreadSpill = yield* spillOversizedTextOutput({
+          text: payload,
+          stateDir: host.paths.stateDir,
+          projectId: projectA,
+          threadId: threadB,
+          toolName: "sibling_logs",
+          maxInlineLines: 50,
+          maxInlineBytes: 1_000,
+        });
+        const otherProjectSpill = yield* spillOversizedTextOutput({
+          text: payload,
+          stateDir: host.paths.stateDir,
+          projectId: projectB,
+          threadId: threadA,
+          toolName: "other_proj_logs",
+          maxInlineLines: 50,
+          maxInlineBytes: 1_000,
+        });
+        assert.isDefined(ownSpill.spillPath);
+        assert.isDefined(siblingThreadSpill.spillPath);
+        assert.isDefined(otherProjectSpill.spillPath);
+
+        const agy = yield* openAgyHarness({
+          cwd: workspace,
+          threadId: threadA,
+          runtimePolicy: { projectId: projectA },
+        });
+        const read = (
+          filePath: string,
+          extra?: { readonly line?: number; readonly limit?: number },
+        ) => agy.controller().readTextFile({ sessionId: SESSION_ID, path: filePath, ...extra });
+
+        // Owning thread can read back its own spill file slice.
+        const ownSlice = yield* read(ownSpill.spillPath!, { line: 10, limit: 2 });
+        assert.equal(ownSlice.content, "spill line 10\nspill line 11");
+
+        // Same project, different thread's spill file is DENIED.
+        assert.isTrue(Exit.isFailure(yield* read(siblingThreadSpill.spillPath!).pipe(Effect.exit)));
+
+        // Different project's spill file is DENIED.
+        assert.isTrue(Exit.isFailure(yield* read(otherProjectSpill.spillPath!).pipe(Effect.exit)));
+
+        // Unrelated file directly inside stateDir is DENIED.
+        const unrelatedStateFile = path.join(host.paths.stateDir, "unrelated.json");
+        yield* fileSystem.writeFileString(unrelatedStateFile, '{"secret":true}');
+        assert.isTrue(Exit.isFailure(yield* read(unrelatedStateFile).pipe(Effect.exit)));
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapter workspace changes", () => {
@@ -1356,6 +1430,115 @@ describe("AntigravityAdapter workspace changes", () => {
       assert.equal(yield* read(replacement.file), outside(replacement.file));
       assert.equal(yield* read(primary.file), "from primary");
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "bounds oversized unbounded readTextFile responses with head, error highlights, tail, and line-range hint",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-huge-log-" });
+        const hugeFile = path.join(dir, "build.log");
+        const lines = Array.from({ length: 800 }, (_, index) => {
+          const lineNo = index + 1;
+          if (lineNo === 410) return "ERROR: compilation failed at src/index.ts:42";
+          return `log line ${lineNo} ${"x".repeat(48)}`;
+        });
+        yield* fileSystem.writeFileString(hugeFile, lines.join("\n"));
+
+        const agy = yield* openAgyHarness({
+          runtimePolicy: { cwd: dir },
+        });
+        const unbounded = yield* agy
+          .controller()
+          .readTextFile({ sessionId: SESSION_ID, path: hugeFile });
+        assert.include(unbounded.content, "Output truncated to protect context budget");
+        assert.include(unbounded.content, "L410: ERROR: compilation failed");
+        assert.include(
+          unbounded.content,
+          "Pass line (1-indexed) and limit to read specific slices",
+        );
+
+        const sliced = yield* agy
+          .controller()
+          .readTextFile({ sessionId: SESSION_ID, path: hugeFile, line: 409, limit: 3 });
+        assert.include(sliced.content, "ERROR: compilation failed at src/index.ts:42");
+        assert.notInclude(sliced.content, "Output truncated to protect context budget");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "reads a 200k extended-CJK single-line file all the way to the tail via executable readTextFile continuation paths",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-cjk-single-" });
+        const outsideDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-ag-cjk-outside-",
+        });
+        const singleLineFile = path.join(dir, "ext-cjk-200k.txt");
+        const outsideFile = path.join(outsideDir, "secret.txt");
+        const original = `${"𠮷".repeat(200_000)}TAIL_END_SENTINEL`;
+        yield* fileSystem.writeFileString(singleLineFile, original);
+        yield* fileSystem.writeFileString(outsideFile, "outside-secret");
+
+        const agy = yield* openAgyHarness({
+          runtimePolicy: { cwd: dir },
+        });
+
+        // Follow the exact continuation path & line emitted by readTextFile until EOF.
+        let currentPath = singleLineFile;
+        let currentLine = 1;
+        let chunks = 0;
+        let reassembled = "";
+        const continuationNoticePattern =
+          /\n\n\[(?:Line \d+ truncated|Truncated)[^\]]*Continue with path="([^"]+)", line=(\d+)[^\]]*\]$/;
+
+        while (chunks < 20) {
+          const response = yield* agy.controller().readTextFile({
+            sessionId: SESSION_ID,
+            path: currentPath,
+            line: currentLine,
+            limit: 1,
+          });
+          chunks += 1;
+          assert.isAtMost(Buffer.byteLength(response.content, "utf8"), 128 * 1024);
+          assert.isTrue(hasOnlyPairedSurrogates(response.content));
+
+          const match = continuationNoticePattern.exec(response.content);
+          if (match === null) {
+            reassembled += response.content;
+            break;
+          }
+          // Must not advertise an unusable standalone `byteOffset=` parameter outside `#byteOffset=`.
+          assert.notInclude(match[0], ", byteOffset=");
+          reassembled += response.content.slice(0, match.index);
+          currentPath = match[1]!;
+          currentLine = Number.parseInt(match[2]!, 10);
+        }
+
+        assert.isAbove(chunks, 1);
+        assert.isBelow(chunks, 20);
+        assert.include(reassembled, "TAIL_END_SENTINEL");
+        assert.equal(reassembled, original);
+
+        // Continuation suffix must still enforce workspace containment.
+        const outsideError = yield* agy
+          .controller()
+          .readTextFile({
+            sessionId: SESSION_ID,
+            path: `${outsideFile}#byteOffset=0`,
+            line: 1,
+            limit: 1,
+          })
+          .pipe(Effect.flip);
+        assert.equal(
+          outsideError.message,
+          `Path '${outsideFile}' is outside the session workspace.`,
+        );
+      }).pipe(Effect.provide(layerSession)),
   );
 });
 

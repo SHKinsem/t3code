@@ -94,8 +94,9 @@ import {
 } from "@t3tools/provider-acp/server/adapter";
 
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
+import { resolveAuthorizedThreadSpillRoot } from "../../mcp/ToolOutputGuard.ts";
+import { ANTIGRAVITY_SESSION_IDLE_TIMEOUT_MS } from "../IdleCompaction.ts";
 
-const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 // Updates agy sends only once it works on a prompt, unlike session metadata.
 const ANTIGRAVITY_PROMPT_ACTIVITY: ReadonlySet<string> = new Set([
@@ -225,9 +226,15 @@ export function makeAntigravityAcpAdapterFlavor(
   const sessionExcludesT3CodeMcp = new Set<string>();
   const profileDirectoryForSession = (sessionId: string): string =>
     sessionProfileDirectories.get(sessionId) ?? profileDirectory!;
-  const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
+  const antigravityClientFileRoots = (
+    cwd: string | null,
+    extraRoots: ReadonlyArray<string>,
+    authorizedSpillRoot?: string,
+  ) => [
     ...(cwd === null ? [] : [cwd]),
     ...extraRoots,
+    // Grant read-back ONLY to this session's verified, symlink-free (project, thread) spill dir.
+    ...(authorizedSpillRoot === undefined ? [] : [authorizedSpillRoot]),
     options.host.paths.attachmentsDir,
   ];
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
@@ -563,7 +570,7 @@ export function makeAntigravityAcpAdapterFlavor(
       ),
     // Loading history replays tool calls; resume avoids replay.
     preferResumeSession: true,
-    idleTimeoutMs: ANTIGRAVITY_IDLE_TIMEOUT_MS,
+    idleTimeoutMs: ANTIGRAVITY_SESSION_IDLE_TIMEOUT_MS,
     // agy auto-resumes interrupted sessions during startup before session/resume attaches T3 MCP;
     // cancelling before the restart continuation keeps MCP tools bound to the resumed turn.
     cancelResumedSessionBeforeRestartContinuation: true,
@@ -610,14 +617,26 @@ export function makeAntigravityAcpAdapterFlavor(
         : antigravityPermissionMode(policy.runtimeMode),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
-      readTextFile: (request, cwd, extraRoots) =>
-        readAntigravityClientTextFile({
-          fileSystem: options.fileSystem,
-          path: options.path,
-          cwd,
-          allowedRoots: antigravityClientFileRoots(cwd, extraRoots),
-          request,
-        }),
+      readTextFile: Effect.fn("AntigravityAdapter.readTextFile")(
+        function* (request, cwd, extraRoots, context) {
+          const authorizedSpillRoot =
+            context?.projectId !== undefined && context?.threadId !== undefined
+              ? yield* resolveAuthorizedThreadSpillRoot({
+                  stateDir: options.host.paths.stateDir,
+                  projectId: context.projectId,
+                  threadId: context.threadId,
+                  path: options.path,
+                })
+              : undefined;
+          return yield* readAntigravityClientTextFile({
+            fileSystem: options.fileSystem,
+            path: options.path,
+            cwd,
+            allowedRoots: antigravityClientFileRoots(cwd, extraRoots, authorizedSpillRoot),
+            request,
+          });
+        },
+      ),
     },
     permissionDisposition: antigravityPermissionDisposition,
     permissionDenialReason: antigravityPermissionDenialReason,

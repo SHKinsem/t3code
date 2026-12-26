@@ -1640,6 +1640,38 @@ describe("UsageService", () => {
             .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
           7,
         );
+
+        // Regression (#57): writing a second Antigravity step must invalidate the persisted summary cache.
+        const secondDb = new NodeSqlite.DatabaseSync(NodePath.join(conversations, "profile-2.db"));
+        try {
+          secondDb.exec("CREATE TABLE steps (idx INTEGER, metadata BLOB)");
+          const metadata = new Uint8Array([
+            0x4a,
+            4,
+            0x10,
+            120,
+            0x18,
+            11,
+            ...Buffer.from("420608a087b7d306", "hex"),
+          ]);
+          secondDb.prepare("INSERT INTO steps VALUES (?, ?)").run(0, metadata);
+        } finally {
+          secondDb.close();
+        }
+        const refreshed = yield* service.readSummary(WINDOW);
+        assert.strictEqual(
+          refreshed.buckets
+            .filter((bucket) => bucket.provider === "antigravity" && bucket.sourcePath === root)
+            .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
+          18,
+        );
+        const restarted = yield* (yield* UsageService.make).readSummary(WINDOW);
+        assert.strictEqual(
+          restarted.buckets
+            .filter((bucket) => bucket.provider === "antigravity" && bucket.sourcePath === root)
+            .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
+          18,
+        );
       }).pipe(
         Effect.provide(
           layerService({ prefix, home, settings: withDefaultInstances(settings, "antigravity") }),
@@ -3957,6 +3989,365 @@ describe("UsageService", () => {
         }).pipe(
           Effect.scoped,
           Effect.provide(layerService({ prefix: "usage-service-revision-test", home, settings })),
+        );
+      }),
+  );
+
+  it.effect(
+    "invalidates cached summary when scan-reader records mutate model, timestamp, or cache split with unchanged total token sum",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home } = yield* setup;
+        let currentRecord: UsageRecord = {
+          provider: "antigravity",
+          sessionId: "ag-s1",
+          timestampMs: Date.parse("2026-08-01T10:00:00Z"),
+          model: "gemini-4-neon",
+          totals: {
+            uncachedInputTokens: 600,
+            cachedInputTokens: 400,
+            cacheCreationTokens: 0,
+            outputTokens: 100,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: "ag:req-1",
+        };
+        const settings = {
+          providerInstances: {
+            [ProviderInstanceId.make("antigravity")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+            },
+          },
+        };
+        const mockAg = Layer.succeed(
+          AntigravityUsage.AntigravityUsage,
+          AntigravityUsage.AntigravityUsage.of({
+            scan: () =>
+              Effect.succeed([
+                {
+                  dir: NodePath.join(home, "ag"),
+                  files: [
+                    {
+                      path: NodePath.join(home, "ag", "ag-s1.db"),
+                      records: [currentRecord],
+                    },
+                  ],
+                  status: "ok" as const,
+                },
+              ]),
+            awaitPersisted: Effect.void,
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+
+          const first = yield* service.readSummary(WINDOW);
+          assert.strictEqual(first.buckets[0]?.model, "gemini-4-neon");
+          assert.strictEqual(first.buckets[0]?.totals.cachedInputTokens, 400);
+          assert.strictEqual(first.buckets[0]?.day, "2026-08-01");
+
+          // 1. Mutate cache split while keeping total sum (600+400+100 = 1100) IDENTICAL!
+          currentRecord = {
+            ...currentRecord,
+            totals: { ...currentRecord.totals, uncachedInputTokens: 400, cachedInputTokens: 600 },
+          };
+          const afterCacheSplit = yield* service.readSummary(WINDOW);
+          assert.strictEqual(afterCacheSplit.buckets[0]?.totals.cachedInputTokens, 600);
+          // Subsequent maxStaleMs read MUST serve the newly invalidated version (600, not stale 400).
+          const staleAfterCacheSplit = yield* service.readSummary({
+            ...WINDOW,
+            maxStaleMs: 60_000,
+          });
+          assert.strictEqual(staleAfterCacheSplit.buckets[0]?.totals.cachedInputTokens, 600);
+
+          // 2. Mutate model name while keeping token totals IDENTICAL!
+          currentRecord = { ...currentRecord, model: "gemini-4-carbon" };
+          const afterModelChange = yield* service.readSummary(WINDOW);
+          assert.strictEqual(afterModelChange.buckets[0]?.model, "gemini-4-carbon");
+          const staleAfterModel = yield* service.readSummary({ ...WINDOW, maxStaleMs: 60_000 });
+          assert.strictEqual(staleAfterModel.buckets[0]?.model, "gemini-4-carbon");
+
+          // 3. Mutate timestamp to another day while keeping model and token sum IDENTICAL!
+          currentRecord = { ...currentRecord, timestampMs: Date.parse("2026-08-02T10:00:00Z") };
+          const afterDayMove = yield* service.readSummary(WINDOW);
+          assert.strictEqual(afterDayMove.buckets[0]?.day, "2026-08-02");
+          const staleAfterDayMove = yield* service.readSummary({ ...WINDOW, maxStaleMs: 60_000 });
+          assert.strictEqual(staleAfterDayMove.buckets[0]?.day, "2026-08-02");
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.merge(
+              layerService({ prefix: "usage-service-same-sum-invalidation", home, settings }),
+              mockAg,
+            ),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "blocks an older concurrent scan suspended in async pricing from overwriting a newer cached summary",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home } = yield* setup;
+        let activeBatch: "warmup" | "old" | "new" = "warmup";
+        const oldRatesStarted = yield* Deferred.make<void>();
+        const releaseOldRates = yield* Deferred.make<void>();
+        let ratesFetchCount = 0;
+
+        const warmupRecord: UsageRecord = {
+          provider: "antigravity",
+          sessionId: "ag-race",
+          timestampMs: Date.parse("2026-08-01T10:00:00Z"),
+          model: "claude-fable-5",
+          totals: {
+            uncachedInputTokens: 500,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 50,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: "ag:race-warmup",
+        };
+        const oldRecord: UsageRecord = {
+          provider: "antigravity",
+          sessionId: "ag-race",
+          timestampMs: Date.parse("2026-08-01T10:00:00Z"),
+          // Unlisted model triggers async `refreshForUnlistedModels` during Scan A.
+          model: "unlisted-race-model-old",
+          totals: {
+            uncachedInputTokens: 1_000,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 100,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: "ag:race-old",
+        };
+        const newRecord: UsageRecord = {
+          provider: "antigravity",
+          sessionId: "ag-race",
+          timestampMs: Date.parse("2026-08-01T10:00:00Z"),
+          model: "claude-fable-5",
+          totals: {
+            uncachedInputTokens: 9_000,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 900,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: "ag:race-new",
+        };
+        const settings = {
+          providerInstances: {
+            [ProviderInstanceId.make("antigravity")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+            },
+          },
+        };
+        const mockAg = Layer.succeed(
+          AntigravityUsage.AntigravityUsage,
+          AntigravityUsage.AntigravityUsage.of({
+            scan: () =>
+              Effect.succeed([
+                {
+                  dir: NodePath.join(home, "ag"),
+                  files: [
+                    {
+                      path: NodePath.join(home, "ag", "ag-race.db"),
+                      records: [
+                        activeBatch === "warmup"
+                          ? warmupRecord
+                          : activeBatch === "old"
+                            ? oldRecord
+                            : newRecord,
+                      ],
+                    },
+                  ],
+                  status: "ok" as const,
+                },
+              ]),
+            awaitPersisted: Effect.void,
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+
+          // Seed initial rates (`ratesFetchCount === 1`), then advance past `RATES_REFRESH_FLOOR_MS`
+          // so Scan A's unlisted model triggers `refreshForUnlistedModels` (`ratesFetchCount === 2`).
+          const warmup = yield* service.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(warmup), 50);
+          yield* TestClock.adjust(Duration.minutes(2));
+
+          activeBatch = "old";
+          const scanAFiber = yield* Effect.forkChild(service.readSummary(WINDOW));
+          yield* Deferred.await(oldRatesStarted);
+
+          // While Scan A is paused inside async pricing refresh, switch to NEW data and run Scan B
+          // with `awaitRefresh: true` (distinct inflight scanKey so it runs concurrently).
+          activeBatch = "new";
+          const scanB = yield* service.readSummary({ ...WINDOW, awaitRefresh: true });
+          assert.strictEqual(totalOutputTokens(scanB), 900);
+
+          // Release Scan A's async pricing fetch so Scan A finishes AFTER Scan B.
+          yield* Deferred.succeed(releaseOldRates, undefined);
+          const scanA = yield* Fiber.join(scanAFiber);
+          assert.strictEqual(totalOutputTokens(scanA), 100);
+
+          // Cached summary under maxStaleMs MUST retain Scan B's NEW data (900), NOT stale Scan A (100)!
+          const cached = yield* service.readSummary({ ...WINDOW, maxStaleMs: 60_000 });
+          assert.strictEqual(totalOutputTokens(cached), 900);
+          assert.strictEqual(cached.buckets[0]?.model, "claude-fable-5");
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.merge(
+              layerService({
+                prefix: "usage-service-concurrent-stale-scan",
+                home,
+                settings,
+                ratesResponse: () =>
+                  Effect.gen(function* () {
+                    ratesFetchCount += 1;
+                    // First fetch (Scan A's ensureRates / refreshForUnlistedModels): hold when unlisted model is fetched.
+                    if (ratesFetchCount === 2) {
+                      yield* Deferred.succeed(oldRatesStarted, undefined);
+                      yield* Deferred.await(releaseOldRates);
+                    }
+                    return new Response(JSON.stringify(COPY_RATES), {
+                      status: 200,
+                      headers: { "content-type": "application/json" },
+                    });
+                  }),
+              }),
+              mockAg,
+            ),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "prevents a paused maxStaleMs reuse scan from overwriting a newer force-refresh summary cache entry",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home } = yield* setup;
+        let currentOutputTokens = 100;
+        const reuseScanStarted = yield* Deferred.make<void>();
+        const releaseReuseScan = yield* Deferred.make<void>();
+
+        const makeRecord = (outputTokens: number, key: string): UsageRecord => ({
+          provider: "antigravity",
+          sessionId: "ag-reuse-race",
+          timestampMs: Date.parse("2026-08-01T10:00:00Z"),
+          model: "claude-fable-5",
+          totals: {
+            uncachedInputTokens: outputTokens * 10,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: `ag:reuse-race:${key}`,
+        });
+
+        const settings = {
+          providerInstances: {
+            [ProviderInstanceId.make("antigravity")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+            },
+          },
+        };
+        const mockAg = Layer.succeed(
+          AntigravityUsage.AntigravityUsage,
+          AntigravityUsage.AntigravityUsage.of({
+            scan: (input) =>
+              Effect.gen(function* () {
+                // Capture snapshot at scan start; pause the maxStaleMs reuse scan (Request A)
+                // while Request B performs a fresh force-refresh returning 900 tokens.
+                const snapshotTokens = currentOutputTokens;
+                if (input.maxStaleMs !== undefined) {
+                  yield* Deferred.succeed(reuseScanStarted, undefined);
+                  yield* Deferred.await(releaseReuseScan);
+                }
+                return [
+                  {
+                    dir: NodePath.join(home, "ag"),
+                    files: [
+                      {
+                        path: NodePath.join(home, "ag", "ag-reuse-race.db"),
+                        records: [makeRecord(snapshotTokens, `out-${snapshotTokens}`)],
+                      },
+                    ],
+                    status: "ok" as const,
+                  },
+                ];
+              }),
+            awaitPersisted: Effect.void,
+          }),
+        );
+
+        const SUB_WINDOW: UsageSummaryInput = {
+          timeZone: "UTC",
+          sinceDay: UsageDay.make("2026-08-01"),
+          untilDay: UsageDay.make("2026-08-01"),
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+
+          // Seed lastScanReaderFreshAtMs on WINDOW with 100 tokens so SUB_WINDOW misses summaryCache
+          // while scanReadersCouldReuse is true.
+          const warmup = yield* service.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(warmup), 100);
+
+          // Step 1: Request A enters reuse scan path (maxStaleMs), captures 100 tokens, and pauses.
+          const requestAFiber = yield* Effect.forkChild(
+            service.readSummary({ ...SUB_WINDOW, maxStaleMs: 60_000 }),
+          );
+          yield* Deferred.await(reuseScanStarted);
+
+          // Step 2: Request B force-refreshes SUB_WINDOW and commits 900 tokens into summaryCache.
+          currentOutputTokens = 900;
+          const requestB = yield* service.readSummary(SUB_WINDOW);
+          assert.strictEqual(totalOutputTokens(requestB), 900);
+
+          // Step 3: Request A resumes with its stale 100-token snapshot and finishes.
+          yield* Deferred.succeed(releaseReuseScan, undefined);
+          const requestA = yield* Fiber.join(requestAFiber);
+          assert.strictEqual(totalOutputTokens(requestA), 100);
+
+          // Step 4: Subsequent maxStaleMs cache hit MUST return 900 tokens, NOT overwritten 100!
+          const cached = yield* service.readSummary({ ...SUB_WINDOW, maxStaleMs: 60_000 });
+          assert.strictEqual(totalOutputTokens(cached), 900);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.merge(
+              layerService({ prefix: "usage-service-reuse-scan-race", home, settings }),
+              mockAg,
+            ),
+          ),
         );
       }),
   );

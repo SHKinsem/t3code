@@ -3254,6 +3254,302 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "preserves beforeTokenCount and backfills afterTokenCount when Codex token usage arrives after compaction completes",
+    () =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "native-compaction-delayed-after",
+          client: {
+            onRequest: (method, params, ctrl, fallback) => {
+              if (method !== "thread/compact/start") return fallback();
+              const threadId = (params as { readonly threadId: string }).threadId;
+              return ctrl
+                .schedule(
+                  Effect.gen(function* () {
+                    yield* ctrl.emitTurnStarted({ threadId, turnId: "compact-turn-2" });
+                    const breakdown = (totalTokens: number, inputTokens = totalTokens) => ({
+                      totalTokens,
+                      inputTokens,
+                      cachedInputTokens: 0,
+                      outputTokens: 0,
+                      reasoningOutputTokens: 0,
+                    });
+                    const reportUsage = (last: ReturnType<typeof breakdown>) =>
+                      ctrl.emitNotification("thread/tokenUsage/updated", {
+                        threadId,
+                        turnId: "compact-turn-2",
+                        tokenUsage: {
+                          total: breakdown(2_000_000),
+                          last,
+                          modelContextWindow: 200_000,
+                        },
+                      });
+                    yield* reportUsage(breakdown(160_000));
+                    const item = { type: "contextCompaction", id: "compact-item-2" };
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-2",
+                      item,
+                    });
+                    // Complete before Codex emits the post-compaction token usage update.
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-2",
+                      item,
+                    });
+                    yield* reportUsage(breakdown(22_000, 0));
+                    yield* ctrl.completeTurn({
+                      threadId,
+                      turnId: "compact-turn-2",
+                      status: "completed",
+                    });
+                  }),
+                )
+                .pipe(Effect.as({}));
+            },
+          },
+        });
+        const turn = yield* thread.compact("/compact");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        const items = harness
+          .eventsOf("turn_item.updated")
+          .flatMap((event) => (event.turnItem.type === "compaction" ? [event.turnItem] : []));
+        const latest = items.at(-1);
+        assert.equal(latest?.status, "completed");
+        assert.equal(latest?.beforeTokenCount, 160_000);
+        assert.equal(latest?.afterTokenCount, 22_000);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "correlates two Codex compactions in the same turn without overwriting and keeps ambiguous overlaps unknown",
+    () =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "native-compaction-dual-same-turn",
+          client: {
+            onRequest: (method, params, ctrl, fallback) => {
+              if (method !== "thread/compact/start") return fallback();
+              const threadId = (params as { readonly threadId: string }).threadId;
+              return ctrl
+                .schedule(
+                  Effect.gen(function* () {
+                    yield* ctrl.emitTurnStarted({ threadId, turnId: "compact-turn-dual" });
+                    const breakdown = (totalTokens: number, inputTokens = totalTokens) => ({
+                      totalTokens,
+                      inputTokens,
+                      cachedInputTokens: 0,
+                      outputTokens: 0,
+                      reasoningOutputTokens: 0,
+                    });
+                    const reportUsage = (last: ReturnType<typeof breakdown>) =>
+                      ctrl.emitNotification("thread/tokenUsage/updated", {
+                        threadId,
+                        turnId: "compact-turn-dual",
+                        tokenUsage: {
+                          total: breakdown(2_000_000),
+                          last,
+                          modelContextWindow: 200_000,
+                        },
+                      });
+                    // First compaction: 160k -> 40k (delayed usage update)
+                    yield* reportUsage(breakdown(160_000));
+                    const item1 = { type: "contextCompaction", id: "compact-dual-1" };
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      item: item1,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      item: item1,
+                    });
+                    yield* reportUsage(breakdown(40_000, 0));
+                    // Second compaction in same turn: 120k -> 22k
+                    yield* reportUsage(breakdown(120_000));
+                    const item2 = { type: "contextCompaction", id: "compact-dual-2" };
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      item: item2,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      item: item2,
+                    });
+                    yield* reportUsage(breakdown(22_000, 0));
+                    // Overlapping back-to-back compactions without intervening usage update
+                    const ambig1 = { type: "contextCompaction", id: "compact-ambig-1" };
+                    const ambig2 = { type: "contextCompaction", id: "compact-ambig-2" };
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      item: ambig1,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      item: ambig1,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      item: ambig2,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      item: ambig2,
+                    });
+                    yield* reportUsage(breakdown(10_000, 0));
+                    yield* ctrl.completeTurn({
+                      threadId,
+                      turnId: "compact-turn-dual",
+                      status: "completed",
+                    });
+                  }),
+                )
+                .pipe(Effect.as({}));
+            },
+          },
+        });
+        const turn = yield* thread.compact("/compact");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        const latestByNativeId = new Map<
+          string,
+          Extract<
+            ReturnType<typeof harness.eventsOf<"turn_item.updated">>[number]["turnItem"],
+            { type: "compaction" }
+          >
+        >();
+        for (const event of harness.eventsOf("turn_item.updated")) {
+          if (event.turnItem.type === "compaction") {
+            latestByNativeId.set(
+              event.turnItem.nativeItemRef?.nativeId ?? event.turnItem.id,
+              event.turnItem,
+            );
+          }
+        }
+        assert.equal(latestByNativeId.get("compact-dual-1")?.beforeTokenCount, 160_000);
+        assert.equal(latestByNativeId.get("compact-dual-1")?.afterTokenCount, 40_000);
+        assert.equal(latestByNativeId.get("compact-dual-2")?.beforeTokenCount, 120_000);
+        assert.equal(latestByNativeId.get("compact-dual-2")?.afterTokenCount, 22_000);
+        assert.equal(latestByNativeId.get("compact-ambig-1")?.beforeTokenCount, 22_000);
+        assert.isUndefined(latestByNativeId.get("compact-ambig-1")?.afterTokenCount);
+        assert.isUndefined(latestByNativeId.get("compact-ambig-2")?.beforeTokenCount);
+        assert.isUndefined(latestByNativeId.get("compact-ambig-2")?.afterTokenCount);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "consumes a single token usage update at most once across interleaved Codex compactions",
+    () =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "native-compaction-interleaved-single-usage",
+          client: {
+            onRequest: (method, params, ctrl, fallback) => {
+              if (method !== "thread/compact/start") return fallback();
+              const threadId = (params as { readonly threadId: string }).threadId;
+              return ctrl
+                .schedule(
+                  Effect.gen(function* () {
+                    yield* ctrl.emitTurnStarted({ threadId, turnId: "compact-turn-interleaved" });
+                    const breakdown = (totalTokens: number, inputTokens = totalTokens) => ({
+                      totalTokens,
+                      inputTokens,
+                      cachedInputTokens: 0,
+                      outputTokens: 0,
+                      reasoningOutputTokens: 0,
+                    });
+                    const reportUsage = (last: ReturnType<typeof breakdown>) =>
+                      ctrl.emitNotification("thread/tokenUsage/updated", {
+                        threadId,
+                        turnId: "compact-turn-interleaved",
+                        tokenUsage: {
+                          total: breakdown(2_000_000),
+                          last,
+                          modelContextWindow: 200_000,
+                        },
+                      });
+                    yield* reportUsage(breakdown(140_000));
+                    const itemA = { type: "contextCompaction", id: "compact-interleaved-a" };
+                    const itemB = { type: "contextCompaction", id: "compact-interleaved-b" };
+                    // A completes -> B starts -> single 28k usage update -> B completes.
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      item: itemA,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      item: itemA,
+                    });
+                    yield* ctrl.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      item: itemB,
+                    });
+                    yield* reportUsage(breakdown(28_000, 0));
+                    yield* ctrl.emitItem({
+                      phase: "completed",
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      item: itemB,
+                    });
+                    yield* ctrl.completeTurn({
+                      threadId,
+                      turnId: "compact-turn-interleaved",
+                      status: "completed",
+                    });
+                  }),
+                )
+                .pipe(Effect.as({}));
+            },
+          },
+        });
+        const turn = yield* thread.compact("/compact");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        const latestByNativeId = new Map<
+          string,
+          Extract<
+            ReturnType<typeof harness.eventsOf<"turn_item.updated">>[number]["turnItem"],
+            { type: "compaction" }
+          >
+        >();
+        for (const event of harness.eventsOf("turn_item.updated")) {
+          if (event.turnItem.type === "compaction") {
+            latestByNativeId.set(
+              event.turnItem.nativeItemRef?.nativeId ?? event.turnItem.id,
+              event.turnItem,
+            );
+          }
+        }
+        // Single 28k update backfills A only; B must NOT reuse the already-consumed 28k update.
+        assert.equal(latestByNativeId.get("compact-interleaved-a")?.beforeTokenCount, 140_000);
+        assert.equal(latestByNativeId.get("compact-interleaved-a")?.afterTokenCount, 28_000);
+        assert.isUndefined(latestByNativeId.get("compact-interleaved-b")?.beforeTokenCount);
+        assert.isUndefined(latestByNativeId.get("compact-interleaved-b")?.afterTokenCount);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { itemType: "contextCompaction" as const, outcome: "failed" as const },
     { itemType: "webSearch" as const, outcome: "completed" as const },

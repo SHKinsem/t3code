@@ -798,9 +798,6 @@ function makeToolCallState(
   if (locations !== undefined) {
     data.locations = locations;
   }
-  if (isRecord(input._meta)) {
-    data.meta = input._meta;
-  }
   const fallbackDetail = command ?? normalizedTitle ?? textContent;
   const hasPresentationSeed =
     title !== undefined ||

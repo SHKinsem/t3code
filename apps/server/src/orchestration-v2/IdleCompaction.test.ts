@@ -19,6 +19,7 @@ import {
   ScheduledTaskId,
   type ServerProvider,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
   type ScheduledTask,
 } from "@t3tools/contracts";
@@ -233,6 +234,14 @@ function seedEventsFromRecords(
       occurredAt,
       payload: turn,
     })),
+    ...data.turnItems.map((turnItem, index): OrchestrationV2DomainEvent => ({
+      id: EventId.make(`${prefix}:turn-item:${index}`),
+      type: "turn-item.updated",
+      threadId: data.thread.id,
+      ...(turnItem.runId === null ? {} : { runId: turnItem.runId }),
+      occurredAt,
+      payload: turnItem,
+    })),
   ];
 }
 
@@ -364,23 +373,29 @@ describe("idleCompactionWindow", () => {
     expect(idleCompactionWindow(sideChat, NOW_MS)).toBeNull();
   });
 
-  it("computes idleThreshold windows for Codex and Antigravity strictly before session idle timeout", () => {
-    // Codex uses providerTurn.tokenUsage and defaults to a 2m idle timeout -> waits 90s.
-    const codex = records({ usedTokens: 155_000 });
+  it("decouples idle wait from process idle timeout, honors threshold precedence, and includes local app-owned subagents", () => {
+    // Codex uses providerTurn.tokenUsage; its 2m process idle timeout never clamps the 20m idle wait.
+    const codex = records({ usedTokens: 60_000 });
     codex.providerThreads = [
       { ...codex.providerThreads[0]!, driver: ProviderDriverKind.make("codex") },
     ];
-    expect(idleCompactionWindow(codex, NOW_MS)).toEqual({
+    expect(idleCompactionWindow(codex, NOW_MS, { sessionIdleTimeoutMs: 2 * MINUTE_MS })).toEqual({
       runId,
-      startMs: NOW_MS + 90_000,
-      endMs: NOW_MS + 2 * MINUTE_MS,
+      startMs: NOW_MS + 20 * MINUTE_MS,
+      endMs: NOW_MS + 30 * MINUTE_MS,
       reason: "idleThreshold",
     });
-    // Past the session idle timeout, skip instead of cold-starting an exited process.
-    expect(idleCompactionWindow(codex, NOW_MS + 2 * MINUTE_MS)).toBeNull();
+    // Still eligible after the 2m process release, and closes after the 20m..30m window.
+    expect(
+      idleCompactionWindow(codex, NOW_MS + 5 * MINUTE_MS, { sessionIdleTimeoutMs: 2 * MINUTE_MS })
+        ?.startMs,
+    ).toBe(NOW_MS + 20 * MINUTE_MS);
+    expect(
+      idleCompactionWindow(codex, NOW_MS + 30 * MINUTE_MS, { sessionIdleTimeoutMs: 2 * MINUTE_MS }),
+    ).toBeNull();
 
-    // Small-window model triggers at 60% ratio even below 150K.
-    const codexSmallWindow = records({ usedTokens: 80_000 });
+    // Small-window model without explicit minThresholdTokens triggers at 60% ratio (38.4k for 64k window).
+    const codexSmallWindow = records({ usedTokens: 40_000 });
     codexSmallWindow.providerThreads = [
       { ...codexSmallWindow.providerThreads[0]!, driver: ProviderDriverKind.make("codex") },
     ];
@@ -389,20 +404,98 @@ describe("idleCompactionWindow", () => {
         ...codexSmallWindow.providerTurns[0]!,
         tokenUsage: {
           ...codexSmallWindow.providerTurns[0]!.tokenUsage!,
-          usedTokens: 80_000,
-          maxTokens: 128_000,
+          usedTokens: 40_000,
+          maxTokens: 64_000,
         },
       },
     ];
     expect(idleCompactionWindow(codexSmallWindow, NOW_MS)?.reason).toBe("idleThreshold");
 
+    // Claude 95k with native autoCompactThreshold=167k and 5m TTL still gets a cross-provider window
+    // under the default/configured 50k threshold instead of being suppressed by 167k * 0.75 = 125.25k.
+    const claudeNative167k = records({ usedTokens: 95_000, cacheExpiresInMs: 5 * MINUTE_MS });
+    claudeNative167k.providerTurns = [
+      {
+        ...claudeNative167k.providerTurns[0]!,
+        tokenUsage: {
+          ...claudeNative167k.providerTurns[0]!.tokenUsage!,
+          usedTokens: 95_000,
+          autoCompactThreshold: 167_000,
+        },
+      },
+    ];
+    expect(
+      idleCompactionWindow(claudeNative167k, NOW_MS, {
+        minThresholdTokens: 50_000,
+        idleWaitMs: 20 * MINUTE_MS,
+        crossProviderIdleThreshold: true,
+      }),
+    ).toEqual({
+      runId,
+      startMs: NOW_MS + 20 * MINUTE_MS,
+      endMs: NOW_MS + 30 * MINUTE_MS,
+      reason: "idleThreshold",
+    });
+    // Explicitly raised user threshold (150k) takes precedence over native 167k * 0.75 (125.25k).
+    const claude130k = records({ usedTokens: 130_000, cacheExpiresInMs: 5 * MINUTE_MS });
+    claude130k.providerTurns = [
+      {
+        ...claude130k.providerTurns[0]!,
+        tokenUsage: {
+          ...claude130k.providerTurns[0]!.tokenUsage!,
+          usedTokens: 130_000,
+          autoCompactThreshold: 167_000,
+        },
+      },
+    ];
+    expect(
+      idleCompactionWindow(claude130k, NOW_MS, {
+        minThresholdTokens: 150_000,
+        crossProviderIdleThreshold: true,
+      }),
+    ).toBeNull();
+    expect(
+      idleCompactionWindow(claude130k, NOW_MS, {
+        minThresholdTokens: 120_000,
+        crossProviderIdleThreshold: true,
+      })?.reason,
+    ).toBe("idleThreshold");
+
+    // Local app-owned subagent/Worker threads ARE eligible; read-only provider-native subagents are not.
+    const localWorker = records({ usedTokens: 95_000, cacheExpiresInMs: 60 * MINUTE_MS });
+    localWorker.thread = {
+      ...localWorker.thread,
+      creationSource: "mcp",
+      lineage: {
+        rootThreadId: ThreadId.make("parent-root"),
+        parentThreadId: ThreadId.make("parent-root"),
+        relationshipToParent: "subagent",
+      },
+    };
+    expect(idleCompactionWindow(localWorker, NOW_MS, { crossProviderIdleThreshold: true })).toEqual(
+      {
+        runId,
+        startMs: NOW_MS + 58 * MINUTE_MS,
+        endMs: NOW_MS + 60 * MINUTE_MS,
+        reason: "beforeCacheExpires",
+      },
+    );
+    const providerNativeSubagent = {
+      ...localWorker,
+      thread: { ...localWorker.thread, creationSource: "provider" as const },
+    };
+    expect(
+      idleCompactionWindow(providerNativeSubagent, NOW_MS, { crossProviderIdleThreshold: true }),
+    ).toBeNull();
+
     // Antigravity/ACP reports usage on providerThread.contextUsage with no providerTurn.tokenUsage.
+    // Unified 30m session idle timeout + 20m idle wait, triggering above 50k tokens.
     const antigravity = records();
     antigravity.providerThreads = [
       {
         ...antigravity.providerThreads[0]!,
         driver: ProviderDriverKind.make("antigravity"),
-        contextUsage: { usedTokens: 160_000, maxTokens: 1_048_576 },
+        contextUsage: { usedTokens: 60_000, maxTokens: 1_048_576 },
       },
     ];
     antigravity.providerTurns = [
@@ -413,11 +506,55 @@ describe("idleCompactionWindow", () => {
     ];
     expect(idleCompactionWindow(antigravity, NOW_MS)).toEqual({
       runId,
-      startMs: NOW_MS + 5 * MINUTE_MS,
-      endMs: NOW_MS + 20 * MINUTE_MS,
+      startMs: NOW_MS + 20 * MINUTE_MS,
+      endMs: NOW_MS + 30 * MINUTE_MS,
       reason: "idleThreshold",
     });
-    expect(idleCompactionWindow(antigravity, NOW_MS + 20 * MINUTE_MS)).toBeNull();
+    expect(idleCompactionWindow(antigravity, NOW_MS + 30 * MINUTE_MS)).toBeNull();
+    // Non-native ACP process timeout shorter than idle wait never pulls startMs early.
+    expect(
+      idleCompactionWindow(antigravity, NOW_MS, {
+        idleWaitMs: 20 * MINUTE_MS,
+        sessionIdleTimeoutMs: 10 * MINUTE_MS,
+      }),
+    ).toBeNull();
+
+    // Below 50k tokens stays uncompacted.
+    const antigravitySmall = records();
+    antigravitySmall.providerThreads = [
+      {
+        ...antigravitySmall.providerThreads[0]!,
+        driver: ProviderDriverKind.make("antigravity"),
+        contextUsage: { usedTokens: 49_999, maxTokens: 1_048_576 },
+      },
+    ];
+    antigravitySmall.providerTurns = [
+      {
+        ...antigravitySmall.providerTurns[0]!,
+        tokenUsage: undefined,
+      },
+    ];
+    expect(idleCompactionWindow(antigravitySmall, NOW_MS)).toBeNull();
+
+    // Cross-provider fallback compacts 50k–199k Claude threads after idleWaitMs (or before 1h expiry).
+    const claudeMedium1h = records({ usedTokens: 95_000, cacheExpiresInMs: 60 * MINUTE_MS });
+    expect(
+      idleCompactionWindow(claudeMedium1h, NOW_MS, { crossProviderIdleThreshold: true }),
+    ).toEqual({
+      runId,
+      startMs: NOW_MS + 58 * MINUTE_MS,
+      endMs: NOW_MS + 60 * MINUTE_MS,
+      reason: "beforeCacheExpires",
+    });
+    const claudeMediumShortCache = records({ usedTokens: 95_000, cacheExpiresInMs: 5 * MINUTE_MS });
+    expect(
+      idleCompactionWindow(claudeMediumShortCache, NOW_MS, { crossProviderIdleThreshold: true }),
+    ).toEqual({
+      runId,
+      startMs: NOW_MS + 20 * MINUTE_MS,
+      endMs: NOW_MS + 30 * MINUTE_MS,
+      reason: "idleThreshold",
+    });
   });
 
   it("classifies background idle compaction reasons for busy-thread guard", () => {
@@ -480,7 +617,7 @@ describe("IdleCompactionService", () => {
             ...run,
             providerInstanceId: selectedInstance,
             modelSelection: { ...run.modelSelection, instanceId: selectedInstance },
-            ...(driver === "claudeAgent" ? {} : { completedAt: at(-95_000) }),
+            ...(driver === "claudeAgent" ? {} : { completedAt: at(-21 * MINUTE_MS) }),
           })),
           providerThreads: base.providerThreads.map((thread) => ({
             ...thread,
@@ -896,7 +1033,7 @@ describe("IdleCompactionService", () => {
           ...run,
           providerInstanceId: agInstanceId,
           modelSelection: { instanceId: agInstanceId, model: "gemini-4-neon" },
-          completedAt: at(-6 * MINUTE_MS),
+          completedAt: at(-21 * MINUTE_MS),
         })),
         providerThreads: [
           {
@@ -965,7 +1102,7 @@ describe("IdleCompactionService", () => {
                 Effect.succeed(
                   scenario.sessionAlive
                     ? Option.some({
-                        idleTimeoutMs: 20 * MINUTE_MS,
+                        idleTimeoutMs: 30 * MINUTE_MS,
                         compactThread: () => Effect.void,
                         canCompactThread: () => Effect.succeed(scenario.advertisedCompact),
                       } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime)
@@ -1151,5 +1288,271 @@ describe("IdleCompactionService", () => {
         else expect(after.thread.settledOverride).toBe("settled");
       }).pipe(Effect.provide(runtimeLayer));
     }),
+  );
+
+  it.effect(
+    "dispatches Claude 95k / 1h cache idle compaction through Orchestrator without silently dropping it",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const settings = {
+          idleCompaction: "beforeCacheExpires" as const,
+          idleCompactionMinTokens: 50_000,
+          idleCompactionIdleMinutes: 20,
+        };
+        const adapter = {
+          instanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: () => Effect.die("no provider session expected"),
+        } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
+        const runtimeLayer = Layer.mergeAll(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "idle-compaction-claude-95k-1h" },
+            ProviderAdapterRegistry.layerFromAdapters([adapter]),
+            { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
+          ),
+          ServerSettings.layerTest(settings),
+        );
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          // Run completed at NOW_MS with 95k tokens and 1h cache; advance 58 minutes into lead window.
+          const data = records({ usedTokens: 95_000, cacheExpiresInMs: 60 * MINUTE_MS });
+          yield* sink.write({ events: seedEventsFromRecords(data, "claude-95k") });
+          yield* TestClock.adjust(58 * MINUTE_MS);
+          const receipt = yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+            messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+            threadId,
+            text: IDLE_COMPACTION_TEXT,
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "beforeCacheExpires",
+            dispatchMode: { type: "start_immediately" },
+          });
+          expect(receipt.storedEvents.some((stored) => stored.event.type === "run.created")).toBe(
+            true,
+          );
+          const after = yield* projections.getThreadProjection(threadId);
+          expect(after.runs.length).toBe(2);
+        }).pipe(Effect.provide(runtimeLayer));
+      }),
+  );
+
+  it.effect(
+    "rechecks idleThreshold eligibility under Orchestrator lock when thread state changes after snapshot",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const settings = {
+          idleCompaction: "beforeCacheExpires" as const,
+          idleCompactionMinTokens: 50_000,
+          idleCompactionIdleMinutes: 20,
+        };
+        const adapter = {
+          instanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: () => Effect.die("no provider session expected"),
+        } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
+        const runtimeLayer = Layer.mergeAll(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "idle-compaction-threshold-race" },
+            ProviderAdapterRegistry.layerFromAdapters([adapter]),
+            { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
+          ),
+          ServerSettings.layerTest(settings),
+        );
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          // Claude 95k / 5m cache -> eligible for idleThreshold at minute 20.
+          const data = records({ usedTokens: 95_000, cacheExpiresInMs: 5 * MINUTE_MS });
+          yield* sink.write({ events: seedEventsFromRecords(data, "race-threshold") });
+          yield* TestClock.adjust(21 * MINUTE_MS);
+          // User settles the thread after IdleCompactionService took its snapshot.
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            threadId,
+            commandId: CommandId.make("race-settle"),
+          });
+          const receipt = yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+            messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+            threadId,
+            text: IDLE_COMPACTION_TEXT,
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "idleThreshold",
+            dispatchMode: { type: "start_immediately" },
+          });
+          expect(receipt.storedEvents.some((stored) => stored.event.type === "run.created")).toBe(
+            false,
+          );
+          const after = yield* projections.getThreadProjection(threadId);
+          expect(after.runs.map((run) => run.id)).toEqual([runId]);
+          expect(after.thread.settledOverride).toBe("settled");
+        }).pipe(Effect.provide(runtimeLayer));
+      }),
+  );
+
+  it.effect("respects explicit idleCompaction=off on local app-owned subagent/Worker threads", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const settings = {
+        idleCompaction: "off" as const,
+        idleCompactionMinTokens: 50_000,
+        idleCompactionIdleMinutes: 20,
+      };
+      const adapter = {
+        instanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+        planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+        openSession: () => Effect.die("no provider session expected"),
+      } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
+      const runtimeLayer = Layer.mergeAll(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "idle-compaction-worker-off" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
+        ),
+        ServerSettings.layerTest(settings),
+      );
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const base = records({ usedTokens: 95_000, cacheExpiresInMs: 60 * MINUTE_MS });
+        const workerData: IdleCompactionRecords = {
+          ...base,
+          thread: {
+            ...base.thread,
+            creationSource: "mcp",
+            lineage: {
+              rootThreadId: ThreadId.make("parent-root"),
+              parentThreadId: ThreadId.make("parent-root"),
+              relationshipToParent: "subagent",
+            },
+          },
+        };
+        yield* sink.write({ events: seedEventsFromRecords(workerData, "worker-off") });
+        yield* TestClock.adjust(58 * MINUTE_MS);
+        const receipt = yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+          messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+          threadId,
+          text: IDLE_COMPACTION_TEXT,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          idleCompaction: "beforeCacheExpires",
+          dispatchMode: { type: "start_immediately" },
+        });
+        expect(receipt.storedEvents.some((stored) => stored.event.type === "run.created")).toBe(
+          false,
+        );
+        const after = yield* projections.getThreadProjection(threadId);
+        expect(after.runs.map((run) => run.id)).toEqual([runId]);
+      }).pipe(Effect.provide(runtimeLayer));
+    }),
+  );
+
+  it.effect(
+    "loads active background work items under Orchestrator dispatch lock and skips compaction while a background command is running",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const settings = {
+          idleCompaction: "beforeCacheExpires" as const,
+          idleCompactionMinTokens: 50_000,
+          idleCompactionIdleMinutes: 20,
+        };
+        const adapter = {
+          instanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: () => Effect.die("no provider session expected"),
+        } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
+        const runtimeLayer = Layer.mergeAll(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "idle-compaction-running-bg-command" },
+            ProviderAdapterRegistry.layerFromAdapters([adapter]),
+            { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
+          ),
+          ServerSettings.layerTest(settings),
+        );
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          // Claude 95k / 5m cache, idle 21 minutes, with an active background command still running.
+          const base = records({ usedTokens: 95_000, cacheExpiresInMs: 5 * MINUTE_MS });
+          const dataWithRunningCommand: IdleCompactionRecords = {
+            ...base,
+            turnItems: [
+              {
+                id: TurnItemId.make("bg-cmd-1"),
+                threadId,
+                runId,
+                nodeId: NodeId.make("root-node"),
+                providerThreadId,
+                providerTurnId: ProviderTurnId.make("provider-turn-1"),
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "command_execution",
+                status: "running",
+                title: "Background server",
+                input: "pnpm dev",
+                startedAt: at(-MINUTE_MS),
+                completedAt: null,
+                updatedAt: at(),
+              },
+            ],
+          };
+          expect(
+            idleCompactionWindow(dataWithRunningCommand, NOW_MS + 21 * MINUTE_MS, {
+              minThresholdTokens: 50_000,
+              idleWaitMs: 20 * MINUTE_MS,
+              crossProviderIdleThreshold: true,
+            }),
+          ).toBeNull();
+
+          yield* sink.write({
+            events: seedEventsFromRecords(dataWithRunningCommand, "bg-cmd"),
+          });
+          yield* TestClock.adjust(21 * MINUTE_MS);
+
+          const receipt = yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+            messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+            threadId,
+            text: IDLE_COMPACTION_TEXT,
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "idleThreshold",
+            dispatchMode: { type: "start_immediately" },
+          });
+          expect(receipt.storedEvents.some((stored) => stored.event.type === "run.created")).toBe(
+            false,
+          );
+          const after = yield* projections.getThreadProjection(threadId);
+          expect(after.runs.map((run) => run.id)).toEqual([runId]);
+        }).pipe(Effect.provide(runtimeLayer));
+      }),
   );
 });

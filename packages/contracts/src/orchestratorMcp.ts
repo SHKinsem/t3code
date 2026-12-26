@@ -45,11 +45,14 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2ThreadWatchdog,
+  OrchestrationV2ThreadContextSignal,
   OrchestrationV2FileOperation,
   OrchestrationV2IsolationFallback,
   OrchestrationV2IsolationFallbackCandidate,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
+  ThreadContextCacheState,
+  ThreadContextRolloverReason,
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
 } from "./orchestrationV2.ts";
@@ -325,6 +328,10 @@ export type OrchestratorMcpIsolationFallbackCandidate =
 export const OrchestratorMcpIsolationFallback = OrchestrationV2IsolationFallback;
 export type OrchestratorMcpIsolationFallback = typeof OrchestratorMcpIsolationFallback.Type;
 
+export { ThreadContextCacheState, ThreadContextRolloverReason };
+export const OrchestratorMcpThreadContextSignal = OrchestrationV2ThreadContextSignal;
+export type OrchestratorMcpThreadContextSignal = OrchestrationV2ThreadContextSignal;
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Present for local tasks; omitted for tasks running in a linked environment (see `remoteChild`). */
@@ -371,6 +378,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     description:
       "Notice emitted when delegation fell back from the configured default delegate target.",
   }),
+  contextSignal: Schema.optional(OrchestratorMcpThreadContextSignal),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 
@@ -636,6 +644,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
+  contextSignal: Schema.optional(OrchestratorMcpThreadContextSignal),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -727,6 +736,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
+  contextSignal: Schema.optional(OrchestratorMcpThreadContextSignal),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
@@ -774,6 +784,8 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
   output: Schema.optional(Schema.Json),
+  /** Context-load signal computed on the executing peer when settled; omitted by older peers. */
+  contextSignal: Schema.optional(OrchestratorMcpThreadContextSignal),
 });
 export type OrchestratorMcpThreadWaitResult = typeof OrchestratorMcpThreadWaitResult.Type;
 

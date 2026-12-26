@@ -14,6 +14,8 @@ import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2ForceStopThreadResult,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
@@ -21,6 +23,7 @@ import {
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2TurnItem,
   OrchestratorMcpFailure,
+  type OrchestratorMcpThreadContextSignal,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpIsolationFallback,
@@ -121,6 +124,10 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isCoordinatorThread } from "../orchestration-v2/CoordinatorRollover.ts";
+import {
+  evaluateThreadContextSignal,
+  shouldSurfaceThreadContextSignal,
+} from "../orchestration-v2/ThreadContextGuard.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -1212,6 +1219,7 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  contextSignal?: OrchestratorMcpThreadContextSignal,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
@@ -1270,6 +1278,7 @@ function threadDetail(
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
     ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
+    ...(contextSignal === undefined ? {} : { contextSignal }),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
   };
@@ -1902,7 +1911,7 @@ const make = Effect.gen(function* () {
           "contextTransfers",
         ])
         .pipe(Effect.mapError(threadManagementFailure));
-      return { parent, target, shell, runCount: target.runs.length } as const;
+      return { parent, target, shell, runCount: target.runs.length, runsSliced: false } as const;
     }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
@@ -1922,7 +1931,7 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(threadManagementFailure));
     const target = { ...records, providerTurns, contextTransfers: [] };
-    return { parent, target, shell, runCount } as const;
+    return { parent, target, shell, runCount, runsSliced: true } as const;
   });
 
   const loadProviders = providerRegistry.getProviders;
@@ -2368,6 +2377,75 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const computeThreadContextSignal = Effect.fn("OrchestratorMcpService.computeThreadContextSignal")(
+    function* (input: {
+      readonly thread: Pick<
+        OrchestrationV2ThreadProjection["thread"],
+        "id" | "activeProviderThreadId" | "providerInstanceId"
+      >;
+      readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+      readonly runsSliced?: boolean;
+      readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
+      readonly providerTurns?: ReadonlyArray<OrchestrationV2ProviderTurn>;
+      readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
+      readonly reloadThread?: boolean;
+      readonly newlyCreatedRun?: OrchestrationV2Run;
+      readonly nowMs?: number;
+    }): Effect.fn.Return<OrchestratorMcpThreadContextSignal | undefined> {
+      const needsFullRuns = input.runs === undefined || input.runsSliced === true;
+      const missing: Array<ProjectionRecordField> = [];
+      if (needsFullRuns) missing.push("runs");
+      if (input.turnItems === undefined) missing.push("turnItems");
+      if (input.reloadThread === true || input.providerThreads === undefined)
+        missing.push("providerThreads");
+      if (input.reloadThread === true || input.providerTurns === undefined)
+        missing.push("providerTurns");
+      const activePtId = input.reloadThread === true ? null : input.thread.activeProviderThreadId;
+      const loaded =
+        missing.length === 0
+          ? undefined
+          : yield* threadManagement
+              .getThreadRecords(input.thread.id, missing, {
+                ...(missing.includes("turnItems") ? { turnItemTypes: ["compaction"] } : {}),
+                ...(activePtId === null
+                  ? { latestProviderTurnUsageOnly: true }
+                  : {
+                      providerThreadIds: [activePtId],
+                      providerTurnThreadIds: [activePtId],
+                      latestProviderTurnUsageOnly: true,
+                    }),
+              })
+              .pipe(Effect.orElseSucceed(() => undefined));
+      if (missing.length > 0 && loaded === undefined) return undefined;
+      const effectiveThread =
+        input.reloadThread === true ? (loaded?.thread ?? input.thread) : input.thread;
+      const baseRuns = needsFullRuns ? (loaded?.runs ?? []) : (input.runs ?? []);
+      const runs =
+        input.newlyCreatedRun !== undefined &&
+        !baseRuns.some((candidate) => candidate.id === input.newlyCreatedRun!.id)
+          ? [...baseRuns, input.newlyCreatedRun]
+          : baseRuns;
+      const providerThreads =
+        input.reloadThread === true
+          ? (loaded?.providerThreads ?? [])
+          : (input.providerThreads ?? loaded?.providerThreads ?? []);
+      const providerTurns =
+        input.reloadThread === true
+          ? (loaded?.providerTurns ?? [])
+          : (input.providerTurns ?? loaded?.providerTurns ?? []);
+      const compactionItems = input.turnItems ?? loaded?.turnItems ?? [];
+      const signal = evaluateThreadContextSignal({
+        thread: effectiveThread,
+        runs,
+        providerThreads,
+        providerTurns,
+        turnItems: compactionItems,
+        nowMs: input.nowMs ?? (yield* Clock.currentTimeMillis),
+      });
+      return shouldSurfaceThreadContextSignal(signal) ? signal : undefined;
+    },
+  );
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
@@ -2539,6 +2617,12 @@ const make = Effect.gen(function* () {
       isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
         ? null
         : pendingTaskApproval(childControls, task.id, childRun);
+    const contextSignal = yield* computeThreadContextSignal({
+      thread: childControls.thread,
+      runs: childControls.runs,
+      providerThreads: childControls.providerThreads,
+      providerTurns: childControls.providerTurns,
+    });
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2577,6 +2661,7 @@ const make = Effect.gen(function* () {
       ...(task.isolationFallback === undefined
         ? {}
         : { isolationFallback: task.isolationFallback }),
+      ...(contextSignal === undefined ? {} : { contextSignal }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -2691,9 +2776,18 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const liveRemoteSnapshot =
+      task.result === null
+        ? remoteDelegation.runSnapshot !== undefined
+          ? yield* remoteDelegation.runSnapshot(scope, task)
+          : {
+              status: yield* remoteDelegation.runStatus(scope, task),
+              contextSignal: undefined,
+            }
+        : undefined;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+        ? liveRemoteSnapshot?.status === "starting"
           ? "starting"
           : "running"
         : task.status === "completed" ||
@@ -2702,6 +2796,7 @@ const make = Effect.gen(function* () {
             task.status === "interrupted"
           ? task.status
           : "completed";
+    const remoteContextSignal = task.contextSignal ?? liveRemoteSnapshot?.contextSignal;
     const terminal = isTerminalTaskStatus(status);
     if (
       acknowledgeTerminal &&
@@ -2763,6 +2858,7 @@ const make = Effect.gen(function* () {
       // Its questions and approvals are answered in the environment it runs in.
       hasPendingQuestion: false,
       waitTimedOut,
+      ...(remoteContextSignal === undefined ? {} : { contextSignal: remoteContextSignal }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     return endsTaskWait(result) || task.completionDelivery?.state === "disposed"
       ? result
@@ -4704,7 +4800,7 @@ const make = Effect.gen(function* () {
         (input.itemId !== undefined || input.afterPosition !== undefined
           ? 0
           : DEFAULT_THREAD_RUN_LIMIT);
-      const { parent, target, shell, runCount } = yield* loadReadableThread(
+      const { parent, target, shell, runCount, runsSliced } = yield* loadReadableThread(
         scope,
         input.threadId,
         requestedRunLimit,
@@ -4857,14 +4953,25 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
+      const nowMs = yield* Clock.currentTimeMillis;
+      const contextSignal = firstPage
+        ? yield* computeThreadContextSignal({
+            thread: target.thread,
+            runs: target.runs,
+            runsSliced,
+            providerTurns: target.providerTurns,
+            nowMs,
+          })
+        : undefined;
       const thread = threadDetail(
         scope,
         target,
         runCount,
         timeline.totalItems,
         shell,
-        yield* Clock.currentTimeMillis,
+        nowMs,
         firstPage,
+        contextSignal,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
@@ -5028,6 +5135,19 @@ const make = Effect.gen(function* () {
           `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
         );
       }
+      // Compute contextSignal AFTER send so steers and idempotent retries never fabricate an extra run.
+      const createdNewRun =
+        input.freshContext !== true &&
+        result.delivery !== "steered" &&
+        result.dispatch.replayed !== true;
+      const postSendContextSignal =
+        input.freshContext === true
+          ? undefined
+          : yield* computeThreadContextSignal({
+              thread: target.thread,
+              reloadThread: true,
+              ...(createdNewRun ? { newlyCreatedRun: result.run } : {}),
+            });
       const isOwnedChildThread =
         parent !== undefined &&
         target.thread.lineage.parentThreadId === parent.thread.id &&
@@ -5060,6 +5180,7 @@ const make = Effect.gen(function* () {
         delivery: result.delivery,
         ...(result.read === undefined ? {} : { read: result.read }),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
+        ...(postSendContextSignal === undefined ? {} : { contextSignal: postSendContextSignal }),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
     assertRemoteThreadWaitAllowed: Effect.fn(
@@ -5248,6 +5369,19 @@ const make = Effect.gen(function* () {
         !childRequests.some(
           (request) => request.status === "pending" && request.responseCapability.type === "live",
         );
+      const waitContextSignal =
+        !result.timedOut &&
+        (status === "completed" ||
+          status === "failed" ||
+          status === "cancelled" ||
+          status === "interrupted" ||
+          status === "rolled_back" ||
+          status === "idle")
+          ? yield* computeThreadContextSignal({
+              thread: target.thread,
+              reloadThread: true,
+            })
+          : undefined;
       return {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
@@ -5272,6 +5406,7 @@ const make = Effect.gen(function* () {
               resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
             }),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
+        ...(waitContextSignal === undefined ? {} : { contextSignal: waitContextSignal }),
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {

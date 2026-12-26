@@ -261,6 +261,7 @@ import * as MuseUsageHome from "@t3tools/provider-muse/server/MuseUsageHome";
 import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAccountReader";
 import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
 import * as UsageService from "./usage/UsageService.ts";
+import * as ThreadUsageService from "./usage/ThreadUsageService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
@@ -362,16 +363,20 @@ const layerBackground = BackgroundPolicy.layer.pipe(
   Layer.provideMerge(layerServerSettings),
 );
 
-const layerUsage = UsageService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      AntigravityUsage.layer,
-      MuseUsageHome.layer,
-      CodexUsageHistory.layer,
-      CursorUsageAccounts.layer.pipe(Layer.provide(CursorAccountReader.layer)),
-    ).pipe(Layer.provide(ProviderHostLive.layer.pipe(Layer.provide(ServerSecretStore.layer)))),
+const layerUsageReaders = Layer.mergeAll(
+  AntigravityUsage.layer,
+  MuseUsageHome.layer,
+  CodexUsageHistory.layer,
+  CursorUsageAccounts.layer.pipe(Layer.provide(CursorAccountReader.layer)),
+).pipe(Layer.provide(ProviderHostLive.layer.pipe(Layer.provide(ServerSecretStore.layer))));
+
+const layerUsage = Layer.mergeAll(
+  UsageService.layer.pipe(Layer.provide(layerUsageReaders), Layer.provide(layerServerSettings)),
+  ThreadUsageService.layer.pipe(
+    Layer.provide(layerUsageReaders),
+    Layer.provide(layerServerSettings),
+    Layer.provide(SqlitePersistence.layerConfig),
   ),
-  Layer.provide(layerServerSettings),
 );
 
 const layerResourceDiagnostics = Layer.mergeAll(

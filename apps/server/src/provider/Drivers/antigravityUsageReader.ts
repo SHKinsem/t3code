@@ -432,12 +432,14 @@ const readDatabase = Effect.fn("readDatabase")(function* (
               rememberModel(models, entry.modelId, entry.model);
           }
           return {
-            candidates: usageCandidates(
-              sessionId,
-              generations,
-              steps,
-              trajectoryTimestamp,
-              fallbackTimestamp,
+            candidates: dedupeDatabaseCandidates(
+              usageCandidates(
+                sessionId,
+                generations,
+                steps,
+                trajectoryTimestamp,
+                fallbackTimestamp,
+              ),
             ),
             models,
           };
@@ -523,11 +525,126 @@ function usageCandidates(
   return records;
 }
 
+/**
+ * Collapses duplicate generation/step candidates within a single conversation DB while keeping
+ * the union of all request keys so cross-database deduplication still links identical requests.
+ */
+function dedupeDatabaseCandidates(candidates: readonly UsageCandidate[]): UsageCandidate[] {
+  if (candidates.length <= 1) return [...candidates];
+  const identities = new Map<string, number>();
+  const groups: Array<
+    UsageCandidate & {
+      parent: number;
+      size: number;
+      owner: number;
+      mergedKeys: string[];
+      mergedKeySet: Set<string>;
+    }
+  > = [];
+  const find = (index: number): number => {
+    let root = index;
+    while (groups[root]!.parent !== root) root = groups[root]!.parent;
+    while (index !== root) {
+      const parent = groups[index]!.parent;
+      groups[index]!.parent = root;
+      index = parent;
+    }
+    return root;
+  };
+  const merge = (left: number, right: number): number => {
+    let a = find(left);
+    let b = find(right);
+    if (a === b) return a;
+    if (groups[a]!.size < groups[b]!.size) [a, b] = [b, a];
+    const target = groups[a]!;
+    const source = groups[b]!;
+    const first = target.owner < source.owner ? target : source;
+    const bestModel =
+      source.modelQuality === target.modelQuality
+        ? first
+        : source.modelQuality > target.modelQuality
+          ? source
+          : target;
+    const otherModel = bestModel === target ? source : target;
+    const bestTime =
+      source.timestampQuality > target.timestampQuality ||
+      (source.timestampQuality === target.timestampQuality &&
+        source.record.timestampMs < target.record.timestampMs)
+        ? source
+        : target;
+    const x = target.record.totals;
+    const y = source.record.totals;
+    for (const key of source.mergedKeys) {
+      if (!target.mergedKeySet.has(key)) {
+        target.mergedKeySet.add(key);
+        target.mergedKeys.push(key);
+      }
+    }
+    target.record = {
+      ...first.record,
+      model: bestModel.record.model,
+      timestampMs: bestTime.record.timestampMs,
+      totals: {
+        uncachedInputTokens: Math.max(x.uncachedInputTokens, y.uncachedInputTokens),
+        cachedInputTokens: Math.max(x.cachedInputTokens, y.cachedInputTokens),
+        cacheCreationTokens: Math.max(x.cacheCreationTokens, y.cacheCreationTokens),
+        outputTokens: Math.max(x.outputTokens, y.outputTokens),
+        reasoningTokens: Math.max(x.reasoningTokens, y.reasoningTokens),
+      },
+    };
+    target.modelId = bestModel.modelId || otherModel.modelId;
+    target.modelQuality = bestModel.modelQuality;
+    target.timestampQuality = bestTime.timestampQuality;
+    target.owner = first.owner;
+    target.size += source.size;
+    source.parent = a;
+    return a;
+  };
+
+  for (const candidate of candidates) {
+    const index = groups.length;
+    const mergedKeys = [...new Set(candidate.keys)];
+    groups.push({
+      ...candidate,
+      parent: index,
+      size: 1,
+      owner: index,
+      mergedKeys,
+      mergedKeySet: new Set(mergedKeys),
+    });
+    for (const key of mergedKeys) {
+      const existing = identities.get(key);
+      if (existing !== undefined) merge(index, existing);
+      identities.set(key, index);
+    }
+  }
+
+  const deduped: Array<{ readonly owner: number; readonly candidate: UsageCandidate }> = [];
+  for (const [index, group] of groups.entries()) {
+    if (group.parent === index) {
+      deduped.push({
+        owner: group.owner,
+        candidate: {
+          record: group.record,
+          modelId: group.modelId,
+          modelQuality: group.modelQuality,
+          keys: group.mergedKeys,
+          timestampQuality: group.timestampQuality,
+        },
+      });
+    }
+  }
+  deduped.sort((left, right) => left.owner - right.owner);
+  return deduped.map(({ candidate }) => candidate);
+}
+
 export type AntigravityDatabaseData = Effect.Success<ReturnType<typeof readDatabase>>;
 
 export interface CachedDatabase {
   readonly fingerprint: string;
   readonly data: AntigravityDatabaseData;
+  /** True for entries decoded from v3 cache: existing DBs rescan from disk; deleted DBs migrate cleanly. */
+  readonly migratedFromV3?: true;
 }
 
 export interface AntigravityUsageFile {
@@ -568,7 +685,8 @@ export const makeAntigravityUsageCache = (): AntigravityUsageCache => ({
 });
 
 export const ANTIGRAVITY_CACHE_FILE_NAME = "usage-antigravity-cache-v1.json";
-const ANTIGRAVITY_CACHE_VERSION = 3 as const;
+const ANTIGRAVITY_CACHE_VERSION = 4 as const;
+const ANTIGRAVITY_MIGRATABLE_CACHE_VERSION = 3 as const;
 
 type SerializedCandidate = readonly [
   timestampMs: number,
@@ -650,8 +768,9 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     readonly databases?: unknown;
   };
   const strings = root.strings;
+  const isV3Migration = root.version === ANTIGRAVITY_MIGRATABLE_CACHE_VERSION;
   if (
-    root.version !== ANTIGRAVITY_CACHE_VERSION ||
+    (root.version !== ANTIGRAVITY_CACHE_VERSION && !isV3Migration) ||
     !Array.isArray(strings) ||
     !strings.every((value): value is string => typeof value === "string") ||
     typeof root.databases !== "object" ||
@@ -667,7 +786,11 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     const entry = raw as Partial<SerializedDatabaseEntry>;
     if (typeof entry.f !== "string") continue;
     if (entry.n === true) {
-      databases.set(canonical, { fingerprint: entry.f, data: null });
+      databases.set(canonical, {
+        fingerprint: entry.f,
+        data: null,
+        ...(isV3Migration ? { migratedFromV3: true as const } : {}),
+      });
       continue;
     }
     if (!Array.isArray(entry.m) || !Array.isArray(entry.c)) continue;
@@ -754,7 +877,12 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
       });
     }
     if (!valid) continue;
-    databases.set(canonical, { fingerprint: entry.f, data: { candidates, models } });
+    const normalizedCandidates = isV3Migration ? dedupeDatabaseCandidates(candidates) : candidates;
+    databases.set(canonical, {
+      fingerprint: entry.f,
+      data: { candidates: normalizedCandidates, models },
+      ...(isV3Migration ? { migratedFromV3: true as const } : {}),
+    });
   }
   return databases;
 }
@@ -920,15 +1048,19 @@ async function statDatabases(discovered: readonly DiscoveredDb[]): Promise<reado
         const stat = await statFile(item.path);
         const mainPart = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
         let walPart = "-";
+        let latestMtimeMs = stat.mtimeMs;
         try {
           const wal = await statFile(`${item.path}-wal`);
           // Our own read-only open creates an empty WAL; it holds no commits, so match a missing one.
-          if (wal.size > 0) walPart = `${wal.size}:${wal.mtimeMs}:${wal.ctimeMs}`;
+          if (wal.size > 0) {
+            walPart = `${wal.size}:${wal.mtimeMs}:${wal.ctimeMs}`;
+            if (wal.mtimeMs > latestMtimeMs) latestMtimeMs = wal.mtimeMs;
+          }
         } catch {}
         results[index] = {
           ...item,
           fingerprint: `${mainPart}/${walPart}`,
-          mtimeMs: stat.mtimeMs,
+          mtimeMs: latestMtimeMs,
         };
       } catch {
         results[index] = { ...item, fingerprint: null, mtimeMs: 0 };
@@ -1151,7 +1283,20 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
         root !== undefined &&
         entry.data?.candidates.some(({ record }) => record.timestampMs >= retentionCutoffMs)
       ) {
-        retained.push({ root, canonical, data: entry.data });
+        if (entry.migratedFromV3) {
+          const migratedData: NonNullable<AntigravityDatabaseData> = {
+            candidates: dedupeDatabaseCandidates(entry.data.candidates),
+            models: entry.data.models,
+          };
+          cache.databases.set(canonical, {
+            fingerprint: entry.fingerprint,
+            data: migratedData,
+          });
+          cache.dirty = true;
+          retained.push({ root, canonical, data: migratedData });
+        } else {
+          retained.push({ root, canonical, data: entry.data });
+        }
         continue;
       }
       cache.databases.delete(canonical);
@@ -1180,7 +1325,7 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
     }
     const cached = cache?.databases.get(item.canonical);
     let data: AntigravityDatabaseData;
-    if (cached?.fingerprint === item.fingerprint) {
+    if (cached !== undefined && !cached.migratedFromV3 && cached.fingerprint === item.fingerprint) {
       data = cached.data;
     } else {
       allCacheHit = false;

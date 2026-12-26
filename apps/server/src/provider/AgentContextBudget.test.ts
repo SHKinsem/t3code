@@ -1,7 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import {
+  NodeId,
+  type OrchestrationV2Subagent,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -32,6 +38,7 @@ import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { DELEGATED_ROLE_INSTRUCTIONS, taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
@@ -40,6 +47,10 @@ import {
   CLAUDE_PROVIDER,
   makeClaudeQueryOptions,
 } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import {
+  DELEGATED_RESULT_INLINE_BYTES,
+  delegatedCompletionWakeDetail,
+} from "../orchestration-v2/Orchestrator.ts";
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
@@ -337,6 +348,55 @@ const codexAdditionalContext = () =>
     .map((entry) => entry.value)
     .join("");
 
+const delegatedWorkerProtocolPrefixBytes = () => {
+  // Measure the real worst-case injected worker protocol + role instruction + `\n\n` separators
+  // produced by `taskPrompt` (subtracting only the 1-byte placeholder task body).
+  const roles = Object.keys(DELEGATED_ROLE_INSTRUCTIONS) as ReadonlyArray<
+    keyof typeof DELEGATED_ROLE_INSTRUCTIONS
+  >;
+  return Math.max(
+    ...roles.map((role) => utf8Bytes(taskPrompt({ task: "x", role })) - utf8Bytes("x")),
+  );
+};
+
+const delegatedWakeFallbackTemplateBytes = () => {
+  // Measure two-task wake fallback overhead (prefix/label + fallback text + `\n\n` separator + guardrail suffix).
+  const now = DateTime.makeUnsafe("2026-08-01T00:00:00.000Z");
+  const makeOversizedTask = (id: string, title: string): OrchestrationV2Subagent => ({
+    id: NodeId.make(id),
+    origin: "app_owned",
+    createdBy: "agent",
+    threadId: ThreadId.make("thread:parent"),
+    runId: null,
+    parentNodeId: NodeId.make("node:root"),
+    providerThreadId: null,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    model: "gpt-5.4",
+    childThreadId: ThreadId.make(`thread:child-${id}`),
+    nativeTaskRef: null,
+    title,
+    prompt: "brief",
+    status: "completed",
+    result: "x".repeat(DELEGATED_RESULT_INLINE_BYTES + 1),
+    contextGuardrailNote:
+      "[Context guardrail: 5 runs, ~150k ctx, idle 10m, cold cache. Summarize and use freshContext: true or a new delegate_task for follow-ups]",
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+  });
+  const tasks = [
+    makeOversizedTask("task-0001", "Budget check A"),
+    makeOversizedTask("task-0002", "Budget check B"),
+  ];
+  return utf8Bytes(
+    delegatedCompletionWakeDetail(
+      tasks.map((task) => task.id),
+      tasks,
+    ),
+  );
+};
+
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
@@ -382,6 +442,8 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
               })),
           ),
         ),
+        delegatedWorkerProtocolBytes: delegatedWorkerProtocolPrefixBytes(),
+        delegatedWakeFallbackTemplateBytes: delegatedWakeFallbackTemplateBytes(),
       };
 
       expect(
@@ -389,5 +451,45 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
       ).toEqual(budget);
     }),
+  );
+
+  it.effect(
+    "delegatedCompletionWakeDetail accounts for prefixes, separators, fallback entries, and guardrails within DELEGATED_RESULT_INLINE_BYTES",
+    () =>
+      Effect.sync(() => {
+        const now = DateTime.makeUnsafe("2026-08-01T00:00:00.000Z");
+        const makeTask = (id: string, result: string): OrchestrationV2Subagent => ({
+          id: NodeId.make(id),
+          origin: "app_owned",
+          createdBy: "agent",
+          threadId: ThreadId.make("thread:parent"),
+          runId: null,
+          parentNodeId: NodeId.make("node:root"),
+          providerThreadId: null,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          model: "gpt-5.4",
+          childThreadId: ThreadId.make(`thread:child-${id}`),
+          nativeTaskRef: null,
+          title: `Worker ${id}`,
+          prompt: "brief",
+          status: "completed",
+          result,
+          contextGuardrailNote:
+            "[Context guardrail: 5 runs, ~130k ctx. Summarize and use freshContext: true or a new delegate_task for follow-ups]",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        });
+        // Task 1 would barely fit alone, leaving room for Task 2's fallback + `\n\n` separator ONLY
+        // if fallback/separator overhead is reserved upfront.
+        const task1 = makeTask("task-a", "a".repeat(15_200));
+        const task2 = makeTask("task-b", "b".repeat(5_000));
+        const combined = delegatedCompletionWakeDetail([task1.id, task2.id], [task1, task2]);
+        expect(utf8Bytes(combined)).toBeLessThanOrEqual(DELEGATED_RESULT_INLINE_BYTES);
+        expect(combined).toContain("a".repeat(100));
+        expect(combined).toContain("Use task_status with taskId task-b");
+        expect(combined).toContain("[Context guardrail: 5 runs, ~130k ctx.");
+      }),
   );
 });

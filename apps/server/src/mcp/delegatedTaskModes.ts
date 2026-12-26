@@ -154,6 +154,7 @@ const workerProtocol = [
   "只做分配给你的部分。拆解与用户原意冲突时以原意为准，有歧义先澄清。",
   "需用户拍板或做选择时，同轮必须真正调用提问卡片工具（ask_question / AskUserQuestion / request_user_input），严禁只写「请选一下：」或纯文本 A/B/C 选项后结束（仅当无提问卡片工具时用简短纯文本说明），让选项卡回到 Coordinator。",
   "执行可能耗时的非 daemon 命令时显式设置合理唤醒超时（如 NotificationTimeoutSeconds），避免无超时静默等待。",
+  "大段编译日志、全量测试输出或整份大文件不要直接灌入上下文：先重定向到临时文件或切片读取，仅在上下文保留头尾摘要、关键报错与文件路径/行号。",
   "默认首行用一句中文纯文本概括用户能看到的结果，供看板展示。随后依次写「用户可见变化」（前后差异）、「偏差与未测盲区」、「技术附录」（文件、提交、验证结果）。",
 ].join("\n");
 
@@ -165,6 +166,10 @@ const roleInstructions = {
   design: "围绕用户流程给出方案，覆盖关键状态、可访问性和取舍。",
   general: "按目标交付，核实关键结论，说明必要假设。",
 } satisfies Record<OrchestratorMcpTaskRole, string>;
+
+export const DELEGATED_WORKER_PROTOCOL = workerProtocol;
+export const DELEGATED_ROLE_INSTRUCTIONS: Readonly<Record<OrchestratorMcpTaskRole, string>> =
+  roleInstructions;
 
 // Keep all task-specific text after the shared and per-role cache prefixes.
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput, context = ""): string {

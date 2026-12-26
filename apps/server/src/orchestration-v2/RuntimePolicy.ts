@@ -194,6 +194,7 @@ export const layerFromProjectStore: Layer.Layer<
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
+          projectId: input.thread.projectId,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(coordinatorReadOnly ? { coordinatorReadOnly: true } : {}),
         };

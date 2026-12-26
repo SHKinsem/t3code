@@ -1025,3 +1025,113 @@ it.effect("requires provider management to send /logout through chat", () =>
     ]);
   }).pipe(Effect.scoped),
 );
+
+it.effect(
+  "requires both orchestration:read and diagnostics:read for server.getThreadUsageSummary",
+  () =>
+    Effect.gen(function* () {
+      const tested = [
+        ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
+        WS_METHODS.serverGetThreadUsageSummary,
+      ] as const;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+            !(tested as ReadonlyArray<string>).includes(tag),
+        ),
+      );
+      const handled: Array<string> = [];
+      const emptySummary = {
+        readAt: "2026-08-01T00:00:00.000Z" as never,
+        sinceAt: null,
+        untilAt: null,
+        totals: {
+          totalInputTokens: 0 as never,
+          cachedInputTokens: 0 as never,
+          uncachedInputTokens: 0 as never,
+          cacheCreationTokens: 0 as never,
+          outputTokens: 0 as never,
+          reasoningTokens: 0 as never,
+          cacheHitRatio: null,
+          turns: 0 as never,
+          zeroCacheTurns: 0 as never,
+          compactions: 0 as never,
+          compactionTokensSaved: 0 as never,
+        },
+        byRole: [],
+        byProviderModel: [],
+        sessions: [],
+        totalSessions: 0 as never,
+      };
+      const handlers = Layer.mergeAll(
+        group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, () =>
+          Effect.sync(() => {
+            handled.push("titles");
+            return { titles: {} };
+          }),
+        ),
+        group.toLayerHandler(WS_METHODS.serverGetThreadUsageSummary, () =>
+          Effect.sync(() => {
+            handled.push("threadUsage");
+            return emptySummary;
+          }),
+        ),
+      );
+
+      // Diagnostics-only caller is blocked from reading thread titles and thread usage alike.
+      const diagnosticsOnly = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthDiagnosticsReadScope]))),
+      );
+      expect(
+        yield* diagnosticsOnly[ORCHESTRATION_V2_WS_METHODS.getThreadTitles]({
+          threadIds: [ThreadId.make("thread-secret")],
+        }).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationReadScope,
+      });
+      expect(
+        yield* diagnosticsOnly[WS_METHODS.serverGetThreadUsageSummary]({}).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationReadScope,
+      });
+
+      // Read-only MCP / orchestration-only caller lacks diagnostics:read.
+      const readOnlyMcp = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(handlers, RpcAuthorization.layer([...mcpClientScopes("read-only")])),
+        ),
+      );
+      expect(
+        yield* readOnlyMcp[WS_METHODS.serverGetThreadUsageSummary]({}).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthDiagnosticsReadScope,
+      });
+
+      // Guest / unprivileged session with no scopes cannot read thread usage.
+      const guest = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([]))),
+      );
+      expect(
+        yield* guest[WS_METHODS.serverGetThreadUsageSummary]({}).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationReadScope,
+      });
+      expect(handled).toEqual([]);
+
+      // Only a session holding both scopes reaches the handler.
+      const authorized = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(
+            handlers,
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthDiagnosticsReadScope]),
+          ),
+        ),
+      );
+      expect((yield* authorized[WS_METHODS.serverGetThreadUsageSummary]({})).totalSessions).toBe(0);
+      expect(handled).toEqual(["threadUsage"]);
+    }).pipe(Effect.scoped),
+);

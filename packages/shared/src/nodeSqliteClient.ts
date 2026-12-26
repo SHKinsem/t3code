@@ -657,34 +657,38 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         return request({ sql, params: params ?? [], cached: false, values: true, raw: false });
       },
       executeUnprepared(sql, params, rowTransform) {
-        // Read snapshots need deferred BEGIN; readonly connections reject IMMEDIATE and EXCLUSIVE.
-        const statement = readOnly && /^\s*BEGIN\b/i.test(sql) ? "BEGIN" : sql;
-        const effect = Effect.suspend(() => {
-          if (!readOnly && /^SAVEPOINT effect_sql_\d+$/.test(statement)) {
-            pendingSavepoints.push(statement);
-            return Effect.succeed([]);
-          }
-          const rollback = /^ROLLBACK TO SAVEPOINT (effect_sql_\d+)$/.exec(statement);
-          if (rollback !== null) {
-            const pending = pendingSavepoints.lastIndexOf(`SAVEPOINT ${rollback[1]}`);
-            if (pending !== -1) {
-              pendingSavepoints.splice(pending);
+        return Effect.withFiber((fiber) => {
+          // Read snapshots need deferred BEGIN; readonly connections reject IMMEDIATE and EXCLUSIVE,
+          // and fallback reads under NodeSqliteClient.readOnly must not acquire a write lock.
+          const isReadOnly = readOnly || Context.get(fiber.context, ReadOnly) !== undefined;
+          const statement = isReadOnly && /^\s*BEGIN\b/i.test(sql) ? "BEGIN" : sql;
+          const effect = Effect.suspend(() => {
+            if (!readOnly && /^SAVEPOINT effect_sql_\d+$/.test(statement)) {
+              pendingSavepoints.push(statement);
               return Effect.succeed([]);
             }
-          }
-          if (statement === "COMMIT" || statement === "ROLLBACK") pendingSavepoints.length = 0;
-          return quietRollback(
-            statement,
-            request({
-              sql: statement,
-              params: params ?? [],
-              cached: false,
-              values: false,
-              raw: false,
-            }),
-          );
+            const rollback = /^ROLLBACK TO SAVEPOINT (effect_sql_\d+)$/.exec(statement);
+            if (rollback !== null) {
+              const pending = pendingSavepoints.lastIndexOf(`SAVEPOINT ${rollback[1]}`);
+              if (pending !== -1) {
+                pendingSavepoints.splice(pending);
+                return Effect.succeed([]);
+              }
+            }
+            if (statement === "COMMIT" || statement === "ROLLBACK") pendingSavepoints.length = 0;
+            return quietRollback(
+              statement,
+              request({
+                sql: statement,
+                params: params ?? [],
+                cached: false,
+                values: false,
+                raw: false,
+              }),
+            );
+          });
+          return rowTransform ? Effect.map(effect, rowTransform) : effect;
         });
-        return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
       executeStream(_sql, _params) {
         return Stream.die(new UnsupportedNodeSqliteOperationError());
@@ -1088,11 +1092,18 @@ const make = Effect.fn("makeWithDatabase")(function* (
         );
       },
       executeUnprepared(sql, params, rowTransform) {
-        const effect = quietRollback(
-          sql,
-          prepare(sql).pipe(Effect.flatMap((statement) => runStatement(statement, params ?? []))),
-        );
-        return rowTransform ? Effect.map(effect, rowTransform) : effect;
+        return Effect.withFiber((fiber) => {
+          const isReadOnly =
+            options.readonly === true || Context.get(fiber.context, ReadOnly) !== undefined;
+          const statement = isReadOnly && /^\s*BEGIN\b/i.test(sql) ? "BEGIN" : sql;
+          const effect = quietRollback(
+            statement,
+            prepare(statement).pipe(
+              Effect.flatMap((prepared) => runStatement(prepared, params ?? [])),
+            ),
+          );
+          return rowTransform ? Effect.map(effect, rowTransform) : effect;
+        });
       },
       executeStream(_sql, _params) {
         return Stream.die(new UnsupportedNodeSqliteOperationError());

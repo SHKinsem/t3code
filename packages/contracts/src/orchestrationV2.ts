@@ -1169,6 +1169,30 @@ export const OrchestrationV2WorkflowRunHandles = Schema.Struct({
 });
 export type OrchestrationV2WorkflowRunHandles = typeof OrchestrationV2WorkflowRunHandles.Type;
 
+export const ThreadContextCacheState = Schema.Literals(["warm", "cold", "unknown"]);
+export type ThreadContextCacheState = typeof ThreadContextCacheState.Type;
+
+export const ThreadContextRolloverReason = Schema.Literals([
+  "cold_large_context",
+  "large_context",
+  "hot_run_count",
+]);
+export type ThreadContextRolloverReason = typeof ThreadContextRolloverReason.Type;
+
+export const OrchestrationV2ThreadContextSignal = Schema.Struct({
+  /** Non-rolled-back runs executed on the current uncompacted provider session boundary. */
+  runsOnSession: NonNegativeInt,
+  /** Latest reported context token footprint on the active provider thread, or null if unknown. */
+  usedTokens: Schema.NullOr(NonNegativeInt),
+  /** Seconds since the latest completed run on this session, 0 while active, or null if none. */
+  idleSeconds: Schema.NullOr(NonNegativeInt),
+  cacheState: ThreadContextCacheState,
+  /** Soft baton-pass triggers hit (advisory only; never blocks calls). */
+  rolloverReasons: Schema.Array(ThreadContextRolloverReason),
+  advisory: Schema.optional(TrimmedNonEmptyString),
+});
+export type OrchestrationV2ThreadContextSignal = typeof OrchestrationV2ThreadContextSignal.Type;
+
 export const OrchestrationV2SubagentWorkflow = Schema.Struct({
   name: Schema.optional(TrimmedNonEmptyString),
   runHandles: Schema.optional(OrchestrationV2WorkflowRunHandles),
@@ -1278,6 +1302,10 @@ export const OrchestrationV2Subagent = Schema.Struct({
   progress: Schema.optional(Schema.String),
   watchdog: Schema.optional(Schema.NullOr(OrchestrationV2ThreadWatchdog)),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
+  /** Soft baton-pass cue when the child thread crossed run-count or context-size guardrails. */
+  contextGuardrailNote: Schema.optional(TrimmedNonEmptyString),
+  /** Latest context-load signal computed on the child's executing environment. */
+  contextSignal: Schema.optional(OrchestrationV2ThreadContextSignal),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -4448,6 +4476,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
     stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+    /** Context-load signal computed on the executing peer; omitted by older peers. */
+    contextSignal: Schema.optional(OrchestrationV2ThreadContextSignal),
+    /** Compact guardrail suffix derived from `contextSignal` for parent wake notices. */
+    contextGuardrailNote: Schema.optional(TrimmedNonEmptyString),
   }),
   /**
    * Owes a stop to the thread there of a remote task that already has its result, as Stop on
