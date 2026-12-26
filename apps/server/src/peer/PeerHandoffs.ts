@@ -9,6 +9,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type PeerChannelInput,
   type PeerChannelResult,
+  type PeerLinkError,
   type ProjectId,
   type RunId,
   type ThreadId,
@@ -34,6 +35,13 @@ import * as PeerForwarding from "./PeerForwarding.ts";
 export { denied };
 
 type Thread = OrchestrationV2ThreadProjection["thread"];
+interface Subscription {
+  coordinator: ThreadId;
+  environment: EnvironmentId;
+  target: ThreadId;
+  cursor: number;
+}
+
 interface Pending {
   requestId: string;
   projectId: ProjectId;
@@ -179,7 +187,6 @@ export const make = Effect.gen(function* () {
         environmentId,
       );
     }
-    yield* sql`UPDATE peer_rounds SET pending=0 WHERE request_id=${job.requestId}`;
     return true;
   });
 
@@ -188,7 +195,21 @@ export const make = Effect.gen(function* () {
       if (watching.has(job.requestId)) return Effect.void;
       watching.add(job.requestId);
       return follow(job, here).pipe(
+        Effect.catchIf(
+          (error) =>
+            error._tag === "ThreadManagementThreadNotFoundError" ||
+            error._tag === "ThreadManagementThreadArchivedError" ||
+            error._tag === "ThreadManagementRunNotFoundError" ||
+            (error._tag === "PeerLinkError" && error.reason === "unknown_link") ||
+            (error._tag === "OrchestratorMcpFailure" &&
+              (error.code === "thread_not_found" ||
+                error.code === "run_not_found" ||
+                error.code === "capability_denied" ||
+                error.code === "invalid_request")),
+          () => Effect.succeed(true),
+        ),
         Effect.repeat({ while: (done) => !done, schedule: Schedule.spaced("1 second") }),
+        Effect.andThen(sql`UPDATE peer_rounds SET pending=0 WHERE request_id=${job.requestId}`),
         Effect.retry({ times: 3, schedule: Schedule.exponential("2 seconds") }),
         Effect.ignoreCause({ log: true }),
         Effect.ensuring(Effect.sync(() => watching.delete(job.requestId))),
@@ -247,11 +268,13 @@ export const make = Effect.gen(function* () {
   // including after their original delegated tasks have settled.
   const pull = Effect.fn("PeerHandoffs.pull")(function* (
     here: EnvironmentId,
-    coordinator: ThreadId,
-    environment: EnvironmentId,
-    target: ThreadId,
-    cursor: number,
+    { coordinator, environment, target, cursor }: Subscription,
+    resolve: Effect.Effect<PeerLinks.ResolvedPeerLink, PeerLinkError> = links.resolve(environment),
   ) {
+    const unsubscribe =
+      sql`DELETE FROM peer_subscriptions WHERE coordinator=${coordinator} AND environment=${environment} AND target=${target}`.pipe(
+        Effect.asVoid,
+      );
     const owner = yield* threads.getThreadShell(coordinator);
     if (
       !owner ||
@@ -263,35 +286,48 @@ export const make = Effect.gen(function* () {
           ?.displayName,
       )
     )
-      return;
-    if (
-      links.disabled !== undefined ||
-      !(yield* links.resolve(environment)).capabilities.peerActivity
-    )
-      return;
-    const result = yield* forwarding.readThread(
-      {
-        environmentId: here,
-        requestNamespace: `peer-home:${coordinator}`,
-        issuedAt: 0,
-        client: undefined,
-        capabilities: new Set(["orchestration"]),
-        thread: {
-          threadId: coordinator,
-          providerInstanceId: owner.providerInstanceId,
-          providerSessionId: `peer-home:${target}`,
-        },
-      },
-      environment,
-      { threadId: target, limit: 1, runLimit: 1, maxCharsPerItem: 1, peerCursor: cursor },
+      return yield* unsubscribe;
+    if (links.disabled !== undefined) return;
+    const resolved = yield* resolve.pipe(
+      Effect.catchIf(
+        (error) => error.reason === "unknown_link",
+        () => unsubscribe,
+      ),
     );
+    if (!resolved || !resolved.capabilities.peerActivity) return;
+    const result = yield* forwarding
+      .readThread(
+        {
+          environmentId: here,
+          requestNamespace: `peer-home:${coordinator}`,
+          issuedAt: 0,
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          thread: {
+            threadId: coordinator,
+            providerInstanceId: owner.providerInstanceId,
+            providerSessionId: `peer-home:${target}`,
+          },
+        },
+        environment,
+        { threadId: target, limit: 1, runLimit: 1, maxCharsPerItem: 1, peerCursor: cursor },
+        { resolved },
+      )
+      .pipe(
+        Effect.catchIf(
+          (error) => error.code === "thread_not_found",
+          () => unsubscribe,
+        ),
+      );
+    if (!result) return;
     if (
+      result.thread.archived ||
       result.thread.threadId !== target ||
       result.thread.delegatedFrom?.environmentId !== here ||
       result.thread.delegatedFrom.threadId !== coordinator ||
       result.thread.delegatedFrom.projectId !== owner.projectId
     )
-      return;
+      return yield* unsubscribe;
     const source = PeerActivity.sourceLink(environment, target);
     for (const item of result.peerUpdates ?? []) {
       yield* sql`INSERT OR IGNORE INTO peer_inbox(project_id,source,message_id,body) VALUES(${owner.projectId},${source},${item.messageId},${containsSensitiveToolOutput(item.body) ? "[sensitive content withheld]" : item.body})`;
@@ -317,22 +353,23 @@ export const make = Effect.gen(function* () {
     environment: EnvironmentId,
     target: ThreadId,
   ) {
-    const [row] = yield* sql<{
-      cursor: number;
-    }>`SELECT cursor FROM peer_subscriptions WHERE coordinator=${coordinator} AND environment=${environment} AND target=${target}`;
-    if (row) yield* pull(here, coordinator, environment, target, row.cursor);
+    const [row] =
+      yield* sql<Subscription>`SELECT * FROM peer_subscriptions WHERE coordinator=${coordinator} AND environment=${environment} AND target=${target}`;
+    if (row) yield* pull(here, row);
   });
   const sync = Effect.fn("PeerHandoffs.sync")(function* (here: EnvironmentId) {
-    const rows = yield* sql<{
-      coordinator: ThreadId;
-      environment: EnvironmentId;
-      target: ThreadId;
-      cursor: number;
-    }>`SELECT * FROM peer_subscriptions`;
+    const rows = yield* sql<Subscription>`SELECT * FROM peer_subscriptions`;
+    const routes = new Map<
+      EnvironmentId,
+      Effect.Effect<PeerLinks.ResolvedPeerLink, PeerLinkError>
+    >();
+    for (const { environment } of rows) {
+      if (!routes.has(environment))
+        routes.set(environment, yield* Effect.cached(links.resolve(environment)));
+    }
     yield* Effect.forEach(
       rows,
-      (row) =>
-        pull(here, row.coordinator, row.environment, row.target, row.cursor).pipe(Effect.ignore),
+      (row) => pull(here, row, routes.get(row.environment)).pipe(Effect.ignore),
       { concurrency: 3, discard: true },
     );
   });
@@ -384,6 +421,33 @@ export const make = Effect.gen(function* () {
       yield* notice(coordinator, `pause:${id}:${round}`, summary, sender.id, "");
   }, Effect.mapError(unavailable));
 
+  // Both admission and extension use the same live projection, including rollbacks after delivery.
+  const budget = Effect.fn("PeerHandoffs.budget")(function* (id: string, projectId: ProjectId) {
+    const limits = resolveProjectSettings(yield* settings.getSettings, projectId).settings
+      .peerRounds;
+    const [channel] = yield* sql<{ state: string; extra: number; used: number }>`
+      SELECT c.state,c.extra,
+        (SELECT count(*) FROM peer_rounds r
+         LEFT JOIN orchestration_v2_projection_runs run
+           ON c.other_env='' AND run.thread_id=r.target AND run.run_id=r.run_id
+         WHERE r.channel=c.id AND (run.status IS NULL OR run.status NOT IN ('rolled_back','cancelled','failed')
+           OR (run.status='cancelled' AND (run.payload_json->>'$.startedAt' IS NOT NULL
+             OR run.payload_json->>'$.restartContinuationOfRunId' IS NOT NULL))))
+        + CASE WHEN c.other_env='' THEN 0 ELSE (
+          SELECT count(*) FROM orchestration_v2_projection_messages m
+          JOIN orchestration_v2_projection_threads t ON t.thread_id=m.thread_id
+          LEFT JOIN orchestration_v2_projection_runs run ON run.run_id=m.run_id AND run.thread_id=m.thread_id
+          WHERE m.thread_id=c.local_thread AND m.role='user'
+            AND m.payload_json->>'$.linkedSender.threadId'=c.other_thread
+            AND m.payload_json->>'$.linkedSender.environmentId'=c.other_env
+            AND (t.payload_json->>'$.delegatedFrom.threadId' IS NOT c.other_thread
+              OR t.payload_json->>'$.delegatedFrom.environmentId' IS NOT c.other_env)
+            AND (run.status IS NULL OR run.status NOT IN ('rolled_back','cancelled','failed'))
+        ) END AS used
+      FROM peer_channels c WHERE c.id=${id} AND c.project_id=${projectId}`;
+    return channel && { ...channel, limits };
+  }, Effect.mapError(unavailable));
+
   const send = Effect.fn("PeerHandoffs.send")(function* <R>(
     scope: McpInvocationScope,
     sender: Pick<Thread, "id" | "projectId" | "lineage" | "delegatedFrom">,
@@ -409,39 +473,15 @@ export const make = Effect.gen(function* () {
         );
         if (prior)
           return yield* deliver(prior.warning).pipe(
-            Effect.map((sent) =>
-              sent.delivery === "steered"
-                ? sent
-                : { ...sent, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT },
-            ),
+            Effect.map((sent) => ({ ...sent, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT })),
           );
-        const limits = resolveProjectSettings(
-          yield* settings.getSettings.pipe(Effect.mapError(unavailable)),
-          projectId,
-        ).settings.peerRounds;
         yield* sql`INSERT OR IGNORE INTO peer_channels(id,project_id,local_thread,other_thread,other_env)
         VALUES(${id},${projectId},${sender.id},${target},${env})`.pipe(
           Effect.mapError(unavailable),
         );
-        const [channel] = yield* sql<{
-          state: string;
-          extra: number;
-          round: number;
-        }>`SELECT state,extra,
-        (SELECT count(*) FROM peer_rounds WHERE channel=${id}) AS round FROM peer_channels WHERE id=${id}`.pipe(
-          Effect.mapError(unavailable),
-        );
+        const channel = yield* budget(id, projectId);
         if (!channel) return yield* unavailable();
-        const incoming = env
-          ? ((yield* sql<{
-              n: number;
-            }>`SELECT count(*) AS n FROM orchestration_v2_projection_messages
-        WHERE thread_id=${sender.id} AND role='user' AND payload_json->>'$.linkedSender.threadId'=${target}
-        AND payload_json->>'$.linkedSender.environmentId'=${env}`.pipe(
-              Effect.mapError(unavailable),
-            ))[0]?.n ?? 0)
-          : 0;
-        const used = channel.round + incoming;
+        const { used, limits } = channel;
         if (channel.state !== "open" || used >= limits.limit + channel.extra) {
           if (channel.state === "open") yield* pause(id, sender, target, used, env);
           return yield* new OrchestratorMcpFailure({
@@ -454,22 +494,25 @@ export const make = Effect.gen(function* () {
             ? `\n\n[T3 Code] 已往来 ${used + 1} 轮，请收窄范围，聚焦核心问题，准备收口。`
             : "";
         const sent = yield* deliver(warning);
-        const pending = sent.delivery !== "steered";
-        yield* sql`INSERT OR IGNORE INTO peer_rounds VALUES(${requestId},${id},${sender.id},${target},${sent.runId},${warning},${excerpt(text)},${pending ? 1 : 0})`.pipe(
+        // Several steers can share a run. Keep each round but persist only one callback.
+        const [round] = yield* sql<{ pending: number }>`INSERT OR IGNORE INTO peer_rounds
+          VALUES(${requestId},${id},${sender.id},${target},${sent.runId},${warning},${excerpt(text)},
+            NOT EXISTS(SELECT 1 FROM peer_rounds WHERE channel=${id} AND sender=${sender.id}
+              AND target=${target} AND run_id=${sent.runId} AND pending=1)) RETURNING pending`.pipe(
           Effect.mapError(unavailable),
         );
-        if (!pending) return sent;
-        yield* watch(
-          {
-            requestId,
-            projectId,
-            sender: sender.id,
-            target,
-            environmentId: env,
-            runId: sent.runId,
-          },
-          scope.environmentId,
-        );
+        if (round?.pending)
+          yield* watch(
+            {
+              requestId,
+              projectId,
+              sender: sender.id,
+              target,
+              environmentId: env,
+              runId: sent.runId,
+            },
+            scope.environmentId,
+          );
         return { ...sent, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
       }),
     );
@@ -503,6 +546,8 @@ export const make = Effect.gen(function* () {
       const caller = yield* threads.getThreadShell(who).pipe(Effect.mapError(unavailable));
       if (
         !caller ||
+        caller.deletedAt !== null ||
+        caller.archivedAt !== null ||
         caller.projectId !== target.projectId ||
         !isCoordinatorThread(
           caller,
@@ -513,14 +558,30 @@ export const make = Effect.gen(function* () {
       )
         return yield* denied;
     }
-    const state = action === "close" ? "closed" : "open";
-    const rows = yield* sql`UPDATE peer_channels SET extra=extra+${rounds ?? 0},state=${state}
-      WHERE id=${chainId} AND project_id=${target.projectId} AND state='paused' AND (local_thread=${threadId} OR other_thread=${threadId})
-      AND home IS ${home ?? null} AND (coordinator=${who} OR coordinator IS NULL) RETURNING id`.pipe(
-      Effect.mapError(unavailable),
+    return yield* locks.withLock(
+      chainId,
+      Effect.gen(function* () {
+        const channel = yield* budget(chainId, target.projectId);
+        if (!channel || channel.state !== "paused") return yield* denied;
+        const { used, limits } = channel;
+        const state = action === "close" ? "closed" : "open";
+        const extra =
+          rounds === undefined
+            ? channel.extra
+            : Math.max(channel.extra, used - limits.limit) + rounds;
+        const rows = yield* sql`UPDATE peer_channels SET extra=${extra},state=${state}
+        WHERE id=${chainId} AND project_id=${target.projectId} AND state='paused'
+        AND (local_thread=${threadId} OR (other_env='' AND other_thread=${threadId}))
+        AND home IS ${home ?? null} AND (home IS NULL OR coordinator=${who}) RETURNING id`.pipe(
+          Effect.mapError(unavailable),
+        );
+        if (!rows.length) return yield* denied;
+        return {
+          state,
+          remaining: state === "closed" ? 0 : limits.limit + extra - used,
+        } satisfies PeerChannelResult;
+      }),
     );
-    if (!rows.length) return yield* denied;
-    return { state, remaining: rounds ?? 0 };
   });
   const owns = Effect.fn("PeerHandoffs.owns")(function* (
     sender: ThreadId,

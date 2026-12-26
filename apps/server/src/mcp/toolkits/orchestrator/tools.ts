@@ -299,6 +299,7 @@ const PeerChannelTool = Tool.make("t3_peer_channel", {
   dependencies: sendDependencies,
 })
   .annotate(Tool.Title, "Decide a peer channel")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.coordinatorOrPeer)
   .annotate(Tool.Destructive, true);
 
 const ThreadSendTool = Tool.make("t3_thread_send", {

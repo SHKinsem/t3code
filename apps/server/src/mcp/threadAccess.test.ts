@@ -177,6 +177,28 @@ it.effect(
       const sql = yield* SqlClient.SqlClient;
       yield* sql`DELETE FROM thread_short_refs`;
       const refs = yield* ThreadShortRefs.make;
+      const foreignId = ThreadId.make("thread:private");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:foreign"),
+        threadId: foreignId,
+        projectId: ProjectId.make("other"),
+        title: "private",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* sql`DELETE FROM thread_short_refs WHERE project_id='other'`;
+      const foreign = { threadId: `t3://other/${threadCode(scope.environmentId, foreignId)}` };
+      expect(
+        (yield* Effect.flip(Effect.asVoid(refs.expand(scope, "t3_thread_read", foreign, true))))
+          .code,
+      ).toBe("capability_denied");
+      expect(yield* sql`SELECT * FROM thread_short_refs WHERE project_id='other'`).toEqual([]);
       const oldCode = threadCode(client.environmentId, bareId).slice(0, 6);
       expect(yield* refs.expand(client, "t3_thread_read", { threadId: oldCode }, true)).toEqual({
         threadId: bareId,
@@ -198,6 +220,18 @@ it.effect(
         link: `t3://${code.slice(0, 6)}`,
         remoteChild: { threadId: code.slice(0, 6) },
       });
+      const mapped = "thread:mapped-review";
+      const mappedCode = threadCode(environmentId, mapped).slice(0, 6);
+      expect(
+        yield* refs.compact(
+          scope,
+          "t3_thread_search",
+          { environmentId },
+          {
+            matches: [{ projectId: "mapped-project", threadId: mapped, link: "old" }],
+          },
+        ),
+      ).toMatchObject({ matches: [{ threadId: mappedCode, link: `t3://${mappedCode}` }] });
       const restarted = yield* ThreadShortRefs.make;
       const localCode = threadCode(scope.environmentId, bareId).slice(0, 6);
       expect(
@@ -205,6 +239,7 @@ it.effect(
       ).toEqual({ threadId: bareId });
       const expand = (threadId: string) =>
         restarted.expand(scope, "t3_thread_send", { threadId }, true);
+      expect(yield* expand(mappedCode)).toEqual({ environmentId, threadId: mapped });
       expect(yield* expand(code.slice(0, 6))).toEqual({ environmentId, threadId: id });
       expect(yield* expand(`[child](t3-thread://v2/peer/${id})`)).toEqual({
         environmentId,
@@ -217,7 +252,7 @@ it.effect(
       });
       expect(
         (yield* Effect.flip(Effect.asVoid(expand(`t3://other/${code.slice(0, 6)}`)))).code,
-      ).toBe("thread_not_found");
+      ).toBe("capability_denied");
       const read = (visible: boolean, linked: boolean) =>
         ThreadShortRefs.readThreadCodes(
           sql,

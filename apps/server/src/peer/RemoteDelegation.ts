@@ -13,7 +13,6 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpThreadContextSignal,
-  type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadWaitResult,
@@ -142,7 +141,7 @@ export class RemoteDelegation extends Context.Service<
       scope: McpInvocationContext.McpInvocationScope,
       environmentId: EnvironmentId,
       threadId: ThreadId,
-      read?: OrchestratorMcpThreadReadResult,
+      options?: PeerForwarding.PeerForwardingCallOptions,
     ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
     /** Whether a linked environment is currently reachable, without waking it. */
     readonly checkEnvironment: (environmentId: EnvironmentId) => Effect.Effect<{
@@ -499,15 +498,14 @@ const make = Effect.gen(function* () {
 
   const checkProject: RemoteDelegation["Service"]["checkProject"] = Effect.fn(
     "RemoteDelegation.checkProject",
-  )(function* (scope, environmentId, threadId, read) {
+  )(function* (scope, environmentId, threadId, options) {
     if (!scope.thread) return false;
     const { thread } = yield* threads
       .getThreadRecords(scope.thread.threadId, [])
       .pipe(Effect.mapError(() => PeerHandoffs.denied));
     if (yield* peers.owns(thread.id, environmentId, threadId)) return true;
-    const remote =
-      read?.thread ??
-      (yield* forwarding.readThread(
+    const { thread: remote } = yield* forwarding
+      .readThread(
         scope,
         environmentId,
         {
@@ -516,8 +514,13 @@ const make = Effect.gen(function* () {
           runLimit: 1,
           maxCharsPerItem: 1,
         },
-        { wakeIfUnreachable: true },
-      )).thread;
+        options,
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error.code === "thread_not_found" ? PeerHandoffs.denied : error,
+        ),
+      );
     if (remote.threadId !== threadId) return yield* PeerHandoffs.denied;
     const origin = remote.delegatedFrom;
     if (origin?.environmentId === hereId && origin.projectId === thread.projectId) return false;

@@ -3,6 +3,7 @@ import {
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  type ProjectId,
   type ProviderInteractionMode,
   type RunId,
   type RuntimeMode,
@@ -27,6 +28,7 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -506,6 +508,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const delegation = yield* Effect.serviceOption(RemoteDelegation.RemoteDelegation);
   const db = yield* Effect.serviceOption(SqlClient.SqlClient);
   const refs = Option.isSome(db)
     ? yield* ThreadShortRefs.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
@@ -546,6 +549,31 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         const prepared =
           (before === undefined ? undefined : yield* before(params, target)) ?? params;
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
+        // The receiving link has no local caller project. Check both ends of transfers here.
+        // Send needs ownership for follow-up tracking, and channel decisions require ownership.
+        const { threadId, targetThreadId, projectId } = prepared as {
+          threadId?: ThreadId;
+          targetThreadId?: ThreadId;
+          projectId?: ProjectId;
+        };
+        let checkedInput = prepared;
+        if (scope.thread && name !== "t3_thread_send" && name !== "t3_peer_channel") {
+          for (const id of [threadId, targetThreadId]) {
+            if (id === undefined) continue;
+            if (Option.isNone(delegation)) return yield* peerProjectDenied;
+            yield* delegation.value.checkProject(scope, target, id);
+          }
+          if (
+            name === "t3_thread_search" ||
+            (name === "t3_thread_launch" && projectId !== undefined)
+          ) {
+            if (Option.isNone(delegation)) return yield* peerProjectDenied;
+            checkedInput = {
+              ...prepared,
+              projectId: yield* delegation.value.peerProject(scope, target, projectId),
+            };
+          }
+        }
         const forward = (input: object) =>
           forwarding.value.call(
             scope,
@@ -558,8 +586,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             { wakeIfUnreachable: !PeerForwarding.isPassiveProbeTool(tool.name) },
           );
         return forwarded === undefined
-          ? yield* forward(prepared)
-          : yield* forwarded(prepared, target, forward);
+          ? yield* forward(checkedInput)
+          : yield* forwarded(checkedInput, target, forward);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.

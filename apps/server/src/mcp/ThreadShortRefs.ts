@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import { peerProjectDenied } from "./threadAccess.ts";
 
 interface Ref {
   readonly projectId: string;
@@ -212,8 +213,10 @@ export const make = Effect.gen(function* () {
       (yield* projectOf(value)) !== undefined
     )
       return undefined;
-    const projectId =
-      short.projectId ?? (scope.thread && (yield* projectOf(scope.thread.threadId)));
+    const callerProject = scope.thread && (yield* projectOf(scope.thread.threadId));
+    if (scope.thread && short.projectId !== undefined && short.projectId !== callerProject)
+      return yield* peerProjectDenied;
+    const projectId = short.projectId ?? callerProject;
     if (projectId === undefined && scope.thread === undefined) {
       if (explicit !== undefined && explicit !== scope.environmentId) return undefined;
       yield* seedProject(undefined, scope.environmentId);
@@ -384,7 +387,9 @@ export const make = Effect.gen(function* () {
     const item = (raw: unknown) => {
       if (!record(raw)) return raw;
       const row = { ...raw };
-      const project = typeof row.projectId === "string" ? row.projectId : current;
+      // Remote projects can have different IDs. The caller resolves codes in its local namespace.
+      const project =
+        env === scope.environmentId && typeof row.projectId === "string" ? row.projectId : current;
       add(row, "threadId", project, env, "link" in row ? row : undefined);
       add(row, "parentThreadId", project, env);
       return row;
@@ -401,17 +406,11 @@ export const make = Effect.gen(function* () {
     else if (Array.isArray(result.matches)) output.matches = result.matches.map(item);
     else if (typeof result.threadId === "string") {
       const project =
-        typeof result.projectId === "string"
-          ? result.projectId
-          : env === scope.environmentId
-            ? yield* projectOf(result.threadId)
-            : record(params) && typeof params.threadId === "string"
-              ? (yield* sql<{
-                  projectId: string;
-                }>`SELECT project_id AS projectId FROM thread_short_refs WHERE environment_id=${env} AND thread_id=${params.threadId} LIMIT 1`.pipe(
-                  Effect.mapError(unavailable),
-                ))[0]?.projectId
-              : undefined;
+        env !== scope.environmentId
+          ? current
+          : typeof result.projectId === "string"
+            ? result.projectId
+            : yield* projectOf(result.threadId);
       add(output, "threadId", project ?? current, env, "link" in output ? output : undefined);
     }
     add(output, "currentThreadId", current, scope.environmentId);

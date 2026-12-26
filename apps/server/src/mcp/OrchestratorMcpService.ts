@@ -5210,7 +5210,9 @@ const make = Effect.gen(function* () {
     remoteSend: Effect.fn("OrchestratorMcpService.remoteSend")(
       function* (scope, input, environmentId, forward) {
         const { parent } = yield* loadCaller(scope, []);
-        const owns = yield* remoteDelegation.checkProject(scope, environmentId, input.threadId);
+        const owns = yield* remoteDelegation.checkProject(scope, environmentId, input.threadId, {
+          wakeIfUnreachable: true,
+        });
         const deliver = (suffix: string) =>
           prepareRemoteSend(scope, input, environmentId).pipe(
             Effect.flatMap((prepared) =>

@@ -60,6 +60,8 @@ export class PeerMcpClient extends Context.Service<
        * reachability fails. Set only for explicit caller-initiated operations.
        */
       readonly wakeIfUnreachable?: boolean | undefined;
+      /** Reuse a verified route within one batch of passive activity reads. */
+      readonly resolved?: PeerLinks.ResolvedPeerLink | undefined;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -263,10 +265,13 @@ const make = Effect.gen(function* () {
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
-      const resolved = yield* links.resolve(
-        input.environmentId,
-        input.wakeIfUnreachable === true ? { wakeIfUnreachable: true } : undefined,
-      );
+      const resolved =
+        input.resolved?.link.environmentId === input.environmentId
+          ? input.resolved
+          : yield* links.resolve(
+              input.environmentId,
+              input.wakeIfUnreachable === true ? { wakeIfUnreachable: true } : undefined,
+            );
       if (
         input.tool === "t3_thread_send" &&
         (input.arguments.model !== undefined ||

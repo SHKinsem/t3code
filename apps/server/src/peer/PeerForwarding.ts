@@ -77,7 +77,7 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadReadInput,
-      options?: PeerForwardingCallOptions,
+      options?: PeerForwardingCallOptions & { readonly resolved?: PeerLinks.ResolvedPeerLink },
     ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
     /** `t3_thread_interrupt` there. */
     readonly interruptThread: (
@@ -218,6 +218,7 @@ const make = Effect.gen(function* () {
       readonly questionCursor?: string | undefined;
       readonly approvalCursor?: string | undefined;
       readonly requestTimeout?: Duration.Duration | undefined;
+      readonly resolved?: PeerLinks.ResolvedPeerLink | undefined;
       readonly wakeIfUnreachable?: boolean | undefined;
     },
   ) {
@@ -253,6 +254,7 @@ const make = Effect.gen(function* () {
         questionCursor: options?.questionCursor,
         approvalCursor: options?.approvalCursor,
         requestTimeout: options?.requestTimeout,
+        resolved: options?.resolved,
         wakeIfUnreachable: options?.wakeIfUnreachable,
         arguments: parameters,
         limits,
@@ -297,6 +299,7 @@ const make = Effect.gen(function* () {
       input,
       {
         requestTimeout: Duration.millis(SHORT_CALL_TIMEOUT_MS),
+        resolved: options?.resolved,
         wakeIfUnreachable: options?.wakeIfUnreachable === true,
       },
     );

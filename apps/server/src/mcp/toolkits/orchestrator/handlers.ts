@@ -214,13 +214,10 @@ const handlers = {
         return yield* service.readThread(scope, input);
       }),
     ),
-    (input, env, read) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const remote = yield* RemoteDelegation.RemoteDelegation;
-        yield* remote.checkProject(scope, env, input.threadId, read);
-        return (yield* groupsHidden) ? { ...read, thread: withoutGroup(read.thread) } : read;
-      }),
+    (_input, _env, read) =>
+      Effect.map(groupsHidden, (hidden) =>
+        hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
+      ),
   ),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],
@@ -233,7 +230,7 @@ const handlers = {
   ),
   t3_peer_channel: McpToolAccess.beforeForwarding(
     McpToolAccess.writesThreads(
-      (input) => [input.threadId],
+      () => [],
       (input) =>
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -279,8 +276,6 @@ const handlers = {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           yield* service.assertRemoteThreadWaitAllowed(scope, environmentId, input);
-          const remote = yield* RemoteDelegation.RemoteDelegation;
-          yield* remote.checkProject(scope, environmentId, input.threadId);
         }),
     ),
     (input, environmentId, waited) =>
