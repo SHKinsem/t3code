@@ -1,3 +1,4 @@
+import { threadCode } from "@t3tools/shared/threadShortId";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -1038,6 +1039,8 @@ const makeLaptop = (
       },
     };
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+      // The pairing fixture has a separate store. Resolve references against the caller projection.
+      Layer.provide(layerDatabase),
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
@@ -1372,11 +1375,12 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       expect(delegated).not.toHaveProperty("latestTerminalResultContextTransferId");
       expect(delegated).not.toHaveProperty("pendingApproval");
       // The box launched it in the project with the same repository.
-      expect(yield* Ref.get(thread.launched)).toBe(delegated.remoteChild.threadId);
-      // Its link opens the thread there, so the parent can mention it like any other.
-      expect(delegated.link).toBe(
-        `[Laptop parent](t3-thread://v2/${box.environmentId}/${delegated.remoteChild.threadId})`,
+      const launched = (yield* Ref.get(thread.launched))!;
+      expect(delegated.remoteChild.threadId).toBe(
+        threadCode(box.environmentId, launched).slice(0, 6),
       );
+      // Its link opens the thread there, so the parent can mention it like any other.
+      expect(delegated.link).toBe(`t3://${delegated.remoteChild.threadId}`);
       // ...naming the parent here, so the thread there links back to it.
       expect(yield* Ref.get(thread.delegatedFrom)).toEqual({
         environmentId: laptop.environmentId,
@@ -2217,7 +2221,7 @@ it.effect("a follower that keeps hitting defects fails the task and wakes the pa
       const task = yield* taskResult(a, delegated.taskId);
       expect(yield* Ref.get(attempts)).toBe(3);
       expect(task?.status).toBe("failed");
-      expect(task?.result).toContain(delegated.remoteChild.threadId);
+      expect(task?.result).toContain((yield* Ref.get(thread.launched))!);
       expect(task?.result).not.toContain("defect-detail-4f1c9e");
       const offered = yield* SubscriptionRef.changes(offers).pipe(
         Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
@@ -2605,7 +2609,7 @@ const setupInFlightRealRemoteRun = Effect.gen(function* () {
     }).pipe(Effect.orDie),
   );
   const delegated = yield* delegateToBox(a);
-  const remoteThreadId = delegated.remoteChild.threadId;
+  const remoteThreadId = (yield* Ref.get(thread.launched))!;
 
   const queueSend = (message: string, clientRequestId?: string) =>
     a
@@ -3207,7 +3211,7 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
   yield* Ref.set(thread.status, "completed");
   yield* Deferred.succeed(thread.finished, undefined);
   yield* taskResult(a, delegated.taskId);
-  const remoteThreadId = delegated.remoteChild.threadId;
+  const remoteThreadId = (yield* Ref.get(thread.launched))!;
   if (realRuns) {
     yield* a.orchestrator.dispatch({
       type: "thread.create",
@@ -3493,7 +3497,7 @@ it.effect(
         });
         expect(followUpSend.isError, JSON.stringify(followUpSend.content)).toBe(false);
         expect(followUpSend.structuredContent).toMatchObject({
-          threadId: remoteThreadId,
+          threadId: threadCode(box.environmentId, remoteThreadId).slice(0, 6),
           delivery: "queued",
           next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
         });
@@ -3579,7 +3583,7 @@ it.effect(
                 nativeTaskRef: null,
                 remoteChild: {
                   environmentId: box.environmentId,
-                  threadId: remoteThreadId,
+                  threadId: (yield* Ref.get(thread.launched))!,
                   label: box.label,
                 },
                 prompt: "Legacy remote task without runId",

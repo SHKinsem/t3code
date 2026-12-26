@@ -1,0 +1,297 @@
+import { EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
+import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threadLinks";
+import {
+  parseShortThreadId,
+  shortThreadLink,
+  threadCode,
+  uniqueThreadCode,
+} from "@t3tools/shared/threadShortId";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import type { McpInvocationScope } from "./McpInvocationContext.ts";
+
+interface Ref {
+  readonly projectId: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly code: string;
+}
+
+const encodeRefs = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const invalid = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+const unavailable = () =>
+  new OrchestratorMcpFailure({
+    code: "orchestration_error",
+    message: "Could not read thread references.",
+  });
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const resultTools = new Set([
+  "delegate_task",
+  "task_status",
+  "create_threads",
+  "t3_thread_launch",
+  "t3_thread_send",
+  "t3_thread_list",
+  "t3_thread_read",
+  "t3_thread_search",
+  "t3_thread_wait",
+  "t3_thread_interrupt",
+  "t3_thread_force_stop",
+  "run_scheduled_task_now",
+]);
+
+export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const projectOf = Effect.fn("ThreadShortRefs.projectOf")(function* (threadId: string) {
+    const [row] = yield* sql<{
+      projectId: string;
+    }>`SELECT project_id AS projectId FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
+    return row?.projectId;
+  }, Effect.mapError(unavailable));
+
+  const register = Effect.fn("ThreadShortRefs.register")(function* (refs: readonly Ref[]) {
+    if (refs.length === 0) return;
+    yield* sql`INSERT OR IGNORE INTO thread_short_refs (project_id,environment_id,thread_id,code)
+      SELECT value->>'projectId',value->>'environmentId',value->>'threadId',value->>'code'
+      FROM json_each(${encodeRefs(refs)})`;
+  }, Effect.mapError(unavailable));
+
+  // Backfill old projects before issuing their first short link, including collisions
+  // against threads that have never appeared in a tool result.
+  const seeded = new Set<string>();
+  const seedProject = Effect.fn("ThreadShortRefs.seedProject")(function* (
+    projectId: string,
+    environmentId: EnvironmentId,
+  ) {
+    const key = encodeRefs([projectId, environmentId]);
+    if (seeded.has(key)) return;
+    const missing = yield* sql<{
+      threadId: ThreadId;
+    }>`SELECT thread_id AS threadId FROM orchestration_v2_projection_threads t
+        WHERE project_id = ${projectId} AND deleted_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM thread_short_refs r WHERE r.project_id=t.project_id AND r.environment_id=${environmentId} AND r.thread_id=t.thread_id)`.pipe(
+      Effect.mapError(unavailable),
+    );
+    yield* register(
+      missing.map(({ threadId }) => ({
+        projectId,
+        threadId,
+        environmentId: environmentId,
+        code: threadCode(environmentId, threadId),
+      })),
+    );
+    seeded.add(key);
+  });
+
+  const lookup = Effect.fn("ThreadShortRefs.lookup")(function* (
+    projectId: string,
+    code: string,
+    environmentId?: string,
+  ) {
+    return yield* sql<Ref>`SELECT project_id AS projectId, environment_id AS environmentId, thread_id AS threadId, code
+      FROM thread_short_refs WHERE project_id = ${projectId} AND code GLOB ${code + "*"}
+      ${environmentId === undefined ? sql`` : sql`AND environment_id = ${environmentId}`}`;
+  }, Effect.mapError(unavailable));
+
+  const resolve = Effect.fn("ThreadShortRefs.resolve")(function* (
+    scope: McpInvocationScope,
+    value: string,
+    explicit?: EnvironmentId,
+  ) {
+    const href = /^\[.*?\]\((\S+)\)$/u.exec(value)?.[1] ?? value;
+    const link = parseThreadLinkHref(href);
+    if (link !== null) {
+      const env = link.environmentId ?? explicit ?? scope.environmentId;
+      if (explicit !== undefined && explicit !== env)
+        return yield* invalid("Thread link and environmentId disagree.");
+      const candidates = threadLinkCandidates(link, env);
+      if (env === scope.environmentId && candidates.length > 1) {
+        for (const ref of candidates)
+          if ((yield* projectOf(ref.threadId)) !== undefined) return ref;
+      }
+      return candidates[0];
+    }
+    const short = parseShortThreadId(href);
+    if (!short) return undefined;
+    if (
+      !href.startsWith("t3://") &&
+      (explicit === undefined || explicit === scope.environmentId) &&
+      (yield* projectOf(value)) !== undefined
+    )
+      return undefined;
+    const projectId =
+      short.projectId ?? (scope.thread && (yield* projectOf(scope.thread.threadId)));
+    if (projectId === undefined && scope.thread === undefined) {
+      const rows =
+        yield* sql<Ref>`SELECT project_id AS projectId, environment_id AS environmentId, thread_id AS threadId, code
+        FROM thread_short_refs WHERE code GLOB ${short.code + "*"} AND environment_id=${scope.environmentId} LIMIT 2`.pipe(
+          Effect.mapError(unavailable),
+        );
+      if (rows.length === 1) return rows[0];
+      if (rows.length > 1)
+        return yield* invalid(
+          "Ambiguous thread code. Qualify the project with t3://<projectId>/<shortId>.",
+        );
+      if (rows.length === 0 && href === value && !href.startsWith("t3://")) return undefined;
+    }
+    if (!projectId) return yield* invalid("Use t3://<projectId>/<shortId> or a full threadId.");
+    if (explicit === undefined || explicit === scope.environmentId)
+      yield* seedProject(projectId, scope.environmentId);
+    const rows = yield* lookup(projectId, short.code, explicit);
+    if (rows.length > 1)
+      return yield* invalid(
+        "Ambiguous thread code. Use the longer code from t3_thread_list or specify environmentId and full threadId.",
+      );
+    if (!rows.length) {
+      if (explicit !== undefined && explicit !== scope.environmentId) return undefined;
+      return yield* new OrchestratorMcpFailure({
+        code: "thread_not_found",
+        message: "Unknown thread code. Check t3_thread_list, projectId and environmentId.",
+      });
+    }
+    return rows[0];
+  });
+
+  const expand = Effect.fn("ThreadShortRefs.expand")(function* (
+    scope: McpInvocationScope,
+    name: string,
+    params: unknown,
+    routable: boolean,
+  ) {
+    if (!record(params)) return params;
+    const input = { ...params };
+    const task = name === "task_status";
+    for (const field of task ? ["taskId"] : ["threadId", "targetThreadId"]) {
+      const value = input[field];
+      if (typeof value !== "string") continue;
+      const explicit =
+        typeof input.environmentId === "string"
+          ? EnvironmentId.make(input.environmentId)
+          : undefined;
+      if (task && !parseShortThreadId(value)) continue;
+      const ref = yield* resolve(scope, value, explicit);
+      if (ref === undefined) continue;
+      if (task && scope.thread) {
+        const [row] = yield* sql<{
+          taskId: string;
+        }>`SELECT subagent_id AS taskId FROM orchestration_v2_projection_subagents
+          WHERE thread_id=${scope.thread.threadId} AND ${
+            ref.environmentId === scope.environmentId
+              ? sql`child_thread_id=${ref.threadId}`
+              : sql`payload_json->>'$.remoteChild.environmentId'=${ref.environmentId} AND payload_json->>'$.remoteChild.threadId'=${ref.threadId}`
+          }
+          ORDER BY started_at DESC, rowid DESC LIMIT 1`.pipe(Effect.mapError(unavailable));
+        if (!row)
+          return yield* new OrchestratorMcpFailure({
+            code: "task_not_found",
+            message: "No task delegated to that thread by this caller.",
+          });
+        input[field] = row.taskId;
+        continue;
+      }
+      if (ref.environmentId !== scope.environmentId) {
+        if (!routable) return yield* invalid("This tool only accepts local threads.");
+        input.environmentId = ref.environmentId;
+      }
+      input[field] = ref.threadId;
+    }
+    return input;
+  });
+
+  const compact = Effect.fn("ThreadShortRefs.compact")(function* (
+    scope: McpInvocationScope,
+    name: string,
+    params: unknown,
+    result: unknown,
+  ) {
+    // Peer RPC, analytics and outside clients still exchange canonical ids.
+    if (!scope.thread || !resultTools.has(name) || !record(result)) return result;
+    const current = yield* projectOf(scope.thread.threadId);
+    if (!current) return result;
+    const env =
+      record(params) && typeof params.environmentId === "string"
+        ? EnvironmentId.make(params.environmentId)
+        : scope.environmentId;
+    const refs: Ref[] = [];
+    const edits: Array<(codes: readonly Ref[]) => void> = [];
+    const add = (
+      row: Record<string, unknown>,
+      field: string,
+      projectId: string,
+      environmentId: EnvironmentId,
+      link?: Record<string, unknown>,
+    ) => {
+      const id = row[field];
+      if (typeof id !== "string") return;
+      const code = threadCode(environmentId, id);
+      refs.push({ projectId, environmentId, threadId: ThreadId.make(id), code });
+      edits.push((codes) => {
+        const short = uniqueThreadCode(
+          code,
+          codes
+            .filter(
+              (r) =>
+                r.projectId === projectId &&
+                (r.threadId !== id || r.environmentId !== environmentId),
+            )
+            .map((r) => r.code),
+        );
+        if (!short) return;
+        const href = shortThreadLink(short, projectId === current ? undefined : projectId);
+        row[field] = projectId === current ? short : href;
+        if (link) link.link = href;
+      });
+    };
+    const item = (raw: unknown) => {
+      if (!record(raw)) return raw;
+      const row = { ...raw };
+      const project = typeof row.projectId === "string" ? row.projectId : current;
+      add(row, "threadId", project, env, "link" in row ? row : undefined);
+      add(row, "parentThreadId", project, env);
+      return row;
+    };
+    const output = { ...result };
+    if (record(result.remoteChild) && typeof result.remoteChild.environmentId === "string") {
+      const child = { ...result.remoteChild };
+      output.remoteChild = child;
+      add(child, "threadId", current, EnvironmentId.make(result.remoteChild.environmentId), output);
+    } else if (typeof result.childThreadId === "string") {
+      add(output, "childThreadId", current, env, output);
+    } else if (record(result.thread)) output.thread = item(result.thread);
+    else if (Array.isArray(result.threads)) output.threads = result.threads.map(item);
+    else if (Array.isArray(result.matches)) output.matches = result.matches.map(item);
+    else if (typeof result.threadId === "string") {
+      const project =
+        typeof result.projectId === "string"
+          ? result.projectId
+          : env === scope.environmentId
+            ? yield* projectOf(result.threadId)
+            : record(params) && typeof params.threadId === "string"
+              ? (yield* sql<{
+                  projectId: string;
+                }>`SELECT project_id AS projectId FROM thread_short_refs WHERE environment_id=${env} AND thread_id=${params.threadId} LIMIT 1`.pipe(
+                  Effect.mapError(unavailable),
+                ))[0]?.projectId
+              : undefined;
+      add(output, "threadId", project ?? current, env, "link" in output ? output : undefined);
+    }
+    add(output, "currentThreadId", current, scope.environmentId);
+    if (!refs.length) return result;
+    for (const projectId of new Set(refs.map((ref) => ref.projectId)))
+      yield* seedProject(projectId, scope.environmentId);
+    yield* register(refs);
+    const codes =
+      yield* sql<Ref>`SELECT DISTINCT r.project_id AS projectId, r.environment_id AS environmentId, r.thread_id AS threadId, r.code
+      FROM json_each(${encodeRefs(refs)}) AS j CROSS JOIN thread_short_refs AS r
+      WHERE r.project_id=j.value->>'projectId' AND r.code BETWEEN substr(j.value->>'code',1,6) AND substr(j.value->>'code',1,6)||'zz'`.pipe(
+        Effect.mapError(unavailable),
+      );
+    for (const edit of edits) edit(codes);
+    return output;
+  });
+  return { expand, compact };
+});

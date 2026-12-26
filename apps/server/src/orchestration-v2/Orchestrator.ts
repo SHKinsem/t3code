@@ -1,3 +1,5 @@
+import { threadCode, shortThreadLink, uniqueThreadCode } from "@t3tools/shared/threadShortId";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import type {
@@ -1186,11 +1188,29 @@ const QUEUED_TURN_STEER_WINDOW_MS = 5 * 60_000;
 export function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  environmentId?: string,
 ): string {
+  const codes = new Map<string, string>();
+  for (const task of tasks) {
+    const id = task.remoteChild?.threadId ?? task.childThreadId;
+    const env = task.remoteChild?.environmentId ?? environmentId;
+    if (id && env) codes.set(JSON.stringify([env, id]), threadCode(env, id));
+  }
   const entries = taskIds.map((taskId) => {
     const task = tasks.find((candidate) => candidate.id === taskId);
     // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
-    const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
+    const id = task?.remoteChild?.threadId ?? task?.childThreadId;
+    const env = task?.remoteChild?.environmentId ?? environmentId;
+    const key = JSON.stringify([env, id]);
+    const code = codes.get(key);
+    const unique =
+      code &&
+      uniqueThreadCode(
+        code,
+        [...codes].filter(([other]) => other !== key).map(([, value]) => value),
+      );
+    const thread =
+      id == null ? "" : unique ? " " + shortThreadLink(unique) : " in child thread " + id;
     const title = task?.title?.replace(/\s+/g, " ").trim();
     const label =
       task === undefined
@@ -1987,6 +2007,10 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
   );
 
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
+  const localEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const wakeEnvironmentId = Option.isSome(localEnvironment)
+    ? yield* localEnvironment.value.getEnvironmentId
+    : undefined;
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
   const contextHandoffService = yield* ContextHandoffServiceV2;
@@ -4734,7 +4758,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: {
             ...message,
-            text: delegatedCompletionWakeDetail(remainingTaskIds, remainingTasks),
+            text: delegatedCompletionWakeDetail(
+              remainingTaskIds,
+              remainingTasks,
+              wakeEnvironmentId,
+            ),
             delegatedCompletion: {
               parentRunId: parentRun.id,
               generation: delivery.generation,
@@ -9527,7 +9555,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? ""
         : delegatedCompletion === undefined
           ? command.text
-          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents);
+          : delegatedCompletionWakeDetail(
+              delegatedCompletion.taskIds,
+              projection.subagents,
+              wakeEnvironmentId,
+            );
     const sourcePlanProjection =
       command.sourcePlanRef === undefined
         ? null
@@ -18071,6 +18103,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     input.parentProjection.subagents.map((task) =>
                       task.id === input.updatedTask.id ? input.updatedTask : task,
                     ),
+                    wakeEnvironmentId,
                   ),
                   delegatedCompletion: {
                     parentRunId: input.parentRun.id,
