@@ -44,6 +44,7 @@ import {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2LinkedSender,
   OrchestrationV2ThreadWatchdog,
   OrchestrationV2ThreadContextSignal,
   OrchestrationV2FileOperation,
@@ -596,6 +597,8 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
+  peerCursor: Schema.optional(NonNegativeInt),
+  messageId: Schema.optional(MessageId),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId.annotate({
     description: "Short or full thread id, or link.",
@@ -692,6 +695,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   createdBy: Schema.NullOr(OrchestrationV2Actor),
   creationSource: Schema.NullOr(OrchestrationV2CreationSource),
   senderThreadId: Schema.optional(ThreadId),
+  linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   type: Schema.String,
   fileOperation: Schema.optional(OrchestrationV2FileOperation),
   status: OrchestrationV2TurnItemStatus,
@@ -709,7 +713,17 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
+export const PeerUpdate = Schema.Struct({
+  seq: NonNegativeInt,
+  messageId: MessageId,
+  body: Schema.String.check(Schema.isMaxLength(12000)),
+});
+export type PeerUpdate = typeof PeerUpdate.Type;
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
+  peerUpdates: Schema.optional(Schema.Array(PeerUpdate).check(Schema.isMaxLength(16))),
+  peerPause: Schema.optional(
+    Schema.Struct({ id: Schema.String, summary: Schema.String.check(Schema.isMaxLength(3000)) }),
+  ),
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
@@ -721,6 +735,20 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   note: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
+
+export const PeerChannelInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  threadId: ThreadId,
+  chainId: TrimmedNonEmptyString,
+  action: Schema.Literals(["close", "extend"]),
+  rounds: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(100))),
+});
+export type PeerChannelInput = typeof PeerChannelInput.Type;
+export const PeerChannelResult = Schema.Struct({
+  state: Schema.Literals(["closed", "open"]),
+  remaining: NonNegativeInt,
+});
+export type PeerChannelResult = typeof PeerChannelResult.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   ...envelopeFields,

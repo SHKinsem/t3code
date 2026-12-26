@@ -1,4 +1,6 @@
 import {
+  PeerChannelInput,
+  PeerChannelResult,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestrationV2StopWorkflowInput,
@@ -248,7 +250,7 @@ const ThreadListTool = Tool.make("t3_thread_list", {
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies,
+  dependencies: sendDependencies,
 })
   .annotate(Tool.Title, "List T3 threads")
   .annotate(Tool.Readonly, true)
@@ -257,12 +259,12 @@ const ThreadListTool = Tool.make("t3_thread_list", {
 
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
-    "Read messages or activity. Filter by query. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Continue itemId with nextTextOffset. Reading final results acknowledges delivery.",
+    "Read messages or activity. Filter by query. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Expand a user message with messageId. Continue itemId with nextTextOffset. Reading final results acknowledges delivery.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies,
+  dependencies: sendDependencies,
 })
   .annotate(Tool.Title, "Read a T3 thread")
   .annotate(Tool.Strict, true)
@@ -287,9 +289,22 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false);
 
+const PeerChannelTool = Tool.make("t3_peer_channel", {
+  description:
+    "Coordinator only. Close a paused peer channel or extend this chain by N rounds after user agreement. Name a participant threadId.",
+  parameters: PeerChannelInput,
+  success: PeerChannelResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: sendDependencies,
+})
+  .annotate(Tool.Title, "Decide a peer channel")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.coordinatorOrPeer)
+  .annotate(Tool.Destructive, true);
+
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Send within your modes. For readOnly use parent. Auto starts, steers or queues. Model/options apply to a new turn, never steer. Restart interrupts. Finished child starts a new task. Follow next, never poll.",
+    "Send to a same-project thread within your modes. Peer runs wake you on completion. External actions still need user authorization. For readOnly use parent. Auto starts, steers or queues. Model/options apply to a new turn, never steer. Restart interrupts. Finished child starts a new task. Follow next, never poll.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -307,7 +322,7 @@ const ThreadWaitTool = Tool.make("t3_thread_wait", {
   success: OrchestratorMcpThreadWaitResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies,
+  dependencies: sendDependencies,
 })
   .annotate(Tool.Title, "Wait for a T3 thread")
   .annotate(Tool.Readonly, true)
@@ -410,6 +425,7 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadListTool,
   ThreadReadTool,
   ThreadUpdateTool,
+  PeerChannelTool,
   ThreadSendTool,
   ThreadWaitTool,
   ThreadInterruptTool,

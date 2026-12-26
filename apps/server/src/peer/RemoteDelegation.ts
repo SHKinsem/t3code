@@ -70,6 +70,7 @@ import * as ProjectContextService from "../project/ProjectContextService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as PeerHandoffs from "./PeerHandoffs.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import {
   REMOTE_APPROVAL_MESSAGE_PREFIX,
@@ -130,6 +131,18 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 export class RemoteDelegation extends Context.Service<
   RemoteDelegation,
   {
+    readonly peers: Effect.Success<typeof PeerHandoffs.make>;
+    readonly peerProject: (
+      scope: McpInvocationContext.McpInvocationScope,
+      environmentId: EnvironmentId,
+      requested?: ProjectId,
+    ) => Effect.Effect<ProjectId, OrchestratorMcpFailure>;
+    readonly checkProject: (
+      scope: McpInvocationContext.McpInvocationScope,
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      options?: PeerForwarding.PeerForwardingCallOptions,
+    ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
     /** Whether a linked environment is currently reachable, without waking it. */
     readonly checkEnvironment: (environmentId: EnvironmentId) => Effect.Effect<{
       readonly label: string | null;
@@ -352,6 +365,7 @@ const make = Effect.gen(function* () {
   );
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  const peers = yield* PeerHandoffs.make;
   const resultLocks = yield* KeyedLock.make<string>();
 
   // One follower runs per open task and holds what it read across a wait of
@@ -396,6 +410,7 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     parentProjectId: ProjectId,
     requested: ProjectId | undefined,
+    strict = false,
   ) {
     if (requested !== undefined) return requested;
     const here = yield* projects.getById(parentProjectId).pipe(
@@ -426,6 +441,7 @@ const make = Effect.gen(function* () {
       cursor = listed.nextCursor;
     }
     if (key === undefined) {
+      if (strict) return yield* PeerHandoffs.denied;
       if (allProjects.length === 1) return allProjects[0]!.id;
       if (allProjects.length === 0) {
         return yield* new OrchestratorMcpFailure({
@@ -454,6 +470,70 @@ const make = Effect.gen(function* () {
           ? `No project there has this repository (${key}). Pass target.projectId; t3_project_list with this environmentId lists them. To bring the repository there, use t3_project_clone and then t3_project_create with this environmentId.`
           : `Several projects there have this repository: ${matches.map((project) => `${project.title} (${project.id})`).join(", ")}. Pass target.projectId.`,
     });
+  });
+
+  const peerProject: RemoteDelegation["Service"]["peerProject"] = Effect.fn(
+    "RemoteDelegation.peerProject",
+  )(function* (scope, environmentId, requested) {
+    if (!scope.thread) return yield* PeerHandoffs.denied;
+    const thread = yield* threads
+      .getThreadShell(scope.thread.threadId)
+      .pipe(Effect.mapError(() => PeerHandoffs.denied));
+    if (!thread || thread.deletedAt || thread.archivedAt) return yield* PeerHandoffs.denied;
+    const project =
+      thread.delegatedFrom?.environmentId === environmentId
+        ? thread.delegatedFrom.projectId
+        : ((yield* peers.mapping(thread.projectId, environmentId)) ??
+          (yield* resolveRemoteProject(
+            { ...scope, thread: scope.thread },
+            environmentId,
+            thread.projectId,
+            undefined,
+            true,
+          ).pipe(Effect.mapError(() => PeerHandoffs.denied))));
+    if (project === undefined || (requested !== undefined && requested !== project))
+      return yield* PeerHandoffs.denied;
+    return project;
+  });
+
+  const checkProject: RemoteDelegation["Service"]["checkProject"] = Effect.fn(
+    "RemoteDelegation.checkProject",
+  )(function* (scope, environmentId, threadId, options) {
+    if (!scope.thread) return false;
+    const { thread } = yield* threads
+      .getThreadRecords(scope.thread.threadId, [])
+      .pipe(Effect.mapError(() => PeerHandoffs.denied));
+    if (thread.deletedAt || thread.archivedAt) return yield* PeerHandoffs.denied;
+    if (yield* peers.owns(thread.id, environmentId, threadId)) return true;
+    // Repository matching and remote delegation provenance may authorize an online peer,
+    // but only a project mapping known here may wake one for the initial check.
+    const wakeIfUnreachable =
+      options?.wakeIfUnreachable === true &&
+      (thread.delegatedFrom?.environmentId === environmentId
+        ? thread.delegatedFrom.projectId !== undefined
+        : (yield* peers.mapping(thread.projectId, environmentId)) !== undefined);
+    const { thread: remote } = yield* forwarding
+      .readThread(
+        scope,
+        environmentId,
+        {
+          threadId,
+          limit: 1,
+          runLimit: 1,
+          maxCharsPerItem: 1,
+        },
+        { wakeIfUnreachable },
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error.code === "thread_not_found" ? PeerHandoffs.denied : error,
+        ),
+      );
+    if (remote.threadId !== threadId) return yield* PeerHandoffs.denied;
+    const origin = remote.delegatedFrom;
+    if (origin?.environmentId === hereId && origin.projectId === thread.projectId) return false;
+    yield* peerProject(scope, environmentId, remote.projectId);
+    return false;
   });
 
   /** The instance there of the driver the caller named, preferring the one this thread runs on, as a task here does. */
@@ -847,6 +927,9 @@ const make = Effect.gen(function* () {
           message: "The delegated task was not recorded.",
         });
       }
+      yield* peers
+        .subscribe(parent.thread, target.environmentId, launched.threadId)
+        .pipe(Effect.ignoreCause({ log: true }));
       yield* ensureFollowing(scope.thread.threadId, taskId);
       return { taskId, ...(modelWarning === undefined ? {} : { warning: modelWarning }) };
     },
@@ -1731,6 +1814,9 @@ const make = Effect.gen(function* () {
     // through the first commit so late followers (including after restart) can reuse it.
     const { environmentId, threadId } = remote;
     const { runId, status } = resultRun;
+    yield* peers
+      .syncTarget(hereId, parentThreadId, environmentId, threadId)
+      .pipe(Effect.timeoutOption("3 seconds"), Effect.ignore);
     yield* resultLocks.withLock(
       canonicalJsonDigest([parentThreadId, environmentId, threadId, runId]),
       Effect.gen(function* () {
@@ -2078,6 +2164,20 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),
         );
+        yield* peers
+          .recover(hereId)
+          .pipe(
+            Effect.ignoreCause({ log: true }),
+            Effect.repeat(followReconcile),
+            Effect.forkIn(followers),
+          );
+        yield* peers
+          .sync(hereId)
+          .pipe(
+            Effect.ignoreCause({ log: true }),
+            Effect.repeat(followReconcile),
+            Effect.forkIn(followers),
+          );
         let initialRecoveryComplete = false;
         const recoveredParents = new Set<ThreadId>();
         yield* Effect.suspend(() =>
@@ -2100,6 +2200,9 @@ const make = Effect.gen(function* () {
     );
 
   return RemoteDelegation.of({
+    peers,
+    peerProject,
+    checkProject,
     checkEnvironment,
     ensureReachable,
     delegate,

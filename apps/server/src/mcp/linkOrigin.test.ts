@@ -52,6 +52,8 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadForkService from "../orchestration-v2/ThreadForkService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadShortRefs from "./ThreadShortRefs.ts";
+import { threadCode } from "@t3tools/shared/threadShortId";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -260,10 +262,15 @@ const launch = (
     modelSelection: { instanceId, model: "gpt-5" },
     ...extra,
   }).pipe(
-    Effect.map((result) => {
-      assert.equal(result.isError, false, JSON.stringify(result.content));
-      return (result.structuredContent as { threadId: ThreadId }).threadId;
-    }),
+    Effect.flatMap((result) =>
+      Effect.gen(function* () {
+        assert.equal(result.isError, false, JSON.stringify(result.content));
+        // Agent tools return short codes, while projections and commands take canonical ids.
+        const refs = yield* ThreadShortRefs.make;
+        const input = yield* refs.expand(scope, "t3_thread_read", result.structuredContent, true);
+        return (input as { threadId: ThreadId }).threadId;
+      }),
+    ),
   );
 
 const usersOwnThread = Effect.gen(function* () {
@@ -410,13 +417,34 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const threads = yield* ThreadManagement.ThreadManagementService;
       const delegated = yield* threads.getThreadProjection(task);
       assert.isUndefined(delegated.thread.launchedFrom);
+      const read = yield* call(delegating, "t3_thread_read", {
+        threadId: task,
+        messageId: delegated.messages[0]!.id,
+      });
+      assert.deepEqual(
+        (read.structuredContent as { items: { linkedSender?: unknown }[] }).items[0]?.linkedSender,
+        sender,
+      );
+      const updates = yield* call(delegating, "t3_thread_read", { threadId: task, peerCursor: 0 });
+      assert.equal(updates.isError, false);
+      assert.deepEqual((updates.structuredContent as { peerUpdates: unknown[] }).peerUpdates, []);
+      assert.equal(
+        failureCode(
+          yield* call(
+            { ...desk, client: { ...desk.client!, senderThread: sender } },
+            "t3_thread_read",
+            { threadId: task, peerCursor: 0 },
+          ),
+        ),
+        "capability_denied",
+      );
       const launched = yield* launch(delegating, "Launched on its own");
       assert.deepEqual((yield* threads.getThreadProjection(launched)).thread.launchedFrom, sender);
       const [first] = delegated.messages;
       assert.isDefined(first);
       assert.equal(
         withMessageSenderNote(first!, first!.text),
-        '[T3 Code: the agent in T3 thread "thread:laptop-parent" on linked environment "environment-laptop" sent this message, not the user.]\n\nDo the work.',
+        '[T3 Code: the agent in T3 thread "thread:laptop-parent" on linked environment "environment-laptop" (title "Laptop parent") sent this message, not the user. Reply in this turn. For a new message use t3_thread_send with that environmentId and threadId if linked.]\n\nDo the work.',
       );
     }),
   );
@@ -518,7 +546,9 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
               result.structuredContent as {
                 threads: ReadonlyArray<{ threadId: ThreadId; group?: unknown }>;
               }
-            ).threads.find((thread) => thread.threadId === parent)!,
+            ).threads.find((thread) =>
+              threadCode(scope.environmentId, parent).startsWith(thread.threadId),
+            )!,
           ),
         );
       const offered = (scope: McpInvocationContext.McpInvocationScope) =>

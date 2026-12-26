@@ -12,6 +12,7 @@ import * as ProjectContextService from "../../../project/ProjectContextService.t
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   type Caller,
+  peerProjectDenied,
   readCaller,
   resolveProjectId,
   threadNotFound,
@@ -179,6 +180,20 @@ export const layer = McpToolAccess.toLayer(ProjectContextToolkit, {
           code: "target_required",
           message: "Pass threadId: this MCP client is not running inside a T3 thread.",
         });
+      }
+      if (caller.caller && caller.caller.id !== targetThreadId) {
+        const target = yield* caller.threads
+          .getThreadShell(targetThreadId)
+          .pipe(Effect.mapError(unavailable));
+        if (target === null || target.deletedAt !== null) {
+          return yield* threadNotFound(
+            caller.threads,
+            caller.scope,
+            targetThreadId,
+            "The thread was not found.",
+          );
+        }
+        if (target.projectId !== caller.caller.projectId) return yield* peerProjectDenied;
       }
       const rollover = yield* Effect.serviceOption(
         CoordinatorRolloverService.CoordinatorRolloverService,

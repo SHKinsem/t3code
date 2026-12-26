@@ -66,6 +66,7 @@ import * as CoordinatorRolloverService from "./CoordinatorRolloverService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as PeerActivity from "./PeerActivity.ts";
 import { manualActionContext } from "./ProjectManualActions.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -3842,8 +3843,23 @@ export const layer: Layer.Layer<
           }
           // Byte-stable order across every provider: stable <project_context> strictly precedes
           // dynamic <coordinator_handoff> and never enters Codex injectHistory ahead of it.
+          const sideMessages =
+            !compact &&
+            !slashCommand &&
+            Option.isSome(sqlClient) &&
+            isCoordinatorThread(
+              projection.thread,
+              settingsForPolicy?.providerInstances[run.modelSelection.instanceId]?.displayName,
+            )
+              ? yield* PeerActivity.prepare(
+                  sqlClient.value,
+                  projection.thread.projectId,
+                  projection.thread.id,
+                ).pipe(Effect.orElseSucceed(() => undefined))
+              : undefined;
           const context = [
             projectContextBlock,
+            sideMessages?.text ?? "",
             manualActions,
             coordinatorRolloverBlock,
             delivery.context,
@@ -3911,6 +3927,8 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
+              if (sideMessages)
+                yield* sideMessages.accepted.pipe(Effect.ignoreCause({ log: true }));
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               if (

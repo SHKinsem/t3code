@@ -24,6 +24,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   dispatchFailure,
   newCommandId,
+  peerProjectDenied,
   readCaller,
   readThread,
   unavailable,
@@ -223,11 +224,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_search: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
-      const { caller } = yield* readCaller();
-      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { caller, scope } = yield* readCaller();
+      const projectId = input.projectId ?? caller?.projectId;
+      if (caller && projectId !== caller.projectId) return yield* peerProjectDenied;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
-        .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
+        .searchThreads({ ...input, projectId })
         .pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,

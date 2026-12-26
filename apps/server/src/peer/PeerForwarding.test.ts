@@ -57,6 +57,7 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectContextService from "../project/ProjectContextService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
@@ -68,6 +69,8 @@ import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./Peer
 const laptop = descriptorOf("environment-laptop", "Laptop");
 const box = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
+const foreignProject = ProjectId.make("project:foreign");
+const foreignThread = ThreadId.make("mcp:foreign-review");
 const boxThread = ThreadId.make("thread:box-auto");
 const boxRun = RunId.make("run:box-auto");
 
@@ -428,6 +431,18 @@ const seedBoxState = Layer.effectDiscard(
     };
     const events: ReadonlyArray<OrchestrationV2DomainEvent> = [
       {
+        id: EventId.make("seed:foreign:box"),
+        type: "thread.created",
+        threadId: foreignThread,
+        occurredAt: DateTime.makeUnsafe(0),
+        payload: idleThreadProjection({
+          ...boxShell,
+          id: foreignThread,
+          projectId: foreignProject,
+          title: "private review",
+        }).thread,
+      },
+      {
         id: EventId.make("seed:thread:box"),
         type: "thread.created",
         threadId: boxThread,
@@ -492,6 +507,9 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>, stalls?: Bo
     const tools = Layer.mergeAll(
       McpHttpServer.layerOrchestratorToolkit,
       McpHttpServer.layerProjectRegistration,
+      McpHttpServer.layerProjectContextRegistration.pipe(
+        Layer.provide(ProjectContextService.layer),
+      ),
       McpHttpServer.layerThreadToolkit,
     ).pipe(
       Layer.provide(DocumentText.layer),
@@ -525,6 +543,7 @@ const seedLaptopThreads = Layer.effectDiscard(
     const shells = [
       liveThreadShell(ThreadId.make("thread:laptop-full"), { runtimeMode: "full-access" }),
       liveThreadShell(ThreadId.make("thread:laptop-other"), { runtimeMode: "full-access" }),
+      { ...liveThreadShell(foreignThread), projectId: foreignProject, title: "private review" },
       liveThreadShell(ThreadId.make("thread:laptop-plan"), {
         runtimeMode: "full-access",
         interactionMode: "plan",
@@ -568,12 +587,21 @@ const seedLaptopThreads = Layer.effectDiscard(
  */
 const makeLaptop = Effect.gen(function* () {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+  // These fixture projects have no repository identity. Configure the explicit pairing.
+  yield* Context.get(linking, ServerSettings.ServerSettingsService).updateSettings({
+    projectSettingsOverrides: {
+      [ProjectId.make("project:mcp-test")]: {
+        defaultDelegateEnvironment: { environmentId: box.environmentId, projectId: boxProject },
+      },
+    },
+  });
   const layerLaptopCore = layerOrchestrationCore("peer-forwarding-laptop").pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const layerHere = Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerProjectRegistration,
+    McpHttpServer.layerProjectContextRegistration.pipe(Layer.provide(ProjectContextService.layer)),
     McpHttpServer.layerThreadToolkit,
   ).pipe(
     Layer.provide(DocumentText.layer),
@@ -975,6 +1003,83 @@ it.effect("brings a repository to a linked environment, only through full access
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("registers a local artifact thread in the mapped peer project only", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, seen } = yield* setupLinked("full-access");
+      const artifact = {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+        artifactEnvironmentId: laptop.environmentId,
+        threadId: "thread:laptop-full",
+        kind: "report",
+        title: "Laptop report",
+        filePath: "/tmp/report.md",
+      };
+      const result = yield* a.call(artifact.threadId, "t3_project_library_register", artifact);
+      expect(result.structuredContent).toMatchObject({
+        projectId: boxProject,
+        environmentId: laptop.environmentId,
+        threadId: artifact.threadId,
+      });
+      const denied = yield* a.call(artifact.threadId, "t3_project_library_register", {
+        ...artifact,
+        projectId: foreignProject,
+      });
+      expect(failureOf(denied)).toMatchObject({ code: "capability_denied" });
+      expect((yield* Ref.get(seen)).reads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps thread reads, searches and writes in the caller's local or mapped project", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, seen } = yield* setupLinked("full-access");
+      const call = (name: string, args: Record<string, unknown>) =>
+        a.call("thread:laptop-full", name, args);
+      for (const env of [{}, { environmentId: box.environmentId }]) {
+        for (const [name, args] of [
+          ["t3_coordinator_context_status", {}],
+          ["t3_queue", { action: "list" }],
+          ["t3_pending_request", { action: "list" }],
+          ["t3_thread_transfer", { action: "status" }],
+          ["t3_thread_configure", {}],
+          ["t3_thread_organize", { action: "archive" }],
+          ["t3_thread_read", {}],
+          ["t3_thread_update", { action: "rename", title: "renamed" }],
+          ["t3_thread_interrupt", {}],
+          ["t3_workflow_stop", { subagentId: "node:test" }],
+        ] as const) {
+          const result = yield* call(name, { ...env, threadId: foreignThread, ...args });
+          expect(failureOf(result), name).toMatchObject({ code: "capability_denied" });
+        }
+        const search = yield* call("t3_thread_search", { ...env, query: "private review" });
+        expect(search.structuredContent).toMatchObject({ matches: [] });
+        const denied = yield* call("t3_thread_search", {
+          ...env,
+          query: "private review",
+          projectId: foreignProject,
+        });
+        expect(failureOf(denied)).toMatchObject({ code: "capability_denied" });
+      }
+      const merge = yield* call("t3_thread_transfer", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        targetThreadId: foreignThread,
+        action: "merge_back",
+      });
+      expect(failureOf(merge)).toMatchObject({ code: "capability_denied" });
+      const miss = yield* call("t3_queue", { threadId: "foreign-review", action: "list" });
+      expect(failureOf(miss)).toMatchObject({ code: "thread_not_found" });
+      expect(failureOf(miss).message).not.toContain(foreignThread);
+      const recorded = yield* Ref.get(seen);
+      expect(recorded.stops).toEqual([]);
+      expect(recorded.reads.every((read) => read.limit === 1)).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("runs any tool that takes a linked environment there", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1004,6 +1109,11 @@ it.effect("runs any tool that takes a linked environment there", () =>
       });
       expect(clientRead.isError).toBe(false);
       expect((yield* Ref.get(seen)).reads).toEqual([
+        ...Array.from({ length: 3 }, () => ({
+          beforePosition: Infinity,
+          limit: 1,
+          view: "messages",
+        })),
         { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
         { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
       ]);
@@ -1230,6 +1340,20 @@ it.effect(
         expect((yield* Fiber.join(defaultCallFiber)).code).toBe("orchestration_error");
         expect(yield* Ref.get(wakeCount)).toBe(0);
 
+        // A caller without a local project mapping may probe but cannot wake the box.
+        const unmapped = yield* a
+          .call(foreignThread, "t3_thread_read", {
+            environmentId: box.environmentId,
+            threadId: boxThread,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        expect(failureOf(yield* Fiber.join(unmapped))).toMatchObject({
+          code: "orchestration_error",
+        });
+        expect(yield* Ref.get(wakeCount)).toBe(0);
+
         // 4) Explicit MCP t3_thread_send opts in and wakes the sleeping peer.
         const sendFiber = yield* a
           .call("thread:laptop-full", "t3_thread_send", {
@@ -1313,9 +1437,13 @@ it.effect(
         expect(sent.isError).toBe(false);
         expect(sent.structuredContent).toMatchObject({ threadId: boxThread, delivery: "started" });
         expect(read.isError).toBe(false);
+        expect(read.structuredContent).toMatchObject({ thread: { threadId: boxThread } });
         expect(ensured).toMatchObject({ woke: true, link: { environmentId: box.environmentId } });
         expect((yield* Ref.get(seen)).sends).toHaveLength(1);
-        expect((yield* Ref.get(seen)).reads).toHaveLength(1);
+        // Both tools verify the target project before forwarding.
+        const reads = (yield* Ref.get(seen)).reads;
+        expect(reads.filter((r) => r.limit === 1)).toHaveLength(2);
+        expect(reads.filter((r) => r.limit === 10)).toHaveLength(1);
         expect(yield* Ref.get(wakeCount)).toBe(1);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),

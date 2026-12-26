@@ -16,6 +16,7 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { assertThreadReadProject } from "../../threadAccess.ts";
 import {
   IssueLinkFailedError,
   IssueProjectNotFoundError,
@@ -314,7 +315,10 @@ const make = Effect.gen(function* () {
       }),
     ),
     list_thread_issues: McpToolAccess.reads((input) =>
-      requireThread(input.threadId).pipe(Effect.map(listThreadIssues)),
+      requireThread(input.threadId).pipe(
+        Effect.tap(assertThreadReadProject),
+        Effect.map(listThreadIssues),
+      ),
     ),
   } satisfies McpToolAccess.Handlers<typeof IssuesToolkit.tools>;
 });

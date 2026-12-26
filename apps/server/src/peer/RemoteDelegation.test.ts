@@ -89,6 +89,7 @@ import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import * as PeerActivity from "../orchestration-v2/PeerActivity.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -277,6 +278,8 @@ const boxProjects: ReadonlyArray<Project> = [
 ];
 
 interface BoxOptions {
+  readonly steerAuto?: boolean;
+  readonly store?: Context.Context<SqlClient.SqlClient>;
   readonly waitForReport?: boolean;
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
@@ -323,10 +326,12 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const delegatedFrom = options?.store && (yield* Ref.get(thread.delegatedFrom));
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
         ...(linkOrigin === null ? {} : { linkOrigin }),
+        ...(delegatedFrom ? { delegatedFrom } : {}),
       };
     });
   const runOf = (
@@ -752,14 +757,16 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
           delivery:
             input.mode === "queue"
               ? ("queued" as const)
-              : input.mode === "steer"
+              : input.mode === "steer" || (options?.steerAuto && input.mode === "auto")
                 ? ("steered" as const)
                 : ("started" as const),
         }),
       ),
   } satisfies Partial<Threads>;
   const layerBoxCore = (() => {
-    const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
+    const layerDatabase = options?.store
+      ? Layer.succeedContext(options.store)
+      : SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
     const layerStores = Layer.mergeAll(
       layerDatabase,
       EventStore.layer.pipe(Layer.provide(layerDatabase)),
@@ -900,6 +907,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Layer.provide(FetchHttpClient.layer),
   );
   const layerBoxSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
+    Layer.provide(layerBoxThreads),
     Layer.provide(layerBoxPeerLinks),
     Layer.provide(layerBoxEnv),
     Layer.provide(FetchHttpClient.layer),
@@ -1085,6 +1093,7 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
+          Layer.provide(layerDatabase),
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
@@ -1198,6 +1207,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  title = "Laptop parent",
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1209,7 +1219,7 @@ const seedParent = (
       commandId: CommandId.make("command:create:laptop-parent"),
       threadId: parentThreadId,
       projectId: ProjectId.make("project:laptop"),
-      title: "Laptop parent",
+      title,
       modelSelection: parentModelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -1381,6 +1391,7 @@ const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
+  readonly title?: string;
   readonly box?: BoxOptions;
 }) =>
   Effect.gen(function* () {
@@ -1393,9 +1404,571 @@ const setupDelegation = (options?: {
     const a = yield* makeLaptop(database, offers);
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection);
+    yield* seedParent(a, options?.parentModelSelection, options?.title);
     return { thread, b, offers, database, a };
   });
+
+const peerNotice = (a: Effect.Success<ReturnType<typeof makeLaptop>>, id: ThreadId) =>
+  a.orchestrator
+    .streamStoredEventsFrom({ threadId: id, afterSequence: 0, eventType: "message.updated" })
+    .pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "message.updated" &&
+          stored.event.payload.id.startsWith("message:peer:"),
+      ),
+      Stream.runHead,
+      Effect.map((row) =>
+        Option.isSome(row) && row.value.event.type === "message.updated"
+          ? row.value.event.payload
+          : undefined,
+      ),
+    );
+
+it.effect("peer handoff uses the caller's one-way link for the exact run on an older box", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b, thread } = yield* setupDelegation();
+      const target = ThreadId.make("thread:independent");
+      yield* Ref.set(thread.launched, target);
+      yield* Ref.set(b.descriptor, olderBox);
+      const sent = yield* a.call("t3_thread_send", {
+        threadId: target,
+        environmentId: box.environmentId,
+        message: "review the patch",
+      });
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+      expect(sent.structuredContent).toMatchObject({
+        runId: boxLaterRunId,
+        next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+      });
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(0);
+      yield* Ref.set(thread.reply, "An earlier unrelated answer.");
+      yield* Ref.set(thread.laterReply, "The review is complete.");
+      yield* Ref.set(thread.pageSize, 8);
+      yield* Deferred.succeed(thread.laterFinished, undefined);
+      const notice = yield* peerNotice(a, parentThreadId);
+      expect(notice?.text).toContain("The review is complete.");
+      expect(notice?.text).not.toContain("An earlier unrelated answer.");
+      expect(notice?.text).toContain(boxLaterRunId);
+      expect(notice?.text).toContain(box.environmentId);
+      expect(notice?.text).toContain(target);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "peer handoff recovers one callback for repeated auto steers and retires missing links",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, { steerAuto: true });
+        const target = ThreadId.make("thread:active-review");
+        yield* Ref.set(thread.launched, target);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const sql = Context.get(database, SqlClient.SqlClient);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            for (const key of ["first", "second"]) {
+              const sent = yield* before.call("t3_thread_send", {
+                threadId: target,
+                environmentId: box.environmentId,
+                mode: "auto",
+                message: key,
+                clientRequestId: key,
+              });
+              expect(sent.structuredContent).toMatchObject({
+                delivery: "steered",
+                runId: boxLaterRunId,
+                next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+              });
+            }
+            expect(
+              yield* sql`SELECT count(*) AS rounds, sum(pending) AS waiting FROM peer_rounds`,
+            ).toEqual([{ rounds: 2, waiting: 1 }]);
+          }),
+        );
+        yield* sql`INSERT INTO peer_channels(id,project_id,local_thread,other_thread,other_env)
+      VALUES ('lost','project:laptop',${parentThreadId},${target},'unknown-link')`;
+        yield* sql`INSERT INTO peer_rounds VALUES('lost','lost',${parentThreadId},${target},${boxLaterRunId},'','',1)`;
+        yield* Ref.set(thread.pageSize, 8);
+        yield* Ref.set(thread.laterReply, "Finished while offline.");
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        const after = yield* makeLaptop(database, offers);
+        yield* linkTo(after.links, b, "full-access");
+        yield* after.remote.peers.recover(laptop.environmentId);
+        yield* after.remote.peers.recover(laptop.environmentId);
+        expect((yield* peerNotice(after, parentThreadId))?.text).toContain(
+          "Finished while offline.",
+        );
+        expect(yield* sql`SELECT pending FROM peer_rounds WHERE channel='lost'`).toEqual([
+          { pending: 0 },
+        ]);
+        expect(
+          (yield* after.orchestrator.getThreadProjection(parentThreadId)).messages.filter((m) =>
+            m.id.startsWith("message:peer:"),
+          ),
+        ).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "peer handoff extends from actual cross-machine usage even when already over budget",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread, database } = yield* setupDelegation({ title: "[Coordinator] Review" });
+        const target = ThreadId.make("thread:linked-review");
+        yield* Ref.set(thread.launched, target);
+        const send = (key: string) =>
+          a.call("t3_thread_send", {
+            environmentId: box.environmentId,
+            threadId: target,
+            message: key,
+            clientRequestId: key,
+          });
+        expect((yield* send("start")).isError).toBe(false);
+        const now = yield* DateTime.now;
+        const sql = Context.get(database, SqlClient.SqlClient);
+        yield* a.sink.write({
+          events: Array.from({ length: 7 }, (_, n) => ({
+            id: EventId.make(`incoming:${n}`),
+            type: "message.updated" as const,
+            threadId: parentThreadId,
+            runId: parentRunId,
+            occurredAt: now,
+            payload: {
+              id: MessageId.make(`incoming:${n}`),
+              threadId: parentThreadId,
+              runId: parentRunId,
+              nodeId: parentRootNode,
+              createdBy: "agent" as const,
+              creationSource: "mcp" as const,
+              linkedSender: { threadId: target, environmentId: box.environmentId, title: "Review" },
+              role: "user" as const,
+              text: "incoming",
+              attachments: [],
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+            },
+          })),
+        });
+        expect(JSON.stringify((yield* send("over")).content)).toContain("paused after 8");
+        const [channel] = yield* sql<{
+          id: string;
+        }>`SELECT id FROM peer_channels WHERE state='paused'`;
+        // A local worker may share an ID with the other endpoint on the box.
+        const linkedSender = {
+          threadId: target,
+          environmentId: box.environmentId,
+          title: "Review",
+        };
+        yield* a.orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create:worker"),
+          threadId: target,
+          projectId: ProjectId.make("project:laptop"),
+          title: "Worker",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "agent",
+          creationSource: "mcp",
+          linkOrigin: { sessionId: "link:box", label: "Box", access: "full-access" },
+          delegatedFrom: { ...linkedSender, projectId: boxProject },
+        });
+        const coordinator = {
+          ...parentScope,
+          thread: { ...parentScope.thread!, coordinator: true },
+        };
+        const wrongEnd = yield* a.call(
+          "t3_peer_channel",
+          { threadId: target, chainId: channel!.id, action: "close" },
+          coordinator,
+        );
+        expect(wrongEnd.isError).toBe(true);
+        for (let n = 0; n < 6; n++) {
+          yield* a.orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`delegate:${n}`),
+            threadId: target,
+            messageId: MessageId.make(`delegate:${n}`),
+            linkedSender,
+            text: "Follow up",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+        }
+        const reply = yield* a.call(
+          "t3_thread_send",
+          { threadId: target, environmentId: box.environmentId, message: "Worker reply" },
+          { ...parentScope, thread: { ...parentScope.thread!, threadId: target } },
+        );
+        expect(reply.isError, JSON.stringify(reply.content)).toBe(false);
+        const extended = yield* a.call(
+          "t3_peer_channel",
+          { threadId: parentThreadId, chainId: channel!.id, action: "extend", rounds: 1 },
+          coordinator,
+        );
+        expect(extended.structuredContent).toMatchObject({ state: "open", remaining: 1 });
+        expect((yield* send("over")).isError).toBe(false);
+        expect(JSON.stringify((yield* send("stop")).content)).toContain("paused after 9");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "peer handoff counts both directions once, pauses with a summary, and only the Coordinator can extend it",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, database } = yield* setupDelegation();
+        const target = ThreadId.make("thread:review");
+        const coordinator = ThreadId.make("thread:coordinator");
+        for (const id of [target, coordinator]) {
+          yield* a.orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${id}`),
+            threadId: id,
+            projectId: ProjectId.make("project:laptop"),
+            title: id === coordinator ? "[Coordinator] Review" : "Reviewer",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        const send = (n: number) =>
+          a.call("t3_thread_send", {
+            threadId: target,
+            message: `patch ${n}`,
+            mode: "queue",
+            clientRequestId: `round-${n}`,
+          });
+        const first = yield* send(1);
+        expect(first.isError, JSON.stringify(first.content)).toBe(false);
+        expect((yield* send(1)).structuredContent).toMatchObject({
+          runId: (first.structuredContent as { runId: string }).runId,
+        });
+        const run = (yield* a.orchestrator.getThreadProjection(target)).runs[0]!;
+        const reverse = yield* a.call(
+          "t3_thread_send",
+          {
+            threadId: parentThreadId,
+            message: "patch 2",
+            mode: "queue",
+            clientRequestId: "round-2",
+          },
+          { ...parentScope, thread: { ...parentScope.thread!, threadId: target } },
+        );
+        expect(reverse.isError, JSON.stringify(reverse.content)).toBe(false);
+        const now = yield* DateTime.now;
+        yield* a.sink.write({
+          commandId: CommandId.make("complete:review"),
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make("review:completed"),
+              threadId: target,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        expect((yield* peerNotice(a, parentThreadId))?.text).toContain(run.id);
+        for (let n = 3; n <= 6; n++) {
+          const sent = yield* send(n);
+          expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+        }
+        const review = yield* a.orchestrator.getThreadProjection(target);
+        expect(review.messages.filter((m) => m.text.includes("请收窄范围"))).toHaveLength(3);
+        expect((yield* a.orchestrator.getThreadProjection(coordinator)).messages).toHaveLength(0);
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("direct:correction"),
+          threadId: target,
+          messageId: MessageId.make("direct:message"),
+          text: "Keep **this** wording.\n\n- one\n- two",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const sql = Context.get(database, SqlClient.SqlClient);
+        const unread = PeerActivity.prepare(sql, ProjectId.make("project:laptop"), coordinator);
+        const side = yield* unread;
+        expect(side.text).toContain("<user_side_conversations>");
+        expect(side.text).toContain("patch 1");
+        expect(side.text).not.toContain("patch 2");
+        expect(side.text).not.toContain("direct:message");
+        yield* side.accepted;
+        const cursor = yield* PeerActivity.activity(sql, ProjectId.make("project:laptop"), {
+          threadId: target,
+          cursor: 0,
+        });
+        expect(cursor).toHaveLength(1);
+        const direct = (yield* a.orchestrator.getThreadProjection(target)).messages.find(
+          (m) => m.id === "direct:message",
+        )!;
+        const reply = (runId: RunId, streaming: boolean) =>
+          a.sink.write({
+            commandId: CommandId.make(`reply:${runId}:${streaming}`),
+            events: [
+              {
+                type: "message.updated",
+                id: EventId.make(`event:reply:${runId}:${streaming}`),
+                threadId: target,
+                runId,
+                occurredAt: now,
+                payload: {
+                  ...direct,
+                  id: MessageId.make(`answer:${runId}`),
+                  runId,
+                  role: "assistant",
+                  createdBy: "agent",
+                  streaming,
+                  text: "reviewed",
+                },
+              },
+            ],
+          });
+        yield* reply(direct.runId!, false);
+        const later = yield* unread;
+        expect(later.text).toContain("Keep **this** wording.\n\n- one\n- two");
+        expect(later.text).toContain("Thread output: reviewed");
+        yield* later.accepted;
+        expect((yield* unread).text).toBe("");
+        const after = PeerActivity.activity(sql, ProjectId.make("project:laptop"), {
+          threadId: target,
+          cursor: cursor[0]!.seq,
+        });
+        yield* reply(review.runs[1]!.id, true);
+        expect(yield* after).toEqual([]);
+        yield* reply(review.runs[1]!.id, false);
+        expect((yield* after).map((item) => item.body)).toEqual([
+          expect.stringContaining("Thread output: reviewed"),
+        ]);
+        const paused = yield* send(7);
+        expect(paused.isError).toBe(true);
+        expect(JSON.stringify(paused.content)).toContain("paused after 6");
+        const alert = yield* peerNotice(a, coordinator);
+        expect(alert?.text).toContain("patch 6");
+        expect((yield* send(8)).isError).toBe(true);
+        const [channel] = yield* sql<{
+          id: string;
+        }>`SELECT id FROM peer_channels WHERE state='paused'`;
+        const decision = { threadId: target, chainId: channel!.id, action: "extend", rounds: 1 };
+        expect(yield* Effect.flip(a.call("t3_peer_channel", decision))).toBeInstanceOf(
+          McpSchema.InvalidParams,
+        );
+        const owner = {
+          ...parentScope,
+          thread: { ...parentScope.thread!, threadId: coordinator, coordinator: true },
+        };
+        const approved = yield* a.call("t3_peer_channel", decision, owner);
+        expect(approved.isError, JSON.stringify(approved.content)).toBe(false);
+        expect((yield* send(7)).isError).toBe(false);
+        expect((yield* send(8)).isError).toBe(true);
+        const replacement = ThreadId.make("thread:replacement");
+        yield* a.orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("new:coordinator"),
+          threadId: replacement,
+          projectId: ProjectId.make("project:laptop"),
+          title: "[Coordinator] Replacement",
+          modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("activate:replacement"),
+          threadId: replacement,
+          messageId: MessageId.make("activate:replacement"),
+          text: "Close the channel.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const closed = yield* a.call(
+          "t3_peer_channel",
+          { threadId: target, chainId: channel!.id, action: "close" },
+          { ...owner, thread: { ...owner.thread, threadId: replacement } },
+        );
+        expect(closed.structuredContent).toMatchObject({ state: "closed", remaining: 0 });
+        expect(JSON.stringify((yield* send(9)).content)).toContain("closed");
+        const separate = yield* a.call("t3_thread_send", {
+          threadId: replacement,
+          message: "separate channel",
+          clientRequestId: "separate-1",
+        });
+        expect(separate.isError, JSON.stringify(separate.content)).toBe(false);
+        expect(
+          yield* sql`SELECT count(*) AS used FROM peer_rounds WHERE channel!=${channel!.id}`,
+        ).toEqual([{ used: 1 }]);
+        expect((yield* a.orchestrator.getThreadProjection(coordinator)).messages).toHaveLength(2);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "peer handoff returns a paused cloud channel to its Coordinator over the original one-way link",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const { a, b, thread, offers, database } = yield* setupDelegation({
+          box: { store },
+          title: "[Coordinator] Laptop",
+        });
+        yield* Ref.set(b.descriptor, {
+          ...box,
+          capabilities: { ...box.capabilities, peerActivity: true },
+        });
+        yield* delegateToBox(a);
+        const target = (yield* Ref.get(thread.launched))!;
+        const sql = Context.get(store, SqlClient.SqlClient);
+        const cloud = yield* makeLaptop(store, offers);
+        const reviewer = ThreadId.make("thread:cloud-review");
+        const origin = (yield* Ref.get(thread.delegatedFrom))!;
+        const linkOrigin = (yield* Ref.get(thread.linkOrigin))!;
+        for (const threadId of [target, reviewer]) {
+          yield* cloud.orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${threadId}`),
+            threadId,
+            projectId: boxProject,
+            title: "Cloud worker",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+            ...(threadId === target ? { delegatedFrom: origin, linkOrigin } : {}),
+          });
+        }
+        yield* Ref.set(thread.real, cloud.threads);
+        yield* cloud.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("activate:cloud"),
+          threadId: target,
+          messageId: MessageId.make("activate:cloud"),
+          text: "Start review.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const send = (round: number) =>
+          cloud.call(
+            "t3_thread_send",
+            {
+              threadId: reviewer,
+              message: `cloud review ${round}`,
+              mode: "queue",
+              clientRequestId: `cloud:${round}`,
+            },
+            {
+              ...parentScope,
+              environmentId: box.environmentId,
+              thread: { ...parentScope.thread!, threadId: target },
+            },
+          );
+        for (let round = 1; round <= 6; round++) {
+          const sent = yield* send(round);
+          expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+        }
+        expect(JSON.stringify((yield* send(7)).content)).toContain("paused after 6");
+        const [channel] = yield* sql<{
+          id: string;
+        }>`SELECT id FROM peer_channels WHERE state='paused'`;
+        const sync = a.remote.peers.syncTarget(
+          laptop.environmentId,
+          parentThreadId,
+          box.environmentId,
+          target,
+        );
+        yield* sync;
+        yield* sync;
+        const messages = (yield* a.orchestrator.getThreadProjection(
+          parentThreadId,
+        )).messages.filter((m) => m.text.includes("Peer channel paused after 6"));
+        expect(messages).toHaveLength(1);
+        const reviewed = yield* cloud.orchestrator.getThreadProjection(reviewer);
+        const now = yield* DateTime.now;
+        const discarded = ["failed", "cancelled", "rolled_back"] as const;
+        yield* cloud.sink.write({
+          events: discarded.map((status, index) => {
+            const run = reviewed.runs[index + 1]!;
+            return {
+              type: "run.updated" as const,
+              id: EventId.make(`discard:${status}`),
+              threadId: reviewer,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status, completedAt: now },
+            };
+          }),
+        });
+        const approved = yield* a.call(
+          "t3_peer_channel",
+          {
+            environmentId: box.environmentId,
+            threadId: target,
+            chainId: channel!.id,
+            action: "extend",
+            rounds: 2,
+          },
+          { ...parentScope, thread: { ...parentScope.thread!, coordinator: true } },
+        );
+        expect(approved.isError, JSON.stringify(approved.content)).toBe(false);
+        expect(approved.structuredContent).toMatchObject({ state: "open", remaining: 5 });
+        expect((yield* send(7)).isError).toBe(false);
+        const home = Context.get(database, SqlClient.SqlClient);
+        yield* home`INSERT INTO peer_subscriptions (coordinator,environment,target) VALUES
+          (${parentThreadId},${box.environmentId},'thread:missing'),
+          (${parentThreadId},'unknown-link',${target}),
+          ('thread:missing',${box.environmentId},${target})`;
+        const probes = yield* Ref.get(b.probes);
+        yield* a.remote.peers.sync(laptop.environmentId);
+        expect(yield* Ref.get(b.probes)).toBe(probes + 1);
+        expect(yield* home`SELECT target,cursor FROM peer_subscriptions`).toEqual([
+          { target, cursor: 0 },
+        ]);
+        yield* cloud.orchestrator.dispatch({
+          type: "thread.archive",
+          threadId: target,
+          commandId: CommandId.make("archive:cloud"),
+        });
+        yield* sync;
+        expect(yield* home`SELECT * FROM peer_subscriptions`).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("a task delegated to the box wakes the laptop's parent when it ends there", () =>
   Effect.scoped(

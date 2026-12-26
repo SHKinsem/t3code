@@ -751,10 +751,16 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
       "writes_environment in environment-box",
     ],
 
-    // A thread id names a thread where the call runs, and is checked there.
+    // The fixture has no link on which to verify a thread-bound caller’s target.
     [
       "writes_threads",
       supervised,
+      { environmentId: box, threadId: fullAccessThreadId },
+      "invalid_request",
+    ],
+    [
+      "writes_threads",
+      fullAccessClient,
       { environmentId: box, threadId: fullAccessThreadId },
       "writes_threads in environment-box",
     ],

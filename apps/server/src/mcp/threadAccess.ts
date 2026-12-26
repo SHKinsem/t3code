@@ -36,6 +36,11 @@ import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
+export const peerProjectDenied = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message: "Direct thread access is limited to the same project.",
+});
+
 const delegatedTaskPrefix = "thread:delegated-task:";
 
 const launchHash = /^[0-9a-f]{64}$/;
@@ -118,10 +123,18 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
       });
     }
   }
+  const caller =
+    scope.thread === undefined
+      ? null
+      : yield* threads.getThreadShell(scope.thread.threadId).pipe(Effect.orElseSucceed(() => null));
   let suggested: ThreadId | null = null;
   for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {
     const shell = yield* threads.getThreadShell(candidate).pipe(Effect.orElseSucceed(() => null));
-    if (shell !== null && shell.deletedAt === null) {
+    if (
+      shell !== null &&
+      shell.deletedAt === null &&
+      (scope.thread === undefined || shell.projectId === caller?.projectId)
+    ) {
       suggested = candidate;
       break;
     }
@@ -133,10 +146,6 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
     });
   }
   const mcpHint = suggested === null ? "" : ` Did you mean \`${suggested}\`?`;
-  const caller =
-    scope.thread === undefined
-      ? null
-      : yield* threads.getThreadShell(scope.thread.threadId).pipe(Effect.orElseSucceed(() => null));
   // A peer link's caller would be pointed at this machine's links, and a fenced one may not use them.
   const linksHint =
     scope.linkedEnvironments === false ||
@@ -231,6 +240,15 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
     caller,
     limits: { runtimeMode: caller.runtimeMode, interactionMode: caller.interactionMode },
   } satisfies Caller;
+});
+
+export const assertThreadReadProject = Effect.fn("mcp.assertThreadReadProject")(function* (
+  target: Pick<OrchestrationV2ThreadShell, "id" | "projectId">,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (!scope.thread || scope.thread.threadId === target.id) return;
+  const { caller } = yield* loadCaller();
+  if (caller?.projectId !== target.projectId) return yield* peerProjectDenied;
 });
 
 // A peer link's approved access, not the caller's own modes, refused a target running above it.
@@ -368,6 +386,8 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
       "The thread was not found.",
     );
   }
+  if (context.caller && shell.projectId !== context.caller.projectId)
+    return yield* peerProjectDenied;
   const projection = yield* context.threads
     .getProjectThreadRecords({ projectId: shell.projectId, threadId: targetId }, fields, {
       turnItemTypes: ["user_input_request"],

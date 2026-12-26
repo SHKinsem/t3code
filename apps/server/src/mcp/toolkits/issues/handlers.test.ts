@@ -46,6 +46,7 @@ import { IssuesToolkit } from "./tools.ts";
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
+const FOREIGN_THREAD_ID = ThreadId.make("thread-foreign");
 const RUN_ID = RunId.make("run-1");
 const GITHUB = IssueTrackerKind.make("github");
 
@@ -198,6 +199,13 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (options: Ha
         projectId: PROJECT_ID,
       };
       const events: ReadonlyArray<OrchestrationV2DomainEvent> = [
+        {
+          id: EventId.make("seed:thread:foreign"),
+          type: "thread.created",
+          threadId: FOREIGN_THREAD_ID,
+          occurredAt: DateTime.makeUnsafe(0),
+          payload: idleThreadProjection(liveThreadShell(FOREIGN_THREAD_ID)).thread,
+        },
         {
           id: EventId.make("seed:thread:issues"),
           type: "thread.created",
@@ -441,6 +449,18 @@ describe("issue toolkit handlers", () => {
         expect(unbound).toMatchObject({ _tag: "IssueOperationError", reason: "not-found" });
         expect(unbound.message).toContain("Use one of: ENG, OPS.");
         expect(yield* Ref.get(filedIn)).toEqual(["OPS", "ENG"]);
+      }),
+    ),
+  );
+
+  it.effect("refuses to list another project's thread issues", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        const error = yield* harness
+          .call("list_thread_issues", { threadId: FOREIGN_THREAD_ID })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({ code: "capability_denied" });
       }),
     ),
   );

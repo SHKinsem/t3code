@@ -1047,7 +1047,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
     );
   });
 
-  it.effect("readThread and sendToThread reach threads in other projects", () =>
+  it.effect("thread reads and sends stay in-project even for live or background callers", () =>
     Effect.gen(function* () {
       let parentShell: OrchestrationV2ThreadShell | null = null;
       let parentRuns: ReadonlyArray<OrchestrationV2Run> = [
@@ -1123,19 +1123,21 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         });
 
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const foreign = yield* service.readThread(makeScope(), { threadId: foreignThreadId });
-        expect(foreign.thread.threadId).toBe(foreignThreadId);
-        expect(foreign.thread.projectId).toBe(foreignProjectId);
-        expect(foreign.items.map((item) => item.text)).toEqual(["Foreign thread said hello"]);
-
-        const sent = yield* service.sendToThread(makeScope(), {
-          threadId: foreignThreadId,
-          message: "hi",
-        });
-        expect(sent.threadId).toBe(foreignThreadId);
-
+        const foreign = yield* service
+          .readThread(makeScope(), { threadId: foreignThreadId })
+          .pipe(Effect.flip);
+        expect(foreign.code).toBe("capability_denied");
+        expect(foreign.message).not.toContain("Foreign");
+        const sent = yield* service
+          .sendToThread(makeScope(), { threadId: foreignThreadId, message: "hi" })
+          .pipe(Effect.flip);
+        expect(sent.code).toBe("capability_denied");
+        const external = yield* service.readThread(
+          { ...makeScope(), thread: undefined },
+          { threadId: foreignThreadId },
+        );
+        expect(external.items.map((item) => item.text)).toEqual(["Foreign thread said hello"]);
         parentRuns = [];
-        yield* service.readThread(makeScope(), { threadId: foreignThreadId });
         const stale = yield* service
           .sendToThread(makeScope(), { threadId: foreignThreadId, message: "hi again" })
           .pipe(Effect.flip);
@@ -1176,11 +1178,13 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           ...liveThreadShell(parentThreadId, { activeRunId: null }),
           pendingBackgroundTasks: backgroundTasks,
         };
-        const backgroundSent = yield* service.sendToThread(makeScope(), {
-          threadId: foreignThreadId,
-          message: "background",
-        });
-        expect(backgroundSent.threadId).toBe(foreignThreadId);
+        const backgroundSent = yield* service
+          .sendToThread(makeScope(), {
+            threadId: foreignThreadId,
+            message: "background",
+          })
+          .pipe(Effect.flip);
+        expect(backgroundSent.code).toBe("capability_denied");
         const delegate = yield* service
           .delegateTask(makeScope(), { task: "requires a run" })
           .pipe(Effect.flip);
@@ -1209,11 +1213,13 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(mismatched.code).toBe("parent_not_active");
 
         parentShell = liveThreadShell(parentThreadId);
-        const restarted = yield* service.sendToThread(makeScope(), {
-          threadId: foreignThreadId,
-          message: "new run",
-        });
-        expect(restarted.threadId).toBe(foreignThreadId);
+        const restarted = yield* service
+          .sendToThread(makeScope(), {
+            threadId: foreignThreadId,
+            message: "new run",
+          })
+          .pipe(Effect.flip);
+        expect(restarted.code).toBe("capability_denied");
 
         parentShell = {
           ...parentShell,

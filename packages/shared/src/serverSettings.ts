@@ -677,6 +677,7 @@ export function applyServerSettingsPatch(
     ...(patch.defaultDelegateModelSelection !== undefined
       ? { defaultDelegateModelSelection: patch.defaultDelegateModelSelection }
       : {}),
+    ...(patch.peerRounds !== undefined ? { peerRounds: patch.peerRounds } : {}),
     ...(patch.defaultDelegateEnvironment !== undefined
       ? { defaultDelegateEnvironment: patch.defaultDelegateEnvironment }
       : {}),
