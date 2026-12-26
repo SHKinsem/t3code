@@ -3788,22 +3788,27 @@ export const layer: Layer.Layer<
                           projection.thread.projectId,
                         ).recentTurnsToKeep
                       : DEFAULT_COORDINATOR_ROLLOVER_RECENT_TURNS,
-                    priorDeliveryKeys: projection.runs.toReversed().flatMap((previous) => {
-                      const id = previous.activeAttemptId;
-                      if (
-                        previous.status !== "completed" ||
-                        !id ||
-                        !previous.providerThreadId ||
-                        !deliveredAttemptIds.has(id)
-                      )
-                        return [];
-                      const native = attemptNativeThreadIds.get(id);
-                      const base = previous.providerThreadId;
-                      return [
-                        ...(native ? [`${base}:${native}:attempt:${id}`] : []),
-                        `${base}:attempt:${id}`,
-                      ];
-                    }),
+                    priorDeliveryKeys: projection.runs
+                      .toSorted((left, right) => right.ordinal - left.ordinal)
+                      .flatMap((previous) => {
+                        const id = previous.activeAttemptId;
+                        if (
+                          previous.ordinal >= run.ordinal ||
+                          previous.status === "rolled_back" ||
+                          !id ||
+                          id === attempt.id ||
+                          !previous.providerThreadId ||
+                          !deliveredAttemptIds.has(id)
+                        ) {
+                          return [];
+                        }
+                        const native = attemptNativeThreadIds.get(id);
+                        const base = previous.providerThreadId;
+                        return [
+                          ...(native ? [`${base}:${native}:attempt:${id}`] : []),
+                          `${base}:attempt:${id}`,
+                        ];
+                      }),
                   }
                 : undefined;
             const preparedProjectContext = yield* projectContextService.value

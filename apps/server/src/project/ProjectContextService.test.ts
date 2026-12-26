@@ -342,9 +342,9 @@ it.effect("merges only current Coordinator rules and expires them across compact
       return prepared.systemPromptUpdate;
     });
     expect(yield* deliver("Keep it simple.")).toBe("");
-    const first = "Keep it simple.\nUse diagrams.\nUse long titles.";
+    const first = "Keep it simple.\n- Use diagrams.\n* Use long titles.";
     expect(yield* deliver(first, 0, false)).toContain("Use diagrams.");
-    expect(yield* deliver(first)).toContain("Use long titles.");
+    expect(yield* deliver(first)).toContain("\n- Use diagrams.\n- Use long titles.\n");
     expect(yield* deliver(first.replaceAll("\n", "\r\n"))).toBe("");
     const second = "Keep it simple.\nUse diagrams.\nUse short titles.";
     const merged = yield* deliver(second);
@@ -358,6 +358,9 @@ it.effect("merges only current Coordinator rules and expires them across compact
     const longRules = Array.from({ length: 10 }, (_, index) => `New ${index} ${"x".repeat(900)}`);
     const many = yield* deliver([second, ...longRules].join("\n"), 2);
     expect(many).toContain("New ");
+    expect(many).not.toContain("New 3");
+    expect(many).toContain("其余 7 条变更已省略");
+    expect(yield* deliver([second, ...longRules].join("\n"), 3)).toBe(many);
     expect(many?.length).toBeLessThan(850);
   }).pipe(Effect.provide(makeTestLayer())),
 );
