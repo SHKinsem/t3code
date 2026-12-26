@@ -1,4 +1,5 @@
-import { threadCode, shortThreadLink, uniqueThreadCode } from "@t3tools/shared/threadShortId";
+import * as ThreadShortRefs from "../mcp/ThreadShortRefs.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
@@ -515,8 +516,15 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+type MessageDispatchCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" }
+> & {
+  readonly reportRepair?: { readonly runId: RunId; readonly delegatedTaskId: NodeId | undefined };
+};
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "message.dispatch" }>
+  | MessageDispatchCommand
   | RunInterruptCommand;
 
 export interface OrchestratorV2DispatchResult {
@@ -1188,29 +1196,14 @@ const QUEUED_TURN_STEER_WINDOW_MS = 5 * 60_000;
 export function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
-  environmentId?: string,
+  links?: ReadonlyMap<string, string>,
 ): string {
-  const codes = new Map<string, string>();
-  for (const task of tasks) {
-    const id = task.remoteChild?.threadId ?? task.childThreadId;
-    const env = task.remoteChild?.environmentId ?? environmentId;
-    if (id && env) codes.set(JSON.stringify([env, id]), threadCode(env, id));
-  }
   const entries = taskIds.map((taskId) => {
     const task = tasks.find((candidate) => candidate.id === taskId);
     // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
     const id = task?.remoteChild?.threadId ?? task?.childThreadId;
-    const env = task?.remoteChild?.environmentId ?? environmentId;
-    const key = JSON.stringify([env, id]);
-    const code = codes.get(key);
-    const unique =
-      code &&
-      uniqueThreadCode(
-        code,
-        [...codes].filter(([other]) => other !== key).map(([, value]) => value),
-      );
-    const thread =
-      id == null ? "" : unique ? " " + shortThreadLink(unique) : " in child thread " + id;
+    const link = links?.get(taskId);
+    const thread = id == null ? "" : link ? " " + link : " in child thread " + id;
     const title = task?.title?.replace(/\s+/g, " ").trim();
     const label =
       task === undefined
@@ -2021,6 +2014,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const wakeEnvironmentId = Option.isSome(localEnvironment)
     ? yield* localEnvironment.value.getEnvironmentId
     : undefined;
+  const db = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const refs = Option.isSome(db)
+    ? yield* ThreadShortRefs.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
+    : undefined;
+  const completionDetail = Effect.fn("Orchestrator.completionDetail")(function* (
+    parentId: ThreadId,
+    taskIds: readonly string[],
+    tasks: readonly OrchestrationV2Subagent[],
+  ) {
+    const links =
+      refs && wakeEnvironmentId
+        ? yield* refs
+            .completionLinks(
+              parentId,
+              wakeEnvironmentId,
+              tasks.filter((task) => taskIds.includes(task.id)),
+            )
+            .pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+    return delegatedCompletionWakeDetail(taskIds, tasks, links);
+  });
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
   const contextHandoffService = yield* ContextHandoffServiceV2;
@@ -4768,11 +4782,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: {
             ...message,
-            text: delegatedCompletionWakeDetail(
-              remainingTaskIds,
-              remainingTasks,
-              wakeEnvironmentId,
-            ),
+            text: yield* completionDetail(command.parentThreadId, remainingTaskIds, remainingTasks),
             delegatedCompletion: {
               parentRunId: parentRun.id,
               generation: delivery.generation,
@@ -8725,7 +8735,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    command: MessageDispatchCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: { readonly preserveQueueHold: boolean },
@@ -9078,13 +9088,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? command.senderThreadId === command.threadId && isActiveRun(run)
         : run.id === taskSourceRunId,
     );
-    const continuedTaskId = (
-      command.restartContinuationOfRunId === undefined || taskSourceRun === undefined
+    const continuedTaskId =
+      command.reportRepair?.delegatedTaskId ??
+      (command.restartContinuationOfRunId === undefined || taskSourceRun === undefined
         ? taskSourceRun
         : yield* lostWorkOwner(taskSourceRun, projection.providerTurns).pipe(
             mapDispatchError(command),
           )
-    )?.delegatedTaskId;
+      )?.delegatedTaskId;
 
     if (projection.thread.settledOverride !== null) {
       const now = yield* DateTime.now;
@@ -9337,7 +9348,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: schemaProblem,
       });
     }
-    const output = outputSchema === undefined ? {} : { outputSchema };
+    const output = {
+      ...(outputSchema === undefined ? {} : { outputSchema }),
+      ...(command.reportRepair === undefined
+        ? {}
+        : { reportRepairOfRunId: command.reportRepair.runId }),
+    };
     if (
       (freshContext || command.outputSchema !== undefined) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
@@ -9565,10 +9581,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? ""
         : delegatedCompletion === undefined
           ? command.text
-          : delegatedCompletionWakeDetail(
+          : yield* completionDetail(
+              command.threadId,
               delegatedCompletion.taskIds,
               projection.subagents,
-              wakeEnvironmentId,
             );
     const sourcePlanProjection =
       command.sourcePlanRef === undefined
@@ -18114,12 +18130,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? undefined
               : {
                   ...message,
-                  text: delegatedCompletionWakeDetail(
+                  text: yield* completionDetail(
+                    input.parentProjection.thread.id,
                     taskIds,
                     input.parentProjection.subagents.map((task) =>
                       task.id === input.updatedTask.id ? input.updatedTask : task,
                     ),
-                    wakeEnvironmentId,
                   ),
                   delegatedCompletion: {
                     parentRunId: input.parentRun.id,
@@ -18441,6 +18457,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           reportFrom,
         );
       }
+      // A repair may only say "submitted" or fail before speaking. Keep the actual work as the summary.
+      const source =
+        childRun.reportRepairOfRunId === undefined
+          ? undefined
+          : childControls.runs.find((run) => run.id === childRun.reportRepairOfRunId);
+      if (source && !reportRuns.some((run) => run.id === source.id))
+        reportRuns = [source, ...reportRuns];
       const resultRunIds = [childRun.id, ...reportRuns.map((run) => run.id)];
       const childResult = yield* projectionStore.getThreadRecords(
         childThreadId,
@@ -18517,7 +18540,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           transfer.type === "subagent_result" &&
           transfer.sourceThreadId === childThreadId &&
           transfer.targetThreadId === parentThreadId &&
-          (transfer.sourcePoint.runId === childRun.id ||
+          (transfer.sourcePoint.runId === (source ?? childRun).id ||
             (options.task.id === forkedFrom.nodeId && transfer.sourcePoint.runId === undefined)),
       );
       // Overlapping follow-ups can settle from one merged wake run, so another task's result from
@@ -18530,10 +18553,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
-      const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const result = subagentResultForRun(
+        childProjection,
+        source ?? { ...childRun, status: outcome },
+      );
       const report =
         childRun.output?.value ??
+        source?.output?.value ??
         taskRuns.findLast((run) => run.output !== undefined)?.output?.value;
+      const missingReport =
+        report === undefined && (source ?? childRun).outputSchema?.title === "T3 strict report";
       // Read full runs + compaction items so completion wake counts match full/tail reads after compaction.
       const activeChildPtId = childControls.thread.activeProviderThreadId;
       const childGuardRecords = yield* projectionStore.getThreadRecords(
@@ -18570,7 +18599,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...task,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
-        result: result.text,
+        result: missingReport ? result.text + "\n\n[未收到结构化报告]" : result.text,
         ...(report === undefined ? {} : { report }),
         completedAt: now,
         updatedAt: now,
@@ -18606,7 +18635,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         sourceThreadId: childThreadId,
         targetThreadId: parentThreadId,
         sourcePoint: {
-          ...contextSourcePointForRun(childProjection, childRun),
+          ...contextSourcePointForRun(childProjection, source ?? childRun),
           ...(result.turnItemId === null ? {} : { turnItemId: result.turnItemId }),
         },
         basePoint: null,
@@ -18670,7 +18699,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 payload: {
                   ...parentTurnItem,
                   status: terminalStatus,
-                  result: reportHeadline(report) ?? result.text,
+                  result: reportHeadline(report) ?? updatedTask.result,
                   completedAt: now,
                   updatedAt: now,
                 },
@@ -20666,16 +20695,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const terminal = delegatedTaskTerminalStatus(run.status) !== null;
       if (terminal) checkedSteers.delete(threadId);
       const awaitingCapture = terminal && (yield* awaitsCheckpointCapture(run));
-      if (awaitingCapture) yield* reactAfterFailedCapture(stored);
+      if (awaitingCapture) {
+        yield* reactAfterFailedCapture(stored);
+        if (run.outputSchema?.title === "T3 strict report" && !run.output) return;
+      }
       if (terminal && !awaitingCapture) {
         // Startup recovery ends by cancelling every unsettled provider start, so a queued run
         // promoted before that would never start.
         yield* activated;
-        // A repair has no schema of its own. submitOutput credits the original run
-        // and a second omission falls back to the worker's text.
+        // A repair owes the same schema, but never schedules another repair.
         if (
           run.status === "completed" &&
           run.outputSchema?.title === "T3 strict report" &&
+          run.reportRepairOfRunId === undefined &&
           !run.output
         ) {
           yield* threadDispatch
@@ -20699,6 +20731,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   threadId,
                   messageId: MessageId.make(`message:strict-report:${run.id}`),
                   text: "请用 t3_submit_output 补交本轮结构化结果，无需重做任务。",
+                  outputSchema: run.outputSchema,
+                  reportRepair: {
+                    runId: run.id,
+                    delegatedTaskId:
+                      run.delegatedTaskId ??
+                      (current.thread.lineage.relationshipToParent === "subagent" &&
+                      current.thread.forkedFrom?.type === "node"
+                        ? current.thread.forkedFrom.nodeId
+                        : undefined),
+                  },
                   attachments: [],
                   createdBy: "agent",
                   creationSource: "server",

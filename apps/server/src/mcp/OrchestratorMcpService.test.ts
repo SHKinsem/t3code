@@ -69,6 +69,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -4173,9 +4174,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       readonly workspace: ThreadLaunchService.ProjectWorkspaceCapabilities | null;
       readonly resolveCommit?: GitVcsDriver.GitVcsDriver["Service"]["resolveCommit"];
       readonly commands: Array<Record<string, unknown>>;
+      readonly settings?: TestServerSettingsInput;
     }) => {
       let currentTask: Record<string, unknown> | null = null;
       return layerOrchestratorMcp({
+        ...(options.settings ? { settings: options.settings } : {}),
         providers: [
           providerSnapshot({
             instanceId: codexInstanceId,
@@ -4199,6 +4202,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                       ),
                       thread: {
                         ...parentProjection([]).thread,
+                        toolOverrides: { mcpServers: { notion: false, off: true } },
                         worktreePath: null,
                         branch: null,
                       },
@@ -4317,6 +4321,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           const commands: Array<Record<string, unknown>> = [];
           const layerService = makeWorkspaceServiceLayer({
             workspaceRoot: "/tmp/plain-project",
+            settings: {
+              mcpServers: {
+                notion: {
+                  enabled: true,
+                  transport: { type: "stdio", command: "notion", args: [], env: [] },
+                },
+                off: {
+                  enabled: false,
+                  transport: { type: "stdio", command: "off", args: [], env: [] },
+                },
+              },
+            },
             workspace: {
               vcs: null,
               worktreeSupported: false,
@@ -4340,7 +4356,20 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               role: "implementation",
             } as const;
             const coordinator = { ...scope, thread: { ...scope.thread!, coordinator: true } };
-            assert.deepEqual((yield* service.capabilities(coordinator)).mcpServers, []);
+            assert.deepEqual((yield* service.capabilities(coordinator)).mcpServers, ["notion"]);
+            for (const name of ["off", "notoin"]) {
+              const refused = yield* Effect.flip(
+                service.delegateTask(coordinator, { ...brief, mcpServers: [name] }),
+              );
+              assert.equal(refused.code, "invalid_request");
+              assert.include(refused.message, "Available in this project: notion");
+            }
+            const denied = yield* Effect.flip(
+              service.delegateTask(scope, { ...brief, mcpServers: ["notion"] }),
+            );
+            assert.equal(denied.code, "invalid_request");
+            assert.include(denied.message, "Coordinator");
+            assert.isEmpty(commands);
             assert.isUndefined((yield* service.capabilities(scope)).mcpServers);
             const delegated = yield* service.delegateTask(coordinator, {
               ...brief,
@@ -7771,13 +7800,27 @@ describe("OrchestratorMcpService thread stop", () => {
           Stream.runDrain,
           Effect.forkScoped,
         );
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const original = {
+          id: createAttachmentId(threadId, "txt")!,
+          type: "file" as const,
+          name: "review.txt",
+          mimeType: "text/plain",
+          sizeBytes: 4,
+        };
+        yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+        yield* fs.writeFileString(
+          resolveAttachmentPath({ attachmentsDir, attachment: original })!,
+          "test",
+        );
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("send:work"),
           threadId,
           messageId: MessageId.make("message:work"),
           text: "work",
-          attachments: [],
+          attachments: [original],
           dispatchMode: { type: "start_immediately" },
           createdBy: "user",
           creationSource: "web",
@@ -7809,6 +7852,45 @@ describe("OrchestratorMcpService thread stop", () => {
         });
         assert.equal(retried.runId, first.runId);
 
+        const source = {
+          ...client,
+          client: undefined,
+          thread: { threadId, providerInstanceId: instanceId, providerSessionId: "sender" },
+        };
+        const files = yield* fs.readDirectory(attachmentsDir);
+        const sendCopy = (key: string, invalidSchema = false) =>
+          service.sendToThread(source, {
+            threadId,
+            message: "Message B",
+            mode: "queue",
+            clientRequestId: key,
+            forwardUserRequest: [MessageId.make("message:work")],
+            ...(invalidSchema
+              ? { outputSchema: { type: "object", description: "x".repeat(33_000) } }
+              : {}),
+          });
+        for (const key of ["reject", "k1"]) {
+          const refused = yield* Effect.flip(sendCopy(key, true));
+          assert.include(refused.message, "32000");
+          assert.deepEqual(yield* fs.readDirectory(attachmentsDir), files);
+        }
+        const collision = yield* Effect.flip(sendCopy("k1"));
+        assert.include(collision.message, "already used");
+        assert.deepEqual(yield* fs.readDirectory(attachmentsDir), files);
+        yield* sendCopy("accepted");
+        const message = (yield* orchestrator.getThreadProjection(threadId)).messages.find((m) =>
+          m.text.includes("Message B"),
+        );
+        assert.deepEqual(message?.context?.delegation?.messageIds, [
+          MessageId.make("message:work"),
+        ]);
+        const stored = message?.attachments[0];
+        assert.isDefined(stored);
+        assert.notEqual(stored!.id, original.id);
+        assert.equal(
+          yield* fs.readFileString(resolveAttachmentPath({ attachmentsDir, attachment: stored! })!),
+          "test",
+        );
         const reused = yield* service
           .sendToThread(client, {
             threadId,
@@ -8349,6 +8431,18 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
           { threadId: target, message: "follow", reportMode: "standard", userRequest: "**exact**" },
           { environmentId: EnvironmentId.make("peer") },
         );
+        const explicit = { type: "object", properties: { custom: { type: "number" } } };
+        const custom = yield* envelopes.prepare(
+          scope,
+          {
+            threadId: target,
+            message: "Review",
+            role: "review",
+            outputSchema: explicit,
+          },
+          { threadId: target },
+        );
+        assert.deepEqual(custom.outputSchema, explicit);
         const received = yield* DelegationEnvelope.receive(linked, remote.peerEnvelope!);
         assert.deepEqual(received.context, remote.context);
         assert.isTrue(
@@ -8367,7 +8461,24 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
           assert.deepEqual((yield* DelegationEnvelope.receive(linked, wire)).attachments, [
             pending,
           ]);
-        }).pipe(Effect.provide(PendingUploadOwners.layer));
+          const original = resolveAttachmentPath({ attachmentsDir, attachment: pending })!;
+          yield* fs.writeFileString(original, "test");
+          const receiver = yield* DelegationEnvelope.make;
+          const claimed = yield* receiver.prepare(
+            linked,
+            { threadId: target, message: "follow", peerEnvelope: wire },
+            { threadId: target },
+          );
+          const path = resolveAttachmentPath({
+            attachmentsDir,
+            attachment: claimed.attachments[0]!,
+          })!;
+          assert.notEqual(path, original);
+          assert.equal(yield* fs.readFileString(path), "test");
+          yield* claimed.release!;
+          assert.isFalse(yield* fs.exists(path));
+          assert.equal(yield* fs.readFileString(original), "test");
+        }).pipe(Effect.provide(Layer.merge(PendingUploadOwners.layer, DocumentText.layer)));
         for (const ref of ["message:other", "message:agent"]) {
           const refused = yield* Effect.result(
             envelopes.prepare(

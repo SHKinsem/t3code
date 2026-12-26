@@ -155,7 +155,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { resolveAgentTools } from "./resolveAgentTools.ts";
+import { resolveAgentTools, workerServerProblem } from "./resolveAgentTools.ts";
 import {
   callerThread,
   clientModeCeiling,
@@ -715,6 +715,8 @@ function delegatedTaskRun(
   task: OrchestrationV2Subagent,
 ): OrchestrationV2Run | undefined {
   const taskRun = childProjection.runs.find((run) => run.delegatedTaskId === task.id);
+  if (taskRun?.reportRepairOfRunId !== undefined)
+    return childProjection.runs.find((run) => run.id === taskRun.reportRepairOfRunId) ?? taskRun;
   if (taskRun !== undefined) return taskRun;
   const spawnTransfer = childProjection.contextTransfers.find(
     (transfer) =>
@@ -2504,19 +2506,21 @@ const make = Effect.gen(function* () {
           : delegatedTaskAwaitsWork(followupRuns, childControls)
             ? "waiting_for_children"
             : "result_available";
-    const heldForRestart =
+    const heldForFollowUp =
       task.result === null &&
       taskWorkState === "result_available" &&
-      (yield* threadManagement
-        .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
-        .pipe(Effect.mapError(threadManagementFailure)));
+      (taskResultRun?.reportRepairOfRunId !== undefined ||
+        (taskResultRun?.outputSchema?.title === "T3 strict report" && !taskResultRun.output) ||
+        (yield* threadManagement
+          .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
+          .pipe(Effect.mapError(threadManagementFailure))));
     const terminalRun = latestTerminalResultRun(
       childControls,
       childRun,
-      heldForRestart ? taskResultRun : undefined,
+      heldForFollowUp ? taskResultRun : undefined,
     );
     const workState =
-      task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
+      task.result !== null ? "result_available" : heldForFollowUp ? "working" : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
       task.result !== null
@@ -3626,11 +3630,9 @@ const make = Effect.gen(function* () {
       return {
         ...(scope.thread?.coordinator && parent
           ? {
-              mcpServers: resolveAgentTools(
-                settings,
-                parent.thread.projectId,
-                parent.thread.toolOverrides,
-              ).servers.map((s) => s.name),
+              mcpServers: resolveAgentTools(settings, parent.thread.projectId).servers.map(
+                (s) => s.name,
+              ),
             }
           : {}),
         parentThreadId: parent?.thread.id ?? null,
@@ -3715,6 +3717,8 @@ const make = Effect.gen(function* () {
         ? PeerForwarding.remoteTarget(callerScope, input.target?.environmentId)
         : undefined;
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      if (input.mcpServers?.length && !scope.thread.coordinator)
+        return yield* failure("invalid_request", "Only a Coordinator may request mcpServers.");
       // Replay an already accepted remote delegation before checking reachability or falling back locally.
       if (input.clientRequestId !== undefined) {
         const remoteCommandId = stableCommandId({
@@ -3833,6 +3837,10 @@ const make = Effect.gen(function* () {
         }
       }
 
+      if (!isRetryOfAcceptedDelegation) {
+        const problem = workerServerProblem(effectiveSettings, input.mcpServers);
+        if (problem) return yield* problem;
+      }
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -5122,14 +5130,11 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
@@ -5147,6 +5152,22 @@ const make = Effect.gen(function* () {
           creationSource: "mcp",
         })
         .pipe(
+          // A projection read can fail after commit. Never remove files a stored send owns.
+          Effect.tapError((error) => {
+            const release = envelope.release;
+            if (!release) return Effect.void;
+            if (
+              error._tag === "OrchestratorCommandIdConflictError" ||
+              error._tag === "ThreadManagementRunOutputRejectedError"
+            )
+              return release;
+            return threadManagement
+              .hasAcceptedReceipt(commandId)
+              .pipe(Effect.flatMap((accepted) => (accepted === false ? release : Effect.void)));
+          }),
+          Effect.tap((sent) =>
+            sent.dispatch.replayed ? (envelope.release ?? Effect.void) : Effect.void,
+          ),
           Effect.mapError((error) =>
             isThreadManagementError(error)
               ? threadManagementFailure(error)

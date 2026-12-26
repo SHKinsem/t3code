@@ -7,7 +7,7 @@ import * as PlatformError from "effect/PlatformError";
 
 import {
   ANTIGRAVITY_COORDINATOR_HOOK_FILENAME,
-  clearAntigravityCoordinatorCredentials,
+  clearAntigravitySubprofileCredentials,
   formatAntigravityCoordinatorHookCommand,
   prepareAntigravityCoordinatorProfile,
   prepareAntigravityWorkerProfile,
@@ -215,10 +215,17 @@ describe("antigravityCoordinatorProfile", () => {
           ),
         ).toBe(false);
 
-        // Direct clear helper also removes tokens.
         yield* fs.writeFileString(coordTokenPath, switchedMainPayload);
-        yield* clearAntigravityCoordinatorCredentials(expectedCoordDir);
+        const workerToken = path.join(
+          worker.geminiHome,
+          "antigravity-acp",
+          "antigravity-oauth-token",
+        );
+        expect(yield* fs.exists(workerToken)).toBe(true);
+        yield* clearAntigravitySubprofileCredentials(mainProfile);
         expect(yield* fs.exists(coordTokenPath)).toBe(false);
+        expect(yield* fs.exists(workerToken)).toBe(false);
+        expect(yield* fs.exists(workerToken + "-unified-session")).toBe(false);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

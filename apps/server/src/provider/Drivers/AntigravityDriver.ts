@@ -79,7 +79,7 @@ import {
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
 import {
-  clearAntigravityCoordinatorCredentials,
+  clearAntigravitySubprofileCredentials,
   prepareAntigravityCoordinatorProfile,
   prepareAntigravityWorkerProfile,
   resolveAntigravityCoordinatorProfileDirectory,
@@ -1048,7 +1048,7 @@ export const AntigravityDriver: ProviderDriver<
           Effect.andThen(publishCatalog(started, runtime)),
         ),
       onSignedOut: Effect.suspend(() =>
-        clearAntigravityCoordinatorCredentials(coordinatorProfileDirectory).pipe(
+        clearAntigravitySubprofileCredentials(profileDirectory).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
           Effect.andThen(provider.onSignedOut),

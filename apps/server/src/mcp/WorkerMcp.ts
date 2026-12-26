@@ -1,20 +1,27 @@
-import type { ResolvedMcpServer } from "@t3tools/contracts";
+import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts";
 import * as Sessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
 import { McpClient, McpProtocol, McpSchema } from "effect/ai";
 import { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { McpThreadCaller } from "./McpInvocationContext.ts";
 
 const prefix = "mcp:";
-const protocol = McpProtocol.v2025_11_25;
+const protocols = [
+  McpProtocol.v2025_11_25,
+  McpProtocol.v2025_06_18,
+  McpProtocol.v2025_03_26,
+  McpProtocol.v2024_11_05,
+] as const;
+type Server = ResolvedMcpServer & { readonly cwd?: string };
 const unavailable = () =>
   new McpSchema.InvalidParams({
     message: "External tool unavailable. Search again by enabled MCP server name.",
   });
-const variables = (input: ReadonlyArray<{ name: string; value: string }>) =>
-  Object.fromEntries(input.map(({ name, value }) => [name, value]));
 
 export const isExternal = (name: string) => name.startsWith(prefix);
 
@@ -37,14 +44,19 @@ export const make = Effect.gen(function* () {
     return yield* session.deferredServers;
   });
 
-  const connect = Effect.fn("WorkerMcp.connect")(function* ({ transport }: ResolvedMcpServer) {
+  const connect = Effect.fn("WorkerMcp.connect")(function* (
+    { transport, cwd }: Server,
+    adapter: (typeof protocols)[number],
+  ) {
+    // Effect ships the 2024 stateful adapter but omits its date from McpClient.ProtocolVersion.
+    const protocol = adapter as McpProtocol.ProtocolAdapter<McpClient.ProtocolVersion>;
     if (transport.type === "http") {
       // OAuth credentials stay behind the gateway. Never pass client secrets through.
       if (!http || transport.oauth) return yield* unavailable();
       return yield* McpClient.http({
         protocol,
         url: transport.url,
-        headers: variables(transport.headers),
+        headers: mcpServerVariableRecord(transport.headers),
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.provideService(HttpClient.TracerPropagationEnabled, false),
@@ -55,16 +67,30 @@ export const make = Effect.gen(function* () {
     return yield* McpClient.stdio({
       protocol,
       command: ChildProcess.make(transport.command, [...transport.args], {
-        env: variables(transport.env),
+        env: mcpServerVariableRecord(transport.env),
+        cwd,
         extendEnv: true,
       }),
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
   });
-  const open = Effect.fn("WorkerMcp.open")(function* (server: ResolvedMcpServer) {
-    const client = yield* McpClient.make({ name: "t3-code", version: "1.0.0" }).pipe(
-      Effect.provideServiceEffect(McpClient.Transport, connect(server)),
-    );
-    return { client, tools: yield* client.listTools({ timeout: "15 seconds" }) };
+  const open = Effect.fn("WorkerMcp.open")(function* (server: Server) {
+    const parent = yield* Effect.scope;
+    for (const protocol of protocols) {
+      const attempt = yield* Scope.fork(parent);
+      const opened = yield* McpClient.make({ name: "t3-code", version: "1.0.0" }).pipe(
+        Effect.provideServiceEffect(McpClient.Transport, connect(server, protocol)),
+        Scope.provide(attempt),
+        Effect.result,
+      );
+      if (Result.isSuccess(opened)) {
+        const client = opened.success;
+        return { client, tools: yield* client.listTools({ timeout: "15 seconds" }) };
+      }
+      const error = opened.failure;
+      if (!("reason" in error) || error.reason._tag !== "UnsupportedError") return yield* error;
+      yield* Scope.close(attempt, Exit.fail(error));
+    }
+    return yield* unavailable();
   });
   const search = Effect.fn("WorkerMcp.search")(
     function* (caller: McpThreadCaller, query: string) {

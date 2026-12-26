@@ -7,6 +7,7 @@ import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  NodeId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -173,7 +174,21 @@ it.effect(
           providerInstanceId: ProviderInstanceId.make("codex"),
         },
       };
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM thread_short_refs`;
       const refs = yield* ThreadShortRefs.make;
+      const oldCode = threadCode(client.environmentId, bareId).slice(0, 6);
+      expect(yield* refs.expand(client, "t3_thread_read", { threadId: oldCode }, true)).toEqual({
+        threadId: bareId,
+      });
+      expect(
+        yield* refs.expand(
+          { ...client, client: { ...claudeCode, linked: true } },
+          "t3_thread_read",
+          { threadId: "t3://" + oldCode },
+          true,
+        ),
+      ).toEqual({ threadId: bareId });
       const id = "thread:delegated-task:child%3A1";
       const environmentId = EnvironmentId.make("peer");
       const code = threadCode(environmentId, id);
@@ -203,7 +218,6 @@ it.effect(
       expect(
         (yield* Effect.flip(Effect.asVoid(expand(`t3://other/${code.slice(0, 6)}`)))).code,
       ).toBe("thread_not_found");
-      const sql = yield* SqlClient.SqlClient;
       const collision = code.slice(0, 7) + (code.endsWith("a") ? "b" : "a");
       yield* sql`INSERT INTO thread_short_refs VALUES ('repo','another','other-thread',${collision})`;
       expect((yield* Effect.flip(Effect.asVoid(expand(code.slice(0, 6))))).message).toContain(
@@ -213,6 +227,35 @@ it.effect(
         link: `t3://${code}`,
       });
       expect(yield* expand(code)).toEqual({ environmentId, threadId: id });
+      yield* sql`DELETE FROM thread_short_refs WHERE environment_id=${environmentId}`;
+      const restored = yield* ThreadShortRefs.make;
+      const taskId = NodeId.make("task:restored");
+      const localId = ThreadId.make("local-child");
+      const localTaskId = NodeId.make("task:local");
+      const childCode = threadCode(scope.environmentId, localId);
+      const other = childCode.slice(0, 6) + (childCode[6] === "a" ? "b" : "a") + "0";
+      yield* sql`INSERT INTO thread_short_refs VALUES ('repo',${scope.environmentId},'ordinary-thread',${other})`;
+      const links = yield* restored.completionLinks(bareId, scope.environmentId, [
+        { id: localTaskId, childThreadId: localId },
+        {
+          id: taskId,
+          childThreadId: null,
+          remoteChild: { environmentId, threadId: ThreadId.make(id), label: "Peer" },
+        },
+      ]);
+      expect(links.get(localTaskId)).toBe("t3://" + childCode.slice(0, 7));
+      expect(
+        yield* restarted.expand(
+          scope,
+          "t3_thread_read",
+          { threadId: links.get(localTaskId) },
+          true,
+        ),
+      ).toEqual({ threadId: localId });
+      expect(links.get(taskId)).toBe("t3://" + code);
+      expect(
+        yield* restarted.expand(scope, "t3_thread_read", { threadId: links.get(taskId) }, true),
+      ).toEqual({ environmentId, threadId: id });
       expect(
         yield* restarted.expand(
           scope,

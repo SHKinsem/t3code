@@ -351,6 +351,16 @@ export const clearAntigravityCoordinatorCredentials = Effect.fn(
   }
 });
 
+export const clearAntigravitySubprofileCredentials = Effect.fn(
+  "clearAntigravitySubprofileCredentials",
+)(function* (profileDirectory: string) {
+  const path = yield* Path.Path;
+  yield* clearAntigravityCoordinatorCredentials(
+    resolveAntigravityCoordinatorProfileDirectory(profileDirectory, path),
+  );
+  yield* clearAntigravityCoordinatorCredentials(workerProfileDirectory(profileDirectory, path));
+});
+
 const EMPTY_COORDINATOR_MCP_CONFIG = `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`;
 
 /**

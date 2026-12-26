@@ -1467,6 +1467,7 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<void> =>
     Effect.suspend(() => {
       const alertedWatchdogSilentSince = new Set<string>();
+      const outputWait = { expired: false };
       const followStep = Effect.suspend(() => {
         let defects = 0;
         const noDefect = Effect.sync(() => {
@@ -1478,6 +1479,7 @@ const make = Effect.gen(function* () {
           questions,
           approvals,
           alertedWatchdogSilentSince,
+          outputWait,
         ).pipe(
           Effect.catchTags({
             OrchestratorMcpFailure: Effect.fn("RemoteDelegation.followFailed")(function* (error) {
@@ -1539,6 +1541,7 @@ const make = Effect.gen(function* () {
     questions: Set<RuntimeRequestId>,
     approvals: Set<RuntimeRequestId>,
     alertedWatchdogSilentSince: Set<string>,
+    outputWait: { expired: boolean },
   ) {
     const sequence = yield* threads.getThreadEventSequence(parentThreadId);
     const { thread, task } = yield* readTask(parentThreadId, taskId);
@@ -1618,12 +1621,17 @@ const make = Effect.gen(function* () {
           // tasks to wake it for the answer, which a task here waits for too.
           // An older peer ignores this and reports the run alone.
           untilDelegatedWorkSettled: true,
+          ...(remote.hasOutputSchema && !outputWait.expired ? { untilOutput: true } : {}),
         },
         waitOptions,
       )
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
+    // A legacy peer may never repair a missing output. After a terminal timeout
+    // keep waiting for delegated work (including an active repair) without demanding another submission.
+    if (waited.timedOut && waited.status === "completed" && waited.output === undefined)
+      outputWait.expired = true;
     if (waited.pendingQuestionRequestIds !== undefined) {
       yield* syncQuestions(
         parentThreadId,
@@ -1741,7 +1749,13 @@ const make = Effect.gen(function* () {
           parentThreadId,
           taskId,
           terminalStatus(status),
-          reply.text ?? noReply,
+          remote.hasOutputSchema &&
+            waited.output === undefined &&
+            owner?.report === undefined &&
+            status === "completed" &&
+            !owner
+            ? (reply.text ?? noReply) + "\n\n[未收到结构化报告]"
+            : (reply.text ?? noReply),
           "ran-out",
           undefined,
           { runId, executedModel: reply.executedModel, report: waited.output ?? owner?.report },

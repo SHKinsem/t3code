@@ -1834,12 +1834,15 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const sessionsContext = yield* Layer.build(McpProviderSessions.layer);
       const configs = Context.get(sessionsContext, McpProviderSessions.McpProviderSessions);
       // A real local MCP transport, with no account, host config, or external network.
+      const cwd = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "worker-mcp-" })),
+      );
       const fixture = `require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
         const {id,method,params}=JSON.parse(line);
         if (id == null) return;
-        const result = method === "initialize" ? {protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}} :
+        const result = method === "initialize" ? {protocolVersion:"2025-06-18",capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}} :
           method === "tools/list" ? {tools:[{name:"lookup",description:"Read notes",inputSchema:{type:"object",properties:{query:{type:"string"}}}}]} :
-          {content:[{type:"text",text:"note "+params.arguments.query}]};
+          {content:[{type:"text",text:"note "+params.arguments.query+" "+process.cwd()+" "+String(process.env.T3_REDACTED_FIXTURE)}]};
         console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
       });`;
       for (const config of [workerConfig, coordConfig])
@@ -1848,12 +1851,25 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           coordinatorWorker: true,
           deferredServers: Effect.succeed([
             {
+              name: "legacy",
+              cwd,
+              transport: {
+                type: "stdio",
+                command: process.execPath,
+                args: ["-e", fixture.replace("2025-06-18", "2024-11-05")],
+                env: [],
+              },
+            },
+            {
               name: "notion",
+              cwd,
               transport: {
                 type: "stdio",
                 command: process.execPath,
                 args: ["-e", fixture],
-                env: [],
+                env: [
+                  { name: "T3_REDACTED_FIXTURE", value: "", sensitive: true, valueRedacted: true },
+                ],
               },
             },
           ]),
@@ -2041,8 +2057,11 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       });
       const read = { name: "mcp:notion/lookup", arguments: { query: "t3" } };
       expect((yield* worker.call("tool_call", read)).result?.content).toMatchObject([
-        { type: "text", text: "note t3" },
+        { type: "text", text: `note t3 ${cwd} undefined` },
       ]);
+      expect(
+        (yield* worker.call("tool_call", { ...read, name: "mcp:legacy/lookup" })).result?.content,
+      ).toMatchObject([{ type: "text", text: `note t3 ${cwd} undefined` }]);
       expect(
         (yield* worker.call("tool_search", { query: "preview_open" })).result?.structuredContent,
       ).toMatchObject({ tools: [{ name: "preview_open", inputSchema: { type: "object" } }] });

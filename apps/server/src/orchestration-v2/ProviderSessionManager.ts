@@ -911,7 +911,15 @@ export const layerWithOptions = (
             fingerprint
           )
             return [];
-          return tools.servers.filter((s) => !direct.has(s.name));
+          const deferred = tools.servers.filter((s) => !direct.has(s.name));
+          if (!deferred.some((s) => s.transport.type === "stdio")) return deferred;
+          const cwd =
+            thread.worktreePath ??
+            (Option.isSome(projectService)
+              ? Option.getOrUndefined(yield* projectService.value.getById(thread.projectId))
+                  ?.workspaceRoot
+              : undefined);
+          return deferred.map((s) => (cwd && s.transport.type === "stdio" ? { ...s, cwd } : s));
         }).pipe(Effect.orElseSucceed(() => []));
         return {
           coordinatorWorker: true,

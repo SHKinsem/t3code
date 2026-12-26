@@ -167,11 +167,10 @@ const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
 );
 
+const readAccess = () => Effect.void;
+
 export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) => handle(params),
-    () => Effect.void,
-  );
+  declare((params: P) => handle(params), readAccess);
 
 // Each of these reads holds one of the server's four SQLite readers for seconds on a large
 // database. A burst of agents reading history took every reader, and UI reads waited behind them.
@@ -555,11 +554,30 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       params: unknown,
     ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
     const routable = takesLinkedEnvironment(toolkit.tools[name]!);
+    const check = remoteCheckOf(declarations[name as keyof typeof declarations]);
     handlers[name] = (params: unknown) =>
       Effect.gen(function* () {
         if (!refs) return yield* invoke(params);
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        const expanded = yield* refs.expand(scope, name, params, routable);
+        let expanded = params;
+        if (ThreadShortRefs.hasReference(name, params)) {
+          if (check === undefined) yield* requireThreadCaller;
+          if (check !== readAccess) yield* refuseReadOnlyClient;
+          if (!scope.capabilities.has("orchestration"))
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: "This credential cannot control threads.",
+            });
+          if (
+            routable &&
+            scope.linkedEnvironments === false &&
+            Predicate.hasProperty(params, "environmentId") &&
+            typeof params.environmentId === "string" &&
+            params.environmentId !== scope.environmentId
+          )
+            return yield* PeerForwarding.linkedEnvironmentsOff;
+          expanded = yield* refs.expand(scope, name, params, routable);
+        }
         const result = yield* invoke(expanded);
         // A successful write must never look failed just because a link could not be shortened.
         return yield* refs

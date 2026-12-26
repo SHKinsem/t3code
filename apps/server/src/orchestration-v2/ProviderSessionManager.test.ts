@@ -3342,6 +3342,10 @@ it.effect(
         enableAgentDeviceAccess: false,
         mcpGatewayEnabled: true,
         mcpServers: {
+          files: {
+            enabled: true,
+            transport: { type: "stdio", command: "files", args: [], env: [] },
+          },
           notion: {
             enabled: true,
             transport: {
@@ -3440,7 +3444,16 @@ it.effect(
             delegatedBy: coordThreadId,
           });
           yield* eventSink.write({
-            events: [{ ...event, payload: { ...event.payload, workerMcpServers: requested } }],
+            events: [
+              {
+                ...event,
+                payload: {
+                  ...event.payload,
+                  worktreePath: "/tmp/worker-checkout",
+                  workerMcpServers: requested,
+                },
+              },
+            ],
           });
           yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
           const worker = yield* mcpSessions.read(threadId);
@@ -3449,10 +3462,12 @@ it.effect(
             worker?.tools?.servers.map((s) => s.name),
             requested.length ? ["notion"] : [],
           );
+          const deferred = yield* worker!.deferredServers!;
           assert.deepEqual(
-            (yield* worker!.deferredServers!).map((s) => s.name),
-            requested.length ? [] : ["notion"],
+            deferred.map((s) => s.name),
+            requested.length ? ["files"] : ["files", "notion"],
           );
+          assert.equal(deferred[0]?.cwd, "/tmp/worker-checkout");
           const refreshed = yield* worker!.refreshGatewayTools!(
             yield* projectionStore.getThread(threadId),
           );
@@ -3483,7 +3498,7 @@ it.effect(
         const beforePromote = yield* mcpSessions.read(promotedThreadId);
         assert.deepEqual(
           beforePromote?.tools?.servers.map((server) => server.name),
-          ["notion"],
+          ["files", "notion"],
         );
         assert.isTrue(yield* gateway.routes(promotedThreadId, "notion"));
 

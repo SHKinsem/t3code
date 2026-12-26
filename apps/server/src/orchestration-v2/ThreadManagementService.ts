@@ -590,8 +590,8 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<boolean>;
   /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
-  /** Only accepted commands made a message and a run; dispatch replays a rejected one. */
-  readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
+  /** Only accepted commands made a message and a run. A failed lookup cannot prove a claim unused. */
+  readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean | undefined>;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
   ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
@@ -777,7 +777,7 @@ const make = Effect.gen(function* () {
   const hasAcceptedReceipt: ThreadManagementServiceShape["hasAcceptedReceipt"] = (commandId) =>
     receipts.getByCommandId(commandId).pipe(
       Effect.map((receipt) => Option.isSome(receipt) && receipt.value.status === "accepted"),
-      Effect.orElseSucceed(() => false),
+      Effect.orElseSucceed(() => undefined),
     );
 
   const ensureLegacyTranscript = Effect.fn(
@@ -1118,6 +1118,7 @@ const make = Effect.gen(function* () {
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
       text: input.text,
       attachments: input.attachments,
+      ...(input.context === undefined ? {} : { context: input.context }),
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
@@ -1413,13 +1414,28 @@ const make = Effect.gen(function* () {
           return { run, held: true, settled: false };
         }
       }
-      const owesOutput =
+      let owesOutput =
         input.untilOutput === true &&
         run.status === "completed" &&
         run.outputSchema !== undefined &&
         run.output === undefined;
+      let answer = run;
+      if (
+        (untilDelegatedWorkSettled || input.untilOutput) &&
+        run.status === "completed" &&
+        run.outputSchema?.title === "T3 strict report" &&
+        !run.output
+      ) {
+        const all = yield* readRunsWith(undefined);
+        const repair = all.find((candidate) => candidate.reportRepairOfRunId === run.id);
+        if (repair) {
+          // A report can arrive before its turn ends. A second omission is final.
+          owesOutput = !isTerminalRunStatus(repair.status) && !repair.queueHeld;
+          if (repair.output && !owesOutput) answer = { ...run, output: repair.output };
+        }
+      }
       return {
-        run,
+        run: answer,
         held: false,
         settled:
           (terminal && !pending && !owesOutput) ||
@@ -1748,6 +1764,7 @@ const make = Effect.gen(function* () {
             untilDelegatedWorkSettled ||
             stored.event.type !== "run.updated" ||
             stored.event.payload.id === targetRunId ||
+            stored.event.payload.reportRepairOfRunId === targetRunId ||
             (input.runId !== undefined &&
               stored.event.payload.userMessageId === selectedRun.userMessageId) ||
             (input.runId === undefined && stored.event.payload.ordinal < selectedRun.ordinal) ||

@@ -132,6 +132,13 @@ const linkStorageFailure = (error: PeerLinkError) =>
 export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefined) =>
   environmentId === scope.environmentId ? undefined : environmentId;
 
+const emptyAttachments = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ attachments: Schema.Tuple([]) })),
+);
+// Retry only a parameter rejection, never a failure that could follow a committed send.
+const envelopeRefusal =
+  /^(?:Invalid parameters for tool 't3_thread_(?:launch|send)': )?Unknown arguments? (?:"[^"]+", )*"peerEnvelope"(?:, "[^"]+")*(?:\. Accepted arguments: |\.?$)/u;
+
 // Older peers reject beforePosition during parameter validation.
 const BEFORE_POSITION_REFUSAL =
   /^Invalid parameters for tool 't3_thread_read': Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: /;
@@ -239,18 +246,40 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
-    return yield* peers.call({
-      environmentId,
-      tool: toolName,
-      questionCursor: options?.questionCursor,
-      approvalCursor: options?.approvalCursor,
-      requestTimeout: options?.requestTimeout,
-      wakeIfUnreachable: options?.wakeIfUnreachable,
-      arguments: args,
-      limits,
-      ...(sender === undefined ? {} : { sender }),
-      success: success as Schema.Decoder<A>,
-    });
+    const send = (parameters: Record<string, unknown>) =>
+      peers.call({
+        environmentId,
+        tool: toolName,
+        questionCursor: options?.questionCursor,
+        approvalCursor: options?.approvalCursor,
+        requestTimeout: options?.requestTimeout,
+        wakeIfUnreachable: options?.wakeIfUnreachable,
+        arguments: parameters,
+        limits,
+        ...(sender === undefined ? {} : { sender }),
+        success: success as Schema.Decoder<A>,
+      });
+    if (
+      (toolName !== "t3_thread_launch" && toolName !== "t3_thread_send") ||
+      args.peerEnvelope === undefined
+    )
+      return yield* send(args);
+    const { peerEnvelope, ...legacy } = args;
+    return yield* send(args).pipe(
+      Effect.catchIf(
+        (failure) => failure.code === "invalid_request" && envelopeRefusal.test(failure.message),
+        () =>
+          Option.isSome(emptyAttachments(peerEnvelope))
+            ? send(legacy)
+            : Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message:
+                    "Upgrade the linked environment to forward attachments. No message was sent.",
+                }),
+              ),
+      ),
+    );
   });
 
   const readThread: PeerForwarding["Service"]["readThread"] = (

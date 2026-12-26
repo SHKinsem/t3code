@@ -176,6 +176,7 @@ export const make = Effect.gen(function* () {
       attachments: readonly ChatAttachment[];
       outputSchema?: OrchestratorMcpThreadSendInput["outputSchema"];
       peerEnvelope?: string;
+      release?: Effect.Effect<void>;
     },
     OrchestratorMcpFailure
   > {
@@ -213,6 +214,9 @@ export const make = Effect.gen(function* () {
       return {
         text: input.message,
         attachments: claimed.attachments,
+        release: Claims.releaseClaimedAttachments(claimed.claimedPaths).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+        ),
         context: remapComposerContextAttachments(
           received.context,
           received.attachments,
@@ -333,11 +337,18 @@ export const make = Effect.gen(function* () {
       ),
     );
     const mapped = remapComposerContextAttachments(context, source, attachments) ?? context;
-    const outputSchema = body.outputSchema ?? (!first ? input.outputSchema : undefined);
+    const outputSchema = (!first ? input.outputSchema : undefined) ?? body.outputSchema;
     return {
       text: body.text,
       context: mapped,
       attachments,
+      ...(fs && copiedPaths.length
+        ? {
+            release: Claims.releaseClaimedAttachments(copiedPaths).pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+            ),
+          }
+        : {}),
       outputSchema,
       ...("environmentId" in target
         ? { peerEnvelope: encode({ context: mapped, attachments }) }
