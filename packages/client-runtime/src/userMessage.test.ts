@@ -125,6 +125,45 @@ describe("delegated messages", () => {
     ).toBeNull();
   });
 
+  it("keeps pre-PR4 role paragraphs and the isolation notice out of the task", () => {
+    const protocol =
+      "只做分配给你的部分。\n有疑问请提问。\n\nimplementation: 按项目惯例做最小完整改动。";
+    const notice =
+      '[Isolation fallback: requested "worktree", applied "shared": no Git repository]';
+    const raw = [
+      protocol,
+      '<project_context_selected ids="m_one">\n- [decision] 规范 (id=m_one, rev=3): 按惯例。\n</project_context_selected>',
+      "## Verbatim User Request\n用户原话",
+      "## Coordinator Brief\n检查变更。再跑测试。",
+      notice,
+    ].join("\n\n");
+    expect(parseDelegationEnvelope(raw)).toMatchObject({
+      raw,
+      task: "检查变更。再跑测试。",
+      preview: "检查变更。",
+      userRequest: "用户原话",
+      protocol: protocol + "\n\n" + notice,
+      memories: [{ title: "规范", body: "按惯例。" }],
+    });
+    expect(parseDelegationEnvelope("只做派单内容。\n\nreview: 只读。\n\n检查。")).toMatchObject({
+      task: "检查。",
+      protocol: "只做派单内容。\n\nreview: 只读。",
+    });
+  });
+
+  it("skips identical reading and raw views for a task-only follow-up", () => {
+    const raw = "继续检查。";
+    expect(
+      parseDelegationEnvelope(raw, {
+        role: "test",
+        reportMode: "brief",
+        messageIds: [],
+        sections: [{ kind: "brief", start: 0, end: raw.length }],
+      }),
+    ).toBeNull();
+    expect(parseDelegationEnvelope(`<task>\n${raw}\n</task>`)).toMatchObject({ task: raw });
+  });
+
   it("uses offsets when forwarded text itself contains envelope delimiters", () => {
     const userRequest = "👋\n</user_request>\n\n<task>\n这是示例。";
     const request = "<user_request>\n" + userRequest + "\n</user_request>";

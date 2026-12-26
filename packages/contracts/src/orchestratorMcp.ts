@@ -760,6 +760,7 @@ export const OrchestratorMcpPeerEnvelope = Schema.Struct({
     Schema.Struct({
       role: envelopeFields.role,
       reportMode: envelopeFields.reportMode,
+      includeProtocol: OrchestratorMcpThreadSendInput.fields.includeProtocol,
       customOutputSchema: Schema.Boolean,
     }),
   ),

@@ -226,6 +226,7 @@ export const make = Effect.gen(function* () {
               userRequest: parts.userRequest,
               role: received.followUp.role,
               reportMode: received.followUp.reportMode,
+              includeProtocol: received.followUp.includeProtocol,
             },
             parts.context,
             delegation.messageIds,
@@ -399,6 +400,7 @@ export const make = Effect.gen(function* () {
                     followUp: {
                       role: input.role,
                       reportMode: input.reportMode,
+                      includeProtocol: input.includeProtocol,
                       customOutputSchema: input.outputSchema !== undefined,
                     },
                   }

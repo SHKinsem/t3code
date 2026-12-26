@@ -32,12 +32,20 @@ function legacyParts(raw: string): Parts | null {
   let rest = raw
     .replace(/^\[T3 Code: the agent in [^\n]+\]\r?\n\r?\n/, "")
     .replaceAll("\r\n", "\n");
+  const fallback = /\n\n(\[Isolation fallback: [^\n]+\])\s*$/.exec(rest);
+  if (fallback) rest = rest.slice(0, fallback.index);
   if (/^只做(?:派单内容|分配给你的部分)/.test(rest)) {
     const end = rest.indexOf("\n\n");
     if (end < 0) return null;
     parts.protocol = rest.slice(0, end);
     rest = rest.slice(end + 2);
+    const role = /^(?:implementation|review|test|research|design|general): [^\n]+\n\n/.exec(rest);
+    if (role) {
+      parts.protocol += "\n\n" + role[0].slice(0, -2);
+      rest = rest.slice(role[0].length);
+    }
   }
+  if (fallback) parts.protocol = [parts.protocol, fallback[1]].filter(Boolean).join("\n\n");
   const context =
     /^<(project_context(?:_selected|_expanded)?|selected_memory)(?: ids="[^"]*")?>[\s\S]*?<\/\1>\n+/.exec(
       rest,

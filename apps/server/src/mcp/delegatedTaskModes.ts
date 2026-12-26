@@ -257,11 +257,10 @@ export function assembleEnvelope(
   const protocol =
     first ||
     input.freshContext === true ||
+    input.includeProtocol === true ||
     (previous
       ? role !== priorRole || mode !== previous.reportMode
-      : input.role !== undefined ||
-        input.reportMode !== undefined ||
-        input.includeProtocol === true);
+      : input.role !== undefined || input.reportMode !== undefined);
   const sections: Array<Envelope["sections"][number]> = [];
   let text = "";
   const add = (kind: Envelope["sections"][number]["kind"], value: string) => {

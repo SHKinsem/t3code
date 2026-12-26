@@ -69,6 +69,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { runEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -7985,6 +7986,103 @@ describe("OrchestratorMcpService thread stop", () => {
       }),
   );
 
+  it.effect("reuses only a delivered protocol in the current provider context", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("mcp-delivered-protocol");
+      const layerTest = layerIsolatedMcpEnvironment({
+        name: "mcp-delivered-protocol",
+        adapters: [liveAdapter(cwd)],
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const envelopes = yield* DelegationEnvelope.make;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:mcp-delivered-protocol"),
+          title: "Protocol delivery",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const running = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        const protocol = { role: "test", reportMode: "brief" } as const;
+        const follow = (options: Partial<OrchestratorMcpThreadSendInput> = {}) =>
+          envelopes.prepare(
+            client,
+            { threadId, message: "follow", ...protocol, ...options },
+            { threadId },
+          );
+        yield* service.sendToThread(client, { threadId, message: "first", ...protocol });
+        assert.include((yield* follow()).text, "ask_question");
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        assert.equal((yield* follow({ reportMode: "light" })).text, "follow");
+        const fresh = yield* envelopes.prepare(
+          client,
+          { threadId, message: "start fresh", freshContext: true },
+          { threadId },
+        );
+        assert.include(fresh.text, "test:");
+        assert.include(fresh.text, "一句话结果");
+        for (const option of [
+          { includeProtocol: true },
+          { role: "implementation" },
+          { reportMode: "standard" },
+        ] as const) {
+          assert.include((yield* follow(option)).text, "ask_question");
+        }
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const run = projection.runs[0]!;
+        const turn = projection.providerTurns[0]!;
+        const reset = makeRun({
+          id: RunId.make("run:reset"),
+          threadId,
+          ordinal: 2,
+          freshContext: true,
+        });
+        yield* store.apply(runEvent("event:reset", "run.created", reset));
+        assert.include((yield* follow()).text, "ask_question");
+        yield* store.apply(
+          runEvent("event:rollback-reset", "run.updated", { ...reset, status: "rolled_back" }),
+        );
+        assert.equal((yield* follow()).text, "follow");
+        for (const status of ["failed", "cancelled", "rolled_back"] as const) {
+          yield* store.apply(runEvent(`event:${status}`, "run.updated", { ...run, status }));
+          assert.include((yield* follow()).text, "ask_question");
+        }
+        yield* store.apply(runEvent("event:running", "run.updated", run));
+        assert.equal((yield* follow()).text, "follow");
+        yield* store.apply({
+          id: EventId.make("event:dropped"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId: turn.nodeId,
+          driver,
+          occurredAt: EPOCH,
+          payload: { ...turn, promptDropped: true },
+        });
+        assert.include((yield* follow()).text, "ask_question");
+      }).pipe(Effect.provide(layerTest));
+    }),
+  );
+
   it.effect("t3_thread_send refuses a different message under a clientRequestId already used", () =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("mcp-thread-send-reused-key");
@@ -8158,20 +8256,14 @@ describe("OrchestratorMcpService thread stop", () => {
           });
         const protocol = { role: "test", reportMode: "standard" } as const;
         const changed = yield* send("change-role", protocol);
+        // Neither queued send has reached the provider yet.
         yield* send("same-protocol", protocol);
-        yield* send("switch-report", { reportMode: "brief" });
-        yield* send("same-report", { role: "test", reportMode: "light" });
-        yield* send("new-context", { freshContext: true });
         assert.equal((yield* send("change-role", protocol)).runId, changed.runId);
         const sent = (yield* orchestrator.getThreadProjection(threadId)).messages;
-        for (const key of ["change-role", "switch-report", "new-context"]) {
+        for (const key of ["change-role", "same-protocol"]) {
           const text = sent.find((row) => row.text.includes(key))?.text ?? "";
           assert.include(text, "ask_question");
           assert.include(text, "test:");
-          if (key !== "change-role") assert.include(text, "一句话结果");
-        }
-        for (const key of ["same-protocol", "same-report"]) {
-          assert.equal(sent.find((row) => row.text.includes(key))?.text, key);
         }
         const freshToPlainConflict = yield* service
           .sendToThread(client, {
@@ -8745,6 +8837,19 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
           "<user_request>\n**exact**\n</user_request>\n\n<task>\nfollow\n</task>",
         );
         assert.equal(resumed.context?.delegation?.role, "implementation");
+        const forced = yield* envelopes.prepare(
+          scope,
+          { threadId: target, message: "repeat", includeProtocol: true },
+          { environmentId: EnvironmentId.make("peer") },
+        );
+        const repeated = yield* envelopes.prepare(
+          linked,
+          { threadId: target, message: forced.text, peerEnvelope: forced.peerEnvelope },
+          { threadId: target },
+        );
+        assert.include(repeated.text, "ask_question");
+        assert.include(repeated.text, "implementation:");
+        assert.include(repeated.text, "<task>\nrepeat\n</task>");
         const taskSection = resumed.context?.delegation?.sections.at(-1);
         assert.isDefined(taskSection);
         assert.equal(

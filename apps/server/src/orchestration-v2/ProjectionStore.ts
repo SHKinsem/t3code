@@ -5392,6 +5392,49 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       OR json_extract(payload_json, '$.delegatedCompletion.reopenedAfterStop') = 1
     )))`;
 
+    // Match contextBoundaryOrdinal: a scheduled fresh run has its own conversation. A
+    // replay must also ignore resets that happened on or after the original send.
+    const deliveredProtocol = (threadId: ThreadId, before: MessageId | undefined) => sql`
+      AND payload_json->>'$.createdBy'='agent'
+      AND (payload_json->>'$.context.delegation.sections[0].kind'='protocol'
+        OR payload_json->>'$.context.delegation.sections[1].kind'='protocol')
+      AND rowid < COALESCE((
+        SELECT rowid FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${threadId} AND message_id = ${before ?? null}
+      ), 9223372036854775807)
+      AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs AS r
+        JOIN orchestration_v2_projection_run_attempts AS a ON a.run_id = r.run_id
+        JOIN orchestration_v2_projection_provider_turns AS t ON t.run_attempt_id = a.attempt_id
+          AND t.node_id = a.root_node_id
+        WHERE r.run_id = orchestration_v2_projection_messages.run_id
+          AND r.thread_id = ${threadId}
+          AND r.status NOT IN ('queued', 'failed', 'cancelled', 'rolled_back')
+          AND t.status IN ('running', 'completed', 'interrupted')
+          AND COALESCE(json_extract(t.payload_json, '$.promptDropped'), 0) != 1
+          AND r.ordinal >= COALESCE((
+            SELECT reset.ordinal FROM orchestration_v2_projection_runs AS reset
+              INDEXED BY orchestration_v2_projection_runs_turn_start_idx
+            WHERE reset.thread_id = ${threadId} AND ${turnStartExceptions}
+              AND reset.payload_json->>'$.freshContext' = 1
+              AND reset.status NOT IN ('queued', 'rolled_back')
+              AND NOT (reset.status = 'cancelled' AND reset.payload_json->>'$.startedAt' IS NULL)
+              AND reset.ordinal < COALESCE((
+                SELECT original.ordinal FROM orchestration_v2_projection_messages AS m
+                JOIN orchestration_v2_projection_runs AS original ON original.run_id = m.run_id
+                WHERE m.thread_id = ${threadId} AND m.message_id = ${before ?? null}
+              ), 9223372036854775807)
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_turn_items AS prompt
+                WHERE prompt.thread_id = reset.thread_id AND prompt.run_id = reset.run_id
+                  AND prompt.type = 'user_message'
+                  AND prompt.payload_json->>'$.inputIntent' IN ('turn_start', 'queued_turn')
+                  AND prompt.payload_json->>'$.scheduledTaskId' IS NOT NULL
+              )
+            ORDER BY reset.ordinal DESC LIMIT 1
+          ), 0)
+      )`;
+
     // Completion, ordinal and wall-clock start order can all differ for held queues.
     const dispatchRunIds = Effect.fn("ProjectionStore.dispatchRunIds")(function* (
       threadId: ThreadId,
@@ -6619,19 +6662,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${inRecentRuns("run_id")}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
-                  ${
-                    filter?.delegationProtocol
-                      ? sql`
-                    AND payload_json->>'$.createdBy'='agent'
-                    AND (payload_json->>'$.context.delegation.sections[0].kind'='protocol'
-                      OR payload_json->>'$.context.delegation.sections[1].kind'='protocol')
-                    AND rowid < COALESCE((
-                      SELECT rowid FROM orchestration_v2_projection_messages
-                      WHERE thread_id = ${threadId} AND message_id = ${filter.delegationProtocol.before ?? null}
-                    ), 9223372036854775807)
-                  `
-                      : sql``
-                  }
+                  ${filter?.delegationProtocol ? deliveredProtocol(threadId, filter.delegationProtocol.before) : sql``}
                   ${filter?.humanMessagesOnly ? sql`AND payload_json->>'$.createdBy'='user' AND payload_json->>'$.scheduledTaskId' IS NULL AND payload_json->>'$.notification' IS NULL AND payload_json->>'$.context.guest' IS NULL` : sql``}
                   ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}

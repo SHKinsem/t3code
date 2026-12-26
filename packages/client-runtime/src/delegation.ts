@@ -59,5 +59,6 @@ export function parseDelegationEnvelope(raw: string, metadata?: Delegation) {
   if (userRequest && userRequest !== task)
     details.push({ label: delegationLabels.request, text: userRequest });
   if (parts.protocol) details.push({ label: delegationLabels.protocol, text: parts.protocol });
+  if (!details.length && task === raw) return null;
   return { raw, task, preview, userRequest, memories, protocol: parts.protocol, details };
 }

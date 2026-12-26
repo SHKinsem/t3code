@@ -204,6 +204,7 @@ vi.mock("../features/threads/useThreadChipIcons", () => ({ useThreadChipIcons: (
 vi.mock("../state/entities", () => ({
   useLiveThreadLinkLabels: (text: string) => text,
   useEnvironmentPreviewTunnelOff: () => false,
+  useQuietThreadShellSelector: () => null,
 }));
 vi.mock("../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
 vi.mock("../features/threads/useOpenThreadLink", () => ({ useOpenThreadLink: () => vi.fn() }));
@@ -346,7 +347,8 @@ vi.mock("../features/settings/appearance/AppearancePreferencesProvider", () => (
 vi.mock("./useUniwindTheme", () => ({
   useUniwindTheme: () => new Proxy({}, { get: () => "#000000" }),
 }));
-vi.mock("./composerContextClipboard", () => ({}));
+const writeClipboard = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./composerContextClipboard", () => ({ writeComposerContextClipboard: writeClipboard }));
 vi.mock("./copyTextWithHaptic", () => ({}));
 vi.mock("./openExternalUrl", () => ({}));
 vi.mock("./attachmentDownload", () => ({}));
@@ -357,8 +359,14 @@ vi.mock("../features/threads/ThreadGuestShareBar", () => ({ useThreadGuestShare:
 vi.mock("../features/threads/SecretRequestCard", () => ({}));
 vi.mock("../features/threads/LinkRequestCard", () => ({ LinkRequestCard: () => null }));
 vi.mock("../features/threads/worktree-setup-card", () => ({}));
-vi.mock("../features/threads/CopyTextButton", () => ({ CopyTextButton: () => null }));
-vi.mock("../features/threads/thread-work-log", () => ({ THREAD_DISCLOSURE_TRANSITION_MS: 100 }));
+vi.mock("../features/threads/CopyTextButton", () => ({
+  CopyTextButton: (props: { onCopy?: () => Promise<void>; text: string }) =>
+    createElement("button", { "data-copy": props.text, onClick: props.onCopy }),
+}));
+vi.mock("../features/threads/thread-work-log", () => ({
+  THREAD_DISCLOSURE_TRANSITION_MS: 100,
+  ThreadDisclosureChevron: () => null,
+}));
 vi.mock("../features/threads/thread-subagent-group", () => ({ ThreadSubagentGroup: () => null }));
 vi.mock("../features/threads/CollapsibleUserMessageBody", () => ({
   CollapsibleUserMessageBody: (props: { children: ReactNode }) => props.children,
@@ -617,7 +625,13 @@ describe("inline file previews", () => {
 });
 
 describe("ThreadFeed previews", () => {
-  it("keeps unresolved thread links internal and opens workspace images in gallery order", async () => {
+  async function withMessage(
+    message: Pick<
+      Extract<ThreadFeedEntry, { type: "message" }>["message"],
+      "role" | "text" | "createdBy" | "context"
+    >,
+    inspect: (container: HTMLElement) => Promise<void>,
+  ) {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const threadId = ThreadId.make("thread-1");
     const messageId = MessageId.make("message-1");
@@ -640,8 +654,7 @@ describe("ThreadFeed previews", () => {
                 createdAt: timestamp,
                 message: {
                   id: messageId,
-                  role: "assistant",
-                  text: '[Worker](t3://abc123 "title")\n\n![Red](./red.png)\n\n![Blue](./blue.png)',
+                  ...message,
                   attachments: [],
                   createdAt: timestamp,
                   updatedAt: timestamp,
@@ -668,20 +681,54 @@ describe("ThreadFeed previews", () => {
           }),
         ),
       );
-      await act(async () =>
-        container.querySelector<HTMLButtonElement>('[data-href="t3://abc123"]')!.click(),
-      );
-      expect(audio.openPullRequest).not.toHaveBeenCalled();
-      await act(async () =>
-        container.querySelector<HTMLButtonElement>(`[aria-label="Red"]`)!.click(),
-      );
-      const preview = container.querySelector("[data-file-preview]");
-      expect(preview?.getAttribute("data-selected-path")).toBe("/repo/./red.png");
-      expect(preview?.getAttribute("data-gallery")).toBe(
-        JSON.stringify(["/repo/./red.png", "/repo/./blue.png"]),
-      );
+      await inspect(container);
     } finally {
       await act(async () => root.unmount());
     }
+  }
+
+  it("copies the displayed task without the protocol from a delegated message", async () => {
+    const task = "Check the change.";
+    const raw = `只做派单内容。\n\ntest: 先复现。\n\n<task>\n${task}\n</task>`;
+    await withMessage(
+      { role: "user", createdBy: "agent", text: raw, context: { version: 1, records: [] } },
+      async (container) => {
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('button[aria-label*="Check the change."]')!
+            .click(),
+        );
+        await act(async () => container.querySelector<HTMLButtonElement>("[data-copy]")!.click());
+        expect(writeClipboard).toHaveBeenCalledWith(task, expect.objectContaining({ records: [] }));
+        const toggle = Array.from(container.querySelectorAll("button")).find(
+          (button) => button.textContent === "Raw",
+        );
+        await act(async () => toggle!.click());
+        expect(container.querySelector("[data-copy]")?.getAttribute("data-copy")).toBe(raw);
+      },
+    );
+  });
+
+  it("keeps unresolved thread links internal and opens workspace images in gallery order", async () => {
+    await withMessage(
+      {
+        role: "assistant",
+        text: '[Worker](t3://abc123 "title")\n\n![Red](./red.png)\n\n![Blue](./blue.png)',
+      },
+      async (container) => {
+        await act(async () =>
+          container.querySelector<HTMLButtonElement>('[data-href="t3://abc123"]')!.click(),
+        );
+        expect(audio.openPullRequest).not.toHaveBeenCalled();
+        await act(async () =>
+          container.querySelector<HTMLButtonElement>(`[aria-label="Red"]`)!.click(),
+        );
+        const preview = container.querySelector("[data-file-preview]");
+        expect(preview?.getAttribute("data-selected-path")).toBe("/repo/./red.png");
+        expect(preview?.getAttribute("data-gallery")).toBe(
+          JSON.stringify(["/repo/./red.png", "/repo/./blue.png"]),
+        );
+      },
+    );
   });
 });

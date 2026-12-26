@@ -316,8 +316,8 @@ const USER_BUBBLE_LAYOUT = {
   paddingTop: 10,
   paddingBottom: 10,
 } as const;
-const AUTOMATION_BUBBLE_COLLAPSED_LAYOUT = { maxWidth: "100%" } as const;
-const AUTOMATION_BUBBLE_EXPANDED_LAYOUT = { alignSelf: "stretch" } as const;
+const COLLAPSED_BUBBLE_LAYOUT = { maxWidth: "100%" } as const;
+const EXPANDED_BUBBLE_LAYOUT = { alignSelf: "stretch" } as const;
 const AUTOMATION_HEADER_LAYOUT = {
   minHeight: 40,
   flexDirection: "row",
@@ -633,9 +633,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
     <View>
       <View layout={USER_OUTER_LAYOUT}>
         <View
-          layout={
-            props.expanded ? AUTOMATION_BUBBLE_EXPANDED_LAYOUT : AUTOMATION_BUBBLE_COLLAPSED_LAYOUT
-          }
+          layout={props.expanded ? EXPANDED_BUBBLE_LAYOUT : COLLAPSED_BUBBLE_LAYOUT}
           style={styles.userBubble}
         >
           <Pressable onPress={() => toggleRow(rowId)} layout={AUTOMATION_HEADER_LAYOUT}>
@@ -838,7 +836,16 @@ const UserMessage = memo(function UserMessage(props: {
         {fileCards === null &&
         (text.length > 0 || hasAttachments || citations.length > 0 || body.quotes.length > 0) ? (
           <View
-            layout={voiceOnly ? { gap: 8 } : USER_BUBBLE_LAYOUT}
+            layout={
+              voiceOnly
+                ? { gap: 8 }
+                : envelope
+                  ? {
+                      ...USER_BUBBLE_LAYOUT,
+                      ...(expanded ? EXPANDED_BUBBLE_LAYOUT : COLLAPSED_BUBBLE_LAYOUT),
+                    }
+                  : USER_BUBBLE_LAYOUT
+            }
             style={voiceOnly ? undefined : styles.userBubble}
           >
             {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
@@ -846,13 +853,17 @@ const UserMessage = memo(function UserMessage(props: {
               <View layout={ASSISTANT_META_LAYOUT}>
                 <Pressable
                   onPress={() => setExpanded(!expanded)}
-                  layout={{ ...ASSISTANT_META_LAYOUT, flex: 1, minHeight: 28 }}
+                  layout={{
+                    ...ASSISTANT_META_LAYOUT,
+                    ...(expanded ? FLEX_ONE_MIN_ZERO : FLEX_SHRINK_MIN_ZERO),
+                    minHeight: 28,
+                  }}
                 >
                   <Text
                     fontSize={14}
                     color={theme.userBubbleForeground}
                     numberOfLines={1}
-                    layout={FLEX_ONE_MIN_ZERO}
+                    layout={expanded ? FLEX_ONE_MIN_ZERO : FLEX_SHRINK_MIN_ZERO}
                   >
                     {envelope.preview}
                   </Text>
