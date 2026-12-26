@@ -36,7 +36,10 @@ import {
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useLiveThreadLinkLabels } from "../../state/entities";
+import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { enrichedThreadLinkCustomization } from "../../native/useEnrichedLinkVariants";
+import { useOpenThreadLink } from "./useOpenThreadLink";
+import { resolveThreadLink, useLiveThreadLinkLabels } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import {
   isPendingUserInputOptionSelected,
@@ -92,10 +95,21 @@ function QuestionText(props: {
   readonly preserveSoftBreaks?: boolean;
 }) {
   const styles = useMarkdownPreviewStyles();
-  const markdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
+  const markdown = useLiveThreadLinkLabels(props.markdown, props.environmentId, props.threadId);
   const navigation = useNavigation();
   const openPullRequest = useOpenPullRequest();
+  const openThread = useOpenThreadLink(props.environmentId);
   const openLink = (href: string) => {
+    const thread = parseThreadLinkHref(href);
+    if (thread) {
+      const target = resolveThreadLink(
+        (atom) => appAtomRegistry.get(atom),
+        thread,
+        props.environmentId,
+      );
+      if (target) openThread(target);
+      return;
+    }
     const link = resolveMarkdownLinkPresentation(href);
     if (link.kind !== "file") {
       void openPullRequest(href);
@@ -126,6 +140,7 @@ function QuestionText(props: {
         Platform.OS === "android" ? undefined : props.setDirection === "rtl" ? "right" : "left"
       }
       onLinkPress={openLink}
+      linkCustomization={enrichedThreadLinkCustomization}
       preserveSoftBreaks={props.preserveSoftBreaks}
     />
   );

@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { useLinkedEnvironments } from "./peerLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { deriveReportedModelSelection } from "@t3tools/client-runtime/state/thread-execution";
 
@@ -29,7 +31,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, useGT, useMessages } from "gt-react-native";
 
-import { orchestrationEnvironment } from "./orchestration";
+import { orchestrationEnvironment, shortThreadLinks } from "./orchestration";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { environmentThreadDetails, environmentThreadShells } from "./threads";
@@ -204,19 +206,30 @@ export function useSideChats(ref: ScopedThreadRef | null) {
   return useAtomValue(ref === null ? EMPTY_SIDE_CHATS : environmentThreadShells.sideChatsAtom(ref));
 }
 
-const NO_LINKED_ENVIRONMENTS: ReadonlyMap<EnvironmentId, string> = new Map();
-
-/** `linked` names the machines `environmentId` links to, whose threads open read-only. */
+const noShortLinks = Atom.make<string | null>(null);
 export function useLiveThreadLinkLabels(
-  markdown: string,
+  text: string,
   environmentId: EnvironmentId,
-  linked = NO_LINKED_ENVIRONMENTS,
+  threadId: ThreadId,
 ): string {
   const resolve = useMessages();
   const gt = useGT();
+  const expanded = useMemo(
+    () =>
+      text.includes("t3://")
+        ? shortThreadLinks.markdown(text, { environmentId, threadId }, resolve)
+        : noShortLinks,
+    [text, environmentId, threadId, resolve],
+  );
+  const markdown = useAtomValue(expanded) ?? text;
+  const refs = hasThreadLinks(markdown) ? threadLinkRefs(markdown, environmentId) : [];
+  const linked = useLinkedEnvironments(
+    refs.length ? environmentId : null,
+    refs.map((ref) => ref.environmentId),
+  );
   const titles = useAtomValue(
     hasThreadLinks(markdown)
-      ? threadLinkTitlesAtom(JSON.stringify(threadLinkRefs(markdown, environmentId).map(threadKey)))
+      ? threadLinkTitlesAtom(JSON.stringify(refs.map(threadKey)))
       : EMPTY_THREAD_LINK_TITLES_ATOM,
   );
   return relabelThreadLinks(
@@ -230,7 +243,10 @@ export function useLiveThreadLinkLabels(
       if (machine !== undefined) {
         return label?.trim() || gt`Thread on ${{ label: machine }}`;
       }
-      return title && resolve(msg({ context: "fallback title of a linked thread" })`Thread`);
+      return (
+        title &&
+        (label?.trim() || resolve(msg({ context: "fallback title of a linked thread" })`Thread`))
+      );
     },
     resolve,
   );

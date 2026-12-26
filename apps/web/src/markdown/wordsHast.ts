@@ -18,6 +18,7 @@ import {
   GITHUB_ALERT_MARKER,
   GITHUB_ALERT_MARKER_PREFIX,
 } from "@t3tools/shared/markdownGithubAlerts";
+import { BARE_SHORT_THREAD_LINK, parseShortThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { parseUrl } from "@t3tools/shared/url";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
 import { absoluteFilePathMatches, literalFileLinkLabel } from "@t3tools/shared/markdownLinks";
@@ -928,6 +929,45 @@ const link = (href: string, label: string, properties: Element["properties"] = {
   children: [{ type: "text", value: label }],
 });
 
+function linkThreadCodes(part: ElementContent): ElementContent[] {
+  if (part.type !== "text") return [part];
+  const linked: ElementContent[] = [];
+  let start = 0;
+  for (const match of part.value.matchAll(new RegExp(BARE_SHORT_THREAD_LINK, "g"))) {
+    const href = match[0];
+    if (!parseShortThreadLinkHref(href)) continue;
+    if (match.index > start)
+      linked.push({ type: "text", value: part.value.slice(start, match.index) });
+    linked.push(link(href, href));
+    start = match.index + href.length;
+  }
+  if (start < part.value.length) linked.push({ type: "text", value: part.value.slice(start) });
+  return linked;
+}
+
+/** The delegation scan and minimap use the unstyled tree, with the same prose links as chat. */
+export function threadLinkTree(markdown: string, options?: Parameters<typeof markdownTree>[1]) {
+  const tree = markdownTree(markdown, options);
+  if (!markdown.includes("t3://")) return tree;
+  const visit = (node: Root | Element) => {
+    const output = expandChildren(node.children as ElementContent[]);
+    for (const [index, child] of node.children.entries()) {
+      if (child.type === "text" && child.value.includes("t3://"))
+        output.replace(index, linkThreadCodes(child));
+      if (
+        child.type === "element" &&
+        child.tagName !== "code" &&
+        child.tagName !== "pre" &&
+        child.tagName !== "a"
+      )
+        visit(child);
+    }
+    node.children = output.finish();
+  };
+  visit(tree);
+  return tree;
+}
+
 /** Links in text: absolute file paths (remarkLinkAbsoluteFilePaths), then a change request's references. */
 function linkText(value: string, walk: Walk): ElementContent[] | null {
   let parts: ElementContent[] = [];
@@ -946,6 +986,7 @@ function linkText(value: string, walk: Walk): ElementContent[] | null {
     offset = index + path.length;
   }
   if (offset < value.length) parts.push({ type: "text", value: value.slice(offset) });
+  if (value.includes("t3://")) parts = parts.flatMap(linkThreadCodes);
   const autolinks = walk.options.extensions.changeRequest?.autolinks;
   if (autolinks) {
     parts = parts.flatMap((part) => {

@@ -1,3 +1,4 @@
+import { shortThreadLinks } from "~/state/orchestration";
 import { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -189,11 +190,19 @@ describe("McpAppFrame", () => {
     );
   });
 
-  it("opens a same-environment thread link in T3 instead of a browser tab", async () => {
-    const target = "https://app.t3.codes/threads/environment/other-thread";
-    setup(
-      injectMcpAppDocumentBootstrap(
-        `<script>
+  it.each(["https://app.t3.codes/threads/environment/other-thread", "t3://abc123"])(
+    "opens %s in T3 instead of a browser tab",
+    async (target) => {
+      using _lookup = vi.spyOn(shortThreadLinks, "read").mockResolvedValue({
+        status: "resolved",
+        environmentId: EnvironmentId.make("environment"),
+        threadId: ThreadId.make("other-thread"),
+        title: "Thread",
+        runStatus: null,
+      });
+      setup(
+        injectMcpAppDocumentBootstrap(
+          `<script>
 addEventListener("message", (event) => {
   if (event.data === "tap") parent.postMessage({ jsonrpc: "2.0", id: "link", method: "ui/open-link", params: { url: ${JSON.stringify(target)} } }, "*");
   else if (event.data?.id === "init") ${sizeChanged(200)}
@@ -201,46 +210,53 @@ addEventListener("message", (event) => {
 });
 parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params: {} }, "*");
 </script>`,
-        DOCUMENT_PROOF,
-      ),
-    );
-    const open = vi.spyOn(window, "open").mockReturnValue(null);
-    await using screen = await render(
-      <McpAppFrame
-        environmentId={EnvironmentId.make("environment")}
-        threadId={ThreadId.make("thread")}
-        conversationThreadId={ThreadId.make("thread")}
-        itemId={TurnItemId.make("item")}
-        revision="1"
-        app={{
-          attachmentId: "attachment",
-          server: "Demo",
-          tool: "show",
-          resourceUri: "ui://demo/app",
-        }}
-        onSendMessage={undefined}
-      />,
-    );
-    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
-    await expect.element(frame.parentElement!.parentElement!).toHaveStyle({ height: "200px" });
-    const answered = new Promise((resolve) =>
-      addEventListener("message", (event) => event.data?.answered && resolve(event.data.answered)),
-    );
-    // A tap inside the app: the frame has focus and the page has user activation.
-    frame.focus();
-    Object.defineProperty(navigator, "userActivation", {
-      configurable: true,
-      value: { isActive: true, hasBeenActive: true },
-    });
-    try {
-      frame.contentWindow!.postMessage("tap", "*");
-      await answered;
-      expect(open).not.toHaveBeenCalledWith(target, expect.anything(), expect.anything());
-    } finally {
-      Reflect.deleteProperty(navigator, "userActivation");
-      open.mockRestore();
-    }
-  });
+          DOCUMENT_PROOF,
+        ),
+      );
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      await using screen = await render(
+        <McpAppFrame
+          environmentId={EnvironmentId.make("environment")}
+          threadId={ThreadId.make("thread")}
+          conversationThreadId={ThreadId.make("thread")}
+          itemId={TurnItemId.make("item")}
+          revision="1"
+          app={{
+            attachmentId: "attachment",
+            server: "Demo",
+            tool: "show",
+            resourceUri: "ui://demo/app",
+          }}
+          onSendMessage={undefined}
+        />,
+      );
+      const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+      await expect.element(frame.parentElement!.parentElement!).toHaveStyle({ height: "200px" });
+      const answered = new Promise((resolve) =>
+        addEventListener(
+          "message",
+          (event) => event.data?.answered && resolve(event.data.answered),
+        ),
+      );
+      // A tap inside the app: the frame has focus and the page has user activation.
+      frame.focus();
+      Object.defineProperty(navigator, "userActivation", {
+        configurable: true,
+        value: { isActive: true, hasBeenActive: true },
+      });
+      try {
+        frame.contentWindow!.postMessage("tap", "*");
+        await answered;
+        expect(open).not.toHaveBeenCalledWith(target, expect.anything(), expect.anything());
+        await vi.waitFor(() =>
+          expect(screen.router?.state.location.pathname).toBe("/environment/other-thread"),
+        );
+      } finally {
+        Reflect.deleteProperty(navigator, "userActivation");
+        open.mockRestore();
+      }
+    },
+  );
 
   it("refuses unreachable loopback links and reports open failures instead of resolving", async () => {
     setup(

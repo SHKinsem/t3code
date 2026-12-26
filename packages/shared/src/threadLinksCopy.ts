@@ -3,12 +3,46 @@ import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
+  type ShortThreadLink,
+  linkLabel,
   formatThreadLink,
   replaceThreadLinks,
   threadLinkCandidates,
   threadLinkLabelText,
   type ThreadLink,
 } from "./threadLinks.ts";
+
+export function shortThreadFallback(
+  status: "ambiguous" | "not_found" | "loading",
+  resolve: M = mSource,
+) {
+  return status === "ambiguous"
+    ? resolve(msg("Ambiguous thread code"))
+    : status === "loading"
+      ? resolve(msg({ context: "fallback title of a linked thread" })`Thread`)
+      : resolve(msg("Thread no longer available"));
+}
+
+/** Resolve before native Markdown parsing so the existing chip, press and copy paths see canonical ids. */
+export function expandShortThreadLinks(
+  markdown: string,
+  lookup: (link: ShortThreadLink) => ScopedThreadRef | "ambiguous" | "not_found" | "loading",
+  resolve: M = mSource,
+) {
+  return replaceThreadLinks(
+    markdown,
+    () => undefined,
+    (link, label) => {
+      const target = lookup(link);
+      if (typeof target !== "string")
+        return formatThreadLink(
+          target,
+          label === undefined ? undefined : threadLinkLabelText(label),
+        );
+      return label?.trim() || linkLabel(shortThreadFallback(target, resolve));
+    },
+  );
+}
 
 /** @public */
 export function unknownThreadLinkLabel(

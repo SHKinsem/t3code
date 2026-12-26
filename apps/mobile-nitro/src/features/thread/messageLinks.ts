@@ -6,6 +6,7 @@ import {
 import {
   guessThreadLinkRef,
   parseThreadLinkHref,
+  parseShortThreadLinkHref,
   type ThreadLink,
   threadLinkCandidates,
 } from "@t3tools/shared/threadLinks";
@@ -42,6 +43,8 @@ export function messageLinkTarget(
   // Before web links: a hosted thread link is an https URL that opens the thread in the app.
   const link = parseThreadLinkHref(url, appOrigins);
   if (link !== null) return { kind: "thread", link };
+  // Only the resolved, canonical destination may navigate.
+  if (parseShortThreadLinkHref(url)) return { kind: "none" };
   const run = parseWorkflowRunHref(url);
   if (run !== null) return { kind: "workflowRun", run };
   if (WEB_URL.test(url)) {

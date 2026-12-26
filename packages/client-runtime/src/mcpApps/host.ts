@@ -1,4 +1,12 @@
 // oxlint-disable effecttsgo/global-timers -- The bridge runs in the client, outside an Effect runtime.
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import {
+  parseShortThreadLinkHref,
+  parseThreadLinkHref,
+  type ThreadLink,
+} from "@t3tools/shared/threadLinks";
+import type { AtomRegistry } from "effect/reactivity";
+import type { createShortThreadLinks } from "../state/orchestration.ts";
 import { MCP_APP_PROTOCOL_VERSION, type McpAppReference } from "@t3tools/shared/mcpApp";
 import * as Base64 from "effect/encoding/Base64";
 import * as Predicate from "effect/Predicate";
@@ -76,6 +84,25 @@ export class McpAppHostRefusal extends Schema.TaggedError<McpAppHostRefusal>()(
   "McpAppHostRefusal",
   { message: Schema.String },
 ) {}
+
+/** Call only after the host's user-activation or confirmation check. */
+export async function mcpAppThreadLink(
+  url: string,
+  source: ScopedThreadRef,
+  registry: AtomRegistry.AtomRegistry,
+  links: ReturnType<typeof createShortThreadLinks>,
+): Promise<(ThreadLink & { readonly environmentLabel?: string }) | null> {
+  const short = parseShortThreadLinkHref(url);
+  if (!short) {
+    const link = parseThreadLinkHref(url);
+    return link && (link.environmentId ?? source.environmentId) === source.environmentId
+      ? link
+      : null;
+  }
+  const target = await links.read(registry, source, short);
+  if (target.status !== "resolved") throw new McpAppHostRefusal({ message: "Thread unavailable." });
+  return { ...target, hosted: true };
+}
 
 const isMcpAppHostRefusal = Schema.is(McpAppHostRefusal);
 
@@ -287,8 +314,11 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
       }
       case "ui/open-link": {
         const url = params.url;
-        if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
-          fail(id, -32602, "Only http(s) links can be opened.");
+        if (
+          typeof url !== "string" ||
+          (!/^https?:\/\//i.test(url) && !parseShortThreadLinkHref(url))
+        ) {
+          fail(id, -32602, "Only http(s) and short thread links can be opened.");
           return;
         }
         answer(id, () => options.openLink(url).then(() => ({})));

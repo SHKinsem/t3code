@@ -5,7 +5,7 @@ import {
   isDarkThemeColor,
   themeAccentWithContrast,
 } from "@t3tools/shared/mobileTheme";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { parseMarkdownThreadLink } from "@t3tools/shared/threadLinks";
 import { relabelThreadLinks } from "@t3tools/shared/threadLinksCopy";
 import { msg } from "gt-i18n";
 
@@ -96,7 +96,9 @@ export function liveThreadLinkMarkdown(
       if ("machine" in title) {
         return label?.trim() || resolve(msg`Thread on ${{ label: title.machine }}`);
       }
-      return resolve(msg({ context: "fallback title of a linked thread" })`Thread`);
+      return (
+        label?.trim() || resolve(msg({ context: "fallback title of a linked thread" })`Thread`)
+      );
     },
     resolve,
   );
@@ -112,7 +114,7 @@ export function threadLinkEntries(
 ): ReadonlyArray<MarkdownLinkEntry> {
   const entries: MarkdownLinkEntry[] = [];
   for (const url of markdownLinkUrls(markdown)) {
-    if (parseThreadLinkHref(normalizeMarkdownLinkDestination(url)) === null) continue;
+    if (parseMarkdownThreadLink(normalizeMarkdownLinkDestination(url)) === null) continue;
     entries.push({
       url,
       color: look.color,

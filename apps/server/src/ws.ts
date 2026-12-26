@@ -305,6 +305,7 @@ import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
+import { readThreadCodes } from "./mcp/ThreadShortRefs.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
@@ -2465,6 +2466,7 @@ export const layerServerConfigWsRpc = (options: {
             : { managedPolicy: serverSettings.managedPolicy }),
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
+          threadShortLinks: true,
           threadLinkMetadata: true,
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
@@ -3543,6 +3545,7 @@ const layerWsRpc = (
         const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
         const serverSettings = yield* ServerSettings.ServerSettingsService;
         const peerLinks = yield* PeerLinks.PeerLinks;
+        const localEnvironment = yield* ServerEnvironment.ServerEnvironment;
         const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
         const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
         const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -3818,6 +3821,27 @@ const layerWsRpc = (
             ),
           [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: (input) =>
             getOrchestrationV2ArchivedShellSnapshot(input),
+          [ORCHESTRATION_V2_WS_METHODS.resolveThreadCodes]: Effect.fn("ws.resolveThreadCodes")(
+            function* ({ queries }) {
+              const projects = yield* projectStore.listShells({
+                projectIds: [...new Set(queries.map((q) => q.projectId))],
+              });
+              return yield* readThreadCodes(
+                sql,
+                queries,
+                yield* localEnvironment.getEnvironmentId,
+                new Set(projects.map((project) => project.id)),
+                peerLinks.names,
+              );
+            },
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2GetShellSnapshotError({
+                  message: "Failed to resolve thread links",
+                  cause,
+                }),
+            ),
+          ),
           [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: (input) =>
             threadManagement.getThreadLinkMetadata(input.threadIds).pipe(
               Effect.mapError(

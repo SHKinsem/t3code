@@ -1,4 +1,4 @@
-import { chatThreadLinkKeys, chatThreadLinkOrigins } from "./chatThreadLinks";
+import { linkedChildKeys, chatThreadLinkKeys, chatThreadLinkOrigins } from "./chatThreadLinks";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { Delegation } from "./DelegatedThreadPill";
 import * as DateTime from "effect/DateTime";
@@ -1769,7 +1769,7 @@ function linkedChildren(
     }
     for (const key of cached.keys) keys.add(key);
   }
-  return keys;
+  return linkedChildKeys(keys, delegation);
 }
 
 export function delegatedCardIds(

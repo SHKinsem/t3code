@@ -3,6 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { resolveMarkdownLinkPresentation } from "./markdownLinks";
 
 describe("resolveMarkdownLinkPresentation", () => {
+  it("keeps thread codes in the internal link path", () => {
+    for (const href of ["t3://abcdef", "t3://abc%2Fxyz/12345678"])
+      expect(resolveMarkdownLinkPresentation(href)).toEqual({ kind: "link", href });
+  });
   it.each([
     ["file:///Users/julius/project/src/main.ts#L42C7", "/Users/julius/project/src/main.ts"],
   ])("preserves the file URL path and position for %s", (href, path) => {

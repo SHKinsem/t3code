@@ -35,6 +35,7 @@ const makePhases = (
 
 const state = vi.hoisted(() => ({
   reply: null as unknown,
+  code: null as unknown,
   remote: null as unknown,
   cached: null as unknown,
   linkedLinksAtom: null as Atom.Writable<
@@ -160,6 +161,7 @@ vi.mock(import("../contextChipParts"), () => ({
   UnresolvedChip: ({ label }: { label: string }) => <span>{label}</span>,
 }));
 vi.mock(import("../../state/orchestration"), () => ({
+  shortThreadLinks: { target: () => state.code } as never,
   orchestrationEnvironment: { threadLinkMetadata: () => state.reply } as never,
 }));
 
@@ -192,6 +194,7 @@ function setup() {
     environmentId: EnvironmentId.make("remote"),
     id: ThreadId.make("older-thread"),
     title: "Remote thread",
+    runtime: null,
     projectId: ProjectId.make("essay-project"),
     lineage: {
       rootThreadId: ThreadId.make("older-thread"),
@@ -201,6 +204,43 @@ function setup() {
   };
   return { reply, registry };
 }
+
+it("replaces a short link's label with the live title and status and opens the full id", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const result = Atom.make<import("@t3tools/contracts").ThreadCodeResult | { status: "loading" }>({
+    status: "loading",
+  });
+  state.code = result;
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={HERE.environmentId}
+        threadRef={HERE}
+        link={{ code: "abc123", projectId: undefined }}
+        label="Written"
+      />
+    </RegistryContext>,
+  );
+  await expect.element(screen.getByText("Written")).toBeVisible();
+  const target = {
+    environmentId: HERE.environmentId,
+    threadId: ThreadId.make("full-id"),
+    status: "resolved" as const,
+  };
+  await act(() => registry.set(result, { ...target, title: "Live", runStatus: "running" }));
+  await expect.element(screen.getByRole("link", { name: "Thread, Live" })).toBeVisible();
+  expect(screen.container.querySelector('[data-thread-status="running"]')).not.toBeNull();
+  await act(() => registry.set(result, { ...target, title: "Updated", runStatus: "completed" }));
+  expect(screen.container.querySelector("[data-thread-status]")).toBeNull();
+  await screen.getByRole("link", { name: "Thread, Updated" }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/environment/full-id"),
+  );
+  await act(() => registry.set(result, { status: "ambiguous" }));
+  await expect.element(screen.getByText("Written")).toBeVisible();
+  expect(screen.container.querySelector("a")).toBeNull();
+});
 
 it("resolves an unloaded thread with its icon and the correct destination", async () => {
   const { reply, registry } = setup();
@@ -305,6 +345,7 @@ it("skips re-renders on unrelated environment changes while tracking its target 
     environmentId: EnvironmentId.make("saved-vm"),
     id: ThreadId.make("there"),
     title: "Saved thread",
+    runtime: null,
     projectId: ProjectId.make("essay-project"),
     lineage: {
       rootThreadId: ThreadId.make("there"),

@@ -4,6 +4,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import {
   makeMcpAppHost,
+  mcpAppThreadLink,
   McpAppHostRefusal,
   mcpAppStyleVariables,
   mcpResourceBytes,
@@ -20,7 +21,6 @@ import {
   mcpAppReferencesEqual,
   type McpAppReference,
 } from "@t3tools/shared/mcpApp";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import * as Predicate from "effect/Predicate";
 import { AsyncResult } from "effect/reactivity";
 import Constants from "expo-constants";
@@ -46,7 +46,7 @@ import {
   useThreadShell,
 } from "../../state/entities";
 import { mcpAppEnvironment } from "../../state/mcpApps";
-import { orchestrationEnvironment } from "../../state/orchestration";
+import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -54,7 +54,7 @@ import { loopbackUrlForDevice } from "../browser/browserTabs";
 import { useOpenLocalPreview } from "../browser/useOpenLocalPreview";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { mcpAppRelayDocument } from "./mcpAppRelayDocument";
-import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { useOpenThreadLink } from "./useOpenThreadLink";
 import { MCP_APP_INLINE_MAX_HEIGHT, mcpAppInlineHeight } from "./mcpAppSizing";
 
 const ROW_BOTTOM_MARGIN = 8;
@@ -138,7 +138,7 @@ export function ThreadMcpApp(props: {
   }
   const fullscreen = props.displayMode === "fullscreen";
   const navigation = useNavigation();
-  const openThread = useOpenLinkedThread();
+  const openThread = useOpenThreadLink(props.environmentId);
   const openLocalPreview = useOpenLocalPreview();
   const previewTunnelOff = useEnvironmentPreviewTunnelOff(props.environmentId);
   const insets = useSafeAreaInsets();
@@ -379,15 +379,14 @@ export function ThreadMcpApp(props: {
         }
         requireCurrentDocument();
         const { environmentId, conversationThreadId } = latest.current.props;
-        const link = parseThreadLinkHref(url);
-        if (link !== null && (link.environmentId ?? environmentId) === environmentId) {
+        const source = { environmentId, threadId: conversationThreadId };
+        const link = await mcpAppThreadLink(url, source, appAtomRegistry, shortThreadLinks);
+        requireCurrentDocument();
+        if (link !== null) {
           const ref =
             resolveThreadLink((atom) => appAtomRegistry.get(atom), link, environmentId) ??
             scopeThreadRef(environmentId, link.threadId);
-          latest.current.openThread({
-            environmentId: String(ref.environmentId),
-            threadId: String(ref.threadId),
-          });
+          latest.current.openThread(ref);
           return;
         }
         const loopback = latest.current.previewTunnelOff ? null : loopbackUrlForDevice(url);

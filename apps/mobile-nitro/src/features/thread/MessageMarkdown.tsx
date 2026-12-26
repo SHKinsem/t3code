@@ -906,7 +906,12 @@ export const MessageMarkdown = memo(function MessageMarkdown(props: MessageMarkd
 });
 
 function LiveLinkMarkdown(props: MessageMarkdownProps) {
-  const chips = useThreadLinkChips(props.text, props.threadRef.environmentId, props.variant);
+  const chips = useThreadLinkChips(
+    props.text,
+    props.threadRef.environmentId,
+    props.threadRef.threadId,
+    props.variant,
+  );
   const mentions = useMentionLinks(props.threadRef, props.text, props.variant);
   return props.workspaceRoot === undefined ? (
     <MessageMarkdownWithWorkspaceRoot

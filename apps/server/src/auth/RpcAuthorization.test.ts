@@ -1032,6 +1032,7 @@ it.effect(
     Effect.gen(function* () {
       const tested = [
         ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
+        ORCHESTRATION_V2_WS_METHODS.resolveThreadCodes,
         WS_METHODS.serverGetThreadUsageSummary,
       ] as const;
       const group = WsRpcGroup.omit(
@@ -1064,6 +1065,12 @@ it.effect(
         totalSessions: 0 as never,
       };
       const handlers = Layer.mergeAll(
+        group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.resolveThreadCodes, () =>
+          Effect.sync(() => {
+            handled.push("codes");
+            return [];
+          }),
+        ),
         group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, () =>
           Effect.sync(() => {
             handled.push("titles");
@@ -1082,6 +1089,14 @@ it.effect(
       const diagnosticsOnly = yield* RpcTest.makeClient(group).pipe(
         Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthDiagnosticsReadScope]))),
       );
+      expect(
+        yield* diagnosticsOnly[ORCHESTRATION_V2_WS_METHODS.resolveThreadCodes]({
+          queries: [{ projectId: ProjectId.make("other"), code: "abc123" }],
+        }).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationReadScope,
+      });
       expect(
         yield* diagnosticsOnly[ORCHESTRATION_V2_WS_METHODS.getThreadTitles]({
           threadIds: [ThreadId.make("thread-secret")],

@@ -21,6 +21,19 @@ const ASSISTANT: WordsHastOptions = {
 const wordsHtml = (markdown: string, options: Partial<WordsHastOptions> = {}) =>
   toHtml(wordsHast(markdown, { ...ASSISTANT, ...options }));
 
+it("links complete bare thread codes outside links and code, leaving punctuation in prose", () => {
+  const html = wordsHtml(
+    "看（t3://abc123），t3://p%2Fq/abc12345)。[旧名](t3://abc1234) `t3://aaa111` [t3://aaa222](https://example.com) t3://abc123456\n\n~~~\nt3://aaa333\n~~~",
+  );
+  expect([...html.matchAll(/href="(t3:[^"]+)"/g)].map((match) => match[1])).toEqual([
+    "t3://abc123",
+    "t3://p%2Fq/abc12345",
+    "t3://abc1234",
+  ]);
+  expect(html).toContain("</a>），");
+  expect(html).toContain("</a>)。");
+});
+
 // The chat's syntax in the shapes agents and review bots write it, and raw HTML, with the HTML
 // remark and the chat's plugins rendered for it before Words replaced them.
 const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [

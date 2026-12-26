@@ -1,3 +1,4 @@
+import { threadCode } from "@t3tools/shared/threadShortId";
 import { AudioPreview } from "../files/AudioPreview";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { RegistryContext } from "@effect/atom-react";
@@ -731,6 +732,8 @@ describe("MessagesTimeline work rows", () => {
   );
 
   it.each([
+    { remote: false, href: "t3://" + threadCode(ENVIRONMENT_ID, "child").slice(0, 6) },
+    { remote: true, href: "t3://" + threadCode("paired-machine", "child").slice(0, 7) },
     { remote: false, href: "t3-thread://v1/child" },
     { remote: true, href: "t3-thread://v2/paired-machine/child" },
     { remote: false, href: `${window.location.origin}/environment-local/child` },
@@ -821,7 +824,11 @@ describe("MessagesTimeline work rows", () => {
       } else {
         expect(stop).toHaveBeenCalledWith(parent, taskId);
       }
-      const reply = "See [" + title + "](" + href + ")";
+      const reply = href.startsWith("t3://")
+        ? remote
+          ? "See [old](" + href + ")"
+          : "看" + href + "。"
+        : "See [" + title + "](" + href + ")";
       screen.container.classList.add("dark");
       // The row still holds the old text while only the live assistant atom has the link.
       using _live = vi

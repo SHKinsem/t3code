@@ -23,7 +23,7 @@ import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip
 import { resolveShellAttention, type DelegatedThread } from "../coordinator/coordinatorHub.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { AgentElapsed } from "./AgentElapsed";
-import { chatThreadLinkKeys } from "./chatThreadLinks";
+import { chatThreadLinkKeys, linkedChildKeys } from "./chatThreadLinks";
 import type { TimelineRow, TimelineRowSharedState } from "./timelineRowContext";
 import { toSubagentElapsedInput } from "./threadSubagentsPanel.logic";
 import { subagentStatusVisual } from "./V2LifecycleRow.logic";
@@ -31,6 +31,7 @@ import { subagentStatusVisual } from "./V2LifecycleRow.logic";
 export interface Delegation {
   readonly byChild: ReadonlyMap<string, DelegatedThread>;
   readonly parent: ScopedThreadRef;
+  readonly projectId?: string | undefined;
   readonly inspect: ((ref: ScopedThreadRef) => void) | undefined;
   readonly open: TimelineRowSharedState["onOpenThread"];
   readonly stop: ((target: ScopedThreadRef, subagentId?: NodeId) => Promise<void>) | undefined;
@@ -100,6 +101,9 @@ export function DelegatedThreadPill({
           >
             <MessagesSquareIcon aria-hidden />
             <ContextChipLabel dir={textDirection(title)}>{title}</ContextChipLabel>
+            {task.remoteChild && (
+              <span className="text-muted-foreground">{task.remoteChild.label}</span>
+            )}
             <span
               className={cn(
                 "flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground",
@@ -165,7 +169,10 @@ export function DelegatedThreadFallback({
   streaming: Extract<TimelineRow, { kind: "message" }> | undefined;
 }) {
   const text = useAssistantMessageText(delegation.parent, streaming?.projectedItem?.item.id);
-  const linked = new Set(text ? chatThreadLinkKeys(text, delegation.parent.environmentId) : []);
+  const linked = linkedChildKeys(
+    text ? chatThreadLinkKeys(text, delegation.parent.environmentId) : [],
+    delegation,
+  );
   const remaining = childrenWithoutLinks.filter((child) => !linked.has(scopedThreadKey(child.ref)));
   if (!remaining.length) return null;
   return (

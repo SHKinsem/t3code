@@ -1,3 +1,5 @@
+import { expandShortThreadLinks } from "@t3tools/shared/threadLinksCopy";
+import { messageLinkTarget } from "./messageLinks.ts";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { themeColorContrastRatio } from "@t3tools/shared/mobileTheme";
 import { describe, expect, it } from "vite-plus/test";
@@ -31,6 +33,22 @@ function titles(entries: Record<string, ThreadLinkTitle>) {
 }
 
 describe("thread link chips", () => {
+  it("opens a short link with the current title and canonical ids", () => {
+    const ref = { environmentId, threadId: ThreadId.make("child") };
+    const expanded = expandShortThreadLinks("[old](t3://abc123)", () => ref);
+    const live = liveThreadLinkMarkdown(
+      expanded,
+      environmentId,
+      titles({ child: "New title" }),
+      resolve as never,
+    );
+    expect(live).toBe("[New title](t3-thread://v2/env-a/child)");
+    expect(messageLinkTarget(threadLinkEntries(live, look)[0]!.url)).toMatchObject({
+      kind: "thread",
+      link: ref,
+    });
+    expect(messageLinkTarget("t3://abc123")).toEqual({ kind: "none" });
+  });
   it("writes a link with its thread's current title and gives that link a chip entry", () => {
     const live = liveThreadLinkMarkdown(
       "See [old name](t3-thread://v1/t1) and <t3-thread://v1/t2>.",

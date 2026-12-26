@@ -10,6 +10,7 @@ import {
   formatThreadLink,
   guessThreadLinkRef,
   hostedThreadLink,
+  parseShortThreadLinkHref,
   parseThreadLinkHref,
   replaceThreadLinks,
   threadLinkCandidates,
@@ -17,7 +18,7 @@ import {
   threadLinkRefs,
 } from "./threadLinks.ts";
 import { parseMarkdownWithMath } from "./markdownMath.ts";
-import { relabelThreadLinks } from "./threadLinksCopy.ts";
+import { relabelThreadLinks, expandShortThreadLinks } from "./threadLinksCopy.ts";
 
 const ref = (environmentId: string, threadId = "chat-1") => ({
   environmentId: EnvironmentId.make(environmentId),
@@ -35,6 +36,36 @@ const japanese: M = (encodedMsg, options) => {
     english === "Thread no longer available" ? "スレッドは利用できなくなりました" : english
   ) as typeof english;
 };
+
+it("expands short destinations in prose only, preserving labels, projects and punctuation", () => {
+  const seen: unknown[] = [];
+  const markdown =
+    "看（t3://ab12cd），[手写](t3://a%2Fb/ab12cd7)。<t3://ab12cd78> `t3://abcdef` [t3://abcdef](https://x.dev)\n\n~~~\nt3://123456\n~~~";
+  const expanded = expandShortThreadLinks(markdown, (link) => {
+    seen.push(link);
+    return ref("here", "full-id");
+  });
+  expect(seen).toEqual([
+    { code: "ab12cd" },
+    { projectId: "a/b", code: "ab12cd7" },
+    { code: "ab12cd78" },
+  ]);
+  expect(expanded).toBe(
+    "看（<t3-thread://v2/here/full-id>），[手写](t3-thread://v2/here/full-id)。<t3-thread://v2/here/full-id> `t3://abcdef` [t3://abcdef](https://x.dev)\n\n~~~\nt3://123456\n~~~",
+  );
+  for (const href of [
+    "t3://abcdefghi",
+    "t3://abCD12",
+    "t3://bad%XX/abcdef",
+    "t3://abcde",
+    "t3://p/abcdef/xyz",
+    "abcdef",
+  ])
+    expect(parseShortThreadLinkHref(href)).toBeNull();
+  expect(expandShortThreadLinks("[fallback](t3://abcdef) t3://123456", () => "ambiguous")).toBe(
+    "fallback Ambiguous thread code",
+  );
+});
 
 describe("thread link destinations", () => {
   it("names a v1 link's thread in the message's environment, as written and then decoded", () => {

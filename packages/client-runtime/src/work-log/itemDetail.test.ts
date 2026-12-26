@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   CheckpointId,
+  EnvironmentId,
   CheckpointScopeId,
   NodeId,
   ProviderDriverKind,
@@ -13,6 +14,9 @@ import * as DateTime from "effect/DateTime";
 
 import {
   fileReadExcerpt,
+  toolThreadLink,
+  threadReadTarget,
+  threadActionReference,
   isJsonToolText,
   toolArgumentLanguage,
   toolCallLines,
@@ -83,6 +87,26 @@ function toolItem(output: unknown): Extract<OrchestrationV2TurnItem, { type: "dy
     output,
   };
 }
+
+it("only opens a compact tool result after resolving its project code", () => {
+  const environmentId = EnvironmentId.make("source");
+  const target = {
+    environmentId: EnvironmentId.make("peer"),
+    threadId: ThreadId.make("full-thread"),
+  };
+  const result = { threadId: "abc123", link: "t3://other/abc123", title: "Example" };
+  const read = {
+    ...toolItem({ thread: result }),
+    toolName: "t3_thread_read",
+    input: { threadId: "abc123" },
+  };
+  expect(toolThreadLink(read)).toEqual({ projectId: "other", code: "abc123" });
+  expect(threadReadTarget(read, environmentId)).toBeNull();
+  expect(threadReadTarget(read, environmentId, target)).toEqual({ ref: target, title: "Example" });
+  const send = { ...toolItem(result), toolName: "t3_thread_send" };
+  expect(threadActionReference(send, environmentId)).toBeNull();
+  expect(threadActionReference(send, environmentId, target)).toEqual(target);
+});
 
 describe("fileReadExcerpt", () => {
   const path = "/repo/src/main.ts";

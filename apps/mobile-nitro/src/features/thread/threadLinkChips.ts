@@ -7,7 +7,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
-import { orchestrationEnvironment } from "../../state/orchestration.ts";
+import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
@@ -88,13 +88,19 @@ const threadLinkTitlesAtom = Atom.family((key: string) => {
  * only from a component mounted for text that `hasThreadLinks`.
  */
 export function useThreadLinkChips(
-  text: string,
+  raw: string,
   environmentId: EnvironmentId,
+  threadId: ThreadId,
   variant?: MarkdownStyleVariant,
 ): { readonly text: string; readonly linksJson: string } {
   const theme = useTheme();
   const typography = useAppearanceTypography();
   const m = useMessages();
+  const expanded = useMemo(
+    () => shortThreadLinks.markdown(raw, { environmentId, threadId }, m),
+    [raw, environmentId, threadId, m],
+  );
+  const text = useAtomValue(expanded);
   const key = useMemo(
     () =>
       JSON.stringify([environmentId, ...threadLinkRefs(text, environmentId).map(threadLinkKey)]),

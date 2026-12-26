@@ -4574,6 +4574,7 @@ export default function ChatView(props: ChatViewProps) {
                     delegated.size
                       ? {
                           byChild: delegated,
+                          projectId: activeThreadProjectId,
                           parent: routeThreadRef,
                           inspect: onInspectChildThread,
                           stop: canOperateThread ? stopDelegatedTask : undefined,

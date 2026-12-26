@@ -4666,6 +4666,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadFamily: "orchestration.getThreadFamily",
   getThreadTitles: "orchestration.getThreadTitles",
+  resolveThreadCodes: "orchestration.resolveThreadCodes",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
@@ -4886,6 +4887,25 @@ export const OrchestrationV2GetThreadTitlesInput = Schema.Struct({
 
 /** Titles of the requested threads that exist, archived ones included. Deleted and unknown ids are absent. */
 export const OrchestrationV2ThreadTitles = Schema.Record(ThreadId, Schema.String);
+
+export const ThreadCodeQuery = Schema.Struct({
+  projectId: ProjectId,
+  code: Schema.String.check(Schema.isPattern(/^[a-z0-9]{6,8}$/)),
+});
+export type ThreadCodeQuery = typeof ThreadCodeQuery.Type;
+
+export const ThreadCodeResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(["not_found", "ambiguous"]) }),
+  Schema.Struct({
+    status: Schema.Literal("resolved"),
+    environmentId: EnvironmentId,
+    environmentLabel: Schema.optionalKey(Schema.String),
+    threadId: ThreadId,
+    title: Schema.NullOr(Schema.String),
+    runStatus: Schema.NullOr(OrchestrationV2RunStatus),
+  }),
+]);
+export type ThreadCodeResult = typeof ThreadCodeResult.Type;
 
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   title: Schema.String,
@@ -5551,6 +5571,10 @@ export const OrchestrationV2RpcSchemas = {
   getThreadTitles: {
     input: OrchestrationV2GetThreadTitlesInput,
     output: OrchestrationV2ThreadTitles,
+  },
+  resolveThreadCodes: {
+    input: Schema.Struct({ queries: Schema.Array(ThreadCodeQuery).check(Schema.isMaxLength(128)) }),
+    output: Schema.Array(ThreadCodeResult),
   },
   getThreadLinkMetadata: {
     input: OrchestrationV2GetThreadTitlesInput,

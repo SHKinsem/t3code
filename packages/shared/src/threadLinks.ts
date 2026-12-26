@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Nodes } from "mdast";
@@ -9,6 +9,7 @@ import { unified, type Processor } from "unified";
 import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { UNFINISHED_DRIVE_PATH } from "./markdownLinks.ts";
 import { remarkKeepWindowsPaths } from "./markdownWindowsPaths.ts";
+import { parseShortThreadId } from "./threadShortId.ts";
 import { parseUrl } from "./url.ts";
 
 export const THREAD_LINK_PROTOCOL = "t3-thread";
@@ -17,7 +18,29 @@ const V2_PREFIX = `${THREAD_LINK_PROTOCOL}://v2/`;
 const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+(?:\\.+[A-Za-z0-9_%-]+)*";
 const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
-const THREAD_HREF = String.raw`t3-thread:\/\/v[12]\/`;
+const THREAD_HREF = String.raw`(?:t3-thread:\/\/v[12]\/|t3:\/\/)`;
+const SHORT_HREF = String.raw`t3:\/\/(?:(?:[a-zA-Z0-9_.!~*'()-]|%[a-fA-F0-9]{2})+\/)?[a-z0-9]{6,8}`;
+const SHORT_DESTINATION = new RegExp(`^${SHORT_HREF}$`);
+export const BARE_SHORT_THREAD_LINK = String.raw`(?<![\w%/?#=&@+-])${SHORT_HREF}(?![\w%/#+=@$-]|\?\w)`;
+
+export interface ShortThreadLink {
+  readonly projectId: ProjectId | undefined;
+  readonly code: string;
+}
+
+const decodeProject = Schema.decodeUnknownOption(ProjectId);
+export function parseShortThreadLinkHref(href: string): ShortThreadLink | null {
+  if (!SHORT_DESTINATION.test(href)) return null;
+  const short = parseShortThreadId(href);
+  if (!short) return null;
+  if (short.projectId === undefined) return { projectId: undefined, code: short.code };
+  const projectId = Option.getOrNull(decodeProject(short.projectId));
+  return projectId === null ? null : { projectId, code: short.code };
+}
+
+export function parseMarkdownThreadLink(href: string, origins: readonly string[] = []) {
+  return parseShortThreadLinkHref(href) ?? parseThreadLinkHref(href, origins);
+}
 // Unescaped brackets end a label, so consecutive unclosed brackets cannot restart a long scan.
 // Code spans and autolinks bind tighter than brackets, so a label holding ` or < is left to the parser.
 const LABEL = String.raw`(?:\\[^\n]|[^\\[\]\n<\`])*`;
@@ -73,6 +96,7 @@ const LINK_PATTERNS = [
   // A bare destination is read by readDestination, which balances nested parentheses and escapes.
   String.raw`\[${LABEL}\]\((?:${DESTINATION_PADDING}(?:<[^<>\r\n]*>(?:${TITLE_SEPARATOR}${LINK_TITLE})?${DESTINATION_END}|${LINK_TITLE}${DESTINATION_END}|(?<siteHref>(?=[^\s)])))|${DESTINATION_END})`,
   String.raw`<(?<autolink>${THREAD_HREF}[^\s<>]+|${HOSTED_LINK})>`,
+  String.raw`(?<short>${BARE_SHORT_THREAD_LINK})`,
   // After a URL character the hosted link is part of a longer URL, such as a redirect target. Before
   // one, even past trailing punctuation or an entity GFM drops, the URL runs on past the thread ID.
   String.raw`(?<![A-Za-z0-9%/?#=&@+-])(?<bare>${HOSTED_LINK})(?!(?:[${TRAILING_PUNCTUATION}]|&[A-Za-z]+;)*(?:[\w%/#+=@$-]|&(?![A-Za-z]+;)))`,
@@ -324,7 +348,7 @@ function threadLinkHref({ environmentId, threadId }: ThreadLink): string {
 // markup show as written. A label already written as Markdown is read with `threadLinkLabelText`.
 // Renderers keep escapes inside a drive path literally (`remarkKeepWindowsPaths`), so there
 // characters are written as character references instead.
-const linkLabel = (label: string | undefined) =>
+export const linkLabel = (label: string | undefined) =>
   label
     ?.replace(/\s+/g, " ")
     .trim()
@@ -380,7 +404,11 @@ export function formatHostedThreadLink(
 }
 
 export function hasThreadLinks(markdown: string): boolean {
-  return markdown.includes(`${THREAD_LINK_PROTOCOL}://v`) || markdown.includes(HOSTED_PREFIX);
+  return (
+    markdown.includes("t3://") ||
+    markdown.includes(`${THREAD_LINK_PROTOCOL}://v`) ||
+    markdown.includes(HOSTED_PREFIX)
+  );
 }
 
 /** Every thread the markdown's links can name, so their titles are keyed reads. */
@@ -630,11 +658,12 @@ function readParsedThreadDestination(destination: string, decoded: string) {
 export function replaceThreadLinks(
   markdown: string,
   replace: (link: ThreadLink, label: string | undefined) => string | undefined,
+  replaceShort?: (link: ShortThreadLink, label: string | undefined) => string | undefined,
 ): string {
   if (!hasThreadLinks(markdown)) return markdown;
   // A leading BOM is not content: Markdown blocks such as fences start after it.
   if (markdown.startsWith("\uFEFF"))
-    return `\uFEFF${replaceThreadLinks(markdown.slice(1), replace)}`;
+    return `\uFEFF${replaceThreadLinks(markdown.slice(1), replace, replaceShort)}`;
   // Hermes' matchAll yields matches without `groups`; exec keeps them.
   const { text, source, links, skippedRanges } = parsedLinkSource(markdown);
   const basePattern = skippedRanges ? THREAD_LINK : THREAD_LINK_OUTSIDE_CODE;
@@ -667,7 +696,11 @@ export function replaceThreadLinks(
     }
     const parsed = links.get(match.index);
     let href =
-      match.groups?.angleHref ?? match.groups?.href ?? match.groups?.autolink ?? match.groups?.bare;
+      match.groups?.angleHref ??
+      match.groups?.href ??
+      match.groups?.autolink ??
+      match.groups?.bare ??
+      match.groups?.short;
     if (parsed) ({ href, end: pattern.lastIndex } = parsed);
     else if (match.groups?.customHref)
       ({ href, end: pattern.lastIndex } = readDestination(markdown, match));
@@ -678,7 +711,12 @@ export function replaceThreadLinks(
     const label =
       parsed?.label ??
       (flatLabel && markdown.slice(match.index + 1, match.index + 1 + flatLabel.length));
-    const rewritten = link === null ? undefined : replace(link, label);
+    const short = href && replaceShort ? parseShortThreadLinkHref(href) : null;
+    const rewritten = short
+      ? replaceShort?.(short, label)
+      : link === null
+        ? undefined
+        : replace(link, label);
     if (rewritten === undefined) continue;
     result += markdown.slice(cursor, match.index) + rewritten;
     cursor = pattern.lastIndex;

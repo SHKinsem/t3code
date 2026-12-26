@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   makeMcpAppHost,
+  mcpAppThreadLink,
   McpAppHostRefusal,
   mcpAppStyleVariables,
   mcpResourceBytes,
@@ -19,7 +20,6 @@ import {
   mcpAppReferencesEqual,
   type McpAppReference,
 } from "@t3tools/shared/mcpApp";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Predicate from "effect/Predicate";
 import { msg } from "gt-i18n";
@@ -33,7 +33,7 @@ import { randomUUID, t3Platform } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrlState } from "../../state/assets.ts";
 import { mcpAppEnvironment } from "../../state/mcpApps.ts";
-import { orchestrationEnvironment } from "../../state/orchestration.ts";
+import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration.ts";
 import { readEnvironmentPreviewTunnelOff } from "../../state/preview.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentThreadShells, sendMessage } from "../../state/threads.ts";
@@ -374,8 +374,10 @@ export function McpAppFrame(props: {
         }
         requireCurrentDocument();
         const { environmentId, conversationThreadId } = latest.current.props;
-        const link = parseThreadLinkHref(url);
-        if (link !== null && (link.environmentId ?? environmentId) === environmentId) {
+        const source = { environmentId, threadId: conversationThreadId };
+        const link = await mcpAppThreadLink(url, source, appAtomRegistry, shortThreadLinks);
+        requireCurrentDocument();
+        if (link !== null) {
           openThreadLink(
             latest.current.navigation,
             { environmentId, threadId: conversationThreadId },

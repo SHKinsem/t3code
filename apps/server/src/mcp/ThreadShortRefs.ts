@@ -1,5 +1,9 @@
 import {
   EnvironmentId,
+  type ThreadCodeQuery,
+  type ThreadCodeResult,
+  type PeerLinkError,
+  type OrchestrationV2RunStatus,
   type OrchestrationV2Subagent,
   OrchestratorMcpFailure,
   ThreadId,
@@ -24,6 +28,60 @@ interface Ref {
 }
 
 const encodeRefs = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+// Unlike MCP issuance this never seeds a project. Count stale/expired matches too so
+// an ambiguous link cannot silently change targets when a machine disconnects.
+export const readThreadCodes = Effect.fn("ThreadShortRefs.readThreadCodes")(function* (
+  sql: SqlClient.SqlClient,
+  queries: readonly ThreadCodeQuery[],
+  local: EnvironmentId,
+  visibleProjects: ReadonlySet<string>,
+  peers: Effect.Effect<
+    readonly { readonly environmentId: EnvironmentId; readonly label: string }[],
+    PeerLinkError
+  >,
+) {
+  const allowed = queries.flatMap((q, index) =>
+    visibleProjects.has(q.projectId) ? [{ ...q, index }] : [],
+  );
+  const results: ThreadCodeResult[] = queries.map(() => ({ status: "not_found" }));
+  if (!allowed.length) return results;
+  const rows = yield* sql<{
+    idx: number;
+    environmentId: EnvironmentId;
+    threadId: ThreadId;
+    title: string | null;
+    runStatus: OrchestrationV2RunStatus | null;
+  }>`SELECT q.value->>'index' AS idx, r.environment_id AS environmentId, r.thread_id AS threadId,
+      t.title, (SELECT status FROM orchestration_v2_projection_runs
+        WHERE thread_id=t.thread_id ORDER BY requested_at DESC, run_id DESC LIMIT 1) AS runStatus
+    FROM json_each(${encodeRefs(allowed)}) q CROSS JOIN thread_short_refs r
+    LEFT JOIN orchestration_v2_projection_threads t ON r.environment_id=${local}
+      AND t.thread_id=r.thread_id AND t.project_id=r.project_id AND t.deleted_at IS NULL
+    WHERE r.project_id=q.value->>'projectId'
+      AND r.code BETWEEN q.value->>'code' AND (q.value->>'code')||'zz'`;
+  const linked = rows.some((row) => row.environmentId !== local)
+    ? new Map(
+        (yield* peers.pipe(Effect.orElseSucceed(() => []))).map((peer) => [
+          peer.environmentId,
+          peer.label,
+        ]),
+      )
+    : undefined;
+  const seen = new Set<number>();
+  for (const { idx, ...row } of rows) {
+    if (seen.has(idx)) results[idx] = { status: "ambiguous" };
+    else if (row.environmentId === local) {
+      if (row.title !== null) results[idx] = { status: "resolved", ...row };
+    } else {
+      const environmentLabel = linked?.get(row.environmentId);
+      if (environmentLabel !== undefined)
+        results[idx] = { status: "resolved", ...row, environmentLabel };
+    }
+    seen.add(idx);
+  }
+  return results;
+});
+
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 const unavailable = () =>

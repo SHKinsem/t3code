@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { type EnvironmentId, ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
-import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
+import { environmentThreadShells } from "./threads";
+import {
+  createShortThreadLinks,
+  createOrchestrationEnvironmentAtoms,
+} from "@t3tools/client-runtime/state/orchestration";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
 import { Atom } from "effect/reactivity";
 
@@ -11,6 +15,11 @@ import { environmentShell } from "./shell";
 export const orchestrationEnvironment = createOrchestrationEnvironmentAtoms(connectionAtomRuntime, {
   shellState: environmentShell.stateValueAtom,
 });
+
+export const shortThreadLinks = createShortThreadLinks(
+  () => environmentThreadShells,
+  orchestrationEnvironment.threadCode,
+);
 
 export const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:orchestration:thread-titles-read",

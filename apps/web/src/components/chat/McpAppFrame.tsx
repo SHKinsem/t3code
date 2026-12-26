@@ -1,6 +1,7 @@
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import {
   makeMcpAppHost,
+  mcpAppThreadLink,
   McpAppHostRefusal,
   mcpAppStyleVariables,
   mcpResourceBytes,
@@ -20,7 +21,7 @@ import {
   mcpAppFileName,
   type McpAppReference,
 } from "@t3tools/shared/mcpApp";
-import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threadLinks";
+import { threadLinkCandidates } from "@t3tools/shared/threadLinks";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages, msg, T, useGT, Var } from "gt-react";
 import { Minimize2Icon } from "lucide-react";
@@ -38,7 +39,10 @@ import { isElectron } from "~/env";
 
 import { cn, randomUUID } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { readEnvironment } from "~/state/environments";
+import { openLinkedThreadRead, resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { shortThreadLinks } from "~/state/orchestration";
 import { readThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { useTurnItemDetail } from "~/state/queries";
@@ -334,12 +338,31 @@ export function McpAppFrame(props: {
         if (document.activeElement !== frameRef.current || !navigator.userActivation?.isActive) {
           throw new McpAppHostRefusal({ message: "Links open only from a click in the app." });
         }
-        const { environmentId } = readLive().props;
-        const link = parseThreadLinkHref(url);
-        if (link !== null && (link.environmentId ?? environmentId) === environmentId) {
+        const { environmentId, conversationThreadId } = readLive().props;
+        const source = { environmentId, threadId: conversationThreadId };
+        const link = await mcpAppThreadLink(url, source, appAtomRegistry, shortThreadLinks);
+        requireCurrentDocument();
+        if (link !== null) {
           const candidates = threadLinkCandidates(link, environmentId);
           const ref = candidates.find((ref) => readThreadShell(ref) !== null) ?? candidates[0]!;
           const { navigate, fromPopout } = readLive();
+          if (
+            link.environmentLabel !== undefined &&
+            readEnvironment(ref.environmentId)?.connection.phase !== "connected"
+          ) {
+            openLinkedThreadRead({
+              panelRef: source,
+              target: {
+                viaEnvironmentId: environmentId,
+                ...ref,
+                label: link.environmentLabel,
+                title: null,
+              },
+              intent: "primary",
+              navigate,
+            });
+            return;
+          }
           void navigate({
             to: "/$environmentId/$threadId",
             params: buildThreadRouteParams(
