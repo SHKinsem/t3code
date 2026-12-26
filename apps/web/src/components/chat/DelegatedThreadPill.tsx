@@ -2,19 +2,12 @@ import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { CoordinatorThreadPill } from "../coordinator/CoordinatorThreadPill";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
-import {
-  AuthOrchestrationOperateScope,
-  isOrchestrationV2WorkActive,
-  type NodeId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { isOrchestrationV2WorkActive, type NodeId, type ScopedThreadRef } from "@t3tools/contracts";
 import { formatHostedThreadLink } from "@t3tools/shared/threadLinks";
 import { useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon, SquareIcon } from "lucide-react";
-import { createContext, use, useState, type MouseEvent } from "react";
-import { requestConfirmDialog } from "../../confirmDialog";
-import { useConnectedEnvironmentIds } from "../../state/environments";
-import { useEnvironmentScope } from "../../state/session";
+import { createContext, use, useState } from "react";
+import { useDelegatedStop } from "./useDelegatedStop";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { configuredHostedAppUrl } from "../../hostedPairing";
 import { cn } from "../../lib/utils";
@@ -41,15 +34,29 @@ export interface Delegation {
 
 export const DelegationContext = createContext<Delegation | undefined>(undefined);
 
-export function DelegatedThreadPill({
-  delegation,
-  child,
-  label,
-}: {
+interface DelegatedThreadPillProps {
   delegation: Delegation;
   child: DelegatedThread;
   label?: string | null;
-}) {
+}
+
+export function DelegatedThreadPill(props: DelegatedThreadPillProps) {
+  const hub = use(CoordinatorHubContext);
+  const gt = useGT();
+  if (!hub) return <ClassicDelegatedThreadPill {...props} />;
+  const { ref, task } = props.child;
+  return (
+    <CoordinatorThreadPill
+      threadRef={ref}
+      title={task.title || task.remoteChild?.title || props.label || gt`Subagent`}
+      task={task}
+      openWorker={hub.openWorker}
+      delegation={props.delegation}
+    />
+  );
+}
+
+function ClassicDelegatedThreadPill({ delegation, child, label }: DelegatedThreadPillProps) {
   const { ref, task } = child;
   const gt = useGT();
   const m = useMessages();
@@ -65,46 +72,8 @@ export function DelegatedThreadPill({
   const status =
     request === "approval" ? gt`Needs approval` : request ? gt`Needs input` : m(visual.label);
   const [stopping, setStopping] = useState(false);
-  // subagent.stop only accepts local children. A read-only peer link can only
-  // be stopped through the parent, which also interrupts its other work.
-  const canStopRemote = useEnvironmentScope(
-    task.remoteChild?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
-  const connected = useConnectedEnvironmentIds().includes(ref.environmentId);
-  const stopsAll = !!task.remoteChild && !(canStopRemote && connected);
-  const stopLabel = stopsAll ? gt`Stop all` : gt`Stop subagent ${{ threadTitle: title }}`;
-  const stop = async (event: MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    setStopping(true);
-    if (!task.remoteChild) {
-      await delegation.stop?.(delegation.parent, task.id);
-    } else if (!stopsAll) {
-      await delegation.stop?.(ref);
-    } else if (
-      await requestConfirmDialog(
-        gt`This connection cannot stop just this worker. Stop the parent thread and all its tasks?`,
-        { variant: "destructive" },
-        event.currentTarget.ownerDocument.defaultView ?? window,
-      )
-    ) {
-      await delegation.stop?.(delegation.parent);
-    }
-    setStopping(false);
-  };
-  const hub = use(CoordinatorHubContext);
-  if (hub)
-    return (
-      <CoordinatorThreadPill
-        threadRef={ref}
-        title={task.title || task.remoteChild?.title || title}
-        task={task}
-        openWorker={hub.openWorker}
-        stop={delegation.stop ? stop : undefined}
-        stopping={stopping}
-        stopsAll={stopsAll}
-      />
-    );
+  const action = useDelegatedStop(ref, task, delegation);
+  const stopLabel = action?.stopsAll ? gt`Stop all` : gt`Stop subagent ${{ threadTitle: title }}`;
   return (
     <ContextChip
       kind="thread"
@@ -154,7 +123,7 @@ export function DelegatedThreadPill({
           </button>
         }
       />
-      {active && delegation.stop && (
+      {action && (
         <SharedTooltipTrigger
           label={stopLabel}
           render={
@@ -162,7 +131,10 @@ export function DelegatedThreadPill({
               className="m-0 size-6 hover:text-destructive disabled:opacity-50"
               aria-label={stopLabel}
               disabled={stopping}
-              onClick={stop}
+              onClick={(event) => {
+                setStopping(true);
+                void action.stop(event).finally(() => setStopping(false));
+              }}
             >
               <SquareIcon aria-hidden fill="currentColor" />
             </ContextChipAction>

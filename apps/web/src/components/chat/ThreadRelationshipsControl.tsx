@@ -1,4 +1,4 @@
-import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
+import { CoordinatorHubContext, isHubCoordinator } from "../coordinator/CoordinatorHubContext";
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
@@ -1355,7 +1355,8 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
 
   // Previous rows include archived children, which the Subagents panel leaves out.
   const hasSubagents =
-    !hub && (subagentsOpen || active.length > 0 || remoteActive.length > 0 || threadHasSubagents);
+    !isHubCoordinator(hub, ref) &&
+    (subagentsOpen || active.length > 0 || remoteActive.length > 0 || threadHasSubagents);
   const panelLabel = subagentsOpen ? gt`Close right panel` : gt`Open subagents in panel`;
 
   return (

@@ -1,4 +1,7 @@
-import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
+import {
+  CoordinatorHubContext,
+  isHubCoordinator,
+} from "~/components/coordinator/CoordinatorHubContext";
 import { useGT } from "gt-react";
 import type {
   EditorId,
@@ -410,7 +413,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
         </Suspense>
       );
     case "subagents":
-      return use(CoordinatorHubContext) ? null : (
+      return isHubCoordinator(use(CoordinatorHubContext), threadRef) ? null : (
         <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />
       );
     case "thread":

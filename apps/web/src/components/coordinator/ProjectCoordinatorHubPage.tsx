@@ -842,10 +842,6 @@ export function ProjectCoordinatorHubPage(props: {
   };
 
   const stopWorker = useStableCallback(handleStopWorker);
-  const cardsByThread = new Map<string, CoordinatorWorkerCardModel>();
-  for (const card of allProjectCards) {
-    if (card.threadRef) cardsByThread.set(scopedThreadKey(card.threadRef), card);
-  }
 
   const handleWakeCheckWorker = async (card: CoordinatorWorkerCardModel) => {
     if (!card.threadRef || wakingCardIds.has(card.id)) return;
@@ -1062,7 +1058,8 @@ export function ProjectCoordinatorHubPage(props: {
     <CoordinatorHubScope
       openWorker={openWorker}
       background={background}
-      workers={{ cards: cardsByThread, operable: operableEnvironmentIds, stop: stopWorker }}
+      coordinatorRef={coordinatorRef}
+      workers={{ cards: allProjectCards, operable: operableEnvironmentIds, stop: stopWorker }}
     >
       <SidebarInset
         ref={setInsetElement}

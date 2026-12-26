@@ -15,6 +15,7 @@ import { page } from "vite-plus/test/browser";
 import "~/index.css";
 
 const state = vi.hoisted(() => ({
+  hasSubagents: false,
   projection: null as unknown,
   commandSucceeds: false,
   relatedShells: [] as unknown[],
@@ -85,7 +86,7 @@ vi.mock(import("../../state/entities"), () => ({
   useProjects: (() => []) as never,
   useHiddenThreadKeys: (() => new Set()) as never,
   useAnyEnvironmentHiding: (() => false) as never,
-  useThreadHasSubagents: (() => false) as never,
+  useThreadHasSubagents: () => state.hasSubagents,
 }));
 vi.mock(import("../../state/environments"), () => ({
   // The click rule reads the client setting, whose module asks for these.
@@ -127,6 +128,7 @@ const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("fork");
 
 function setup() {
+  state.hasSubagents = false;
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   state.commandSucceeds = false;
   state.relatedShells = [];
@@ -295,17 +297,24 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
 it("opens a nested Hub thread's parent in the workbench", async () => {
   setup();
   const openWorker = vi.fn();
-  await using screen = await render(
-    <CoordinatorHubContext value={{ openWorker }}>
+  state.hasSubagents = true;
+  const panel = (coordinatorId: ThreadId) => (
+    <CoordinatorHubContext
+      value={{ openWorker, coordinatorRef: scopeThreadRef(environmentId, coordinatorId) }}
+    >
       <ThreadRelationshipsPanel
         environmentId={environmentId}
         threadId={threadId}
         showLineage
         showSideChats
       />
-    </CoordinatorHubContext>,
-    { router: "/coordinator/project" },
+    </CoordinatorHubContext>
   );
+  await using screen = await render(panel(threadId), { router: "/coordinator/project" });
+  const drawer = screen.getByRole("button", { name: "Open subagents in panel" });
+  await expect.element(drawer).not.toBeInTheDocument();
+  await screen.rerender(panel(ThreadId.make("source")));
+  await expect.element(drawer).toBeVisible();
   await screen.getByText("Source", { exact: true }).click();
   expect(openWorker).toHaveBeenCalledWith(scopeThreadRef(environmentId, ThreadId.make("source")));
   expect(screen.router?.state.location.pathname).toBe("/coordinator/project");

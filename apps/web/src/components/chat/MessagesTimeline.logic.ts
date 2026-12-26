@@ -1804,13 +1804,10 @@ function withoutSubagentDelegationRows(
   entries: ReadonlyArray<TimelineEntry>,
   hidden?: ReadonlySet<string> | "coordinator",
 ) {
-  const represented = new Set<string>();
   const childrenByRun = new Map<RunId, Set<string>>();
   for (const entry of entries) {
     if (entry.kind !== "event" || entry.projectedItem.item.type !== "subagent") continue;
     const item = entry.projectedItem.item;
-    if (hidden === "coordinator" && (item.childThreadId || item.remoteChild))
-      represented.add(item.subagentId);
     if (item.origin !== "app_owned" || item.runId === null) continue;
     const children = childrenByRun.get(item.runId) ?? new Set<string>();
     children.add(item.subagentId);
@@ -1832,11 +1829,8 @@ function withoutSubagentDelegationRows(
       if (notice?.type === "notification") {
         const source = notice.source;
         if (source.kind === "subagent" && source.childThreadId) return false;
-        if (
-          source.kind === "delegated_task" &&
-          (source.childThreadId || source.taskIds.some((id) => represented.has(id)))
-        )
-          return false;
+        // Remote and batched wakes may have no child id, with dispatch on a previous page.
+        if (source.kind === "delegated_task") return false;
       }
     }
     if (entry.kind !== "work" || workEntryDisplayIndicatesToolFailure(entry.entry)) return true;

@@ -70,7 +70,7 @@ function threadDot(status: ReturnType<typeof shellStatus> | OrchestrationV2RunSt
   }
 }
 
-export function ThreadContextChip(props: {
+interface ThreadContextChipProps {
   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title">;
   projectId?: ProjectId | null;
   copyMarkdown?: string;
@@ -78,7 +78,25 @@ export function ThreadContextChip(props: {
   messageEnvironmentId?: EnvironmentId;
   runStatus?: OrchestrationV2RunStatus | null;
   onInspect?: ((ref: ScopedThreadRef) => void) | undefined;
-}) {
+}
+
+export function ThreadContextChip(props: ThreadContextChipProps) {
+  const hub = use(CoordinatorHubContext);
+  if (!hub) return <ClassicThreadContextChip {...props} />;
+  const { environmentId, threadId, title } = props.record;
+  return (
+    <CoordinatorThreadPill
+      threadRef={{ environmentId, threadId }}
+      title={title}
+      runStatus={props.runStatus}
+      unreadable={props.unreadable}
+      copyMarkdown={props.copyMarkdown}
+      openWorker={hub.openWorker}
+    />
+  );
+}
+
+function ClassicThreadContextChip(props: ThreadContextChipProps) {
   const gt = useGT();
   const { environmentId, threadId } = props.record;
   const threadRef = { environmentId, threadId };
@@ -108,16 +126,6 @@ export function ThreadContextChip(props: {
   const title = shellTitle || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
   const view = useOwnerWindow();
-  const hub = use(CoordinatorHubContext);
-  if (hub)
-    return (
-      <CoordinatorThreadPill
-        threadRef={threadRef}
-        title={title}
-        runStatus={props.runStatus}
-        openWorker={hub.openWorker}
-      />
-    );
   return (
     <Tooltip>
       <TooltipTrigger

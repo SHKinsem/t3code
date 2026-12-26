@@ -1,4 +1,7 @@
-import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
+import {
+  CoordinatorHubContext,
+  isHubCoordinator,
+} from "~/components/coordinator/CoordinatorHubContext";
 import { type M, msg, useGT, useMessages } from "gt-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -596,8 +599,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     });
   };
   const onOpenRelatedThreadStable = useStableCallback(onOpenRelatedThread);
-  const childThreadInputs = useChildThreadInputs(hub ? null : activeThreadRef);
-  const childInputNow = hub
+  const coordinatorTimeline = isHubCoordinator(hub, activeThreadRef);
+  const childThreadInputs = useChildThreadInputs(coordinatorTimeline ? null : activeThreadRef);
+  const childInputNow = coordinatorTimeline
     ? null
     : childInputNowItem(
         {

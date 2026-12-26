@@ -300,7 +300,7 @@ it("keeps a resolved short code and an offline machine link inside the nested Hu
   );
   await using screen = await render(
     <RegistryContext value={registry}>
-      <CoordinatorHubContext value={{ openWorker }}>
+      <CoordinatorHubContext value={{ openWorker, coordinatorRef: HERE }}>
         <MarkdownThreadLink
           threadRef={HERE}
           environmentId={HERE.environmentId}
