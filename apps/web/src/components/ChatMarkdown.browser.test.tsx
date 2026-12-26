@@ -241,6 +241,7 @@ vi.mock(import("../speech/readAloud"), async () => {
 });
 
 import ChatMarkdown from "./ChatMarkdown";
+import { shortThreadLinks } from "../state/orchestration";
 import { ChunkedMarkdown } from "./files/ChunkedMarkdown";
 import {
   chatMarkdownClipboardPayload,
@@ -600,6 +601,28 @@ function buttonsLabelled(container: HTMLElement, label: string) {
 }
 
 const USER_MESSAGE = { userMessage: true };
+
+it("waits for the boundary of a streaming bare thread code", async () => {
+  setup();
+  using target = vi.spyOn(shortThreadLinks, "target");
+  const reply = (text: string, isStreaming = true) => (
+    <ChatMarkdown
+      cwd={undefined}
+      environmentId={EnvironmentId.make("test")}
+      text={text}
+      isStreaming={isStreaming}
+    />
+  );
+  await using screen = await render(reply("See t3://abc123"));
+  await screen.rerender(reply("See t3://abc1234"));
+  expect(target).not.toHaveBeenCalled();
+  await screen.rerender(reply("See t3://abc12345"));
+  expect(target.mock.calls.at(-1)?.[2]?.code).toBe("abc12345");
+  await screen.rerender(reply("See t3://other/abc123。"));
+  expect(target.mock.calls.at(-1)?.[2]?.code).toBe("abc123");
+  await screen.rerender(reply("See t3://abc1234", false));
+  expect(target.mock.calls.at(-1)?.[2]?.code).toBe("abc1234");
+});
 
 it("loads a host image through the page's own route when there is no environment", async () => {
   setup();

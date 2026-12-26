@@ -70,6 +70,19 @@ function setup(overrides: Partial<Parameters<typeof makeMcpAppHost>[0]> = {}) {
 }
 
 describe("makeMcpAppHost", () => {
+  it("forwards only well-formed short links to the click-gated opener", async () => {
+    const opened: string[] = [];
+    const { host } = setup({
+      openLink: async (url) => {
+        opened.push(url);
+      },
+    });
+    initialize(host);
+    for (const url of ["t3://abc123", "t3://short", "t3://abcdef/extra/123456", "file:///tmp/test"])
+      host.receive({ jsonrpc: "2.0", id: url, method: "ui/open-link", params: { url } });
+    await flush();
+    expect(opened).toEqual(["t3://abc123"]);
+  });
   it("initializes, then replays the tool input and result after initialized", () => {
     const { host, sent } = setup();
     host.setToolCall({

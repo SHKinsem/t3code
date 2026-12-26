@@ -54,6 +54,7 @@ const audio = vi.hoisted(() => ({
   videoStatusListeners: new Set<(event: { status: string }) => void>(),
   videoEndListeners: new Set<() => void>(),
   videoRequestListeners: new Set<(event: { isPlaybackRequested: boolean }) => void>(),
+  openPullRequest: vi.fn(),
   navigate: vi.fn(),
   query: vi.fn(),
 }));
@@ -228,6 +229,13 @@ vi.mock("../native/SelectableMarkdownText", () => ({
       "div",
       null,
       createElement("button", { onClick: () => props.onLinkPress("target.ts") }, props.markdown),
+      [...props.markdown.matchAll(/\]\((t3:\/\/\S+) "/g)].map(([, href]) =>
+        createElement(
+          "button",
+          { key: href, "data-href": href, onClick: () => props.onLinkPress(href!) },
+          href,
+        ),
+      ),
       embeds.map(([, alt, href], index) =>
         createElement(
           Fragment,
@@ -305,7 +313,9 @@ vi.mock("../components/ui/FilePreviewModal", () => ({
 vi.mock("../components/ui/Toast", () => ({ Toast: () => null }));
 vi.mock("../components/ui/VideoPreviewModal", () => ({ VideoPreviewModal: () => null }));
 vi.mock("../components/ComposerContextSheet", () => ({}));
-vi.mock("../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => vi.fn() }));
+vi.mock("../native/useOpenPullRequest", () => ({
+  useOpenPullRequest: () => audio.openPullRequest,
+}));
 vi.mock("../native/useMarkdownImageSource", () => ({ useMarkdownImageSource: () => vi.fn() }));
 vi.mock("../native/useEnrichedLinkVariants", () => ({
   enrichedThreadLinkCustomization: () => undefined,
@@ -607,7 +617,7 @@ describe("inline file previews", () => {
 });
 
 describe("ThreadFeed previews", () => {
-  it("opens a tapped workspace image on its own gallery page, in message order", async () => {
+  it("keeps unresolved thread links internal and opens workspace images in gallery order", async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const threadId = ThreadId.make("thread-1");
     const messageId = MessageId.make("message-1");
@@ -631,7 +641,7 @@ describe("ThreadFeed previews", () => {
                 message: {
                   id: messageId,
                   role: "assistant",
-                  text: "![Red](./red.png)\n\n![Blue](./blue.png)",
+                  text: '[Worker](t3://abc123 "title")\n\n![Red](./red.png)\n\n![Blue](./blue.png)',
                   attachments: [],
                   createdAt: timestamp,
                   updatedAt: timestamp,
@@ -658,6 +668,10 @@ describe("ThreadFeed previews", () => {
           }),
         ),
       );
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-href="t3://abc123"]')!.click(),
+      );
+      expect(audio.openPullRequest).not.toHaveBeenCalled();
       await act(async () =>
         container.querySelector<HTMLButtonElement>(`[aria-label="Red"]`)!.click(),
       );

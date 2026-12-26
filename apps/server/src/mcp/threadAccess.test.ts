@@ -218,8 +218,28 @@ it.effect(
       expect(
         (yield* Effect.flip(Effect.asVoid(expand(`t3://other/${code.slice(0, 6)}`)))).code,
       ).toBe("thread_not_found");
+      const read = (visible: boolean, linked: boolean) =>
+        ThreadShortRefs.readThreadCodes(
+          sql,
+          [localCode, code.slice(0, 6), code].map((code) => ({ projectId, code })),
+          scope.environmentId,
+          new Set(visible ? [projectId] : []),
+          Effect.succeed(linked ? [{ environmentId, label: "Peer" }] : []),
+        );
+      const missing = { status: "not_found" };
+      expect(yield* read(false, true)).toEqual([missing, missing, missing]);
+      expect(yield* read(true, false)).toMatchObject([
+        { status: "resolved", threadId: bareId, title: "caller" },
+        missing,
+        missing,
+      ]);
       const collision = code.slice(0, 7) + (code.endsWith("a") ? "b" : "a");
       yield* sql`INSERT INTO thread_short_refs VALUES ('repo','another','other-thread',${collision})`;
+      expect(yield* read(true, true)).toMatchObject([
+        { status: "resolved" },
+        { status: "ambiguous" },
+        { status: "resolved", environmentId, threadId: id, title: null },
+      ]);
       expect((yield* Effect.flip(Effect.asVoid(expand(code.slice(0, 6))))).message).toContain(
         "Ambiguous",
       );

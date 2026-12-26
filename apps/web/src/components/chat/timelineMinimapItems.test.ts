@@ -8,6 +8,12 @@ import {
 
 import { markdownPlainText, resolveTimelineMinimapPreview } from "./timelineMinimapItems";
 
+it("keeps short thread codes out of previews but preserves written labels", () => {
+  expect(markdownPlainText("See t3://abc123 and [the build](t3://my-project/abc1234).")).toBe(
+    "See a thread and the build.",
+  );
+});
+
 describe("resolveTimelineMinimapPreview", () => {
   it("previews a quote, a context chip and a file link in the user's message as their text", () => {
     const quote = serializeAssistantCitation({

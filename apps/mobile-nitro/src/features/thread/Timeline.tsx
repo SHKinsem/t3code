@@ -79,7 +79,7 @@ import { openScheduledTask } from "../../navigation/rootNavigation.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import type { DraftAttachment } from "../../state/composerAttachments.ts";
-import { orchestrationEnvironment } from "../../state/orchestration.ts";
+import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useScheduledTaskTitle } from "../../state/server.ts";
@@ -1546,6 +1546,7 @@ const WorkRow = memo(function WorkRow(props: {
   );
   const mcpSignIn = useMcpSignIn(threadRef.environmentId, item);
   const openAgentThread = useOpenAgentThread();
+  const toolTarget = useAtomValue(shortThreadLinks.tool(item, threadRef.environmentId));
   if (item.type === "error" && item.status === "failed") return <ErrorRow row={row} />;
   const workEntry =
     liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
@@ -1553,7 +1554,11 @@ const WorkRow = memo(function WorkRow(props: {
       : row.workEntry;
   const tool = resolveWorkEntryToolPresentation(workEntry);
   // apps/mobile's thread-read row: named after the thread it read, with an arrow that opens it.
-  const readTarget = threadReadTarget(item, threadRef.environmentId);
+  const readTarget = threadReadTarget(
+    item,
+    threadRef.environmentId,
+    toolTarget.status === "resolved" ? toolTarget : null,
+  );
   const readTitle =
     readTarget === null
       ? null

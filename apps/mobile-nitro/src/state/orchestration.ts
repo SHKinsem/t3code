@@ -1,4 +1,8 @@
-import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
+import { environmentThreadShells } from "./threads.ts";
+import {
+  createShortThreadLinks,
+  createOrchestrationEnvironmentAtoms,
+} from "@t3tools/client-runtime/state/orchestration";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { environmentShell } from "./environments.ts";
@@ -7,3 +11,8 @@ import { environmentShell } from "./environments.ts";
 export const orchestrationEnvironment = createOrchestrationEnvironmentAtoms(connectionAtomRuntime, {
   shellState: environmentShell.stateValueAtom,
 });
+
+export const shortThreadLinks = createShortThreadLinks(
+  () => environmentThreadShells,
+  orchestrationEnvironment.threadCode,
+);

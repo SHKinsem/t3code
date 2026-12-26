@@ -4571,9 +4571,10 @@ export default function ChatView(props: ChatViewProps) {
                   onOpenThread={onOpenRelatedThreadStable}
                   subagentRequests={subagentRequests}
                   delegation={
-                    delegated.size
+                    delegated.size || onInspectChildThread
                       ? {
                           byChild: delegated,
+                          projectId: activeThreadProjectId,
                           parent: routeThreadRef,
                           inspect: onInspectChildThread,
                           stop: canOperateThread ? stopDelegatedTask : undefined,

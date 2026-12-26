@@ -94,12 +94,12 @@ import React, {
 } from "react";
 import { parseAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { parseComposerContextHref } from "@t3tools/shared/composerContextReferences";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { parseMarkdownThreadLink } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
-import { chatThreadLinkOrigins } from "./chat/chatThreadLinks";
+import { chatThreadLinkOrigins, pendingThreadCode } from "./chat/chatThreadLinks";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
 import {
   decodeMarkdownLinkEscapes,
@@ -470,7 +470,7 @@ function safeUrl(value: string): string {
 function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
-  if (parseThreadLinkHref(href)) return href;
+  if (parseMarkdownThreadLink(href)) return href;
   if (isWindowsDrivePathHref(href)) return href;
   if (isLocalEditorFileHref(href)) return href;
   if (parseMarkdownSandboxFileLink(href)) return href;
@@ -1574,6 +1574,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const m = useMessages();
     const gt = useGT();
     const {
+      isStreaming,
       canOperateHost,
       canOperatePreview,
       cwd,
@@ -1612,11 +1613,19 @@ const CHAT_MARKDOWN_COMPONENTS = {
       return <AssistantCitationEmbed citation={citation} leading={leading} trailing={trailing} />;
     }
     const origins = href ? chatThreadLinkOrigins(environmentId) : [];
-    const threadLink = href ? parseThreadLinkHref(href, origins) : null;
+    const threadLink = href ? parseMarkdownThreadLink(href, origins) : null;
     if (threadLink) {
+      if (
+        isStreaming &&
+        href &&
+        "code" in threadLink &&
+        pendingThreadCode(text, node, href, threadLink.code)
+      ) {
+        return <>{children}</>;
+      }
       const written = hastPlainTextDeep(node);
       // An autolink's text is its own URL, which is no label.
-      const label = written && parseThreadLinkHref(written, origins) === null ? written : null;
+      const label = written && parseMarkdownThreadLink(written, origins) === null ? written : null;
       return environmentId ? (
         <MarkdownThreadLink
           environmentId={environmentId}

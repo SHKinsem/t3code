@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type ThreadCodeResult } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { Profiler } from "react";
@@ -10,6 +10,8 @@ import { act, render } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { DelegationContext } from "./DelegatedThreadPill";
+import { useCoordinatorHubStore } from "../coordinator/coordinatorHubStore";
 import { MarkdownThreadLink } from "./MarkdownThreadLink";
 
 const HERE = scopeThreadRef(EnvironmentId.make("environment"), ThreadId.make("here"));
@@ -35,6 +37,7 @@ const makePhases = (
 
 const state = vi.hoisted(() => ({
   reply: null as unknown,
+  code: null as Atom.Writable<AsyncResult.AsyncResult<ThreadCodeResult>> | null,
   remote: null as unknown,
   cached: null as unknown,
   linkedLinksAtom: null as Atom.Writable<
@@ -159,9 +162,40 @@ vi.mock(import("../ThreadChipHoverCard"), () => ({ ThreadChipHoverCard: () => <s
 vi.mock(import("../contextChipParts"), () => ({
   UnresolvedChip: ({ label }: { label: string }) => <span>{label}</span>,
 }));
-vi.mock(import("../../state/orchestration"), () => ({
-  orchestrationEnvironment: { threadLinkMetadata: () => state.reply } as never,
-}));
+vi.mock(import("../../state/orchestration"), async () => {
+  const { createShortThreadLinks } = await import("@t3tools/client-runtime/state/orchestration");
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  const workspace = EffectAtom.make({ projectId: ProjectId.make("project"), worktreePath: null });
+  const refs = EffectAtom.make(new Map());
+  return {
+    shortThreadLinks: createShortThreadLinks(
+      () => ({
+        threadWorkspaceAtom: () => workspace,
+        environmentThreadRefsByProjectAtom: () => refs,
+      }),
+      () => state.code!,
+    ),
+    orchestrationEnvironment: { threadLinkMetadata: () => state.reply } as never,
+  };
+});
+vi.mock(import("../coordinator/coordinatorNavigation"), async (original) => {
+  const { resolveCoordinatorHubRouteForThread } =
+    await import("../coordinator/coordinatorHub.logic");
+  return {
+    ...(await original()),
+    resolveCoordinatorHubRouteFromState: (input) =>
+      resolveCoordinatorHubRouteForThread({
+        ...input,
+        bindings: useCoordinatorHubStore.getState().coordinatorByProjectKey,
+        projectGroups: ["project", "other"].map((projectKey) => ({
+          projectKey,
+          memberProjectRefs: [
+            { environmentId: HERE.environmentId, projectId: ProjectId.make(projectKey) },
+          ],
+        })),
+      }),
+  };
+});
 
 function setup() {
   const reply = Atom.make<
@@ -192,6 +226,7 @@ function setup() {
     environmentId: EnvironmentId.make("remote"),
     id: ThreadId.make("older-thread"),
     title: "Remote thread",
+    runtime: null,
     projectId: ProjectId.make("essay-project"),
     lineage: {
       rootThreadId: ThreadId.make("older-thread"),
@@ -199,8 +234,105 @@ function setup() {
       relationshipToParent: null,
     },
   };
-  return { reply, registry };
+  const result = Atom.make<AsyncResult.AsyncResult<ThreadCodeResult>>(AsyncResult.initial());
+  state.code = result;
+  return { reply, registry, result };
 }
+
+it("replaces a short link's label with the live title and status and opens the full id", async () => {
+  const { registry, result } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={HERE.environmentId}
+        threadRef={HERE}
+        link={{ code: "abc123", projectId: undefined }}
+        label="Written"
+      />
+    </RegistryContext>,
+  );
+  await expect.element(screen.getByText("Written")).toBeVisible();
+  const target = {
+    environmentId: HERE.environmentId,
+    threadId: ThreadId.make("full-id"),
+    status: "resolved" as const,
+  };
+  await act(() =>
+    registry.set(result, AsyncResult.success({ ...target, title: "Live", runStatus: "running" })),
+  );
+  await expect.element(screen.getByRole("link", { name: "Thread, Live" })).toBeVisible();
+  expect(screen.container.querySelector('[data-thread-status="running"]')).not.toBeNull();
+  await act(() =>
+    registry.set(
+      result,
+      AsyncResult.success({ ...target, title: "Updated", runStatus: "completed" }),
+    ),
+  );
+  expect(screen.container.querySelector("[data-thread-status]")).toBeNull();
+  await screen.getByRole("link", { name: "Thread, Updated" }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/environment/full-id"),
+  );
+  await act(() => registry.set(result, AsyncResult.success({ status: "ambiguous" })));
+  await expect.element(screen.getByText("Written")).toBeVisible();
+  expect(screen.container.querySelector("a")).toBeNull();
+});
+
+it("inspects an archived worker without direct children and opens a linked Coordinator in its Hub", async () => {
+  const { registry, result } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const inspect = vi.fn();
+  const worker = scopeThreadRef(HERE.environmentId, ThreadId.make("archived-worker"));
+  const coordinator = scopeThreadRef(HERE.environmentId, ThreadId.make("other-coordinator"));
+  const store = useCoordinatorHubStore.getState();
+  store.setProjectCoordinator("other", coordinator);
+  using _binding = { [Symbol.dispose]: () => store.clearProjectCoordinator("other") };
+  const chip = (code: string, projectId?: ProjectId) => (
+    <RegistryContext value={registry}>
+      <DelegationContext
+        value={{
+          parent: HERE,
+          byChild: new Map(),
+          projectId: "project",
+          inspect,
+          open: vi.fn(),
+          stop: undefined,
+        }}
+      >
+        <MarkdownThreadLink
+          environmentId={HERE.environmentId}
+          threadRef={HERE}
+          link={{ code, projectId }}
+          label={null}
+        />
+      </DelegationContext>
+    </RegistryContext>
+  );
+  registry.set(
+    result,
+    AsyncResult.success({ status: "resolved", ...worker, title: "Worker", runStatus: null }),
+  );
+  await using screen = await render(chip("abc123"), { router: "/coordinator/project" });
+  await screen.getByRole("link", { name: "Thread, Worker" }).click();
+  expect(inspect).toHaveBeenCalledWith(worker);
+  expect(screen.router?.state.location.pathname).toBe("/coordinator/project");
+  await act(() =>
+    registry.set(
+      result,
+      AsyncResult.success({
+        status: "resolved",
+        ...coordinator,
+        title: "Coordinator",
+        runStatus: null,
+      }),
+    ),
+  );
+  await screen.rerender(chip("def456", ProjectId.make("other")));
+  await screen.getByRole("link", { name: "Thread, Coordinator" }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/coordinator/other"));
+  expect(inspect).toHaveBeenCalledTimes(1);
+});
 
 it("resolves an unloaded thread with its icon and the correct destination", async () => {
   const { reply, registry } = setup();
@@ -305,6 +437,7 @@ it("skips re-renders on unrelated environment changes while tracking its target 
     environmentId: EnvironmentId.make("saved-vm"),
     id: ThreadId.make("there"),
     title: "Saved thread",
+    runtime: null,
     projectId: ProjectId.make("essay-project"),
     lineage: {
       rootThreadId: ThreadId.make("there"),

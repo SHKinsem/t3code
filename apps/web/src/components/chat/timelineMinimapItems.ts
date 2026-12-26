@@ -5,7 +5,7 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { scriptNumber } from "@t3tools/shared/scriptNumber";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { parseMarkdownThreadLink } from "@t3tools/shared/threadLinks";
 import {
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
@@ -13,7 +13,7 @@ import {
 import type { Nodes } from "hast";
 
 import { renderCodexDirectivesForCopy } from "~/markdown/markdownText";
-import { isEscapedAlertQuote, isMarkdownHardBreak, markdownTree } from "~/markdown/wordsHast";
+import { isEscapedAlertQuote, isMarkdownHardBreak, threadLinkTree } from "~/markdown/wordsHast";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
@@ -202,7 +202,7 @@ function markdownNodeText(node: Nodes): string {
     if (scripted !== null) return scripted;
   }
   // A thread autolink's only text is its URL.
-  return node.type === "element" && node.tagName === "a" && parseThreadLinkHref(text) !== null
+  return node.type === "element" && node.tagName === "a" && parseMarkdownThreadLink(text) !== null
     ? "a thread"
     : text;
 }
@@ -212,7 +212,7 @@ export function markdownPlainText(
   markdown: string,
   options?: { escapeHtml?: boolean; singleTilde?: boolean },
 ): string {
-  return markdownNodeText(markdownTree(renderCodexDirectivesForCopy(markdown), options))
+  return markdownNodeText(threadLinkTree(renderCodexDirectivesForCopy(markdown), options))
     .replace(/\s+/g, " ")
     .trim();
 }

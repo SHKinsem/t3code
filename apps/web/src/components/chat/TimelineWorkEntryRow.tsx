@@ -1,3 +1,4 @@
+import { shortThreadLinks } from "../../state/orchestration";
 import { CoordinatorProfileHelp } from "./ThreadErrorBanner";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
@@ -11,6 +12,7 @@ import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
   type OrchestrationV2ThreadReference,
+  type ScopedThreadRef,
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -106,7 +108,15 @@ export function useThreadReadTarget(
   sourceEnvironmentId: EnvironmentId,
   canNavigate: boolean,
 ) {
-  const target = threadReadTarget(entry.structuredPayload, sourceEnvironmentId);
+  const item = entry.structuredPayload;
+  const result = useAtomValue(
+    shortThreadLinks.tool(canNavigate ? item : undefined, sourceEnvironmentId),
+  );
+  const target = threadReadTarget(
+    item,
+    sourceEnvironmentId,
+    result.status === "resolved" ? result : null,
+  );
   const ref = target?.ref ?? null;
   const remote = ref !== null && ref.environmentId !== sourceEnvironmentId;
   const connectionPhase = useAtomValue(
@@ -346,12 +356,13 @@ type WorkEntryRowProps = {
 function rowRelatedThreads(
   item: OrchestrationV2TurnItem | undefined,
   environmentId: EnvironmentId,
+  target: ScopedThreadRef | null,
 ): ReadonlyArray<OrchestrationV2ThreadReference> {
   if (item?.type === "notification") return item.threads ?? [];
   const reference =
     item?.type === "user_input_request"
       ? item.answeredBy
-      : threadActionReference(item, environmentId);
+      : threadActionReference(item, environmentId, target);
   return reference ? [reference] : [];
 }
 
@@ -442,8 +453,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
       : undefined;
   const canOpenThreads = use(SideThreadsOpenContext);
+  const action = useAtomValue(
+    shortThreadLinks.tool(
+      canOpenThreads ? workEntry.projectedItem?.item : undefined,
+      ctx.activeThreadEnvironmentId,
+    ),
+  );
   const relatedThreads = canOpenThreads
-    ? rowRelatedThreads(workEntry.projectedItem?.item, ctx.activeThreadEnvironmentId)
+    ? rowRelatedThreads(
+        workEntry.projectedItem?.item,
+        ctx.activeThreadEnvironmentId,
+        action.status === "resolved" ? action : null,
+      )
     : [];
   const groupView = use(WorkGroupViewCtx);
   const expandedEntries =

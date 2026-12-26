@@ -38,7 +38,12 @@ export function normalizeNativeMarkdownUrl(value: string): string {
   return value.startsWith("//") ? `https:${value}` : value;
 }
 
+export function isUnexpandedThreadLink(href: string): boolean {
+  return /^t3:\/\//i.test(normalizeMarkdownLinkDestination(href));
+}
+
 export function resolveMarkdownLinkPresentation(href: string): MarkdownLinkPresentation {
+  if (isUnexpandedThreadLink(href)) return { kind: "link", href: null };
   const normalized = normalizeMarkdownLinkDestination(href);
   try {
     const parsed = new URL(normalizeNativeMarkdownUrl(normalized));

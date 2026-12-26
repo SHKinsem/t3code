@@ -1,4 +1,5 @@
 import type {
+  ScopedThreadRef,
   AssetResource,
   OrchestrationV2FileSearchResult,
   OrchestrationV2ThreadReference,
@@ -21,14 +22,54 @@ import {
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { replaceThreadLinks, threadLinkCandidates } from "@t3tools/shared/threadLinks";
+import {
+  type ShortThreadLink,
+  parseShortThreadLinkHref,
+  replaceThreadLinks,
+  threadLinkCandidates,
+} from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 
 const MAX_TEXT_BLOCK_DEPTH = 4;
 
+const toolLinks = new WeakMap<OrchestrationV2TurnItem, ShortThreadLink | null>();
+/** A compact tool result can carry a code in place of the actual id. Never route that code as an id. */
+export function toolThreadLink(
+  item: OrchestrationV2TurnItem | undefined,
+): ShortThreadLink | undefined {
+  if (item?.type !== "dynamic_tool") return;
+  const cached = toolLinks.get(item);
+  if (cached !== undefined) return cached ?? undefined;
+  const link = readToolLink(item);
+  toolLinks.set(item, link ?? null);
+  return link;
+}
+function readToolLink(item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>) {
+  const tool = resolveT3McpToolId(item.toolName);
+  const read = tool === "t3_thread_read";
+  if (!read && !THREAD_ACTION_TOOLS.has(tool ?? "")) return;
+  const output = compactDynamicToolOutput(item.output, item.toolName);
+  const target = read ? output?.thread : output;
+  const input = isRecord(item.input) ? item.input : undefined;
+  const args = isRecord(input?.args) ? input.args : input;
+  const raw = read && typeof args?.threadId === "string" ? args.threadId.trim() : "";
+  for (const value of [target?.link, target?.threadId, raw]) {
+    if (!value?.includes("t3://")) continue;
+    const link =
+      parseShortThreadLinkHref(value) ??
+      parseShortThreadLinkHref(/^\[.*?\]\((\S+)\)$/u.exec(value)?.[1] ?? "");
+    if (link) return link;
+  }
+  for (const code of [target?.threadId, raw]) {
+    if (code && /^[a-z0-9]{6,8}$/u.test(code)) return { projectId: undefined, code };
+  }
+  return undefined;
+}
+
 export function threadReadTarget(
   item: OrchestrationV2TurnItem | undefined,
   sourceEnvironmentId: EnvironmentId,
+  resolved?: ScopedThreadRef | null,
 ) {
   if (item?.type !== "dynamic_tool" || resolveT3McpToolId(item.toolName) !== "t3_thread_read") {
     return null;
@@ -37,6 +78,13 @@ export function threadReadTarget(
   const args = isRecord(input?.args) ? input.args : input;
   const output = compactDynamicToolOutput(item.output, item.toolName);
   const returned = output?.isError ? undefined : output?.thread;
+  if (toolThreadLink(item))
+    return resolved
+      ? {
+          ref: { environmentId: resolved.environmentId, threadId: resolved.threadId },
+          title: returned?.title ?? null,
+        }
+      : null;
   const id = typeof args?.threadId === "string" ? args.threadId.trim() : "";
   const threadId = id ? ThreadId.make(id) : returned ? ThreadId.make(returned.threadId) : null;
   if (threadId === null) return null;
@@ -78,12 +126,18 @@ function threadLinkEnvironment(
 export function threadActionReference(
   item: OrchestrationV2TurnItem | undefined,
   sourceEnvironmentId: EnvironmentId,
+  resolved?: ScopedThreadRef | null,
 ): OrchestrationV2ThreadReference | null {
   if (item?.type !== "dynamic_tool" || item.status !== "completed") return null;
   const tool = resolveT3McpToolId(item.toolName) ?? "";
   if (!THREAD_ACTION_TOOLS.has(tool)) return null;
   const output = compactDynamicToolOutput(item.output, item.toolName);
   if (output?.isError || output?.threadId === undefined) return null;
+  if (toolThreadLink(item))
+    return resolved &&
+      !(resolved.threadId === item.threadId && resolved.environmentId === sourceEnvironmentId)
+      ? { environmentId: resolved.environmentId, threadId: resolved.threadId }
+      : null;
   const threadId = ThreadId.make(output.threadId);
   const input = isRecord(item.input) ? item.input : undefined;
   const args = isRecord(input?.args) ? input.args : input;

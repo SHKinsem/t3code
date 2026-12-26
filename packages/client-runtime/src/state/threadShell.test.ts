@@ -1,4 +1,6 @@
 import {
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2RpcSchemas,
   EnvironmentId,
   ProjectId,
   RunId,
@@ -8,15 +10,27 @@ import {
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
+import { mSource } from "gt-i18n";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, expect, it } from "vite-plus/test";
 
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Story from "../../testkit/story/Story.ts";
+import { createOrchestrationEnvironmentAtoms, createShortThreadLinks } from "./orchestration.ts";
+import { threadCode } from "@t3tools/shared/threadShortId";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { EnvironmentShellState } from "./shell.ts";
-import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import {
+  v2MessageRow,
+  v2Now,
+  v2ShellSnapshot,
+  v2ThreadShell,
+} from "./orchestrationV2TestFixtures.ts";
 import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
@@ -33,7 +47,152 @@ const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
 const otherProjectId = ProjectId.make("other-project");
 
-function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
+it("resolves active and delegated codes locally, looking up only misses in the selected project", () => {
+  const { threads, registry, snapshotAtom } = makeHarness();
+  const calls: string[] = [];
+  const links = createShortThreadLinks(
+    () => threads,
+    ({ input }) => {
+      calls.push(input.projectId);
+      return Atom.make(AsyncResult.success({ status: "not_found" as const }));
+    },
+  );
+  registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [v2ThreadShell] });
+  const source = { environmentId, threadId: v2ThreadShell.id };
+  const child = { environmentId: remoteEnvironmentId, threadId: ThreadId.make("child") };
+  for (const ref of [source, child]) {
+    const code = threadCode(ref.environmentId, ref.threadId).slice(0, 6);
+    expect(
+      registry.get(links.target(environmentId, source, { projectId: undefined, code }, [child])),
+    ).toMatchObject({ ...ref, status: "resolved" });
+  }
+  expect(calls).toEqual([]);
+  const code = threadCode(environmentId, source.threadId).slice(0, 7);
+  expect(
+    registry.get(links.target(environmentId, source, { projectId: otherProjectId, code })),
+  ).toEqual({ status: "not_found" });
+  expect(calls).toEqual([otherProjectId]);
+  registry.dispose();
+});
+
+effectIt.effect(
+  "batches concurrent misses by session and reuses project answers across streaming updates and remounts",
+  () => {
+    const host = Story.Host.define(environmentId, {
+      label: "Short links",
+      httpBaseUrl: "https://short.example.test",
+    });
+    const decode = Schema.decodeUnknownSync(OrchestrationV2RpcSchemas.resolveThreadCodes.input);
+    const calls: string[][] = [];
+    return Story.make({ name: "thread-codes", hosts: [host] })(
+      Story.Host.configure(host, "serve two projects with the same code", (h) => {
+        h.serverConfig = { ...h.serverConfig, threadShortLinks: true };
+        h.setRpcHandler(ORCHESTRATION_V2_WS_METHODS.resolveThreadCodes, ({ socket, request }) =>
+          Effect.sync(() => {
+            const { queries } = decode(request.payload);
+            calls.push(queries.map((query) => query.code));
+            socket.sendExitSuccess(
+              request.id,
+              queries.map(({ projectId }) =>
+                projectId === otherProjectId
+                  ? { status: "ambiguous" }
+                  : {
+                      status: "resolved",
+                      environmentId,
+                      threadId: "archived-id",
+                      title: "Archived",
+                      runStatus: "completed",
+                    },
+              ),
+            );
+          }),
+        );
+      }),
+      Story.Client.registerBearer(host),
+      Story.Client.awaitConnected(host),
+      Story.do("mount lookups together", (state) =>
+        Effect.gen(function* () {
+          const { threadCode: query } = createOrchestrationEnvironmentAtoms(
+            Atom.runtime(state.runtimeLayer()),
+          );
+          const { threads, registry } = makeHarness([environmentId], state.atomRegistry);
+          const links = createShortThreadLinks(() => threads, query);
+          const source = { environmentId, threadId: v2ThreadShell.id };
+          const code = "abc12345";
+          const href = "t3://" + code;
+          for (const text of ["t3://abc123", "t3://abc1234"]) {
+            const pending = links.markdown(text, source, true);
+            expect(registry.get(pending)(text, mSource)).toBe(text);
+            expect(pending).toBe(links.markdown("", source));
+            expect(links.markdown(text + " ", source, true)).toBe(links.markdown(text, source));
+            expect(links.markdown(text, source)).not.toBe(pending);
+          }
+          const other = "t3://" + otherProjectId + "/" + code;
+          const text = other + " " + href;
+          const markdown = links.markdown(text, source, true);
+          const target = links.target(environmentId, source, { projectId: undefined, code });
+          const base = v2MessageRow("interrupt", 1).item;
+          assert(base.type === "user_message");
+          const tool = {
+            ...base,
+            type: "dynamic_tool" as const,
+            toolName: "t3_thread_interrupt",
+            input: {},
+            output: { threadId: code },
+          };
+          const unmount = registry.mount(markdown);
+          const release = registry.mount(target);
+          expect(links.tool(tool, environmentId)).toBe(target);
+          const answers = yield* Effect.forEach(
+            [v2ThreadShell.projectId, otherProjectId],
+            (projectId) =>
+              AtomRegistry.getResult(
+                state.atomRegistry,
+                query({ environmentId, input: { projectId, code } }),
+                { suspendOnWaiting: true },
+              ),
+            { concurrency: "unbounded" },
+          );
+          expect(answers).toMatchObject([
+            { status: "resolved", threadId: "archived-id", title: "Archived" },
+            { status: "ambiguous" },
+          ]);
+          for (const suffix of [" ", " a", " ab", " abc", " " + href]) {
+            const next = links.markdown(text + suffix, { ...source }, true);
+            expect(next).toBe(markdown);
+            expect(registry.get(next)(text + suffix, mSource)).toContain("archived-id");
+            expect(links.tool({ ...tool }, environmentId)).toBe(target);
+          }
+          expect(links.markdown(href + " " + other, source)).toBe(markdown);
+          unmount();
+          release();
+          yield* Effect.yieldNow;
+          expect(registry.getNodes().has(markdown)).toBe(false);
+          const remount = registry.mount(links.markdown(text, source));
+          yield* Effect.yieldNow;
+          expect(registry.get(target)).toMatchObject({
+            status: "resolved",
+            threadId: "archived-id",
+          });
+          for (const projectId of [v2ThreadShell.projectId, otherProjectId]) {
+            yield* AtomRegistry.getResult(
+              registry,
+              query({ environmentId, input: { projectId, code } }),
+              { suspendOnWaiting: true },
+            );
+          }
+          remount();
+          expect(calls).toEqual([[code, code]]);
+        }),
+      ),
+    );
+  },
+);
+
+function makeHarness(
+  environmentIds: ReadonlyArray<EnvironmentId> = [environmentId],
+  registry = AtomRegistry.make(),
+) {
   const connectionPhaseAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<EnvironmentConnectionPhase>("connected"),
   );
@@ -71,7 +230,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     ),
   });
   return {
-    registry: AtomRegistry.make(),
+    registry,
     snapshotAtom,
     catalogValueAtom,
     connectionPhaseAtom,

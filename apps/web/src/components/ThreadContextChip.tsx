@@ -1,8 +1,16 @@
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import { useEnvironmentLabel } from "~/state/environments";
 import { useAtomValue } from "@effect/atom-react";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2RunStatus,
+  ThreadContextRecord,
+  ScopedThreadRef,
+  ProjectId,
+} from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";
@@ -17,6 +25,10 @@ import { readThreadShell, useProject } from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { environmentThreadShells } from "~/state/threads";
+import {
+  bindAndOpenCoordinatorHub,
+  resolveCoordinatorHubRouteFromState,
+} from "./coordinator/coordinatorNavigation";
 import { ContextChip, ContextChipLabel } from "./ContextChip";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ThreadChipHoverCard } from "./ThreadChipHoverCard";
@@ -28,11 +40,41 @@ const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
 const selectShellProjectId = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.projectId;
 
+function shellStatus(shell: EnvironmentThreadShell | null) {
+  return shell ? resolveThreadListStatus(shell) : null;
+}
+
+function threadDot(status: ReturnType<typeof shellStatus> | OrchestrationV2RunStatus) {
+  switch (status) {
+    case "approval":
+    case "input":
+    case "action":
+      return "bg-warning";
+    case "failed":
+      return "bg-destructive";
+    case "offline":
+    case "reconnecting":
+      return "bg-muted-foreground";
+    case "preparing":
+    case "working":
+    case "waiting":
+    case "running":
+    case "starting":
+    case "queued":
+      return "bg-primary";
+    default:
+      return null;
+  }
+}
+
 export function ThreadContextChip(props: {
   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title">;
   projectId?: ProjectId | null;
   copyMarkdown?: string;
   unreadable?: boolean;
+  messageEnvironmentId?: EnvironmentId;
+  runStatus?: OrchestrationV2RunStatus | null;
+  onInspect?: ((ref: ScopedThreadRef) => void) | undefined;
 }) {
   const gt = useGT();
   const { environmentId, threadId } = props.record;
@@ -40,6 +82,13 @@ export function ThreadContextChip(props: {
   const shellAtom = environmentThreadShells.quietThreadShellAtom(threadRef);
   const shellTitle = useAtomValue(shellAtom, selectShellTitle);
   const shellProjectId = useAtomValue(shellAtom, selectShellProjectId);
+  const status = useAtomValue(shellAtom, shellStatus);
+  const dot = props.messageEnvironmentId && threadDot(status ?? props.runStatus ?? null);
+  const machine = useEnvironmentLabel(
+    props.messageEnvironmentId && props.messageEnvironmentId !== environmentId
+      ? environmentId
+      : null,
+  );
   const lookup = useEnvironmentQuery(
     shellTitle === null && props.projectId === undefined
       ? orchestrationEnvironment.threadLinkMetadata({
@@ -68,9 +117,30 @@ export function ThreadContextChip(props: {
                 to="/$environmentId/$threadId"
                 params={{ environmentId, threadId }}
                 onClick={(event) => {
+                  if (
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
                   const shell = readThreadShell(threadRef);
-                  if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  const hub = resolveCoordinatorHubRouteFromState({
+                    threadRef,
+                    threadShell: shell,
+                  });
+                  if (hub) {
+                    event.preventDefault();
+                    bindAndOpenCoordinatorHub(navigate, hub);
+                    return;
+                  }
+                  if (props.onInspect) {
+                    event.preventDefault();
+                    props.onInspect(threadRef);
+                    return;
+                  }
+                  if (shell?.lineage.sideChat !== true) return;
                   // A side chat opens as a tab beside its parent, not as its own page.
                   event.preventDefault();
                   void navigate({
@@ -97,6 +167,14 @@ export function ThreadContextChip(props: {
               <MessagesSquareIcon />
             )}
             <ContextChipLabel dir={textDirection(title)}>{title}</ContextChipLabel>
+            {machine && <span className="text-muted-foreground">{machine}</span>}
+            {dot && (
+              <span
+                aria-hidden
+                data-thread-status={status ?? props.runStatus}
+                className={`size-1.5 shrink-0 rounded-full ${dot}`}
+              />
+            )}
           </ContextChip>
         }
       />

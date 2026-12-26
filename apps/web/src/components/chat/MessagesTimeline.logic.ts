@@ -1,4 +1,4 @@
-import { chatThreadLinkKeys, chatThreadLinkOrigins } from "./chatThreadLinks";
+import { linkedChildKeys, chatThreadLinkKeys, chatThreadLinkOrigins } from "./chatThreadLinks";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { Delegation } from "./DelegatedThreadPill";
 import * as DateTime from "effect/DateTime";
@@ -1763,20 +1763,20 @@ function linkedChildren(
     if (cached?.scope !== scope) {
       cached = {
         scope,
-        keys: chatThreadLinkKeys(message.text, environmentId, origins),
+        keys: chatThreadLinkKeys(message.text, environmentId, origins, message.streaming),
       };
       cachedThreadLinks.set(message, cached);
     }
     for (const key of cached.keys) keys.add(key);
   }
-  return keys;
+  return linkedChildKeys(keys, delegation);
 }
 
 export function delegatedCardIds(
   entries: readonly TimelineEntry[],
   delegation: Delegation | undefined,
 ) {
-  if (!delegation) return undefined;
+  if (!delegation?.byChild.size) return undefined;
   const linked = linkedChildren(entries, delegation);
   const hidden = new Set<string>();
   for (const [key, { task }] of delegation.byChild) {

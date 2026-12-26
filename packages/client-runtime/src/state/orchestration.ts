@@ -1,9 +1,18 @@
-import { msg } from "gt-i18n";
+import { toolThreadLink } from "../work-log/itemDetail.ts";
+import { replaceThreadLinks, type ShortThreadLink } from "@t3tools/shared/threadLinks";
+import { expandShortThreadLinks } from "@t3tools/shared/threadLinksCopy";
+import { shortThreadLink, threadCode } from "@t3tools/shared/threadShortId";
+import type { createEnvironmentThreadShellAtoms } from "./threadShell.ts";
+import { msg, type M } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type EnvironmentId,
+  type ScopedThreadRef,
+  type ThreadCodeQuery,
+  type ThreadCodeResult,
   type ThreadId,
+  type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationGetTurnDiffResult,
   type OrchestrationV2GetTurnItemInput,
@@ -18,7 +27,7 @@ import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type { HttpClient } from "effect/http";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import {
   applyCommandOutputFrame,
@@ -28,6 +37,7 @@ import {
 
 import {
   createEnvironmentQueryAtomFamily,
+  executeAtomQuery,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
@@ -111,6 +121,211 @@ const lookUpThreads = Effect.fn("orchestration.lookUpThreads")(function* (input:
   );
 });
 
+const missing: ThreadCodeResult = { status: "not_found" };
+const ambiguous: ThreadCodeResult = { status: "ambiguous" };
+const loading = { status: "loading" } as const;
+type CodeResolution = ThreadCodeResult | typeof loading;
+
+const resolveCodes = Effect.fn("orchestration.resolveCodes")(function* (
+  session: RpcSession,
+  queries: readonly ThreadCodeQuery[],
+) {
+  if (!(yield* session.initialConfig).threadShortLinks) return queries.map(() => missing);
+  return yield* requestInSession(session, ORCHESTRATION_V2_WS_METHODS.resolveThreadCodes, {
+    queries,
+  });
+});
+
+class CodeRequest extends Request.Class<
+  {
+    query: ThreadCodeQuery;
+    session: RpcSession;
+    supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+  },
+  ThreadCodeResult,
+  Effect.Error<ReturnType<typeof resolveCodes>>
+> {}
+
+const codeResolver = RequestResolver.makeWith<CodeRequest>({
+  batchKey: ({ request }) => request.session,
+  delay: yieldToHostTimer,
+  collectWhile: (entries) => entries.size < 128,
+  runAll: Effect.fnUntraced(function* (entries) {
+    const { session, supervisor } = entries[0].request;
+    const results = yield* resolveCodes(
+      session,
+      entries.map((e) => e.request.query),
+    ).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+    entries.forEach((entry, i) => entry.completeUnsafe(Exit.succeed(results[i] ?? missing)));
+  }),
+});
+
+const lookupCode = Effect.fn("orchestration.lookupCode")(function* (query: ThreadCodeQuery) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const session = yield* currentSession();
+  return yield* Effect.request(new CodeRequest({ query, session, supervisor }), codeResolver);
+});
+
+const indexes = new WeakMap<readonly ScopedThreadRef[], ReadonlyMap<string, ThreadCodeResult>>();
+export function localThreadCode(refs: readonly ScopedThreadRef[], code: string) {
+  let index = indexes.get(refs);
+  if (!index) {
+    const next = new Map<string, ThreadCodeResult>();
+    for (const { environmentId, threadId } of refs) {
+      const hash = threadCode(environmentId, threadId);
+      const value: ThreadCodeResult = {
+        status: "resolved",
+        environmentId,
+        threadId,
+        title: null,
+        runStatus: null,
+      };
+      for (let size = 6; size <= 8; size++) {
+        const prefix = hash.slice(0, size);
+        next.set(prefix, next.has(prefix) ? ambiguous : value);
+      }
+    }
+    index = next;
+    indexes.set(refs, index);
+  }
+  return index.get(code);
+}
+
+const noResult = Atom.make<CodeResolution>(missing);
+export function createShortThreadLinks(
+  shells: () => Pick<
+    ReturnType<typeof createEnvironmentThreadShellAtoms>,
+    "threadWorkspaceAtom" | "environmentThreadRefsByProjectAtom"
+  >,
+  lookup: (target: {
+    environmentId: EnvironmentId;
+    input: ThreadCodeQuery;
+  }) => Atom.Atom<AsyncResult.AsyncResult<ThreadCodeResult, unknown>>,
+) {
+  function resolve(
+    get: Atom.AtomContext,
+    environmentId: EnvironmentId,
+    source: ScopedThreadRef | undefined,
+    link: ShortThreadLink,
+    children?: readonly ScopedThreadRef[],
+  ): CodeResolution {
+    const current = source ? get(shells().threadWorkspaceAtom(source))?.projectId : undefined;
+    const projectId = link.projectId ?? current;
+    const child =
+      children && (link.projectId === undefined || link.projectId === current)
+        ? localThreadCode(children, link.code)
+        : undefined;
+    const refs =
+      projectId && get(shells().environmentThreadRefsByProjectAtom(environmentId)).get(projectId);
+    const local = refs ? localThreadCode(refs, link.code) : undefined;
+    if (
+      child &&
+      local &&
+      (child.status !== "resolved" ||
+        local.status !== "resolved" ||
+        child.threadId !== local.threadId ||
+        child.environmentId !== local.environmentId)
+    )
+      return ambiguous;
+    if (child) return child;
+    if (local) return local;
+    if (!projectId) return missing;
+    const answer = get(lookup({ environmentId, input: { projectId, code: link.code } }));
+    return AsyncResult.isSuccess(answer)
+      ? answer.value
+      : AsyncResult.isInitial(answer)
+        ? loading
+        : missing;
+  }
+  const targetFamily = Atom.family((key: string) => {
+    const { environmentId, source, link, children } = JSON.parse(key) as {
+      environmentId: EnvironmentId;
+      source?: ScopedThreadRef;
+      link: ShortThreadLink;
+      children?: readonly ScopedThreadRef[];
+    };
+    return Atom.make((get) => resolve(get, environmentId, source, link, children));
+  });
+  const target = (
+    environmentId: EnvironmentId,
+    source: ScopedThreadRef | undefined,
+    link: ShortThreadLink | undefined,
+    children?: readonly ScopedThreadRef[],
+  ) => {
+    if (!link) return noResult;
+    const ref = ({ environmentId, threadId }: ScopedThreadRef) => ({ environmentId, threadId });
+    return targetFamily(
+      JSON.stringify({
+        environmentId,
+        source: source && ref(source),
+        link: { projectId: link.projectId, code: link.code },
+        children: children?.length ? children.map(ref) : undefined,
+      }),
+    );
+  };
+  const linkKey = (link: ShortThreadLink) => shortThreadLink(link.code, link.projectId);
+  const markdownFamily = Atom.family((key: string) => {
+    const [environmentId, threadId, links] = JSON.parse(key) as [
+      EnvironmentId,
+      ThreadId,
+      ShortThreadLink[],
+    ];
+    const targets = links.map(
+      (link) => [linkKey(link), target(environmentId, { environmentId, threadId }, link)] as const,
+    );
+    return Atom.make((get) => {
+      const answers = new Map(targets.map(([href, atom]) => [href, get(atom)]));
+      return (text: string, m: M) =>
+        expandShortThreadLinks(
+          text,
+          (link) => {
+            const result = answers.get(linkKey(link));
+            return result?.status === "resolved" ? result : (result?.status ?? "loading");
+          },
+          m,
+        );
+    });
+  });
+  const unchanged = Atom.make(() => (text: string, _m: M) => text);
+  return {
+    read: async (
+      registry: AtomRegistry.AtomRegistry,
+      source: ScopedThreadRef,
+      link: ShortThreadLink,
+    ) => {
+      const atom = Atom.make((get) => {
+        const result = resolve(get, source.environmentId, source, link);
+        return result.status === "loading"
+          ? AsyncResult.initial<ThreadCodeResult>()
+          : AsyncResult.success(result);
+      });
+      const answer = await executeAtomQuery(registry, atom);
+      return answer._tag === "Success" ? answer.value : missing;
+    },
+    tool: (item: OrchestrationV2TurnItem | undefined, environmentId: EnvironmentId) => {
+      const link = toolThreadLink(item);
+      if (!item || !link) return noResult;
+      return target(environmentId, { environmentId, threadId: item.threadId }, link);
+    },
+    target,
+    markdown: (text: string, source: ScopedThreadRef, isStreaming = false) => {
+      if (!text.includes("t3://")) return unchanged;
+      const links = new Map<string, ShortThreadLink>();
+      replaceThreadLinks(
+        text,
+        () => undefined,
+        (link, _label, bareEnd) => {
+          if (!(isStreaming && bareEnd && link.code.length < 8)) links.set(linkKey(link), link);
+          return undefined;
+        },
+      );
+      if (!links.size) return unchanged;
+      const sorted = [...links.keys()].sort().map((key) => links.get(key));
+      return markdownFamily(JSON.stringify([source.environmentId, source.threadId, sorted]));
+    },
+  };
+}
+
 export function createOrchestrationEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
   options: {
@@ -158,6 +373,12 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     });
   };
   return {
+    threadCode: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:thread-code",
+      staleTimeMs: 60_000,
+      idleTtlMs: 60_000,
+      execute: lookupCode,
+    }),
     threadTitles: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
       // Timeline rows ask one by one and unmount as they scroll away; coming back must not ask again.
