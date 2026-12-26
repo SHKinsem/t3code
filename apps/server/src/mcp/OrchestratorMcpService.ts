@@ -105,6 +105,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -338,6 +339,7 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
         "thread_not_sendable",
         `${error.message} Send with mode: "auto" or "queue" to start a new turn there.`,
       );
+    case "ThreadManagementSendConflictError":
     case "ThreadManagementRunOutputRejectedError":
       return failure("invalid_request", error.message);
     case "ThreadManagementThreadNotInterruptibleError":
@@ -1243,6 +1245,9 @@ function threadDetail(
     activeRunId: detailActiveRunId(shell, projection),
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
+    ...(projection.thread.modelSelection.options === undefined
+      ? {}
+      : { options: projection.thread.modelSelection.options }),
     runtimeMode: projection.thread.runtimeMode,
     interactionMode: projection.thread.interactionMode,
     linkedPullRequest: projection.thread.linkedPullRequest ?? null,
@@ -1311,6 +1316,7 @@ function threadRun(
     status: run.status,
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
+    ...(run.modelSelection.options === undefined ? {} : { options: run.modelSelection.options }),
     ...(executedModel === null ? {} : { executedModel }),
     requestedAt: DateTime.formatIso(run.requestedAt),
     startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
@@ -2166,6 +2172,8 @@ const make = Effect.gen(function* () {
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Default base selection when omitted in `target`; defaults to `parent.thread.modelSelection`. */
     readonly baseSelection?: ModelSelection;
+    /** A send to a running session can only promise picks in its advertised catalog. */
+    readonly requireCatalog?: boolean;
     /** Verify `baseSelection.model` is advertised when used as the fallback model. */
     readonly requireBaseModelAdvertised?: boolean;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
@@ -2282,6 +2290,18 @@ const make = Effect.gen(function* () {
     }
     const advertised = advertisedModel(provider, model);
     const descriptors = (advertised ?? optionCatalogModel)?.capabilities?.optionDescriptors;
+    if (input.requireCatalog && advertised === undefined) {
+      return yield* failure(
+        "model_unavailable",
+        `Provider ${instanceId} does not advertise model ${model}. Check orchestrator_capabilities.`,
+      );
+    }
+    if (input.requireCatalog && descriptors === undefined && input.target?.options?.length) {
+      return yield* failure(
+        "invalid_request",
+        `Model ${model} on provider ${instanceId} advertises no options. Check orchestrator_capabilities.`,
+      );
+    }
     const validatedOptions = validateModelOptions(
       provider,
       model,
@@ -2309,7 +2329,7 @@ const make = Effect.gen(function* () {
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, baseSelection.model)?.slug ?? baseSelection.model);
     let options: ReadonlyArray<ProviderOptionSelection> | undefined = inheritsOptions
-      ? usesDefaultDelegateBase
+      ? usesDefaultDelegateBase || input.requireCatalog
         ? validKnownOptions(
             withLegacyUltracodeEffort(descriptors, baseSelection.options),
             descriptors,
@@ -2342,6 +2362,58 @@ const make = Effect.gen(function* () {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
+  });
+
+  // Keep the command key stable, but distinguish retries from a different pick under that key.
+  const sendSelectionOperation = (input: OrchestratorMcpThreadSendInput) => {
+    const options = input.options
+      ?.toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(({ id, value }) => [id, value]);
+    const pick = jsonText([
+      input.providerInstanceId,
+      input.model,
+      options,
+      input.freshContext === true,
+    ]);
+    return digest.digest(Digest.sha256, new TextEncoder().encode(pick)).pipe(
+      Effect.map((hash) => `thread-send:${Hex.encode(hash)}`),
+      Effect.orDie,
+    );
+  };
+
+  const resolveSendSelection = Effect.fn("OrchestratorMcpService.resolveSendSelection")(function* (
+    target: Pick<OrchestrationV2ThreadProjection, "thread">,
+    input: OrchestratorMcpThreadSendInput,
+    commandId: CommandId,
+  ) {
+    if (input.mode === "steer") {
+      return yield* failure(
+        "invalid_request",
+        "A steer cannot change the model or options. Use queue or restart.",
+      );
+    }
+    // A receipt replays the original run even if the thread or provider catalog has moved on.
+    if (input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId)))
+      return;
+    if (
+      input.providerInstanceId !== undefined &&
+      input.providerInstanceId !== target.thread.modelSelection.instanceId &&
+      !input.freshContext
+    ) {
+      return yield* failure(
+        "invalid_request",
+        "Changing provider instances requires freshContext: true. Include a handoff summary in the message.",
+      );
+    }
+    const resolved = yield* resolveTargetRechecking({
+      parent: target,
+      target: input,
+      providers: yield* loadProviders,
+      cwd: yield* parentWorkspaceCwd(target),
+      requireCatalog: true,
+    });
+    yield* resolveRuntimeMode(target.thread.runtimeMode, target.thread.runtimeMode, resolved);
+    return resolved.modelSelection;
   });
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
@@ -5105,6 +5177,9 @@ const make = Effect.gen(function* () {
           clientRequestId: input.clientRequestId,
           message: envelope.text,
           mode: input.mode,
+          providerInstanceId: input.providerInstanceId,
+          model: input.model,
+          options: input.options,
           freshContext: input.freshContext,
           outputSchema: envelope.outputSchema,
           peerEnvelope: envelope.peerEnvelope,
@@ -5117,6 +5192,20 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
+      const key = yield* requestKey(input.clientRequestId);
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
+      const changesSelection =
+        input.providerInstanceId !== undefined ||
+        input.model !== undefined ||
+        input.options !== undefined;
+      const selection = changesSelection
+        ? yield* resolveSendSelection(target, input, commandId)
+        : undefined;
+      const operation =
+        (changesSelection || input.freshContext === true) && input.clientRequestId !== undefined
+          ? yield* sendSelectionOperation(input)
+          : "thread-send";
+      const messageId = stableOperationMessageId({ scope, requestKey: key, operation });
       const envelope = yield* envelopes.prepare(
         scope,
         input,
@@ -5124,13 +5213,6 @@ const make = Effect.gen(function* () {
         parent?.thread.projectId,
       );
       const mode = input.mode ?? "auto";
-      const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
-        scope,
-        requestKey: key,
-        operation: "thread-send",
-      });
-      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
@@ -5145,7 +5227,10 @@ const make = Effect.gen(function* () {
           text: envelope.text,
           context: envelope.context,
           attachments: envelope.attachments,
-          mode,
+          mode: changesSelection && mode === "auto" ? "queue" : mode,
+          ...(selection === undefined
+            ? {}
+            : { modelSelection: selection, expectedModelSelection: target.thread.modelSelection }),
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(envelope.outputSchema === undefined ? {} : { outputSchema: envelope.outputSchema }),
           createdBy: "agent",
@@ -5158,6 +5243,7 @@ const make = Effect.gen(function* () {
             if (!release) return Effect.void;
             if (
               error._tag === "OrchestratorCommandIdConflictError" ||
+              error._tag === "ThreadManagementSendConflictError" ||
               error._tag === "ThreadManagementRunOutputRejectedError"
             )
               return release;
@@ -5231,6 +5317,12 @@ const make = Effect.gen(function* () {
               task.result === null &&
               task.completionDelivery?.state !== "disposed",
           ));
+      const driverKind =
+        changesSelection || scope.client?.linked === true
+          ? (yield* loadProviders).find(
+              (provider) => provider.instanceId === result.run.providerInstanceId,
+            )?.driver
+          : undefined;
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
@@ -5239,6 +5331,10 @@ const make = Effect.gen(function* () {
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,
+        ...(changesSelection || driverKind !== undefined
+          ? { modelSelection: result.run.modelSelection }
+          : {}),
+        ...(driverKind === undefined ? {} : { driverKind }),
         ...(result.read === undefined ? {} : { read: result.read }),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(postSendContextSignal === undefined ? {} : { contextSignal: postSendContextSignal }),

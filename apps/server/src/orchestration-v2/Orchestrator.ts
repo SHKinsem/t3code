@@ -521,6 +521,7 @@ type MessageDispatchCommand = Extract<
   { readonly type: "message.dispatch" }
 > & {
   readonly reportRepair?: { readonly runId: RunId; readonly delegatedTaskId: NodeId | undefined };
+  readonly expectedModelSelection?: ModelSelection;
 };
 type DispatchCommand =
   | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "message.dispatch" }>
@@ -8807,6 +8808,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const destination = command.modelSelection ?? projection.thread.modelSelection;
     const queuedDestination =
       command.modelSelection === undefined ? queueTailModelSelection(projection) : destination;
+    // An MCP option patch was validated against a particular thread selection before taking the lock.
+    if (command.expectedModelSelection !== undefined && !command.freshContext) {
+      if (
+        !modelSelectionsEqual(command.expectedModelSelection, projection.thread.modelSelection) ||
+        (command.dispatchMode.type === "queue_after_active" &&
+          queueTailModelSelection(projection).instanceId !== destination.instanceId)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "The thread's model changed. Read the thread and retry with a new clientRequestId.",
+        });
+      }
+      if (destination.model !== projection.thread.modelSelection.model) {
+        yield* providerSwitchService
+          .plan({ projection, targetModelSelection: destination })
+          .pipe(mapDispatchError(command));
+      }
+    }
     // A provider switch or a steer changing models can create a new native thread.
     // Its handoff reaches back to the last delivery on that thread.
     if (

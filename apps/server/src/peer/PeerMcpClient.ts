@@ -267,6 +267,19 @@ const make = Effect.gen(function* () {
         input.environmentId,
         input.wakeIfUnreachable === true ? { wakeIfUnreachable: true } : undefined,
       );
+      if (
+        input.tool === "t3_thread_send" &&
+        (input.arguments.model !== undefined ||
+          input.arguments.options !== undefined ||
+          input.arguments.providerInstanceId !== undefined) &&
+        resolved.capabilities.threadSendModelSelection !== true
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Upgrade the linked environment to change models or options with t3_thread_send. No message was sent.",
+        });
+      }
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };

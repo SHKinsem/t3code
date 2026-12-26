@@ -4364,6 +4364,31 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("sends each requested effort to the same loaded Codex thread", () =>
+    Effect.gen(function* () {
+      const { thread, controller } = yield* openCodexHarness();
+      for (const value of ["medium", "high", "medium"]) {
+        yield* thread.turn("Next", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          modelSelection: {
+            ...CODEX_TEST_MODEL_SELECTION,
+            options: [{ id: "reasoningEffort", value }],
+          },
+        });
+      }
+      const starts = controller
+        .requests()
+        .filter((r) => r.method === "turn/start")
+        .map((r) => r.params as { threadId: string; effort: string });
+      assert.equal(new Set(starts.map((start) => start.threadId)).size, 1);
+      assert.deepEqual(
+        starts.map((start) => start.effort),
+        ["medium", "high", "medium"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   // regression: a thread loaded without its effort ignored a higher turn/start effort
   it.effect("resumes and forks a thread at the selected reasoning effort", () =>
     Effect.gen(function* () {
