@@ -319,6 +319,49 @@ it.effect("stores, archives, restores, and removes project library items with en
   }).pipe(Effect.provide(makeTestLayer())),
 );
 
+it.effect("merges only current Coordinator rules and expires them across compaction", () =>
+  Effect.gen(function* () {
+    const service = yield* ProjectContextService.ProjectContextService;
+    const projectId = ProjectId.make("project-prompt");
+    const deliveryKey = "coordinator:native";
+    const legacy = yield* service.preparePromptContextDelivery({ projectId, deliveryKey });
+    yield* service.recordPromptContextDelivery(legacy.watermark);
+    const deliver = Effect.fn("ProjectContextTest.deliver")(function* (
+      guide: string,
+      compactionOrdinal = 0,
+      accepted = true,
+    ) {
+      const prepared = yield* service.preparePromptContextDelivery({
+        projectId,
+        deliveryKey,
+        coordinator: { guide, recentTurnsToKeep: 3, priorDeliveryKeys: [deliveryKey] },
+        sessionMetrics: { compactionOrdinal },
+      });
+      if (accepted) yield* service.recordPromptContextDelivery(prepared.watermark);
+      expect(prepared.watermark.anchorStateJson).not.toContain("Use diagrams");
+      return prepared.systemPromptUpdate;
+    });
+    expect(yield* deliver("Keep it simple.")).toBe("");
+    const first = "Keep it simple.\nUse diagrams.\nUse long titles.";
+    expect(yield* deliver(first, 0, false)).toContain("Use diagrams.");
+    expect(yield* deliver(first)).toContain("Use long titles.");
+    expect(yield* deliver(first.replaceAll("\n", "\r\n"))).toBe("");
+    const second = "Keep it simple.\nUse diagrams.\nUse short titles.";
+    const merged = yield* deliver(second);
+    expect(merged).toContain("Use short titles.");
+    expect(merged).toContain("Use diagrams.");
+    expect(merged).not.toContain("long titles");
+    expect(merged).not.toContain("Keep it simple.");
+    expect(yield* deliver(second, 1)).toBe(merged);
+    expect(yield* deliver(second, 1)).toBe(merged);
+    expect(yield* deliver(second, 2)).toBe("");
+    const longRules = Array.from({ length: 10 }, (_, index) => `New ${index} ${"x".repeat(900)}`);
+    const many = yield* deliver([second, ...longRules].join("\n"), 2);
+    expect(many).toContain("New ");
+    expect(many?.length).toBeLessThan(850);
+  }).pipe(Effect.provide(makeTestLayer())),
+);
+
 it.effect(
   "delivers explicit removal notices once when previously delivered instructions or last active memory are cleared",
   () =>
@@ -1226,8 +1269,7 @@ it.effect(
           ('pmem_legacy_archived', ${projectId}, 'convention', 'Archived legacy', 'SECRET_ARCHIVED_LEGACY', 'archived', 1, 2, '{"kind":"user"}', '{"kind":"user"}', '2026-10-01T00:00:00.000Z', '2026-10-15T00:00:00.000Z')
       `;
 
-      // Upgrade to head (187) and verify backfill + defaults.
-      const applied = yield* runMigrations();
+      const applied = yield* runMigrations({ toMigrationInclusive: 187 });
       expect(applied).toEqual([[187, "ProjectMemoryLifecycleAndHygiene"]]);
 
       const service = yield* ProjectContextService.ProjectContextService;

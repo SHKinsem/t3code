@@ -3,12 +3,15 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   CommandId,
   coordinatorWorkerServers,
+  DEFAULT_COORDINATOR_ROLLOVER_RECENT_TURNS,
+  resolveCoordinatorRolloverSettings,
   extractPreExpandedProjectContextIds,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
@@ -550,6 +553,7 @@ export const layer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const path = yield* Path.Path;
+    const guidePath = path.join(yield* HostProcess.HomeDirectory, ".agents", "GLOBAL_GUIDE.md");
     const projects = yield* ProjectStore.ProjectStoreV2;
     const projectContextService = yield* Effect.serviceOption(
       ProjectContextService.ProjectContextService,
@@ -3504,6 +3508,7 @@ export const layer: Layer.Layer<
                     !turnInput.message.attachments.some((current) => current.id === missed.id),
                 );
           let projectContextBlock = "";
+          let systemPromptUpdate = "";
           let manualActions = "";
           let preparedProjectContextWatermark: ProjectContextService.ProjectContextDeliveryWatermark | null =
             null;
@@ -3770,10 +3775,42 @@ export const layer: Layer.Layer<
               }
             }
             const compactionOrdinal = compactionEventKeys.size;
+            const coordinator =
+              coordinatorReadOnly && !isDelegatedAppThread(projection.thread)
+                ? {
+                    guide: yield* fileSystem.readFileString(guidePath).pipe(
+                      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("")),
+                      Effect.orElseSucceed(() => null),
+                    ),
+                    recentTurnsToKeep: settingsForPolicy
+                      ? resolveCoordinatorRolloverSettings(
+                          settingsForPolicy,
+                          projection.thread.projectId,
+                        ).recentTurnsToKeep
+                      : DEFAULT_COORDINATOR_ROLLOVER_RECENT_TURNS,
+                    priorDeliveryKeys: projection.runs.toReversed().flatMap((previous) => {
+                      const id = previous.activeAttemptId;
+                      if (
+                        previous.status !== "completed" ||
+                        !id ||
+                        !previous.providerThreadId ||
+                        !deliveredAttemptIds.has(id)
+                      )
+                        return [];
+                      const native = attemptNativeThreadIds.get(id);
+                      const base = previous.providerThreadId;
+                      return [
+                        ...(native ? [`${base}:${native}:attempt:${id}`] : []),
+                        `${base}:attempt:${id}`,
+                      ];
+                    }),
+                  }
+                : undefined;
             const preparedProjectContext = yield* projectContextService.value
               .preparePromptContextDelivery({
                 projectId: projection.thread.projectId,
                 deliveryKey: projectContextDeliveryKey,
+                coordinator,
                 priorDeliveryKeys,
                 ...(preExpandedIds.length === 0 ? {} : { preExpandedIds }),
                 sessionMetrics: {
@@ -3794,6 +3831,7 @@ export const layer: Layer.Layer<
               );
             if (preparedProjectContext !== null) {
               projectContextBlock = preparedProjectContext.text;
+              systemPromptUpdate = preparedProjectContext.systemPromptUpdate ?? "";
               preparedProjectContextWatermark = preparedProjectContext.watermark;
             }
           }
@@ -3806,6 +3844,7 @@ export const layer: Layer.Layer<
             delivery.context,
             sideChatContext,
             turnContext,
+            systemPromptUpdate,
           ]
             .filter((part) => part !== "")
             .join("\n\n");

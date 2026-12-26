@@ -60,6 +60,10 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 
+import {
+  CoordinatorPromptState,
+  prepareCoordinatorPrompt,
+} from "../orchestration-v2/CoordinatorPrompt.ts";
 import { selectCheapestSummaryModel } from "../orchestration-v2/CoordinatorRollover.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -140,6 +144,7 @@ const DeliveredProjectContextItems = Schema.Struct({
 type DeliveredProjectContextItems = typeof DeliveredProjectContextItems.Type;
 
 const ProjectContextAnchorState = Schema.Struct({
+  coordinatorPrompt: Schema.optionalKey(CoordinatorPromptState),
   version: Schema.Literal(1),
   deliveredTurnCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   l0AnchoredAtTurn: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -248,6 +253,7 @@ export interface ProjectContextDeliveryWatermark {
 }
 
 export interface PreparedProjectContextDelivery {
+  readonly systemPromptUpdate?: string | undefined;
   readonly text: string;
   readonly watermark: ProjectContextDeliveryWatermark;
   readonly reanchoredReason?: ProjectContextReanchorReason | undefined;
@@ -314,6 +320,19 @@ function normalizeTokenCount(value: number | null | undefined): number | null {
   return Math.floor(value);
 }
 
+function tokensDroppedAfterCompaction(
+  anchor: ProjectContextAnchorState,
+  usedTokens: number | null,
+) {
+  const baseline = anchor.lastObservedTokens ?? anchor.l0AnchoredAtTokens;
+  return (
+    baseline !== null &&
+    baseline >= 20_000 &&
+    usedTokens !== null &&
+    usedTokens <= Math.floor(baseline * 0.6)
+  );
+}
+
 function evaluateReanchorReason(input: {
   readonly hasL0Content: boolean;
   readonly priorAnchor: ProjectContextAnchorState;
@@ -344,16 +363,7 @@ function evaluateReanchorReason(input: {
   }
 
   if (usedTokens !== null) {
-    // A sharp drop vs the previous turn's observed token count (>=40% drop from >=20k) signals provider-side compaction.
-    const dropBaseline =
-      input.priorAnchor.lastObservedTokens ?? input.priorAnchor.l0AnchoredAtTokens;
-    if (
-      dropBaseline !== null &&
-      dropBaseline >= 20_000 &&
-      usedTokens <= Math.floor(dropBaseline * 0.6)
-    ) {
-      return "compaction";
-    }
+    if (tokensDroppedAfterCompaction(input.priorAnchor, usedTokens)) return "compaction";
     if (input.priorAnchor.l0AnchoredAtTokens !== null) {
       const tokenGrowth = Math.max(0, usedTokens - input.priorAnchor.l0AnchoredAtTokens);
       const effectiveTokenThreshold =
@@ -476,6 +486,13 @@ export class ProjectContextService extends Context.Service<
       readonly projectId: ProjectId;
       readonly deliveryKey: string;
       readonly priorDeliveryKeys?: ReadonlyArray<string> | undefined;
+      readonly coordinator?:
+        | {
+            readonly guide: string | null;
+            readonly recentTurnsToKeep: number;
+            readonly priorDeliveryKeys: ReadonlyArray<string>;
+          }
+        | undefined;
       readonly remoteHome?: ProjectContextPromptHome | undefined;
       readonly preExpandedIds?: ReadonlyArray<string> | undefined;
       readonly sessionMetrics?: ProjectContextDeliverySessionMetrics | undefined;
@@ -2206,6 +2223,16 @@ const make = Effect.gen(function* () {
       }
       return Option.none<typeof DeliveryRow.Type>();
     },
+    (effect, projectId) =>
+      Effect.mapError(
+        effect,
+        (cause) =>
+          new ProjectContextStorageError({
+            operation: "read delivery watermark",
+            projectId,
+            cause,
+          }),
+      ),
   );
 
   const preparePromptContextDelivery: ProjectContextService["Service"]["preparePromptContextDelivery"] =
@@ -2213,16 +2240,7 @@ const make = Effect.gen(function* () {
       const preparedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
       const [snapshot, priorDelivery] = yield* Effect.all([
         get(input.projectId),
-        findLatestPriorDelivery(input.projectId, input.deliveryKey, input.priorDeliveryKeys).pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProjectContextStorageError({
-                operation: "read delivery watermark",
-                projectId: input.projectId,
-                cause,
-              }),
-          ),
-        ),
+        findLatestPriorDelivery(input.projectId, input.deliveryKey, input.priorDeliveryKeys),
       ]);
       const activeMemories = snapshot.memories.filter((entry) => entry.status === "active");
       const activeLibrary = snapshot.libraryItems.filter((item) => item.archivedAt === null);
@@ -2263,6 +2281,35 @@ const make = Effect.gen(function* () {
       ].toSorted();
       const deliveredThroughIso = snapshotTimestamps.at(-1) ?? preparedAt;
 
+      // Project memory starts fresh on rollover. Prompt changes follow the thread across native sessions.
+      const coordinator = input.coordinator;
+      let prompt: ReturnType<typeof prepareCoordinatorPrompt> | undefined;
+      if (coordinator) {
+        const previous =
+          Option.isSome(priorDelivery) &&
+          coordinator.priorDeliveryKeys[0] === priorDelivery.value.deliveryKey
+            ? priorDelivery
+            : yield* findLatestPriorDelivery(
+                input.projectId,
+                input.deliveryKey,
+                coordinator.priorDeliveryKeys,
+              );
+        const anchor = Option.isSome(previous)
+          ? Option.getOrUndefined(decodeAnchorState(previous.value.anchorStateJson))
+          : undefined;
+        prompt = prepareCoordinatorPrompt({
+          ...coordinator,
+          prior: anchor?.coordinatorPrompt,
+          rebuilt:
+            Option.isNone(priorDelivery) ||
+            (Option.isSome(previous) &&
+              previous.value.deliveryKey !== priorDelivery.value.deliveryKey) ||
+            (anchor !== undefined &&
+              (compactionOrdinal > anchor.lastCompactionOrdinal ||
+                tokensDroppedAfterCompaction(anchor, usedTokens))),
+        });
+      }
+
       const buildWatermark = (
         deliveredItems: DeliveredProjectContextItems,
         anchorState: ProjectContextAnchorState,
@@ -2273,7 +2320,10 @@ const make = Effect.gen(function* () {
         instructionsFingerprint,
         memoriesFingerprint,
         deliveredItemsJson: encodeDeliveredItems(deliveredItems),
-        anchorStateJson: encodeAnchorState(anchorState),
+        anchorStateJson: encodeAnchorState({
+          ...anchorState,
+          ...(prompt?.state ? { coordinatorPrompt: prompt.state } : {}),
+        }),
       });
 
       const hasMatchingPrior =
@@ -2317,6 +2367,7 @@ const make = Effect.gen(function* () {
         };
         return {
           text: formatted.text,
+          systemPromptUpdate: prompt?.text,
           watermark: buildWatermark(nextDeliveredItems, nextAnchorState),
         };
       }
@@ -2581,6 +2632,7 @@ const make = Effect.gen(function* () {
 
       return {
         text: sections.join("\n\n"),
+        systemPromptUpdate: prompt?.text,
         watermark: buildWatermark(nextDeliveredItems, nextAnchorState),
         ...(reanchorReason === null ? {} : { reanchoredReason: reanchorReason }),
       };
