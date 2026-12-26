@@ -55,6 +55,7 @@ import {
   ThreadContextRolloverReason,
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
+  WorkerMcpServers,
 } from "./orchestrationV2.ts";
 import {
   ProviderOptionSelection,
@@ -200,30 +201,52 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
-export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
-  task: OrchestratorMcpPrompt,
+const envelopeFields = {
+  role: Schema.optional(OrchestratorMcpTaskRole),
+  reportMode: Schema.optional(
+    Schema.Literals(["brief", "standard", "strict", "light", "rigorous"]),
+  ),
   userRequest: Schema.optional(
     Schema.String.check(isNonBlank, Schema.isMaxLength(120_000)).annotate({
-      description:
-        "Verbatim user request and relevant attachment paths. After a short confirmation, quote the original.",
+      description: "Optional verbatim text or attachment paths.",
     }),
   ),
+  forwardUserRequest: Schema.optional(
+    Schema.Union([
+      Schema.Literals(["latest", "none"]),
+      Schema.Array(MessageId).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+    ]).annotate({
+      description: "Forward your user's Markdown and attachments by reference. Never secrets.",
+    }),
+  ),
+  contextIds: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128)))
+      .check(Schema.isMaxLength(PROJECT_CONTEXT_DELEGATE_MAX_IDS))
+      .annotate({ description: "L2 memory/library ids." }),
+  ),
+};
+export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  task: OrchestratorMcpPrompt,
+  mcpServers: Schema.optional(
+    WorkerMcpServers.annotate({
+      description: "Coordinator only. Preload named servers on the worker.",
+    }),
+  ),
+  ...envelopeFields,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
-  role: Schema.optional(OrchestratorMcpTaskRole),
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default) uses the parent checkout. For a separate checkout or PR use 'worktree' at the parent commit without uncommitted edits. Falls back to 'shared' without Git or with multiple repos and no `workspaceFolder`.",
+        "Shared checkout by default. Worktree uses parent commit without local edits. Falls back to shared without Git or a workspaceFolder in multi-repo projects.",
     }),
   ),
   workspaceFolder: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description:
-        "Project folder path or tracked folder name from `orchestrator_capabilities.workspace.folders` to create the worktree in when using `isolation: 'worktree'` in a multi-folder project.",
+      description: "Multi-folder worktree: path or tracked name from capabilities.",
     }),
   ),
   mode: Schema.optional(
@@ -239,18 +262,10 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   runtimeMode: Schema.optional(
     OrchestratorMcpRuntimeMode.annotate({
       description:
-        "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected.",
+        "Inherit unless supervision requested. Cannot exceed caller. Narrow modes pause for approval.",
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
-  contextIds: Schema.optional(
-    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128)))
-      .check(Schema.isMaxLength(PROJECT_CONTEXT_DELEGATE_MAX_IDS))
-      .annotate({
-        description:
-          "Optional project memory or library IDs (from <project_context_index>) to pre-expand at L2 for this worker. Omit to pass only L0 pinned rules and the compact L1 index.",
-      }),
-  ),
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
@@ -333,6 +348,7 @@ export const OrchestratorMcpThreadContextSignal = OrchestrationV2ThreadContextSi
 export type OrchestratorMcpThreadContextSignal = OrchestrationV2ThreadContextSignal;
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  output: Schema.optional(Schema.Json),
   taskId: NodeId,
   /** Present for local tasks; omitted for tasks running in a linked environment (see `remoteChild`). */
   childThreadId: Schema.optional(Schema.NullOr(ThreadId)),
@@ -582,7 +598,7 @@ export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListRe
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId.annotate({
-    description: "Thread id (last segment of `t3-thread://v2/<envId>/<threadId>`).",
+    description: "Short or full thread id, or link.",
   }),
   itemId: Schema.optional(TurnItemId),
   textOffset: Schema.optional(NonNegativeInt),
@@ -705,20 +721,21 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
+  ...envelopeFields,
+  includeProtocol: Schema.optional(Schema.Boolean),
+  peerEnvelope: Schema.optional(Schema.String.check(Schema.isMaxLength(512_000))),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+      description: "Clear earlier provider context. Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description:
-        "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
+      description: "Return data via t3_thread_wait.output. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -1027,6 +1044,7 @@ export const OrchestratorMcpDefaultDelegateTarget = Schema.Struct({
 export type OrchestratorMcpDefaultDelegateTarget = typeof OrchestratorMcpDefaultDelegateTarget.Type;
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+  mcpServers: Schema.optional(Schema.Array(Schema.String)),
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),

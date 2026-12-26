@@ -110,6 +110,7 @@
     "./assistantCitations": "./src/assistantCitations.ts",
     "./promptLinks": "./src/promptLinks.ts",
     "./threadLinks": "./src/threadLinks.ts",
+    "./threadShortId": "./src/threadShortId.ts",
     "./workflowRunLinks": "./src/workflowRunLinks.ts",
     "./composerContextReferences": "./src/composerContextReferences.ts",
     "./questionAnswers": "./src/questionAnswers.ts",

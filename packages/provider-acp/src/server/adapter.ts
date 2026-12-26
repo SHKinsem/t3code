@@ -3324,6 +3324,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     ...(instructionState.toolExposure === undefined
                       ? {}
                       : { toolExposure: instructionState.toolExposure }),
+                    ...(instructionState.coordinatorWorker ? { coordinatorWorker: true } : {}),
                     ...(instructionState.isDelegatedWorker === true
                       ? { isDelegatedWorker: true }
                       : {}),
@@ -3361,6 +3362,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ...(recorded.toolExposure === undefined
                 ? {}
                 : { toolExposure: recorded.toolExposure }),
+              ...(recorded.coordinatorWorker ? { coordinatorWorker: true } : {}),
               ...(recorded.isDelegatedWorker === undefined
                 ? {}
                 : { isDelegatedWorker: recorded.isDelegatedWorker }),
@@ -12093,6 +12095,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(isDelegatedWorker ? { isDelegatedWorker: true } : {}),
+            ...(mcpSession?.coordinatorWorker &&
+            turnInput.runtimePolicy.coordinatorReadOnly !== true
+              ? { coordinatorWorker: true }
+              : {}),
             ...(directMcpConnected ? { directMcpConnected: true } : {}),
           } satisfies T3AcpInstructionState;
           const deliveredContext = (yield* Ref.get(deliveredAppContext)).get(sessionId);

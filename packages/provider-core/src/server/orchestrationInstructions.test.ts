@@ -194,6 +194,32 @@ describe("T3 device instructions", () => {
     assert.equal(stripT3PromptInstructions(prose), prose);
   });
 
+  it("keeps Coordinator-dispatched ACP prompts compact even without a direct connection", () => {
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasBrowserTools: true,
+      hasDeviceTools: true,
+      isDelegatedWorker: true,
+      coordinatorWorker: true,
+      toolExposure: "deferred-proxy",
+    } as const;
+    const prompt = t3AcpPromptWithInstructions({ prompt: "Fix.", state });
+    assert.include(prompt, "tool_search");
+    assert.notMatch(
+      prompt,
+      /delegate_task|orchestrator_capabilities|task_status|preview_open|device_list/u,
+    );
+    assert.isBelow(new TextEncoder().encode(prompt).length, 220);
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "Next", state, previousState: state }),
+      "Next",
+    );
+    assert.include(
+      t3AcpPromptWithInstructions({ prompt: "Plan", state: { ...state, interactionMode: "plan" } }),
+      "read-only",
+    );
+  });
   it("trims delegated worker ACP instructions by >= 70% (< 1,500 chars) while preserving parent instructions", () => {
     const parentEnvelope = t3AcpPromptWithInstructions({
       prompt: "Coordinate the release.",

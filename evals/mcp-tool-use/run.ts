@@ -60,6 +60,7 @@ import {
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
+import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
@@ -727,6 +728,59 @@ export const t3SubagentContext = async (model: Model, device = true, browser = t
  * descriptions and schemas (loaded on demand here, sent up front by harnesses without
  * deferred tools). Tokens are estimated at 4 characters each.
  */
+/** Offline first-turn comparison. Use the same task and capabilities across managed providers. */
+export const workerContextBytes = (coordinatorWorker: boolean) => {
+  const codex = buildCodexAdditionalContext(
+    { model: "gpt-6.1-sol" },
+    { browser: true, device: false, isDelegatedWorker: true, coordinatorWorker },
+  );
+  const { systemPrompt } = makeClaudeQueryOptions({
+    modelSelection: {
+      instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
+      model: "claude-opus-5-5",
+    },
+    nativeThreadId: "worker-budget",
+    resume: false,
+    cwd: null,
+    isDelegatedWorker: true,
+    coordinatorWorker,
+    mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+  });
+  const acp = t3AcpPromptWithInstructions({
+    prompt: "Fix.",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: true,
+      isDelegatedWorker: true,
+      coordinatorWorker,
+      toolExposure: "deferred-proxy",
+      directMcpConnected: true,
+    },
+  }).split("\n\n<user_request>")[0]!;
+  const claude =
+    typeof systemPrompt === "object" && "append" in systemPrompt ? (systemPrompt.append ?? "") : "";
+  const texts = {
+    codex: Object.values(codex)
+      .map((entry) => entry.value)
+      .join(""),
+    claude,
+    acp,
+  };
+  if (
+    coordinatorWorker &&
+    Object.values(texts).some(
+      (text) =>
+        !text.includes("tool_search") ||
+        /delegate_task|orchestrator_capabilities|task_status/u.test(text),
+    )
+  )
+    throw new Error("Unexpected worker context");
+  return Object.fromEntries(
+    Object.entries(texts).map(([key, text]) => [key, Buffer.byteLength(text)]),
+  );
+};
 const t3ContextReport = (model: Model) => {
   const size = (chars: number) => `${chars} chars (~${Math.round(chars / 4)} tokens)`;
   const descriptions = t3Tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
@@ -3524,7 +3578,9 @@ const main = Effect.gen(function* () {
   });
   const flags = yield* decodeFlags({ template: "", ...values });
   if (flags.context) {
-    process.stdout.write(`${t3ContextReport(flags.model)}\n`);
+    process.stdout.write(
+      `${t3ContextReport(flags.model)}\nWorker prompt UTF-8 bytes (ordinary / Coordinator): ${valueText(workerContextBytes(false))} / ${valueText(workerContextBytes(true))}\n`,
+    );
     return;
   }
   if (flags["stop-on-regression"] && flags.baseline === undefined) {

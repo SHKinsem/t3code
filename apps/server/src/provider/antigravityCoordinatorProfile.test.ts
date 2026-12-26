@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -7,9 +7,10 @@ import * as PlatformError from "effect/PlatformError";
 
 import {
   ANTIGRAVITY_COORDINATOR_HOOK_FILENAME,
-  clearAntigravityCoordinatorCredentials,
+  clearAntigravitySubprofileCredentials,
   formatAntigravityCoordinatorHookCommand,
   prepareAntigravityCoordinatorProfile,
+  prepareAntigravityWorkerProfile,
   resolveAntigravityCoordinatorProfileDirectory,
   syncAntigravityCoordinatorCredentials,
 } from "./antigravityCoordinatorProfile.ts";
@@ -92,6 +93,20 @@ describe("antigravityCoordinatorProfile", () => {
           "1\n",
         );
 
+        const worker = yield* prepareAntigravityWorkerProfile({
+          mainProfileDirectory: mainProfile,
+          userHome,
+          runtimeExecutablePath: process.execPath,
+        });
+        assert.notEqual(
+          worker.geminiHome,
+          resolveAntigravityCoordinatorProfileDirectory(mainProfile, path),
+        );
+        assert.isFalse(yield* fs.exists(path.join(worker.geminiHome, "config", "hooks.json")));
+        assert.notInclude(
+          yield* fs.readFileString(path.join(worker.geminiHome, "config", "mcp_config.json")),
+          "notion",
+        );
         const profile = yield* prepareAntigravityCoordinatorProfile({
           mainProfileDirectory: mainProfile,
           userHome,
@@ -200,10 +215,17 @@ describe("antigravityCoordinatorProfile", () => {
           ),
         ).toBe(false);
 
-        // Direct clear helper also removes tokens.
         yield* fs.writeFileString(coordTokenPath, switchedMainPayload);
-        yield* clearAntigravityCoordinatorCredentials(expectedCoordDir);
+        const workerToken = path.join(
+          worker.geminiHome,
+          "antigravity-acp",
+          "antigravity-oauth-token",
+        );
+        expect(yield* fs.exists(workerToken)).toBe(true);
+        yield* clearAntigravitySubprofileCredentials(mainProfile);
         expect(yield* fs.exists(coordTokenPath)).toBe(false);
+        expect(yield* fs.exists(workerToken)).toBe(false);
+        expect(yield* fs.exists(workerToken + "-unified-session")).toBe(false);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

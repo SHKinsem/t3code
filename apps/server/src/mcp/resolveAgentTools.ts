@@ -1,4 +1,5 @@
 import {
+  OrchestratorMcpFailure,
   type AgentToolsList,
   type AgentToolsMcpServer,
   type AgentToolsSkill,
@@ -42,6 +43,27 @@ export function resolveAgentTools(
     (name) => !isT3McpServer(settings, name),
   );
   return agentTools(servers, effective.disabledSkills, agentServersOff);
+}
+
+export function workerServerProblem(
+  settings: Pick<ServerSettings, "mcpServers">,
+  requested: readonly string[] | undefined,
+) {
+  if (!requested?.length) return;
+  const available = Object.keys(settings.mcpServers)
+    .filter((name) => settings.mcpServers[name]?.enabled)
+    .sort();
+  const unknown = requested.filter((name) => !available.includes(name));
+  if (unknown.length)
+    return new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        "Unavailable MCP servers: " +
+        unknown.join(", ") +
+        ". Available in this project: " +
+        (available.join(", ") || "none") +
+        ".",
+    });
 }
 
 export function agentTools(

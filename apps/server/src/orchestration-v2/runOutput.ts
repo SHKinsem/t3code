@@ -1,4 +1,8 @@
-import { parseGoalCommand } from "@t3tools/contracts";
+import {
+  parseGoalCommand,
+  type OrchestrationV2Run,
+  type OrchestrationV2ConversationMessage,
+} from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
@@ -6,6 +10,45 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as SchemaRepresentation from "effect/SchemaRepresentation";
+
+/** A later turn (including the repair itself) supersedes this one-shot request. */
+export function needsReportRepair(
+  run: OrchestrationV2Run,
+  runs: readonly OrchestrationV2Run[],
+  message?: OrchestrationV2ConversationMessage,
+) {
+  return (
+    run.status === "completed" &&
+    run.outputSchema?.title === "T3 strict report" &&
+    !run.output &&
+    message?.id === run.userMessageId &&
+    message.context?.delegation?.reportMode === "strict" &&
+    !runs.some(
+      (other) => other.ordinal > run.ordinal || (other.id === run.id && other.output !== undefined),
+    )
+  );
+}
+
+export function reportHeadline(report: unknown) {
+  if (
+    typeof report !== "object" ||
+    report === null ||
+    !("headline" in report) ||
+    typeof report.headline !== "string"
+  )
+    return undefined;
+  const conclusion =
+    "conclusion" in report && typeof report.conclusion === "string" ? report.conclusion : "";
+  const blockers =
+    "blockers" in report && typeof report.blockers === "string" ? report.blockers : "";
+  return [
+    report.headline.slice(0, 160),
+    conclusion.slice(0, 240),
+    blockers && `阻塞 ${blockers.slice(0, 120)}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 type OutputSchema = Readonly<Record<string, Schema.Json>>;
 

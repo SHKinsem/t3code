@@ -493,6 +493,56 @@ describe("CodexAdapter runtime policy", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("suppresses host MCP reinjection on dispatch and preserves only named servers", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const scenario = "worker-mcp";
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("test"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: "worker",
+        providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+        coordinatorWorker: true,
+        tools: {
+          servers: [
+            {
+              name: "notion",
+              transport: { type: "http", url: "https://notion.example/mcp", headers: [] },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "worker",
+        },
+      });
+      const harness = yield* openCodexHarness({
+        scenario,
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          coordinatorWorker: true,
+        },
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read"
+              ? Effect.succeed({
+                  config: {
+                    mcp_servers: { context7: { command: "host" }, notion: { command: "other" } },
+                  },
+                  origins: {},
+                })
+              : fallback(),
+        },
+      });
+      const start = harness.controller.requests().find((r) => r.method === "thread/start")
+        ?.params as { config: Record<string, unknown> };
+      assert.equal(start.config["mcp_servers.context7.enabled"], false);
+      assert.deepInclude(start.config["mcp_servers.notion"], { url: "https://notion.example/mcp" });
+      assert.deepEqual(start.config["mcp_servers.t3-code-direct"], { enabled: false });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
   it.effect(
     "disables built-in web_search and external MCP servers in thread config for Codex Coordinator threads and reloads when coordinatorReadOnly changes",
     () =>

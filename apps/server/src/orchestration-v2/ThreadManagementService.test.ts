@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it, vi } from "@effect/vitest";
 import {
+  CheckpointId,
   CommandId,
   EnvironmentId,
   EventId,
@@ -29,8 +30,11 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
+import { assembleEnvelope } from "../mcp/delegatedTaskModes.ts";
+import * as ThreadShortRefs from "../mcp/ThreadShortRefs.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   ThreadWorktreeRestore,
@@ -39,6 +43,7 @@ import {
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -364,6 +369,217 @@ it.effect.each([
     }
   }).pipe(Effect.provide(layer));
 });
+
+it.effect.each(["submitted", "omitted", "failed", "checkpoint", "restart", "pending"] as const)(
+  "settles a strict child only after its single repair (%s)",
+  (result) => {
+    const pending = result === "pending";
+    const recovery = pending || result === "checkpoint" || result === "restart";
+    const activated = Deferred.makeUnsafe<void>();
+    return Effect.gen(function* () {
+      const submitted = result === "submitted" || recovery;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const now = yield* DateTime.now;
+      const parentId = ThreadId.make("thread:strict-parent");
+      const projectId = ProjectId.make("project:strict");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:strict"),
+        threadId: parentId,
+        projectId,
+        title: "Coordinator",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("strict:parent"),
+        threadId: parentId,
+        messageId: MessageId.make("strict:parent"),
+        text: "Review",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const parent = (yield* orchestrator.getThreadProjection(parentId)).runs[0]!;
+      const envelope = assembleEnvelope(
+        submitted ? { task: "Check", role: "review" } : { task: "Check", reportMode: "strict" },
+      );
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("strict:child"),
+        parentThreadId: parentId,
+        parentRunId: parent.id,
+        parentNodeId: parent.rootNodeId!,
+        task: "Check",
+        childPrompt: envelope.text,
+        childContext: { version: 1, records: [], delegation: envelope.delegation },
+        childOutputSchema: envelope.outputSchema,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const parentTask = orchestrator
+        .getThreadProjection(parentId)
+        .pipe(Effect.map((p) => p.subagents[0]!));
+      const task = yield* parentTask;
+      const threadId = task.childThreadId!;
+      const child = orchestrator.getThreadProjection(threadId);
+      const first = (yield* child).runs[0]!;
+      const wait = yield* threads
+        .waitForThread({
+          threadId,
+          projectId,
+          runId: first.id,
+          untilOutput: true,
+          untilDelegatedWorkSettled: true,
+          timeoutMs: 30_000,
+        })
+        .pipe(Effect.forkChild);
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const effectId = `effect:checkpoint.capture:${first.id}`;
+      if (pending) {
+        yield* outbox.enqueue([
+          {
+            id: effectId,
+            commandId: CommandId.make("strict:capture"),
+            threadId,
+            request: {
+              type: "checkpoint.capture",
+              runId: first.id,
+              scopeId: (yield* child).checkpointScopes[0]!.id,
+            },
+          },
+        ]);
+      }
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "strict:answer",
+            makeMessage(threadId, MessageId.make("strict:answer"), now, {
+              runId: first.id,
+              text: "Original work",
+            }),
+          ),
+          runEvent("strict:first-done", "run.updated", {
+            ...first,
+            checkpointId: recovery && !pending ? CheckpointId.make("strict:checkpoint") : null,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+          }),
+        ],
+      });
+      if (pending) {
+        yield* orchestrator.recoverDelegatedTasks;
+        expect((yield* parentTask).status).toBe(task.status);
+        expect((yield* parentTask).result).toBeNull();
+        expect((yield* child).runs).toHaveLength(1);
+        yield* sink.write({
+          events: [
+            runEvent("strict:captured", "run.updated", {
+              ...(yield* child).runs[0]!,
+              checkpointId: CheckpointId.make("strict:checkpoint"),
+            }),
+          ],
+        });
+        expect(
+          yield* outbox.cancelUnsettled({
+            threadId,
+            effectTypes: ["checkpoint.capture"],
+            reason: "Checkpoint already recorded by the test",
+          }),
+        ).toEqual([effectId]);
+      }
+      if (recovery) {
+        // Keep the live run reaction parked until recovery has handled the captured run.
+        const recover =
+          result === "checkpoint"
+            ? orchestrator.recoverDelegatedTask(threadId, { completedRunId: first.id })
+            : orchestrator.recoverDelegatedTasks;
+        yield* recover;
+        expect((yield* parentTask).result).toBeNull();
+        expect((yield* child).runs).toHaveLength(2);
+        yield* recover;
+        yield* Deferred.succeed(activated, undefined);
+      }
+      yield* TestClock.adjust("1 millis");
+      const repair = (yield* child).runs[1]!;
+      expect(repair).toMatchObject({ reportRepairOfRunId: first.id, delegatedTaskId: task.id });
+      expect((yield* parentTask).result).toBeNull();
+      const report = {
+        headline: "OK",
+        conclusion: "Ready",
+        evidence: "Reviewed",
+        verification: "Tests",
+        blindSpots: "",
+        blockers: "",
+        findings: "none",
+      };
+      if (submitted) {
+        const accepted = yield* threads.submitRunOutput({
+          threadId,
+          commandId: CommandId.make("strict:submit"),
+          json: JSON.stringify(report),
+        });
+        expect(accepted.runId).toBe(repair.id);
+      }
+      yield* TestClock.adjust("1 millis");
+      expect(wait.pollUnsafe()).toBeUndefined();
+      expect((yield* parentTask).result).toBeNull();
+      const current = (yield* child).runs[1]!;
+      const end = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "strict:ack",
+            makeMessage(threadId, MessageId.make("strict:ack"), end, {
+              runId: repair.id,
+              text: "Follow-up",
+            }),
+          ),
+          runEvent("strict:repair-done", "run.updated", {
+            ...current,
+            status: result === "failed" ? "failed" : "completed",
+            startedAt: end,
+            completedAt: end,
+          }),
+        ],
+      });
+      yield* TestClock.adjust("1 millis");
+      const settled = yield* Fiber.join(wait);
+      expect(settled.timedOut).toBe(false);
+      expect(settled.run?.output?.value).toEqual(submitted ? report : undefined);
+      const finished = yield* parentTask;
+      expect(finished.status).toBe(result === "failed" ? "failed" : "completed");
+      expect(finished.result).toBe(
+        submitted ? "Original work" : "Original work\n\n[未收到结构化报告]",
+      );
+      expect(finished.report).toEqual(submitted ? report : undefined);
+      expect((yield* child).runs).toHaveLength(2);
+      const refs = yield* ThreadShortRefs.make;
+      const links = yield* refs.completionLinks(parentId, EnvironmentId.make("strict"), [finished]);
+      const wake = Orchestrator.delegatedCompletionWakeDetail([task.id], [finished], links);
+      expect(links.get(task.id)).toMatch(/^t3:\/\/[a-z0-9]{6,8}$/u);
+      expect(wake).toContain(links.get(task.id));
+      expect(wake).toContain(submitted ? "OK\nReady" : "[未收到结构化报告]");
+    }).pipe(
+      Effect.provide(Layer.merge(makeLayer(), SqlitePersistence.layerMemory)),
+      Effect.provideService(ServerActivation, recovery ? Deferred.await(activated) : Effect.void),
+    );
+  },
+);
 
 it.effect(
   "waitForThread waits past an ended run for delegated work, not for an independent queued message",

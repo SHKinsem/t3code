@@ -1820,6 +1820,60 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
             capabilities: new Set(["orchestration", "device"]),
           })
           .pipe(Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)));
+      const workerConfig = (yield* registry.issue({
+        threadId: ThreadId.make("thread-worker"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        coordinatorWorker: true,
+      })).config;
+      const coordConfig = (yield* registry.issue({
+        threadId: ThreadId.make("thread-coord"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        coordinator: true,
+        coordinatorWorker: true,
+      })).config;
+      const sessionsContext = yield* Layer.build(McpProviderSessions.layer);
+      const configs = Context.get(sessionsContext, McpProviderSessions.McpProviderSessions);
+      // A real local MCP transport, with no account, host config, or external network.
+      const cwd = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "worker-mcp-" })),
+      );
+      const fixture = `require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+        const {id,method,params}=JSON.parse(line);
+        if (id == null) return;
+        const result = method === "initialize" ? {protocolVersion:"2025-06-18",capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}} :
+          method === "tools/list" ? {tools:[{name:"lookup",description:"Read notes",inputSchema:{type:"object",properties:{query:{type:"string"}}}}]} :
+          {content:[{type:"text",text:"note "+params.arguments.query+" "+process.cwd()+" "+String(process.env.T3_REDACTED_FIXTURE)}]};
+        console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+      });`;
+      for (const config of [workerConfig, coordConfig])
+        yield* configs.set({
+          ...config,
+          coordinatorWorker: true,
+          deferredServers: Effect.succeed([
+            {
+              name: "legacy",
+              cwd,
+              transport: {
+                type: "stdio",
+                command: process.execPath,
+                args: ["-e", fixture.replace("2025-06-18", "2024-11-05")],
+                env: [],
+              },
+            },
+            {
+              name: "notion",
+              cwd,
+              transport: {
+                type: "stdio",
+                command: process.execPath,
+                args: ["-e", fixture],
+                env: [
+                  { name: "T3_REDACTED_FIXTURE", value: "", sensitive: true, valueRedacted: true },
+                ],
+              },
+            },
+          ]),
+        });
       const deferringToken = yield* issueFor("deferringToken");
       const proxyToken = yield* issueFor("proxyToken");
       const otherToken = yield* issueFor("otherToken");
@@ -1917,6 +1971,8 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         Layer.provide(layerDevice),
         Layer.provide(layerLiveThreadShell),
         Layer.provide(makeLayerMcpSupport("t3-mcp-proxy-test-")),
+        Layer.provide(Layer.succeedContext(sessionsContext)),
+        Layer.provide(NodeServices.layer),
         Layer.provide(Layer.succeedContext(registryContext)),
       );
       yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
@@ -1993,6 +2049,38 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           };
         });
 
+      const worker = yield* session(workerConfig.authorizationHeader.slice(7));
+      expect(yield* worker.listed).toEqual(["tool_call", "tool_search"]);
+      const lookup = yield* worker.call("tool_search", { query: "notion" });
+      expect(lookup.result?.structuredContent).toMatchObject({
+        tools: [{ name: "mcp:notion/lookup", inputSchema: { type: "object" } }],
+      });
+      const read = { name: "mcp:notion/lookup", arguments: { query: "t3" } };
+      expect((yield* worker.call("tool_call", read)).result?.content).toMatchObject([
+        { type: "text", text: `note t3 ${cwd} undefined` },
+      ]);
+      expect(
+        (yield* worker.call("tool_call", { ...read, name: "mcp:legacy/lookup" })).result?.content,
+      ).toMatchObject([{ type: "text", text: `note t3 ${cwd} undefined` }]);
+      expect(
+        (yield* worker.call("tool_search", { query: "preview_open" })).result?.structuredContent,
+      ).toMatchObject({ tools: [{ name: "preview_open", inputSchema: { type: "object" } }] });
+      expect(yield* worker.listed).toEqual(["tool_call", "tool_search"]);
+      for (const denied of [
+        yield* session(coordConfig.authorizationHeader.slice(7), "deferred-proxy"),
+        yield* session(otherToken, "deferred-proxy"),
+      ]) {
+        expect(
+          (yield* denied.call("tool_search", { query: "notion" })).result?.structuredContent,
+        ).toEqual({ tools: [] });
+        expect((yield* denied.call("tool_call", read)).error).toBeDefined();
+      }
+      yield* configs.set({
+        ...workerConfig,
+        coordinatorWorker: true,
+        deferredServers: Effect.succeed([]),
+      });
+      expect((yield* worker.call("tool_call", read)).error).toBeDefined();
       const deferring = yield* session(deferringToken, "deferred");
       const proxying = yield* session(proxyToken, "deferred-proxy");
       const other = yield* session(otherToken);

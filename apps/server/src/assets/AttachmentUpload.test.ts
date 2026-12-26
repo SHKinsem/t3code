@@ -8,6 +8,8 @@ import { ChatAttachmentId, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/co
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { postPeerUpload } from "../mcp/DelegationEnvelope.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -48,6 +50,43 @@ const uploadInput = {
 } as const;
 
 describe("AttachmentUpload", () => {
+  it.effect(
+    "relays exact file bytes to the signed peer endpoint and claims the pending upload",
+    () =>
+      Effect.gen(function* () {
+        const body = new TextEncoder().encode("Worker attachment.");
+        const file = {
+          type: "file" as const,
+          name: "brief.txt",
+          mimeType: "text/plain",
+          sizeBytes: body.length,
+        };
+        const prepared = yield* issueAttachmentUploadUrl(file);
+        const peer = "https://peer.example";
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            expect(request.url).toBe(peer + prepared.relativeUrl);
+            expect(request.method).toBe("POST");
+            expect(request.body._tag).toBe("Uint8Array");
+            if (request.body._tag === "Uint8Array") expect(request.body.body).toEqual(body);
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 204 }));
+          }),
+        );
+        yield* postPeerUpload(http, peer, prepared.relativeUrl, body, file.mimeType);
+        const claims = yield* validateAttachmentUploadToken(
+          prepared.relativeUrl.slice(ATTACHMENT_UPLOAD_ROUTE_PREFIX.length + 1),
+        );
+        expect(yield* storeAttachmentUpload(claims!, body)).toEqual({ ok: true });
+        const claimed = yield* claimPendingAttachments({
+          threadId: "worker",
+          attachments: [{ ...file, id: ChatAttachmentId.make(prepared.attachmentId) }],
+        });
+        expect(claimed.attachments[0]?.id).not.toBe(prepared.attachmentId);
+        const fs = yield* FileSystem.FileSystem;
+        expect(yield* fs.readFileString(claimed.claimedPaths[0]!)).toBe("Worker attachment.");
+        yield* releaseClaimedAttachments(claimed.claimedPaths);
+      }).pipe(Effect.provide(layerTest)),
+  );
   it.effect.each([false, true])(
     "persists and replays immutable uploads (hard links unsupported: %s)",
     (unsupported) =>

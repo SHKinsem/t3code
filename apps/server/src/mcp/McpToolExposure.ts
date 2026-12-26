@@ -1,4 +1,6 @@
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import type { McpThreadCaller } from "./McpInvocationContext.ts";
+import type * as WorkerMcp from "./WorkerMcp.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
@@ -15,6 +17,13 @@ const DIRECT_TOOLS: ReadonlySet<string> = new Set([
 
 const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_CALL]);
 
+export const WORKER_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+  TOOL_SEARCH,
+  TOOL_CALL,
+  "t3_submit_output",
+  "ask_question",
+  "request_user_input",
+]);
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
 const MAX_PROXY_SCHEMA_BYTES = 8_000;
@@ -41,7 +50,10 @@ export class McpToolExposure extends Context.Service<
     readonly search: (
       providerSessionId: string,
       query: string,
-      options?: { readonly mode?: McpToolExposureMode | undefined },
+      options?: {
+        readonly mode?: McpToolExposureMode | undefined;
+        readonly caller?: McpThreadCaller;
+      },
     ) => Effect.Effect<ReadonlyArray<ListedTool>>;
     readonly isListed: (
       providerSessionId: string,
@@ -77,6 +89,7 @@ const utf8Bytes = (value: unknown): number => {
 export const make = (
   tools: () => ReadonlyArray<SearchableTool>,
   announceListChanged: () => Effect.Effect<void>,
+  worker?: Pick<Effect.Success<typeof WorkerMcp.make>, "search">,
 ) => {
   const loaded = new Map<string, Set<string>>();
   const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
@@ -91,12 +104,18 @@ export const make = (
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
+      const caller = options?.caller;
+      const delegated =
+        caller?.coordinatorWorker === true &&
+        caller.coordinator !== true &&
+        caller.providerSessionId === providerSessionId;
+      const proxy = delegated || options?.mode === "deferred-proxy";
       const terms = query
         .toLowerCase()
         .split(/[^a-z0-9_]+/u)
         .filter(Boolean);
       if (
-        options?.mode === "deferred-proxy" &&
+        proxy &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
       ) {
         terms.push("schedule_task");
@@ -113,13 +132,14 @@ export const make = (
         .sort((a, b) => b.score - a.score)
         .slice(0, MAX_RESULTS)
         .map((match) => match.tool);
-      if (options?.mode === "deferred-proxy") {
+      if (proxy) {
+        const external = delegated && worker ? yield* worker.search(caller, query) : [];
         const results: Array<ListedTool> = [];
-        for (const tool of found) {
+        for (const tool of [...external, ...found].slice(0, MAX_RESULTS)) {
           const withSchema: ListedTool = {
             name: tool.name,
             description: tool.description,
-            inputSchema: tool.inputSchema,
+            ...("inputSchema" in tool ? { inputSchema: tool.inputSchema } : {}),
           };
           if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
             results.push(withSchema);

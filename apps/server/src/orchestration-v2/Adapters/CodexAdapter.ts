@@ -1057,6 +1057,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               nativeSubagents: !isCoordinatorReadOnly && input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
               isDelegatedWorker,
+              coordinatorWorker:
+                !isCoordinatorReadOnly && input.runtimePolicy.coordinatorWorker === true,
             },
           )
         : undefined;
@@ -2007,6 +2009,9 @@ function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const worker =
+    !coordinatorReadOnly &&
+    (mcpSession?.coordinatorWorker === true || input.runtimePolicy?.coordinatorWorker === true);
   const directOnlyTools = coordinatorReadOnly
     ? CODEX_COORDINATOR_DIRECT_ONLY_T3_TOOLS
     : CODEX_DIRECT_ONLY_T3_TOOLS;
@@ -2023,28 +2028,31 @@ function codexThreadRuntimeParams(input: {
           },
           // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
           // keeps polling it. A second, direct-only registration makes it a plain tool call.
-          [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
-            ...t3Server,
-            http_headers: {
-              ...t3Server.http_headers,
-              [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
-            },
-            enabled_tools: directOnlyTools,
-            omit_tools_from: ["code_mode", "deferred"],
-          },
+          [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: worker
+            ? { enabled: false }
+            : {
+                ...t3Server,
+                http_headers: {
+                  ...t3Server.http_headers,
+                  [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
+                },
+                enabled_tools: directOnlyTools,
+                omit_tools_from: ["code_mode", "deferred"],
+              },
         };
-  const disabledExternalMcpServerNames = coordinatorReadOnly
-    ? (input.mcpServerNames?.all ?? []).filter(
-        (name) =>
-          name !== CODEX_T3_MCP_SERVER &&
-          name !== CODEX_T3_DIRECT_MCP_SERVER &&
-          !Object.hasOwn(mcpServerConfig, codexMcpServerConfigKey(name)),
-      )
-    : (tools.disabledAgentMcpServers ?? []).filter(
-        (name) =>
-          (input.mcpServerNames?.all ?? []).includes(name) &&
-          !Object.hasOwn(mcpServerConfig, codexMcpServerConfigKey(name)),
-      );
+  const disabledExternalMcpServerNames =
+    coordinatorReadOnly || worker
+      ? (input.mcpServerNames?.all ?? []).filter(
+          (name) =>
+            name !== CODEX_T3_MCP_SERVER &&
+            name !== CODEX_T3_DIRECT_MCP_SERVER &&
+            !Object.hasOwn(mcpServerConfig, codexMcpServerConfigKey(name)),
+        )
+      : (tools.disabledAgentMcpServers ?? []).filter(
+          (name) =>
+            (input.mcpServerNames?.all ?? []).includes(name) &&
+            !Object.hasOwn(mcpServerConfig, codexMcpServerConfigKey(name)),
+        );
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -2073,7 +2081,7 @@ function codexThreadRuntimeParams(input: {
               ),
             ),
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
-            ...(coordinatorReadOnly
+            ...(coordinatorReadOnly || worker
               ? {}
               : Object.fromEntries(
                   (input.mcpServerNames?.stdio ?? [])
@@ -10271,7 +10279,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 Effect.all([
                   mcpSessions.read(threadInput.threadId),
                   readMcpServerNames(threadInput.runtimePolicy.cwd, {
-                    failOnError: threadInput.runtimePolicy.coordinatorReadOnly === true,
+                    failOnError:
+                      threadInput.runtimePolicy.coordinatorReadOnly === true ||
+                      threadInput.runtimePolicy.coordinatorWorker === true,
                   }),
                   adapterOptions.models ?? Effect.succeed([]),
                   backgroundCompactionEnabled,
@@ -10343,6 +10353,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd, {
                 failOnError:
                   threadInput.runtimePolicy?.coordinatorReadOnly === true ||
+                  threadInput.runtimePolicy?.coordinatorWorker === true ||
                   (threadInput.runtimePolicy === undefined &&
                     threadCoordinatorReadOnly.get(nativeThreadId) === true),
               });
@@ -11795,7 +11806,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd, {
-                failOnError: threadInput.runtimePolicy?.coordinatorReadOnly === true,
+                failOnError:
+                  threadInput.runtimePolicy?.coordinatorReadOnly === true ||
+                  threadInput.runtimePolicy?.coordinatorWorker === true,
               });
               const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
               const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);

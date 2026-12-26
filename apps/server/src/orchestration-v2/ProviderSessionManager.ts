@@ -3,6 +3,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  coordinatorWorkerServers,
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -885,6 +886,51 @@ export const layerWithOptions = (
           });
         },
       );
+      // Route first so deferred calls inherit the same gateway, OAuth and environment rules.
+      // Expose only the requested transports to the adapter. The closure stays in the registry.
+      const workerTools = (
+        threadId: ThreadId,
+        requested: readonly string[] | undefined,
+        tools: McpProviderSessionTools,
+        fingerprint: string,
+      ) => {
+        if (requested === undefined) return { tools };
+        const direct = new Set(requested);
+        const deferredServers = Effect.gen(function* () {
+          if (Option.isNone(serverSettings)) return [];
+          const thread = yield* projectionStore.getThread(threadId);
+          const settings = yield* serverSettings.value.getSettings;
+          if (
+            isCoordinatorReadOnlyThread(thread, thread.modelSelection.instanceId, settings) ||
+            coordinatorWorkerServers(thread) === undefined
+          )
+            return [];
+          // A stale credential cannot keep using a disabled server or a rotated secret.
+          if (
+            resolveAgentTools(settings, thread.projectId, thread.toolOverrides).fingerprint !==
+            fingerprint
+          )
+            return [];
+          const deferred = tools.servers.filter((s) => !direct.has(s.name));
+          if (!deferred.some((s) => s.transport.type === "stdio")) return deferred;
+          const cwd =
+            thread.worktreePath ??
+            (Option.isSome(projectService)
+              ? Option.getOrUndefined(yield* projectService.value.getById(thread.projectId))
+                  ?.workspaceRoot
+              : undefined);
+          return deferred.map((s) => (cwd && s.transport.type === "stdio" ? { ...s, cwd } : s));
+        }).pipe(Effect.orElseSucceed(() => []));
+        return {
+          coordinatorWorker: true,
+          deferredServers,
+          tools: agentTools(
+            tools.servers.filter((s) => direct.has(s.name)),
+            tools.disabledSkills,
+            tools.disabledAgentMcpServers,
+          ),
+        };
+      };
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       const gatewayHooks = (threadId: ThreadId, fingerprint: string | undefined) => {
         if (Option.isNone(mcpGateway)) return {};
@@ -909,8 +955,13 @@ export const layerWithOptions = (
                   ? (session.tools ?? EMPTY_MCP_PROVIDER_SESSION_TOOLS)
                   : resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
               const tools = coordinatorOnlyTools(baseTools);
+              const {
+                deferredServers: _deferred,
+                coordinatorWorker: _worker,
+                ...safeSession
+              } = session;
               const updated = {
-                ...session,
+                ...safeSession,
                 mcpProject: undefined,
                 ...gatewayHooks(threadId, undefined),
                 tools,
@@ -927,7 +978,12 @@ export const layerWithOptions = (
               ...session,
               mcpProject: mcpProjectFor(settings, thread),
               ...gatewayHooks(threadId, configured.fingerprint),
-              tools: yield* routeThroughGateway(session, tools, settings.mcpGatewayEnabled, false),
+              ...workerTools(
+                threadId,
+                coordinatorWorkerServers(thread),
+                yield* routeThroughGateway(session, tools, settings.mcpGatewayEnabled, false),
+                configured.fingerprint,
+              ),
             };
             yield* mcpSessions.set(updated);
             return updated;
@@ -992,6 +1048,10 @@ export const layerWithOptions = (
                   settingsForCoordinator?.providerInstances[providerInstanceId]?.displayName,
                 )
               : false;
+            const requested =
+              !coordinator && !coordinatorReadOnly && Option.isSome(threadRecord)
+                ? coordinatorWorkerServers(threadRecord.value)
+                : undefined;
             const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -1018,7 +1078,8 @@ export const layerWithOptions = (
                   resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                 // A credential issued while the lineage read failed is replaced once it works.
                 (resolved.thread.subagent === true) === subagent &&
-                (resolved.thread.coordinator === true) === coordinator
+                (resolved.thread.coordinator === true) === coordinator &&
+                (resolved.thread.coordinatorWorker === true) === (requested !== undefined)
               ) {
                 // The credential stays; the user's tools are re-read on
                 // every prepare so a reopened process picks up an edit. Routing reads the
@@ -1029,11 +1090,16 @@ export const layerWithOptions = (
                     ...existing,
                     mcpProject,
                     ...gatewayHooks(threadId, routedFingerprint),
-                    tools: yield* routeThroughGateway(
-                      existing,
-                      tools,
-                      mcpGatewayEnabled,
-                      coordinatorReadOnly,
+                    ...workerTools(
+                      threadId,
+                      requested,
+                      yield* routeThroughGateway(
+                        existing,
+                        tools,
+                        mcpGatewayEnabled,
+                        coordinatorReadOnly,
+                      ),
+                      configured.fingerprint,
                     ),
                   });
                 }).pipe(
@@ -1064,17 +1130,23 @@ export const layerWithOptions = (
               capabilities,
               subagent,
               coordinator,
+              ...(requested === undefined ? {} : { coordinatorWorker: true }),
             });
             yield* mcpSessions.set({
               ...credential.config,
               subagent,
               mcpProject,
               ...gatewayHooks(threadId, routedFingerprint),
-              tools: yield* routeThroughGateway(
-                credential.config,
-                tools,
-                mcpGatewayEnabled,
-                coordinatorReadOnly,
+              ...workerTools(
+                threadId,
+                requested,
+                yield* routeThroughGateway(
+                  credential.config,
+                  tools,
+                  mcpGatewayEnabled,
+                  coordinatorReadOnly,
+                ),
+                configured.fingerprint,
               ),
               hasPendingWake: Effect.gen(function* () {
                 const { subagents } = yield* projectionStore.getThreadRecords(

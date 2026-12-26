@@ -14,6 +14,8 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadShortRefs from "./ThreadShortRefs.ts";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
@@ -75,7 +77,7 @@ let remoteCheckOf: <Handler>(declaration: Declaration<Handler>) => RemoteCheck<n
 type BeforeForwarding<P, E, R> = (
   params: P,
   environmentId: EnvironmentId,
-) => Effect.Effect<void, E, R>;
+) => Effect.Effect<void | P, E, R>;
 let beforeForwardingOf: <Handler>(
   declaration: Declaration<Handler>,
 ) => BeforeForwarding<never, unknown, unknown> | undefined;
@@ -165,11 +167,10 @@ const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
 );
 
+const readAccess = () => Effect.void;
+
 export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) => handle(params),
-    () => Effect.void,
-  );
+  declare((params: P) => handle(params), readAccess);
 
 // Each of these reads holds one of the server's four SQLite readers for seconds on a large
 // database. A burst of agents reading history took every reader, and UI reads waited behind them.
@@ -494,6 +495,10 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const db = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const refs = Option.isSome(db)
+    ? yield* ThreadShortRefs.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
+    : undefined;
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -527,27 +532,58 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
-        if (before !== undefined) yield* before(params, target);
+        const prepared =
+          (before === undefined ? undefined : yield* before(params, target)) ?? params;
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const result = yield* forwarding.value.call(
           scope,
           tool,
           target,
           {
-            ...params,
+            ...prepared,
             environmentId,
           },
           { wakeIfUnreachable: !PeerForwarding.isPassiveProbeTool(tool.name) },
         );
-        return forwarded === undefined ? result : yield* forwarded(params, target, result);
+        return forwarded === undefined ? result : yield* forwarded(prepared, target, result);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
+    const invoke = handle as (
+      params: unknown,
+    ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
+    const routable = takesLinkedEnvironment(toolkit.tools[name]!);
+    const check = remoteCheckOf(declarations[name as keyof typeof declarations]);
     handlers[name] = (params: unknown) =>
-      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
-        params,
-      ).pipe(
+      Effect.gen(function* () {
+        if (!refs) return yield* invoke(params);
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        let expanded = params;
+        if (ThreadShortRefs.hasReference(name, params)) {
+          if (check === undefined) yield* requireThreadCaller;
+          if (check !== readAccess) yield* refuseReadOnlyClient;
+          if (!scope.capabilities.has("orchestration"))
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: "This credential cannot control threads.",
+            });
+          if (
+            routable &&
+            scope.linkedEnvironments === false &&
+            Predicate.hasProperty(params, "environmentId") &&
+            typeof params.environmentId === "string" &&
+            params.environmentId !== scope.environmentId
+          )
+            return yield* PeerForwarding.linkedEnvironmentsOff;
+          expanded = yield* refs.expand(scope, name, params, routable);
+        }
+        const result = yield* invoke(expanded);
+        // A successful write must never look failed just because a link could not be shortened.
+        return yield* refs
+          .compact(scope, name, expanded, result)
+          .pipe(Effect.orElseSucceed(() => result));
+      }).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
             const failure = yield* ToolFailures.ToolCallFailure;

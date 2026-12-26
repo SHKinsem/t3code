@@ -1,3 +1,4 @@
+import { threadCode } from "@t3tools/shared/threadShortId";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -144,6 +145,8 @@ interface BoxThread {
   readonly executedModel: Ref.Ref<string | null>;
   /** The run each wait asked for, in order. */
   readonly waitedFor: Ref.Ref<ReadonlyArray<RunId | undefined>>;
+  readonly reportRequested: Deferred.Deferred<void>;
+  readonly report: Deferred.Deferred<{ headline: string }>;
   /** The thread's run ends with a task of its own still running, whose result wakes it again. */
   readonly nested: Ref.Ref<boolean>;
   /** Completed once a wait there blocks on that task. */
@@ -206,6 +209,8 @@ const makeBoxThread = Effect.gen(function* () {
     nestedRunId: yield* Ref.make(boxWakeRunId),
     executedModel: yield* Ref.make<string | null>(null),
     waitedFor: yield* Ref.make<ReadonlyArray<RunId | undefined>>([]),
+    reportRequested: yield* Deferred.make<void>(),
+    report: yield* Deferred.make<{ headline: string }>(),
     nested: yield* Ref.make(false),
     nestedWaiting: yield* Deferred.make<void>(),
     nestedSettled: yield* Deferred.make<void>(),
@@ -269,6 +274,7 @@ const boxProjects: ReadonlyArray<Project> = [
 ];
 
 interface BoxOptions {
+  readonly waitForReport?: boolean;
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
   readonly projects?: ReadonlyArray<Project>;
@@ -538,6 +544,18 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         const done = yield* Deferred.await(thread.finished).pipe(
           Effect.timeoutOption(input.timeoutMs),
         );
+        if (Option.isSome(done) && input.untilOutput && options?.waitForReport) {
+          yield* Deferred.succeed(thread.reportRequested, undefined);
+          const value = yield* Deferred.await(thread.report);
+          return {
+            threadId: input.threadId,
+            timedOut: false,
+            run: {
+              ...runOf("completed", runId),
+              output: { value, submittedAt: DateTime.formatIso(yield* DateTime.now) },
+            },
+          };
+        }
         // Only a waiter that asks waits past the run for the thread's own task.
         if (
           Option.isSome(done) &&
@@ -1038,6 +1056,8 @@ const makeLaptop = (
       },
     };
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+      // The pairing fixture has a separate store. Resolve references against the caller projection.
+      Layer.provide(layerDatabase),
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
@@ -1372,11 +1392,12 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       expect(delegated).not.toHaveProperty("latestTerminalResultContextTransferId");
       expect(delegated).not.toHaveProperty("pendingApproval");
       // The box launched it in the project with the same repository.
-      expect(yield* Ref.get(thread.launched)).toBe(delegated.remoteChild.threadId);
-      // Its link opens the thread there, so the parent can mention it like any other.
-      expect(delegated.link).toBe(
-        `[Laptop parent](t3-thread://v2/${box.environmentId}/${delegated.remoteChild.threadId})`,
+      const launched = (yield* Ref.get(thread.launched))!;
+      expect(delegated.remoteChild.threadId).toBe(
+        threadCode(box.environmentId, launched).slice(0, 6),
       );
+      // Its link opens the thread there, so the parent can mention it like any other.
+      expect(delegated.link).toBe(`t3://${delegated.remoteChild.threadId}`);
       // ...naming the parent here, so the thread there links back to it.
       expect(yield* Ref.get(thread.delegatedFrom)).toEqual({
         environmentId: laptop.environmentId,
@@ -1737,7 +1758,16 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
 it.effect("a task's result is its own run's whole last reply, not a later run's", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { thread, a } = yield* setupDelegation();
+      const { thread, a, offers, b } = yield* setupDelegation({ box: { waitForReport: true } });
+      yield* b.settings.updateSettings({
+        mcpServers: {
+          notion: {
+            enabled: true,
+            transport: { type: "stdio", command: "notion", args: [], env: [] },
+          },
+          off: { enabled: false, transport: { type: "stdio", command: "off", args: [], env: [] } },
+        },
+      });
 
       const brief = {
         task: "Review the diff.",
@@ -1751,11 +1781,30 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       });
       expect(tooLong.isError).toBe(true);
       expect(JSON.stringify(tooLong.content)).toContain("Remote launch exceeds");
-      const result = yield* a.call("delegate_task", {
-        ...brief,
-        target: { environmentId: box.environmentId },
-        clientRequestId: "review-on-box",
-      });
+      const coordinator = { ...parentScope, thread: { ...parentScope.thread!, coordinator: true } };
+      const refused = yield* a.call(
+        "delegate_task",
+        {
+          ...brief,
+          target: { environmentId: box.environmentId },
+          mcpServers: ["off", "notoin"],
+        },
+        coordinator,
+      );
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain("Available in this project: notion");
+      expect(yield* Ref.get(thread.delegatedFrom)).toBeNull();
+      const result = yield* a.call(
+        "delegate_task",
+        {
+          ...brief,
+          target: { environmentId: box.environmentId },
+          clientRequestId: "review-on-box",
+          mcpServers: ["notion"],
+        },
+        coordinator,
+      );
+      expect(yield* Ref.get(thread.delegatedFrom)).toMatchObject({ workerMcpServers: ["notion"] });
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       const { taskId } = result.structuredContent as { taskId: NodeId };
       expect(yield* Ref.get(thread.message)).toBe(taskPrompt(brief));
@@ -1767,7 +1816,15 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       yield* Ref.set(thread.executedModel, "gpt-5.4-mini");
       yield* Ref.set(thread.status, "completed");
       yield* Deferred.succeed(thread.finished, undefined);
+      yield* Deferred.await(thread.reportRequested);
+      expect(yield* SubscriptionRef.get(offers)).toEqual([]);
+      expect(
+        (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents[0]?.result,
+      ).toBeNull();
+      const report = { headline: "Review ready" };
+      yield* Deferred.succeed(thread.report, report);
       const task = yield* taskResult(a, taskId);
+      expect(task?.report).toEqual(report);
       expect(task?.status).toBe("completed");
       expect(task?.result).toBe(
         `Requested model gpt-5.4; the provider reported running gpt-5.4-mini.\n\n${long}`,
@@ -1775,6 +1832,7 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       const status = yield* a.call("task_status", { taskId });
       expect(status.structuredContent).toMatchObject({
         status: "completed",
+        output: report,
         executedModel: "gpt-5.4-mini",
       });
       // Every wait was for the run the launch started.
@@ -2217,7 +2275,7 @@ it.effect("a follower that keeps hitting defects fails the task and wakes the pa
       const task = yield* taskResult(a, delegated.taskId);
       expect(yield* Ref.get(attempts)).toBe(3);
       expect(task?.status).toBe("failed");
-      expect(task?.result).toContain(delegated.remoteChild.threadId);
+      expect(task?.result).toContain((yield* Ref.get(thread.launched))!);
       expect(task?.result).not.toContain("defect-detail-4f1c9e");
       const offered = yield* SubscriptionRef.changes(offers).pipe(
         Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
@@ -2275,10 +2333,14 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
         environmentId: box.environmentId,
         threadId: delegated.remoteChild.threadId,
         message: "Now run the slow suite too.",
+        userRequest: "**Keep** the filter.",
+        reportMode: "brief",
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUpId = (sent.structuredContent as { taskId: NodeId }).taskId;
-      expect(yield* Ref.get(thread.sent)).toEqual(["Now run the slow suite too."]);
+      expect((yield* Ref.get(thread.sent))[0]).toMatch(
+        /一句话[\s\S]*\*\*Keep\*\* the filter[\s\S]*Now run the slow suite too/u,
+      );
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
 
       yield* a.threads.stopDelegatedTasks({
@@ -2605,7 +2667,7 @@ const setupInFlightRealRemoteRun = Effect.gen(function* () {
     }).pipe(Effect.orDie),
   );
   const delegated = yield* delegateToBox(a);
-  const remoteThreadId = delegated.remoteChild.threadId;
+  const remoteThreadId = (yield* Ref.get(thread.launched))!;
 
   const queueSend = (message: string, clientRequestId?: string) =>
     a
@@ -3207,7 +3269,7 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
   yield* Ref.set(thread.status, "completed");
   yield* Deferred.succeed(thread.finished, undefined);
   yield* taskResult(a, delegated.taskId);
-  const remoteThreadId = delegated.remoteChild.threadId;
+  const remoteThreadId = (yield* Ref.get(thread.launched))!;
   if (realRuns) {
     yield* a.orchestrator.dispatch({
       type: "thread.create",
@@ -3493,7 +3555,7 @@ it.effect(
         });
         expect(followUpSend.isError, JSON.stringify(followUpSend.content)).toBe(false);
         expect(followUpSend.structuredContent).toMatchObject({
-          threadId: remoteThreadId,
+          threadId: threadCode(box.environmentId, remoteThreadId).slice(0, 6),
           delivery: "queued",
           next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
         });
@@ -3579,7 +3641,7 @@ it.effect(
                 nativeTaskRef: null,
                 remoteChild: {
                   environmentId: box.environmentId,
-                  threadId: remoteThreadId,
+                  threadId: (yield* Ref.get(thread.launched))!,
                   label: box.label,
                 },
                 prompt: "Legacy remote task without runId",

@@ -1,9 +1,13 @@
+import * as ThreadShortRefs from "./ThreadShortRefs.ts";
+import { threadCode } from "@t3tools/shared/threadShortId";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  NodeId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -139,4 +143,131 @@ it.effect("tells callers when an environmentId was passed as threadId", () =>
     expect(error.message).toContain("t3-thread://v2/<environmentId>/<threadId>");
     expect(error.message).not.toContain("t3_environment_links");
   }),
+);
+
+it.effect(
+  "resolves durable project codes before dispatch, including peers, collisions and old links",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("repo");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:caller"),
+        threadId: bareId,
+        projectId,
+        title: "caller",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const scope = {
+        ...client,
+        client: undefined,
+        thread: {
+          threadId: bareId,
+          providerSessionId: "one",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+      };
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM thread_short_refs`;
+      const refs = yield* ThreadShortRefs.make;
+      const oldCode = threadCode(client.environmentId, bareId).slice(0, 6);
+      expect(yield* refs.expand(client, "t3_thread_read", { threadId: oldCode }, true)).toEqual({
+        threadId: bareId,
+      });
+      expect(
+        yield* refs.expand(
+          { ...client, client: { ...claudeCode, linked: true } },
+          "t3_thread_read",
+          { threadId: "t3://" + oldCode },
+          true,
+        ),
+      ).toEqual({ threadId: bareId });
+      const id = "thread:delegated-task:child%3A1";
+      const environmentId = EnvironmentId.make("peer");
+      const code = threadCode(environmentId, id);
+      const result = { remoteChild: { environmentId, threadId: id, label: "Peer" }, link: "old" };
+      const compact = yield* refs.compact(scope, "delegate_task", {}, result);
+      expect(compact).toMatchObject({
+        link: `t3://${code.slice(0, 6)}`,
+        remoteChild: { threadId: code.slice(0, 6) },
+      });
+      const restarted = yield* ThreadShortRefs.make;
+      const localCode = threadCode(scope.environmentId, bareId).slice(0, 6);
+      expect(
+        yield* restarted.expand(scope, "t3_thread_read", { threadId: localCode }, true),
+      ).toEqual({ threadId: bareId });
+      const expand = (threadId: string) =>
+        restarted.expand(scope, "t3_thread_send", { threadId }, true);
+      expect(yield* expand(code.slice(0, 6))).toEqual({ environmentId, threadId: id });
+      expect(yield* expand(`[child](t3-thread://v2/peer/${id})`)).toEqual({
+        environmentId,
+        threadId: id,
+      });
+      expect(yield* expand(id)).toEqual({ threadId: id });
+      expect(yield* expand(`t3://repo/${code.slice(0, 6)}`)).toEqual({
+        environmentId,
+        threadId: id,
+      });
+      expect(
+        (yield* Effect.flip(Effect.asVoid(expand(`t3://other/${code.slice(0, 6)}`)))).code,
+      ).toBe("thread_not_found");
+      const collision = code.slice(0, 7) + (code.endsWith("a") ? "b" : "a");
+      yield* sql`INSERT INTO thread_short_refs VALUES ('repo','another','other-thread',${collision})`;
+      expect((yield* Effect.flip(Effect.asVoid(expand(code.slice(0, 6))))).message).toContain(
+        "Ambiguous",
+      );
+      expect(yield* refs.compact(scope, "delegate_task", {}, result)).toMatchObject({
+        link: `t3://${code}`,
+      });
+      expect(yield* expand(code)).toEqual({ environmentId, threadId: id });
+      yield* sql`DELETE FROM thread_short_refs WHERE environment_id=${environmentId}`;
+      const restored = yield* ThreadShortRefs.make;
+      const taskId = NodeId.make("task:restored");
+      const localId = ThreadId.make("local-child");
+      const localTaskId = NodeId.make("task:local");
+      const childCode = threadCode(scope.environmentId, localId);
+      const other = childCode.slice(0, 6) + (childCode[6] === "a" ? "b" : "a") + "0";
+      yield* sql`INSERT INTO thread_short_refs VALUES ('repo',${scope.environmentId},'ordinary-thread',${other})`;
+      const links = yield* restored.completionLinks(bareId, scope.environmentId, [
+        { id: localTaskId, childThreadId: localId },
+        {
+          id: taskId,
+          childThreadId: null,
+          remoteChild: { environmentId, threadId: ThreadId.make(id), label: "Peer" },
+        },
+      ]);
+      expect(links.get(localTaskId)).toBe("t3://" + childCode.slice(0, 7));
+      expect(
+        yield* restarted.expand(
+          scope,
+          "t3_thread_read",
+          { threadId: links.get(localTaskId) },
+          true,
+        ),
+      ).toEqual({ threadId: localId });
+      expect(links.get(taskId)).toBe("t3://" + code);
+      expect(
+        yield* restarted.expand(scope, "t3_thread_read", { threadId: links.get(taskId) }, true),
+      ).toEqual({ environmentId, threadId: id });
+      expect(
+        yield* restarted.expand(
+          scope,
+          "t3_thread_send",
+          { environmentId, threadId: code.slice(0, 6) },
+          true,
+        ),
+      ).toEqual({ environmentId, threadId: id });
+      expect(
+        (yield* Effect.flip(
+          Effect.asVoid(restarted.expand(scope, "local", { threadId: code }, false)),
+        )).code,
+      ).toBe("invalid_request");
+    }).pipe(Effect.provide(makeThreadsLayer())),
 );

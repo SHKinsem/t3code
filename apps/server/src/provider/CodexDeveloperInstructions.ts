@@ -17,6 +17,7 @@ export interface T3CodeToolAvailability {
   readonly nativeSubagents?: boolean;
   readonly homeWidgets?: boolean;
   readonly isDelegatedWorker?: boolean;
+  readonly coordinatorWorker?: boolean;
 }
 
 const normalizeAvailability = (
@@ -46,7 +47,7 @@ export function buildCodexAdditionalContext(
   toolsAvailable: boolean | T3CodeToolAvailability = true,
 ): Record<string, V2AdditionalContextEntry> {
   const availability = normalizeAvailability(toolsAvailable);
-  const tools = toolInstructions(availability);
+  const tools = availability.coordinatorWorker ? "" : toolInstructions(availability);
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
@@ -54,6 +55,7 @@ export function buildCodexAdditionalContext(
         themeRouting: true,
         widgetRouting: availability.homeWidgets === true,
         isDelegatedWorker: availability.isDelegatedWorker === true,
+        coordinatorWorker: availability.coordinatorWorker === true,
       }).map((section, index) => [
         `t3_code_orchestration_${String(index + 1).padStart(2, "0")}`,
         { kind: "application" as const, value: section },

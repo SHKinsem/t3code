@@ -1,3 +1,6 @@
+import * as ThreadShortRefs from "../mcp/ThreadShortRefs.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import type {
@@ -118,7 +121,7 @@ import {
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
-import { outputRequestProblem } from "./runOutput.ts";
+import { needsReportRepair, outputRequestProblem, reportHeadline } from "./runOutput.ts";
 import {
   evaluateThreadContextSignal,
   formatThreadContextGuardrailNote,
@@ -513,8 +516,15 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+type MessageDispatchCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" }
+> & {
+  readonly reportRepair?: { readonly runId: RunId; readonly delegatedTaskId: NodeId | undefined };
+};
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "message.dispatch" }>
+  | MessageDispatchCommand
   | RunInterruptCommand;
 
 export interface OrchestratorV2DispatchResult {
@@ -1186,11 +1196,14 @@ const QUEUED_TURN_STEER_WINDOW_MS = 5 * 60_000;
 export function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  links?: ReadonlyMap<string, string>,
 ): string {
   const entries = taskIds.map((taskId) => {
     const task = tasks.find((candidate) => candidate.id === taskId);
     // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
-    const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
+    const id = task?.remoteChild?.threadId ?? task?.childThreadId;
+    const link = links?.get(taskId);
+    const thread = id == null ? "" : link ? " " + link : " in child thread " + id;
     const title = task?.title?.replace(/\s+/g, " ").trim();
     const label =
       task === undefined
@@ -1200,7 +1213,17 @@ export function delegatedCompletionWakeDetail(
       task?.contextGuardrailNote === undefined ? "" : `\n${task.contextGuardrailNote}`;
     const fallback = `${label}. Use task_status with taskId ${taskId} to read the result.${guardrailSuffix}`;
     const fallbackBytes = Buffer.byteLength(fallback, "utf8");
-    const detail = task?.result != null ? `${label}:\n${task.result}${guardrailSuffix}` : undefined;
+    const headline = reportHeadline(task?.report);
+    const body =
+      headline ??
+      (task?.result && Buffer.byteLength(task.result) <= DELEGATED_RESULT_INLINE_BYTES
+        ? task.result
+        : undefined);
+    const brief =
+      body && (headline !== undefined || body.length > 640)
+        ? `${body.slice(0, 640)}\nUse task_status with taskId ${taskId} for details.`
+        : body;
+    const detail = brief != null ? `${label}:\n${brief}${guardrailSuffix}` : undefined;
     const detailBytes = detail === undefined ? undefined : Buffer.byteLength(detail, "utf8");
     return { fallback, fallbackBytes, detail, detailBytes };
   });
@@ -1987,6 +2010,31 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
   );
 
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
+  const localEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const wakeEnvironmentId = Option.isSome(localEnvironment)
+    ? yield* localEnvironment.value.getEnvironmentId
+    : undefined;
+  const db = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const refs = Option.isSome(db)
+    ? yield* ThreadShortRefs.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
+    : undefined;
+  const completionDetail = Effect.fn("Orchestrator.completionDetail")(function* (
+    parentId: ThreadId,
+    taskIds: readonly string[],
+    tasks: readonly OrchestrationV2Subagent[],
+  ) {
+    const links =
+      refs && wakeEnvironmentId
+        ? yield* refs
+            .completionLinks(
+              parentId,
+              wakeEnvironmentId,
+              tasks.filter((task) => taskIds.includes(task.id)),
+            )
+            .pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+    return delegatedCompletionWakeDetail(taskIds, tasks, links);
+  });
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
   const contextHandoffService = yield* ContextHandoffServiceV2;
@@ -4734,7 +4782,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: {
             ...message,
-            text: delegatedCompletionWakeDetail(remainingTaskIds, remainingTasks),
+            text: yield* completionDetail(command.parentThreadId, remainingTaskIds, remainingTasks),
             delegatedCompletion: {
               parentRunId: parentRun.id,
               generation: delivery.generation,
@@ -8687,7 +8735,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    command: MessageDispatchCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: { readonly preserveQueueHold: boolean },
@@ -9040,13 +9088,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? command.senderThreadId === command.threadId && isActiveRun(run)
         : run.id === taskSourceRunId,
     );
-    const continuedTaskId = (
-      command.restartContinuationOfRunId === undefined || taskSourceRun === undefined
+    const continuedTaskId =
+      command.reportRepair?.delegatedTaskId ??
+      (command.restartContinuationOfRunId === undefined || taskSourceRun === undefined
         ? taskSourceRun
         : yield* lostWorkOwner(taskSourceRun, projection.providerTurns).pipe(
             mapDispatchError(command),
           )
-    )?.delegatedTaskId;
+      )?.delegatedTaskId;
 
     if (projection.thread.settledOverride !== null) {
       const now = yield* DateTime.now;
@@ -9299,7 +9348,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: schemaProblem,
       });
     }
-    const output = outputSchema === undefined ? {} : { outputSchema };
+    const output = {
+      ...(outputSchema === undefined ? {} : { outputSchema }),
+      ...(command.reportRepair === undefined
+        ? {}
+        : { reportRepairOfRunId: command.reportRepair.runId }),
+    };
     if (
       (freshContext || command.outputSchema !== undefined) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
@@ -9527,7 +9581,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? ""
         : delegatedCompletion === undefined
           ? command.text
-          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents);
+          : yield* completionDetail(
+              command.threadId,
+              delegatedCompletion.taskIds,
+              projection.subagents,
+            );
     const sourcePlanProjection =
       command.sourcePlanRef === undefined
         ? null
@@ -11967,6 +12025,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(command.workerMcpServers === undefined
+          ? {}
+          : { workerMcpServers: command.workerMcpServers }),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
       const task: OrchestrationV2Subagent = {
@@ -12092,7 +12153,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
         text: childTaskText,
-        attachments: [],
+        attachments: command.childAttachments ?? [],
+        ...(command.childContext ? { context: command.childContext } : {}),
+        ...(command.childOutputSchema ? { outputSchema: command.childOutputSchema } : {}),
         modelSelection: command.modelSelection,
         dispatchMode:
           command.workspaceStrategy === undefined
@@ -12879,6 +12942,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       remoteChild,
       status: command.status,
       result: command.result,
+      ...(command.report === undefined ? {} : { report: command.report }),
       ...(command.remoteResultRunId === undefined
         ? {}
         : { remoteResultRunId: command.remoteResultRunId }),
@@ -12939,7 +13003,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...item,
           status: command.status,
-          result: command.result,
+          result: reportHeadline(command.report) ?? command.result,
           completedAt: now,
           updatedAt: now,
         } as OrchestrationV2TurnItem,
@@ -17947,20 +18011,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  const childAwaitsFollowUp = (
+  const childAwaitsFollowUp = Effect.fnUntraced(function* (
     child: Pick<DelegatedChildControls, "runs" | "turnItems">,
     runs: ReadonlyArray<OrchestrationV2Run>,
     resultRun: OrchestrationV2Run,
     settledContinuationOf?: RunId,
     onPendingContinuation?: (run: OrchestrationV2Run) => void,
-  ) => {
+  ) {
     // A background task can settle before the terminal reaction has queued an unread steer.
     // The same snapshot must show either the pending steer or its follow-up run.
     if (child.turnItems.some((item) => item.runId === resultRun.id && isUnreadSteer(item))) {
-      return Effect.succeed(true);
+      return true;
     }
+    if (
+      resultRun.status === "completed" &&
+      resultRun.outputSchema?.title === "T3 strict report" &&
+      resultRun.reportRepairOfRunId === undefined &&
+      !resultRun.output &&
+      !(yield* projectionStore.hasRunInterruptRequest(resultRun.threadId, resultRun.id)) &&
+      (yield* awaitsCheckpointCapture(resultRun))
+    )
+      return true;
     const runIds = new Set(runs.map((run) => run.id));
-    return Effect.findFirst(
+    return yield* Effect.findFirst(
       child.runs.filter(
         (run) =>
           run.id !== settledContinuationOf &&
@@ -17976,7 +18049,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return true;
       }),
     );
-  };
+  });
 
   const planDelegatedCompletionDelivery = Effect.fn(
     "orchestrationV2.planDelegatedCompletionDelivery",
@@ -18066,7 +18139,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? undefined
               : {
                   ...message,
-                  text: delegatedCompletionWakeDetail(
+                  text: yield* completionDetail(
+                    input.parentProjection.thread.id,
                     taskIds,
                     input.parentProjection.subagents.map((task) =>
                       task.id === input.updatedTask.id ? input.updatedTask : task,
@@ -18392,6 +18466,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           reportFrom,
         );
       }
+      // A repair may only say "submitted" or fail before speaking. Keep the actual work as the summary.
+      const source =
+        childRun.reportRepairOfRunId === undefined
+          ? undefined
+          : childControls.runs.find((run) => run.id === childRun.reportRepairOfRunId);
+      if (source && !reportRuns.some((run) => run.id === source.id))
+        reportRuns = [source, ...reportRuns];
       const resultRunIds = [childRun.id, ...reportRuns.map((run) => run.id)];
       const childResult = yield* projectionStore.getThreadRecords(
         childThreadId,
@@ -18468,7 +18549,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           transfer.type === "subagent_result" &&
           transfer.sourceThreadId === childThreadId &&
           transfer.targetThreadId === parentThreadId &&
-          (transfer.sourcePoint.runId === childRun.id ||
+          (transfer.sourcePoint.runId === (source ?? childRun).id ||
             (options.task.id === forkedFrom.nodeId && transfer.sourcePoint.runId === undefined)),
       );
       // Overlapping follow-ups can settle from one merged wake run, so another task's result from
@@ -18481,7 +18562,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
-      const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const result = subagentResultForRun(
+        childProjection,
+        source ?? { ...childRun, status: outcome },
+      );
+      const report =
+        childRun.output?.value ??
+        source?.output?.value ??
+        taskRuns.findLast((run) => run.output !== undefined)?.output?.value;
+      const missingReport =
+        report === undefined && (source ?? childRun).outputSchema?.title === "T3 strict report";
       // Read full runs + compaction items so completion wake counts match full/tail reads after compaction.
       const activeChildPtId = childControls.thread.activeProviderThreadId;
       const childGuardRecords = yield* projectionStore.getThreadRecords(
@@ -18518,7 +18608,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...task,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
-        result: result.text,
+        result: missingReport ? result.text + "\n\n[未收到结构化报告]" : result.text,
+        ...(report === undefined ? {} : { report }),
         completedAt: now,
         updatedAt: now,
         ...(shouldSurfaceThreadContextSignal(childContextSignal)
@@ -18553,7 +18644,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         sourceThreadId: childThreadId,
         targetThreadId: parentThreadId,
         sourcePoint: {
-          ...contextSourcePointForRun(childProjection, childRun),
+          ...contextSourcePointForRun(childProjection, source ?? childRun),
           ...(result.turnItemId === null ? {} : { turnItemId: result.turnItemId }),
         },
         basePoint: null,
@@ -18617,7 +18708,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 payload: {
                   ...parentTurnItem,
                   status: terminalStatus,
-                  result: result.text,
+                  result: reportHeadline(report) ?? updatedTask.result,
                   completedAt: now,
                   updatedAt: now,
                 },
@@ -20601,6 +20692,77 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
   });
+  // Recovery can beat the live run reaction. Commit the repair under the child lock
+  // before either path takes the parent lock to settle the task.
+  const dispatchStrictReportRepairUnlocked = Effect.fn(
+    "Orchestrator.dispatchStrictReportRepairUnlocked",
+  )(
+    function* (threadId: ThreadId, run: OrchestrationV2Run) {
+      if (
+        run.status !== "completed" ||
+        run.outputSchema?.title !== "T3 strict report" ||
+        run.reportRepairOfRunId !== undefined ||
+        run.output ||
+        (yield* awaitsCheckpointCapture(run)) ||
+        (yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
+      )
+        return;
+      const current = yield* projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
+        messageIds: [run.userMessageId],
+        latestRunLimit: 1,
+      });
+      if (
+        current.thread.archivedAt ||
+        current.thread.deletedAt ||
+        !needsReportRepair(run, current.runs, current.messages[0])
+      )
+        return;
+      yield* dispatchWithReceiptEffect({
+        type: "message.dispatch",
+        commandId: CommandId.make(`command:strict-report:${run.id}`),
+        threadId,
+        messageId: MessageId.make(`message:strict-report:${run.id}`),
+        text: "请用 t3_submit_output 补交本轮结构化结果，无需重做任务。",
+        outputSchema: run.outputSchema,
+        reportRepair: {
+          runId: run.id,
+          delegatedTaskId:
+            run.delegatedTaskId ??
+            (current.thread.lineage.relationshipToParent === "subagent" &&
+            current.thread.forkedFrom?.type === "node"
+              ? current.thread.forkedFrom.nodeId
+              : undefined),
+        },
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: threadId,
+        dispatchMode: { type: "queue_after_active" },
+      });
+    },
+    (effect, threadId, run) =>
+      effect.pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Strict report repair unavailable, retaining text.", {
+            threadId,
+            runId: run.id,
+          }),
+        ),
+      ),
+  );
+
+  const recoverStrictReportRepairUnlocked = Effect.fn(
+    "Orchestrator.recoverStrictReportRepairUnlocked",
+  )(function* (threadId: ThreadId, completedRunId?: RunId) {
+    // A newer run rules out repairing any earlier terminal run.
+    const run =
+      completedRunId === undefined
+        ? (yield* projectionStore.getThreadRecords(threadId, ["runs"], { latestRunLimit: 1 }))
+            .runs[0]
+        : yield* projectionStore.getRun(threadId, completedRunId);
+    if (run !== undefined) yield* dispatchStrictReportRepairUnlocked(threadId, run);
+  });
+
   const activated = (yield* ServerActivation) ?? Effect.void;
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
@@ -20613,11 +20775,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const terminal = delegatedTaskTerminalStatus(run.status) !== null;
       if (terminal) checkedSteers.delete(threadId);
       const awaitingCapture = terminal && (yield* awaitsCheckpointCapture(run));
-      if (awaitingCapture) yield* reactAfterFailedCapture(stored);
+      if (awaitingCapture) {
+        yield* reactAfterFailedCapture(stored);
+        if (run.outputSchema?.title === "T3 strict report" && !run.output) return;
+      }
       if (terminal && !awaitingCapture) {
         // Startup recovery ends by cancelling every unsettled provider start, so a queued run
         // promoted before that would never start.
         yield* activated;
+        if (run.outputSchema !== undefined) {
+          yield* threadDispatch.withLock(
+            threadId,
+            dispatchStrictReportRepairUnlocked(threadId, run),
+          );
+        }
         if (run.restartContinuationOfRunId !== undefined) {
           // Before the parent hears of the failure: a pending continuation keeps the task open.
           const retries =
@@ -20919,6 +21090,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               const thread = yield* projectionStore.getThreadShell(threadId);
               const parentThreadId = thread?.lineage.parentThreadId;
               if (parentThreadId === undefined || parentThreadId === null) return;
+              yield* threadDispatch.withLock(threadId, recoverStrictReportRepairUnlocked(threadId));
               yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(threadId));
             }).pipe(
               Effect.catchCause((cause) =>
@@ -21052,21 +21224,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       options?: { readonly sourceRunId?: RunId; readonly completedRunId?: RunId },
     ) {
       const completedRunId = options?.completedRunId;
-      if (completedRunId !== undefined) {
-        yield* threadDispatch.withLock(
-          threadId,
-          Effect.gen(function* () {
-            const message = yield* projectionStore.getRunMessage(threadId, completedRunId);
-            if (message?.delegatedCompletion === undefined) return;
-            // A prior attempt may have committed the next generation before offering its wake.
-            yield* offerDelegatedCompletionDelivery(
-              threadId,
-              message.delegatedCompletion.parentRunId,
-            );
-            yield* finalizeDelegatedCompletionDelivery(threadId, completedRunId);
-          }),
-        );
-      }
+      yield* threadDispatch.withLock(
+        threadId,
+        Effect.gen(function* () {
+          yield* recoverStrictReportRepairUnlocked(threadId, completedRunId);
+          if (completedRunId === undefined) return;
+          const message = yield* projectionStore.getRunMessage(threadId, completedRunId);
+          if (message?.delegatedCompletion === undefined) return;
+          // A prior attempt may have committed the next generation before offering its wake.
+          yield* offerDelegatedCompletionDelivery(
+            threadId,
+            message.delegatedCompletion.parentRunId,
+          );
+          yield* finalizeDelegatedCompletionDelivery(threadId, completedRunId);
+        }),
+      );
       const sourceRunId = options?.sourceRunId;
       if (sourceRunId !== undefined) {
         // A continuation that made no run leaves no retry to take over its source's restart load.

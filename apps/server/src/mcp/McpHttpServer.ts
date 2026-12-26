@@ -63,6 +63,7 @@ import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
+import * as WorkerMcp from "./WorkerMcp.ts";
 import {
   boundMcpTextBlocks,
   containsSensitiveToolOutput,
@@ -732,6 +733,8 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const { properties } = advertisedJsonSchema(tool);
   const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
   const acceptedText = [...accepted].join(", ") || "none";
+  if (tool.name === "t3_thread_launch" || tool.name === "t3_thread_send")
+    accepted.add("peerEnvelope");
   return Schema.Record(Schema.String, Schema.Unknown).check(
     Schema.makeFilter((input) => {
       const unknown = Object.keys(input).filter((key) => !accepted.has(key));
@@ -1640,7 +1643,11 @@ export const layerPreviewToolkit = Layer.mergeAll(
 export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
-).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
+).pipe(
+  Layer.provide(OrchestratorMcpService.layer),
+  Layer.provide(PendingUploadOwners.layer),
+  Layer.provide(ThreadMetadataMcpService.layer),
+);
 
 export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
@@ -1678,7 +1685,7 @@ const layerHomeWidgetToolkit = Layer.unwrap(
 export const layerProjectRegistration = servedToolkitRegistration(
   ProjectToolkit,
   ProjectHandlers.layer,
-);
+).pipe(Layer.provide(PendingUploadOwners.layer));
 
 export const layerProjectContextRegistration = toolkitRegistration(
   ProjectContextToolkit,
@@ -1811,6 +1818,7 @@ const layerToolExposure = Layer.effect(
           isEnabled: () => isToolRegistrationEnabled(annotations),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
+      yield* WorkerMcp.make,
     );
   }),
 );
@@ -1848,6 +1856,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
   const fileSystemOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathOpt = yield* Effect.serviceOption(Path.Path);
   const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+  const worker = yield* WorkerMcp.make;
   const boundToolCallResult = Effect.fnUntraced(function* (
     toolName: string,
     result: McpSchema.CallToolResult,
@@ -1944,12 +1953,11 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: McpToolExposure.TOOL_CALL,
-      description:
-        "Invoke any T3 Code MCP tool by exact name (find schemas with tool_search first).",
+      description: "Invoke a tool by name from tool_search.",
       inputSchema: {
         type: "object",
         properties: {
-          name: { type: "string", description: "Exact T3 MCP tool name." },
+          name: { type: "string", description: "Exact tool name." },
           arguments: { type: "object", description: "Arguments object for that tool." },
         },
         required: ["name"],
@@ -1994,6 +2002,12 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           return Effect.fail(
             new McpSchema.InvalidParams({ message: "arguments must be a JSON object." }),
           );
+        }
+        if (WorkerMcp.isExternal(name)) {
+          const caller = invocation.thread;
+          return worker
+            .call(caller, name, (rawArgs as Record<string, unknown> | undefined) ?? {})
+            .pipe(Effect.flatMap((result) => boundToolCallResult(name, result, caller.threadId)));
         }
         const requestContext = Context.getOrUndefined(fiber.context, McpSchema.McpRequestContext);
         const client =
@@ -2083,6 +2097,12 @@ const layerDeferredListing = McpServer.visibility(
         yield* mcpSessions.value.recordDirectMcpToolsListed(
           thread.threadId,
           thread.providerSessionId,
+        );
+      }
+      if (thread?.coordinatorWorker && !thread.coordinator) {
+        return (
+          headers[MCP_DIRECT_TOOLS_HEADER]?.trim() !== "1" &&
+          McpToolExposure.WORKER_DIRECT_TOOLS.has(target)
         );
       }
       const directToolSet =

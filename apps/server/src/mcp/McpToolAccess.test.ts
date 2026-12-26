@@ -23,6 +23,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
@@ -650,6 +651,80 @@ const makeLinkedProbeServer = () => {
     Layer.provideMerge(layerThreads),
   );
 };
+
+it.effect("rejects unauthorized references before looking up or seeding a project", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM thread_short_refs`;
+    const threadId = "t3://" + encodeURIComponent(projectId) + "/abcdef";
+    for (const scope of [readOnlyClient, previewOnly]) {
+      expect(yield* call("writes_threads", scope, { threadId })).toBe("capability_denied");
+    }
+    expect(
+      yield* call(
+        "reads",
+        { ...fullAccess, linkedEnvironments: false },
+        { threadId, environmentId: box },
+      ),
+    ).toBe("capability_denied");
+    expect(yield* sql`SELECT * FROM thread_short_refs`).toEqual([]);
+  }).pipe(Effect.provide(makeLinkedProbeServer())),
+);
+
+it.effect(
+  "only retries a legacy peer's envelope refusal when the complete request fits in text",
+  () =>
+    Effect.gen(function* () {
+      const sent: Array<Record<string, unknown>> = [];
+      const peers = PeerMcpClient.PeerMcpClient.of({
+        call: (input) => {
+          sent.push(input.arguments);
+          if ("peerEnvelope" in input.arguments)
+            return Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "Invalid parameters for tool '" +
+                  input.tool +
+                  '\': Unknown argument "peerEnvelope". Accepted arguments: message, clientRequestId.',
+              }),
+            );
+          // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
+          return Schema.decodeEffect(input.success)({ ran: "there" }).pipe(Effect.orDie);
+        },
+      });
+      const forwarding = yield* PeerForwarding.PeerForwarding.pipe(
+        Effect.provide(PeerForwarding.layer),
+        Effect.provideService(PeerMcpClient.PeerMcpClient, peers),
+      );
+      for (const name of ["t3_thread_launch", "t3_thread_send"]) {
+        const tool = Tool.make(name, {
+          ...probe,
+          parameters: Schema.Struct({
+            message: Schema.String,
+            peerEnvelope: Schema.String,
+            clientRequestId: Schema.String,
+          }),
+        });
+        const send = (attachments: readonly object[]) =>
+          forwarding.call(fullAccess, tool, box, {
+            message: "Assembled request",
+            clientRequestId: "retry",
+            peerEnvelope: JSON.stringify({ attachments }),
+          });
+        sent.length = 0;
+        expect(yield* send([])).toEqual({ ran: "there" });
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toEqual({
+          message: "Assembled request",
+          clientRequestId: sent[0]?.clientRequestId,
+        });
+        const refused = yield* Effect.flip(send([{ id: "pending-file" }]));
+        expect(refused.message).toContain("Upgrade the linked environment");
+        expect(sent).toHaveLength(3);
+      }
+    }).pipe(Effect.provide(makeSeededThreadsLayer())),
+);
 
 it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
   it.effect.each([

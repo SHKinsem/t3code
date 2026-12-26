@@ -30,7 +30,10 @@ import {
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
-import { resolveAntigravityCoordinatorProfileDirectory } from "../../provider/antigravityCoordinatorProfile.ts";
+import {
+  resolveAntigravityCoordinatorProfileDirectory,
+  workerProfileDirectory,
+} from "../../provider/antigravityCoordinatorProfile.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityAppendsSystemPrompt,
@@ -116,6 +119,7 @@ export type AntigravityAdapterRuntimeInput = Omit<
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly profileMcpLogFile?: string;
   readonly coordinatorReadOnly?: boolean;
+  readonly coordinatorWorker?: boolean;
   /** Reports profile-defined MCP server names excluded from T3 MCP injection for this session. */
   readonly onProfileMcpNames?: (names: ReadonlyArray<string>) => void;
 };
@@ -241,10 +245,15 @@ export function makeAntigravityAcpAdapterFlavor(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
       const coordinatorReadOnly = input.runtimePolicy?.coordinatorReadOnly === true;
+      // Use the verified empty host MCP profile also for workers. Their ACP session
+      // can still attach the servers explicitly selected by the parent.
+      const worker = !coordinatorReadOnly && input.runtimePolicy?.coordinatorWorker === true;
       const effectiveProfileDirectory =
-        coordinatorReadOnly && coordinatorProfileDirectory !== undefined
-          ? coordinatorProfileDirectory
-          : profileDirectory;
+        worker && profileDirectory !== undefined
+          ? workerProfileDirectory(profileDirectory, options.path)
+          : coordinatorReadOnly && coordinatorProfileDirectory !== undefined
+            ? coordinatorProfileDirectory
+            : profileDirectory;
       const coordinatorRunId =
         coordinatorReadOnly && effectiveProfileDirectory !== undefined
           ? yield* options.random.uuidV4()
@@ -311,6 +320,7 @@ export function makeAntigravityAcpAdapterFlavor(
               ? {}
               : { processEnvironment: runtimeProcessEnvironment }),
             ...(coordinatorReadOnly ? { coordinatorReadOnly: true } : {}),
+            ...(worker ? { coordinatorWorker: true } : {}),
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
             sessionSystemPromptAppend,

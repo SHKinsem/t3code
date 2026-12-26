@@ -150,11 +150,12 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as ProjectContextService from "../project/ProjectContextService.ts";
+import * as DelegationEnvelope from "./DelegationEnvelope.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { resolveAgentTools, workerServerProblem } from "./resolveAgentTools.ts";
 import {
   callerThread,
   clientModeCeiling,
@@ -172,7 +173,6 @@ import {
   resolveInteractionMode,
   resolveRuntimeMode,
   runtimeModeRank,
-  taskPrompt,
   withoutAgentModePicks,
 } from "./delegatedTaskModes.ts";
 import {
@@ -278,6 +278,11 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadReadInput,
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
+  readonly prepareRemoteSend: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpThreadSendInput,
+    environmentId: EnvironmentId,
+  ) => Effect.Effect<OrchestratorMcpThreadSendInput, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
@@ -710,6 +715,8 @@ function delegatedTaskRun(
   task: OrchestrationV2Subagent,
 ): OrchestrationV2Run | undefined {
   const taskRun = childProjection.runs.find((run) => run.delegatedTaskId === task.id);
+  if (taskRun?.reportRepairOfRunId !== undefined)
+    return childProjection.runs.find((run) => run.id === taskRun.reportRepairOfRunId) ?? taskRun;
   if (taskRun !== undefined) return taskRun;
   const spawnTransfer = childProjection.contextTransfers.find(
     (transfer) =>
@@ -1656,7 +1663,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
-  const projectContext = yield* Effect.serviceOption(ProjectContextService.ProjectContextService);
+  const envelopes = yield* DelegationEnvelope.make;
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2499,19 +2506,21 @@ const make = Effect.gen(function* () {
           : delegatedTaskAwaitsWork(followupRuns, childControls)
             ? "waiting_for_children"
             : "result_available";
-    const heldForRestart =
+    const heldForFollowUp =
       task.result === null &&
       taskWorkState === "result_available" &&
-      (yield* threadManagement
-        .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
-        .pipe(Effect.mapError(threadManagementFailure)));
+      (taskResultRun?.reportRepairOfRunId !== undefined ||
+        (taskResultRun?.outputSchema?.title === "T3 strict report" && !taskResultRun.output) ||
+        (yield* threadManagement
+          .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
+          .pipe(Effect.mapError(threadManagementFailure))));
     const terminalRun = latestTerminalResultRun(
       childControls,
       childRun,
-      heldForRestart ? taskResultRun : undefined,
+      heldForFollowUp ? taskResultRun : undefined,
     );
     const workState =
-      task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
+      task.result !== null ? "result_available" : heldForFollowUp ? "working" : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
       task.result !== null
@@ -2626,6 +2635,11 @@ const make = Effect.gen(function* () {
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
+      ...(task.report !== undefined
+        ? { output: task.report }
+        : executionRun?.output
+          ? { output: executionRun.output.value }
+          : {}),
       link: formatThreadLink(
         { environmentId: scope.environmentId, threadId: task.childThreadId },
         childControls.thread.title,
@@ -2848,6 +2862,7 @@ const make = Effect.gen(function* () {
       ...(task.executedModel == null ? {} : { executedModel: task.executedModel }),
       ...(modelOptions.length === 0 ? {} : { options: modelOptions }),
       ...(task.result === null ? {} : { summary: task.result }),
+      ...(task.report === undefined ? {} : { output: task.report }),
       ...(terminal
         ? {
             latestTerminalStatus: status as NonNullable<
@@ -3613,6 +3628,13 @@ const make = Effect.gen(function* () {
               })),
             };
       return {
+        ...(scope.thread?.coordinator && parent
+          ? {
+              mcpServers: resolveAgentTools(settings, parent.thread.projectId).servers.map(
+                (s) => s.name,
+              ),
+            }
+          : {}),
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
         inheritedModel: inherited?.model ?? null,
@@ -3695,6 +3717,8 @@ const make = Effect.gen(function* () {
         ? PeerForwarding.remoteTarget(callerScope, input.target?.environmentId)
         : undefined;
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      if (input.mcpServers?.length && !scope.thread.coordinator)
+        return yield* failure("invalid_request", "Only a Coordinator may request mcpServers.");
       // Replay an already accepted remote delegation before checking reachability or falling back locally.
       if (input.clientRequestId !== undefined) {
         const remoteCommandId = stableCommandId({
@@ -3813,6 +3837,10 @@ const make = Effect.gen(function* () {
         }
       }
 
+      if (!isRetryOfAcceptedDelegation) {
+        const problem = workerServerProblem(effectiveSettings, input.mcpServers);
+        if (problem) return yield* problem;
+      }
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -4129,25 +4157,12 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const selectedContextBlock =
-        input.contextIds !== undefined &&
-        input.contextIds.length > 0 &&
-        Option.isSome(projectContext)
-          ? yield* projectContext.value
-              .formatSelectedContextForPrompt({
-                projectId: parent.thread.projectId,
-                ids: input.contextIds,
-              })
-              .pipe(
-                Effect.tapError((cause) =>
-                  Effect.logWarning("orchestrator-mcp.project-context-select-failed", {
-                    projectId: parent.thread.projectId,
-                    cause,
-                  }),
-                ),
-                Effect.orElseSucceed(() => ""),
-              )
-          : "";
+      const envelope = yield* envelopes.prepare(
+        scope,
+        input,
+        { threadId: IdAllocator.derive.delegatedTaskThread({ commandId }) },
+        parent.thread.projectId,
+      );
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
@@ -4166,7 +4181,11 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: input.task,
-              childPrompt: taskPrompt(input, selectedContextBlock),
+              childPrompt: envelope.text,
+              childContext: envelope.context,
+              childAttachments: envelope.attachments,
+              ...(scope.thread.coordinator ? { workerMcpServers: input.mcpServers ?? [] } : {}),
+              childOutputSchema: envelope.outputSchema,
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,
@@ -5070,12 +5089,40 @@ const make = Effect.gen(function* () {
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       } satisfies OrchestratorMcpThreadReadResult;
     }),
+    prepareRemoteSend: Effect.fn("OrchestratorMcpService.prepareRemoteSend")(
+      function* (scope, input, environmentId) {
+        if (input.peerEnvelope !== undefined)
+          return yield* failure("invalid_request", "Only the server can assemble a peer envelope.");
+        const { parent } = yield* loadCaller(scope, []);
+        const envelope = yield* envelopes.prepare(
+          scope,
+          input,
+          { environmentId },
+          parent?.thread.projectId,
+        );
+        return {
+          threadId: input.threadId,
+          clientRequestId: input.clientRequestId,
+          message: envelope.text,
+          mode: input.mode,
+          freshContext: input.freshContext,
+          outputSchema: envelope.outputSchema,
+          peerEnvelope: envelope.peerEnvelope,
+        };
+      },
+    ),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
+      const envelope = yield* envelopes.prepare(
+        scope,
+        input,
+        { threadId: input.threadId },
+        parent?.thread.projectId,
+      );
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
@@ -5083,14 +5130,11 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
@@ -5098,15 +5142,32 @@ const make = Effect.gen(function* () {
             ? { linkedSender: scope.client.senderThread }
             : {}),
           messageId,
-          text: input.message,
-          attachments: [],
+          text: envelope.text,
+          context: envelope.context,
+          attachments: envelope.attachments,
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+          ...(envelope.outputSchema === undefined ? {} : { outputSchema: envelope.outputSchema }),
           createdBy: "agent",
           creationSource: "mcp",
         })
         .pipe(
+          // A projection read can fail after commit. Never remove files a stored send owns.
+          Effect.tapError((error) => {
+            const release = envelope.release;
+            if (!release) return Effect.void;
+            if (
+              error._tag === "OrchestratorCommandIdConflictError" ||
+              error._tag === "ThreadManagementRunOutputRejectedError"
+            )
+              return release;
+            return threadManagement
+              .hasAcceptedReceipt(commandId)
+              .pipe(Effect.flatMap((accepted) => (accepted === false ? release : Effect.void)));
+          }),
+          Effect.tap((sent) =>
+            sent.dispatch.replayed ? (envelope.release ?? Effect.void) : Effect.void,
+          ),
           Effect.mapError((error) =>
             isThreadManagementError(error)
               ? threadManagementFailure(error)
@@ -5128,7 +5189,7 @@ const make = Effect.gen(function* () {
       if (
         result.dispatch.replayed === true &&
         sent?.type === "message.updated" &&
-        sent.payload.text !== input.message
+        sent.payload.text !== envelope.text
       ) {
         return yield* failure(
           "invalid_request",

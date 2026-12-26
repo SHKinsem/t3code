@@ -38,6 +38,8 @@ import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { WORKER_DIRECT_TOOLS } from "../mcp/McpToolExposure.ts";
+import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { DELEGATED_ROLE_INSTRUCTIONS, taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
@@ -316,7 +318,10 @@ const layerPeersAndHandoff = Layer.mergeAll(
   ThreadIssueService.layer,
 ).pipe(Layer.provideMerge(layerPeerForwarding));
 
-const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
+const layerAdvertisedTools = Layer.merge(
+  McpHttpServer.layerTools,
+  McpHttpServer.layerToolSearch,
+).pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),
@@ -420,7 +425,36 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   it.effect("agent context matches the committed budget", () =>
     Effect.gen(function* () {
       const mcp = yield* McpServer.McpServer;
+      const workerList = JSON.stringify(
+        mcp.tools
+          .filter(({ tool }) => WORKER_DIRECT_TOOLS.has(tool.name))
+          .map(({ tool }) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
+      );
+      const acpBlock = (coordinatorWorker: boolean) =>
+        t3AcpPromptWithInstructions({
+          prompt: "Fix.",
+          state: {
+            interactionMode: "default",
+            isDelegatedWorker: true,
+            coordinatorWorker,
+            hasBrowserTools: true,
+            hasDeviceTools: false,
+            hasT3Mcp: true,
+            toolExposure: "deferred-proxy",
+            directMcpConnected: true,
+          },
+        }).split("\n\n<user_request>")[0]!;
+      expect(utf8Bytes(acpBlock(true))).toBeLessThan(utf8Bytes(acpBlock(false)) / 3);
+      expect(workerList + acpBlock(true)).not.toMatch(
+        /delegate_task|orchestrator_capabilities|task_status|t3_thread_wait/u,
+      );
       const measured = {
+        coordinatorWorkerToolsBytes: utf8Bytes(workerList),
+        coordinatorWorkerAcpBytes: utf8Bytes(acpBlock(true)),
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
         codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
@@ -428,6 +462,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
           JSON.stringify(
             mcp.tools
               // No agent in a thread is offered these, so they cost no agent any context.
+              .filter(({ tool }) => tool.name !== "tool_search" && tool.name !== "tool_call")
               .filter(({ annotations }) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
                 return (
@@ -488,6 +523,8 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         const combined = delegatedCompletionWakeDetail([task1.id, task2.id], [task1, task2]);
         expect(utf8Bytes(combined)).toBeLessThanOrEqual(DELEGATED_RESULT_INLINE_BYTES);
         expect(combined).toContain("a".repeat(100));
+        expect(combined).not.toContain("a".repeat(700));
+        expect(combined).toContain("Use task_status with taskId task-a");
         expect(combined).toContain("Use task_status with taskId task-b");
         expect(combined).toContain("[Context guardrail: 5 runs, ~130k ctx.");
       }),

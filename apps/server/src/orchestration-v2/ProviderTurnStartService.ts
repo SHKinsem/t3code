@@ -8,6 +8,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   CommandId,
+  coordinatorWorkerServers,
   extractPreExpandedProjectContextIds,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
@@ -1592,7 +1593,12 @@ export const layer: Layer.Layer<
               ...resolvedPolicy.success,
               coordinatorReadOnly: true,
             })
-          : resolvedPolicy.success;
+          : !coordinatorReadOnly && coordinatorWorkerServers(projection.thread) !== undefined
+            ? ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+                ...resolvedPolicy.success,
+                coordinatorWorker: true,
+              })
+            : resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -3621,7 +3627,9 @@ export const layer: Layer.Layer<
             const attemptRunIdById = new Map(
               projection.attempts.map((runAttempt) => [runAttempt.id, runAttempt.runId]),
             );
-            const preExpandedIds: ReadonlyArray<string> = isDelegatedAppThread(projection.thread)
+            const previousPreExpandedIds: ReadonlyArray<string> = isDelegatedAppThread(
+              projection.thread,
+            )
               ? survivingDeliveredTurns.length === 0
                 ? extractDelegatedPreExpandedProjectContextIds(userText)
                 : projection.thread.delegatedFrom != null
@@ -3667,6 +3675,14 @@ export const layer: Layer.Layer<
                     })()
                   : []
               : [];
+            const preExpandedIds = [
+              ...new Set([
+                ...previousPreExpandedIds,
+                ...(isDelegatedAppThread(projection.thread) && survivingDeliveredTurns.length
+                  ? extractDelegatedPreExpandedProjectContextIds(userText)
+                  : []),
+              ]),
+            ];
             const attemptStartedAtById = new Map(
               projection.attempts.map((runAttempt) => [runAttempt.id, runAttempt.startedAt]),
             );

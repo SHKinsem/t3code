@@ -537,6 +537,8 @@ const migrationEntries = [
     "ProjectMemoryLifecycleAndHygiene",
     () => import("./Migrations/187_ProjectMemoryLifecycleAndHygiene.ts"),
   ],
+  [188, "ThreadShortRefs", () => import("./Migrations/188_ThreadShortRefs.ts")],
+  [189, "ThreadShortEnvironment", () => import("./Migrations/189_ThreadShortEnvironment.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -645,7 +647,7 @@ export function checkMigrationHistory(
     };
   }
   // Legacy Mod databases used ids 136..141 (v0.1.16) or 165..173 (v0.1.17/v0.1.18-20261221);
-  // clear only those ledger rows before running upstream migrations and idempotent Mod 179..187
+  // clear only those ledger rows before running upstream migrations and idempotent Mod 179..189
   // without touching Mod tables or data.
   const history =
     throughId < FIRST_LEGACY_MOD_MIGRATION_ID

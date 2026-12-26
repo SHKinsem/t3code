@@ -156,7 +156,13 @@ export const advertisedJsonSchema = (tool: Tool.Any) => {
           .map((property) => String(property.name))
       : [],
   );
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
+  const schema = compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
     typeof Tool.getJsonSchema
   >;
+  // Peer transport metadata is server-generated, never a model argument.
+  if (Predicate.isObject(schema.properties) && "peerEnvelope" in schema.properties) {
+    const { peerEnvelope: _, ...properties } = schema.properties;
+    return { ...schema, properties };
+  }
+  return schema;
 };

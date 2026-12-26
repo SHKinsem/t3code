@@ -3342,6 +3342,10 @@ it.effect(
         enableAgentDeviceAccess: false,
         mcpGatewayEnabled: true,
         mcpServers: {
+          files: {
+            enabled: true,
+            transport: { type: "stdio", command: "files", args: [], env: [] },
+          },
           notion: {
             enabled: true,
             transport: {
@@ -3430,6 +3434,48 @@ it.effect(
         assert.isUndefined(reusedCoordSession?.mcpProject);
         assert.isFalse(yield* gateway.routes(coordThreadId, "notion"));
 
+        // Worker registration is derived from persisted dispatch, never provider headers.
+        for (const requested of [[], ["notion", "disabled"]]) {
+          const threadId = ThreadId.make("worker-" + requested.length);
+          const event = yield* makeThreadCreatedEvent({
+            idAllocator,
+            threadId,
+            now,
+            delegatedBy: coordThreadId,
+          });
+          yield* eventSink.write({
+            events: [
+              {
+                ...event,
+                payload: {
+                  ...event.payload,
+                  worktreePath: "/tmp/worker-checkout",
+                  workerMcpServers: requested,
+                },
+              },
+            ],
+          });
+          yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+          const worker = yield* mcpSessions.read(threadId);
+          assert.isTrue(worker?.coordinatorWorker);
+          assert.deepEqual(
+            worker?.tools?.servers.map((s) => s.name),
+            requested.length ? ["notion"] : [],
+          );
+          const deferred = yield* worker!.deferredServers!;
+          assert.deepEqual(
+            deferred.map((s) => s.name),
+            requested.length ? ["files"] : ["files", "notion"],
+          );
+          assert.equal(deferred[0]?.cwd, "/tmp/worker-checkout");
+          const refreshed = yield* worker!.refreshGatewayTools!(
+            yield* projectionStore.getThread(threadId),
+          );
+          assert.deepEqual(
+            refreshed?.tools?.servers.map((s) => s.name),
+            requested.length ? ["notion"] : [],
+          );
+        }
         // 2) Regular thread registers an external gateway route; promoting it to Coordinator must
         // rotate its MCP credential (since `coordinator` changed from false to true), strip
         // tools.servers, and revoke the live gateway route.
@@ -3452,7 +3498,7 @@ it.effect(
         const beforePromote = yield* mcpSessions.read(promotedThreadId);
         assert.deepEqual(
           beforePromote?.tools?.servers.map((server) => server.name),
-          ["notion"],
+          ["files", "notion"],
         );
         assert.isTrue(yield* gateway.routes(promotedThreadId, "notion"));
 

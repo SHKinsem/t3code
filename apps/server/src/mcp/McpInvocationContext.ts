@@ -38,6 +38,7 @@ export interface McpThreadCaller {
   readonly subagent?: boolean;
   /** A read-only Coordinator root thread. */
   readonly coordinator?: boolean;
+  readonly coordinatorWorker?: boolean;
 }
 
 export interface McpClientCaller {
