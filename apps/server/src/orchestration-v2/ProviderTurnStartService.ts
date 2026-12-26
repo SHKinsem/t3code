@@ -295,8 +295,7 @@ function extractExpandedProjectContextLineId(line: string): string | undefined {
 }
 
 /**
- * Extracts memory/library IDs pre-expanded into a delegated task prompt from either local
- * `<project_context_selected ids="...">` or remote `<project_context_expanded [ids="..."]>` blocks.
+ * Older peers used separate local and remote tags before both paths adopted selected_memory.
  */
 export function extractDelegatedPreExpandedProjectContextIds(text: string): ReadonlyArray<string> {
   const ids = new Set<string>(extractPreExpandedProjectContextIds(text));

@@ -678,6 +678,8 @@ export interface ProjectionRecordFilter {
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
   readonly recentMessageLimit?: number;
   readonly humanMessagesOnly?: boolean;
+  /** A replay must compare against the protocol preceding the original send. */
+  readonly delegationProtocol?: { readonly before: MessageId | undefined };
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
   readonly delegatedTaskMessagesOnly?: true;
@@ -6617,6 +6619,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${inRecentRuns("run_id")}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
+                  ${
+                    filter?.delegationProtocol
+                      ? sql`
+                    AND payload_json->>'$.createdBy'='agent'
+                    AND (payload_json->>'$.context.delegation.sections[0].kind'='protocol'
+                      OR payload_json->>'$.context.delegation.sections[1].kind'='protocol')
+                    AND rowid < COALESCE((
+                      SELECT rowid FROM orchestration_v2_projection_messages
+                      WHERE thread_id = ${threadId} AND message_id = ${filter.delegationProtocol.before ?? null}
+                    ), 9223372036854775807)
+                  `
+                      : sql``
+                  }
                   ${filter?.humanMessagesOnly ? sql`AND payload_json->>'$.createdBy'='user' AND payload_json->>'$.scheduledTaskId' IS NULL AND payload_json->>'$.notification' IS NULL AND payload_json->>'$.context.guest' IS NULL` : sql``}
                   ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}

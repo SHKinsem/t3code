@@ -18,6 +18,7 @@ import {
   type OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   OrchestratorMcpTaskRole,
+  type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadListResult,
   type Project,
   OrchestratorMcpTarget,
@@ -652,16 +653,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
     const prefixes = new Set<string>();
     for (const role of OrchestratorMcpTaskRole.literals) {
       const legacy = taskPrompt({ role, task: "First brief" });
-      assert.isTrue(legacy.endsWith("First brief"));
+      assert.isTrue(legacy.endsWith("<task>\nFirst brief\n</task>"));
       assert.notInclude(legacy, "## Verbatim User Request");
-      const prefix = legacy.slice(0, -"First brief".length);
+      const prefix = legacy.slice(0, -"<task>\nFirst brief\n</task>".length);
       assert.include(prefix, role);
       assert.match(prefix, /ask_question.*request_user_input/);
       assert.notInclude(prefix, "技术附录");
       prefixes.add(prefix);
       assert.equal(
         taskPrompt({ role, task: "New brief", userRequest, clientRequestId: "new-request" }),
-        `${prefix}## Verbatim User Request\n${userRequest}\n\n## Coordinator Brief\nNew brief`,
+        `${prefix}<user_request>\n${userRequest}\n</user_request>\n\n<task>\nNew brief\n</task>`,
       );
     }
     assert.equal(prefixes.size, OrchestratorMcpTaskRole.literals.length);
@@ -4437,7 +4438,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           });
 
           const childPrompt = String(commands[0]?.childPrompt ?? "");
-          assert.include(childPrompt, `<project_context_selected ids="${relevant.id}">`);
+          assert.include(childPrompt, `<selected_memory>\n### Selected decision [${relevant.id}]`);
+          assert.notMatch(childPrompt, /ids=|rev=|\[decision\]/);
           assert.include(childPrompt, "ONLY_SELECTED_BODY_FOR_WORKER");
           assert.notInclude(childPrompt, "UNRELATED_BODY_OMITTED_FROM_WORKER");
         }).pipe(Effect.provide(layerService));
@@ -8146,6 +8148,31 @@ describe("OrchestratorMcpService thread stop", () => {
         assert.equal(freshFirst.delivery, "queued");
         const freshRetried = yield* service.sendToThread(client, freshSend);
         assert.equal(freshRetried.runId, freshFirst.runId);
+        const send = (message: string, options: Partial<OrchestratorMcpThreadSendInput>) =>
+          service.sendToThread(client, {
+            threadId,
+            message,
+            mode: "queue",
+            clientRequestId: message,
+            ...options,
+          });
+        const protocol = { role: "test", reportMode: "standard" } as const;
+        const changed = yield* send("change-role", protocol);
+        yield* send("same-protocol", protocol);
+        yield* send("switch-report", { reportMode: "brief" });
+        yield* send("same-report", { role: "test", reportMode: "light" });
+        yield* send("new-context", { freshContext: true });
+        assert.equal((yield* send("change-role", protocol)).runId, changed.runId);
+        const sent = (yield* orchestrator.getThreadProjection(threadId)).messages;
+        for (const key of ["change-role", "switch-report", "new-context"]) {
+          const text = sent.find((row) => row.text.includes(key))?.text ?? "";
+          assert.include(text, "ask_question");
+          assert.include(text, "test:");
+          if (key !== "change-role") assert.include(text, "一句话结果");
+        }
+        for (const key of ["same-protocol", "same-report"]) {
+          assert.equal(sent.find((row) => row.text.includes(key))?.text, key);
+        }
         const freshToPlainConflict = yield* service
           .sendToThread(client, {
             threadId,
@@ -8513,7 +8540,7 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
           const send = assembleEnvelope({ ...follow, reportMode });
           assert.equal(first.delegation.reportMode, reportMode);
           assert.equal(send.delegation.reportMode, reportMode);
-          assert.notInclude(send.text, "ask_question");
+          assert.include(send.text, "ask_question");
           assert.equal(!!first.outputSchema, reportMode === "strict");
           assert.equal(!!send.outputSchema, reportMode === "strict");
           if (reportMode === "brief") assert.include(send.text, "一句话");
@@ -8655,10 +8682,25 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
         assert.include(sent.context?.records[0], { attachmentId: copy.id });
         const first = yield* envelopes.prepare(
           scope,
-          { task: "first", forwardUserRequest: [id] },
+          {
+            task: message.text + "\n\nfirst",
+            userRequest: message.text,
+            forwardUserRequest: [id],
+            role: "implementation",
+          },
           { threadId: target },
         );
-        assert.include(first.text, message.text);
+        assert.equal(first.text.split(message.text).length, 2);
+        assert.include(first.text, "<task>\nfirst\n</task>");
+        rows.push(
+          makeMessage({
+            ...agentMessage,
+            id: MessageId.make("message:delegation"),
+            threadId: target,
+            text: first.text,
+            context: first.context,
+          }),
+        );
         const linked: McpInvocationScope = {
           ...scope,
           thread: undefined,
@@ -8693,6 +8735,22 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
         assert.deepEqual(custom.outputSchema, explicit);
         const received = yield* DelegationEnvelope.receive(linked, remote.peerEnvelope!);
         assert.deepEqual(received.context, remote.context);
+        const resumed = yield* envelopes.prepare(
+          linked,
+          { threadId: target, message: remote.text, peerEnvelope: remote.peerEnvelope },
+          { threadId: target },
+        );
+        assert.equal(
+          resumed.text,
+          "<user_request>\n**exact**\n</user_request>\n\n<task>\nfollow\n</task>",
+        );
+        assert.equal(resumed.context?.delegation?.role, "implementation");
+        const taskSection = resumed.context?.delegation?.sections.at(-1);
+        assert.isDefined(taskSection);
+        assert.equal(
+          resumed.text.slice(taskSection.start, taskSection.end),
+          "<task>\nfollow\n</task>",
+        );
         assert.isTrue(
           Result.isFailure(
             yield* Effect.result(DelegationEnvelope.receive(scope, remote.peerEnvelope!)),

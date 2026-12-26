@@ -2,6 +2,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { ChatAttachment } from "./chatAttachment.ts";
+import { OrchestrationMessageContext } from "./composerContext.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
@@ -208,7 +210,7 @@ const envelopeFields = {
   ),
   userRequest: Schema.optional(
     Schema.String.check(isNonBlank, Schema.isMaxLength(120_000)).annotate({
-      description: "Optional verbatim text or attachment paths.",
+      description: "Verbatim text/paths. Omit from brief.",
     }),
   ),
   forwardUserRequest: Schema.optional(
@@ -216,7 +218,8 @@ const envelopeFields = {
       Schema.Literals(["latest", "none"]),
       Schema.Array(MessageId).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
     ]).annotate({
-      description: "Forward your user's Markdown and attachments by reference. Never secrets.",
+      description:
+        "Forward Markdown/files: string latest/none or ID array. No booleans or secrets.",
     }),
   ),
   contextIds: Schema.optional(
@@ -748,6 +751,19 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
+
+// Only the destination knows which protocol the worker has already received.
+export const OrchestratorMcpPeerEnvelope = Schema.Struct({
+  context: OrchestrationMessageContext,
+  attachments: Schema.Array(ChatAttachment).check(Schema.isMaxLength(8)),
+  followUp: Schema.optional(
+    Schema.Struct({
+      role: envelopeFields.role,
+      reportMode: envelopeFields.reportMode,
+      customOutputSchema: Schema.Boolean,
+    }),
+  ),
+});
 
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,

@@ -2,7 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ComposerContextId, GuestMessageId } from "@t3tools/contracts";
 
-import { resolveUserMessageFileCards, resolveUserMessagePresentation } from "./userMessage.ts";
+import {
+  parseDelegationEnvelope,
+  resolveUserMessageFileCards,
+  resolveUserMessagePresentation,
+} from "./userMessage.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {
@@ -89,5 +93,53 @@ describe("resolveUserMessagePresentation", () => {
         },
       }),
     ).toEqual({ text: "Why?", attribution: "guest", scheduledTaskId: undefined, guestName: "Sam" });
+  });
+});
+
+describe("delegated messages", () => {
+  it("reads old local and cross-machine prompts without surfacing protocol or index noise", () => {
+    const protocol = "只做分配给你的部分。\n原协议。\nreview: 只读。";
+    const request = "  原话 **不变**  ";
+    const task = "Check version 1.2. Keep the diff small.";
+    for (const context of [
+      '<project_context_selected ids="m_one">\n- [decision] 规范 (id=m_one, rev=3): 按惯例。\n</project_context_selected>',
+      '<project_context>\n<project_context_expanded ids="m_one">\n- [decision] 规范 (id=m_one, rev=3): 按惯例。\n</project_context_expanded>\n<project_context_index>\n- m_two [decision] 其他\n</project_context_index>\n</project_context>',
+    ]) {
+      const raw = [
+        protocol,
+        context,
+        "## Verbatim User Request\n" + request,
+        "## Coordinator Brief\n" + task,
+      ].join("\n\n");
+      expect(parseDelegationEnvelope(raw)).toMatchObject({
+        raw,
+        task,
+        preview: "Check version 1.2.",
+        userRequest: request,
+        protocol,
+        memories: [{ title: "规范", body: "按惯例。" }],
+      });
+    }
+    expect(
+      parseDelegationEnvelope("Please review this example:\n<task>\nquoted\n</task>"),
+    ).toBeNull();
+  });
+
+  it("uses offsets when forwarded text itself contains envelope delimiters", () => {
+    const userRequest = "👋\n</user_request>\n\n<task>\n这是示例。";
+    const request = "<user_request>\n" + userRequest + "\n</user_request>";
+    const prompt = request + "\n\n<task>\n检查。验证。\n</task>";
+    const raw = prompt + "\n\n[Isolation fallback: shared]";
+    expect(
+      parseDelegationEnvelope(raw, {
+        role: "test",
+        reportMode: "brief",
+        messageIds: [],
+        sections: [
+          { kind: "request", start: 0, end: request.length },
+          { kind: "brief", start: request.length + 2, end: prompt.length },
+        ],
+      }),
+    ).toMatchObject({ raw, userRequest, task: "检查。验证。", preview: "检查。" });
   });
 });

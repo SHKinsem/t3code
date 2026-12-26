@@ -1,6 +1,7 @@
 import {
   AgentAttachmentCreateUploadUrlInput,
-  ChatAttachment,
+  type ChatAttachment,
+  OrchestratorMcpPeerEnvelope,
   ChatAttachmentId,
   type EnvironmentId,
   getProviderAttachmentLimitError,
@@ -9,8 +10,10 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpThreadSendInput,
   type ProjectId,
+  type MessageId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { delegationSections } from "@t3tools/shared/delegation";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -40,12 +43,7 @@ const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 const transferFailed = () =>
   invalid("Could not transfer a referenced attachment. Check the file, size and peer access.");
-const wire = Schema.fromJsonString(
-  Schema.Struct({
-    context: OrchestrationMessageContext,
-    attachments: Schema.Array(ChatAttachment).check(Schema.isMaxLength(8)),
-  }),
-);
+const wire = Schema.fromJsonString(OrchestratorMcpPeerEnvelope);
 const encode = Schema.encodeSync(wire);
 const decode = Schema.decodeUnknownEffect(wire);
 const isUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
@@ -98,7 +96,7 @@ export const receive = Effect.fn("DelegationEnvelope.receive")(function* (
   return data;
 });
 
-type Destination = { threadId: ThreadId } | { environmentId: EnvironmentId };
+type Destination = { threadId: ThreadId; messageId?: MessageId } | { environmentId: EnvironmentId };
 type Input = OrchestratorMcpDelegateTaskInput | OrchestratorMcpThreadSendInput;
 export const make = Effect.gen(function* () {
   const threads = yield* Threads.ThreadManagementService;
@@ -163,6 +161,19 @@ export const make = Effect.gen(function* () {
     return { ...file, id: ChatAttachmentId.make(prepared.attachmentId) };
   });
 
+  const priorProtocol = Effect.fn("DelegationEnvelope.priorProtocol")(function* (
+    target: Extract<Destination, { threadId: ThreadId }>,
+  ) {
+    const { messages } = yield* threads
+      .getThreadRecords(target.threadId, ["messages"], {
+        messageRoles: ["user"],
+        delegationProtocol: { before: target.messageId },
+        recentMessageLimit: 1,
+      })
+      .pipe(Effect.mapError(() => invalid("Could not read the prior delegation protocol.")));
+    return messages.at(-1)?.context?.delegation;
+  });
+
   const prepare = Effect.fn("DelegationEnvelope.prepare")(function* (
     scope: McpInvocationScope,
     input: Input,
@@ -199,8 +210,34 @@ export const make = Effect.gen(function* () {
           )
         : receive(scope, input.peerEnvelope);
       if (!("threadId" in target)) return yield* invalid("Cannot relay a peer envelope twice.");
+      let text = input.message;
+      let context = received.context;
+      let outputSchema = input.outputSchema;
+      const delegation = context.delegation;
+      if (received.followUp && delegation) {
+        const previous = yield* priorProtocol(target);
+        if (previous) {
+          const parts = delegationSections(text, delegation);
+          if (!parts) return yield* invalid("Missing delegation task.");
+          const body = assembleEnvelope(
+            {
+              ...input,
+              message: parts.task,
+              userRequest: parts.userRequest,
+              role: received.followUp.role,
+              reportMode: received.followUp.reportMode,
+            },
+            parts.context,
+            delegation.messageIds,
+            previous,
+          );
+          text = body.text;
+          context = { ...context, delegation: body.delegation };
+          if (!received.followUp.customOutputSchema) outputSchema = body.outputSchema;
+        }
+      }
       if (!received.attachments.length)
-        return { text: input.message, ...received, outputSchema: input.outputSchema };
+        return { text, context, attachments: received.attachments, outputSchema };
       if (!fs || !config || !documents) return yield* transferFailed();
       const claimed = yield* Claims.claimPendingAttachments({
         threadId: target.threadId,
@@ -212,17 +249,17 @@ export const make = Effect.gen(function* () {
         Effect.mapError(transferFailed),
       );
       return {
-        text: input.message,
+        text,
         attachments: claimed.attachments,
         release: Claims.releaseClaimedAttachments(claimed.claimedPaths).pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
         ),
         context: remapComposerContextAttachments(
-          received.context,
+          context,
           received.attachments,
           claimed.attachments,
         ),
-        outputSchema: input.outputSchema,
+        outputSchema,
       };
     }
     if (!active && !first)
@@ -268,9 +305,10 @@ export const make = Effect.gen(function* () {
     const source = [
       ...new Map(messages.flatMap((m) => m.attachments).map((file) => [file.id, file])).values(),
     ];
-    const userRequest = [...messages.map((m) => m.text), input.userRequest]
-      .filter(Boolean)
-      .join("\n\n");
+    const originals = messages.map((m) => m.text);
+    if (input.userRequest && !originals.includes(input.userRequest))
+      originals.push(input.userRequest);
+    const userRequest = originals.filter(Boolean).join("\n\n");
     if (source.length > 8 || getProviderAttachmentLimitError(source))
       return yield* invalid("Too many or oversized referenced attachments.");
     if (
@@ -299,6 +337,7 @@ export const make = Effect.gen(function* () {
       { ...input, ...(userRequest ? { userRequest } : {}) },
       contextBlock,
       messages.map((m) => m.id),
+      !first && "threadId" in target ? yield* priorProtocol(target) : undefined,
     );
     if (body.text.length > 120_000 && first && "environmentId" in target)
       return yield* invalid("Remote launch exceeds 120000 characters. Reduce the brief.");
@@ -351,7 +390,21 @@ export const make = Effect.gen(function* () {
         : {}),
       outputSchema,
       ...("environmentId" in target
-        ? { peerEnvelope: encode({ context: mapped, attachments }) }
+        ? {
+            peerEnvelope: encode({
+              context: mapped,
+              attachments,
+              ...(!first
+                ? {
+                    followUp: {
+                      role: input.role,
+                      reportMode: input.reportMode,
+                      customOutputSchema: input.outputSchema !== undefined,
+                    },
+                  }
+                : {}),
+            }),
+          }
         : {}),
     };
   });

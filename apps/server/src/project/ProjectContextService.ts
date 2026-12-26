@@ -2118,7 +2118,14 @@ const make = Effect.gen(function* () {
       return formatSelectedProjectContextForPrompt({
         memories: items.memories,
         libraryItems: items.libraryItems,
-        tagName: "project_context_selected",
+        fullDisplayIds: findLegacyShortIdCollisions([
+          ...allMemories.map((entry) => entry.id),
+          ...(items.libraryItems.length
+            ? (yield* listLibraryItems({ projectId: input.projectId, includeArchived: true })).map(
+                (item) => item.id,
+              )
+            : []),
+        ]),
       }).text;
     });
 

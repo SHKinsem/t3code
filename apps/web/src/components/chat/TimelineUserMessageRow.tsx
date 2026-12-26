@@ -17,6 +17,8 @@ import {
 } from "@t3tools/contracts";
 import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import {
+  delegationLabels,
+  parseDelegationEnvelope,
   resolveUserMessageDelivery,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
@@ -708,6 +710,10 @@ function UserTimelineRow({
   const author = userMessage.attribution === "t3code" ? "T3 Code" : ownerAuthor;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
+  const envelope = folded
+    ? parseDelegationEnvelope(row.message.text, row.message.context?.delegation)
+    : null;
+  const [raw, setRaw] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const canOpenThreads = use(SideThreadsOpenContext);
@@ -716,7 +722,10 @@ function UserTimelineRow({
     sender?.title?.trim();
   const senderLabel =
     senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
-  const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
+  const resolvedContext = resolveUserMessageContext({
+    ...row.message,
+    text: envelope?.task ?? userMessage.text,
+  });
   const body = splitUserMessageFileQuotes(resolvedContext.text, resolvedContext.records);
   const annotationImages = new Map(
     resolvedContext.records.flatMap((candidate) => {
@@ -831,10 +840,12 @@ function UserTimelineRow({
   const promptLink = promptLinkFor(plainText);
   const foldSummary = folded
     ? composerFileLinksToPlainText(
-        plainText
-          .split(/\r?\n/)
-          .find((line) => line.trim().length > 0)
-          ?.trim() ?? "",
+        envelope?.preview ??
+          plainText
+            .split(/\r?\n/)
+            .find((line) => line.trim().length > 0)
+            ?.trim() ??
+          "",
       ).trim()
     : "";
   const mediaCopyRecords = mediaOnly
@@ -1109,7 +1120,7 @@ function UserTimelineRow({
         )}
         {copyText && (
           <MessageCopyButton
-            text={contextClipboardFragment ? copyText : plainText}
+            text={raw && envelope ? envelope.raw : contextClipboardFragment ? copyText : plainText}
             {...(contextClipboardFragment
               ? {
                   extraFlavors: {
@@ -1209,19 +1220,41 @@ function UserTimelineRow({
           </MessageAuthorHeading>
         )}
         {folded ? (
-          <FoldedMessageHeader
-            icon={MessagesSquareIcon}
-            label={senderLabel}
-            fitLabel={!senderTitle}
-            summary={foldSummary}
-            expanded={expanded}
-            onToggle={() => setExpanded((value) => !value)}
-            onOpenLabel={
-              senderRef !== null && canOpenThreads
-                ? () => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)
-                : undefined
-            }
-          />
+          <div className="flex min-w-0 items-center">
+            <div className="relative min-w-0 flex-1">
+              <FoldedMessageHeader
+                icon={MessagesSquareIcon}
+                label={senderLabel}
+                fitLabel={!senderTitle}
+                summary={foldSummary}
+                expanded={expanded}
+                onToggle={() => setExpanded((value) => !value)}
+                onOpenLabel={
+                  senderRef !== null && canOpenThreads
+                    ? () => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)
+                    : undefined
+                }
+              />
+            </div>
+            {envelope ? (
+              <div className="relative flex shrink-0 items-center pe-2">
+                {[false, true].map((showRaw) => (
+                  <Button
+                    key={String(showRaw)}
+                    size="xs"
+                    variant={showRaw === raw ? "ghost" : "ghost-muted"}
+                    aria-pressed={showRaw === raw}
+                    onClick={() => {
+                      setRaw(showRaw);
+                      setExpanded(true);
+                    }}
+                  >
+                    {m(showRaw ? delegationLabels.raw : delegationLabels.reading)}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+          </div>
         ) : null}
         {/* Find reads the DOM, so a folded message stays mounted but hidden while find is open. */}
         {!folded || expanded || ctx.findActive ? (
@@ -1356,7 +1389,11 @@ function UserTimelineRow({
                   ))}
                 </div>
               ) : null}
-              {fileCardsOnly || audioOnly ? null : (
+              {envelope && raw ? (
+                <pre className="whitespace-pre-wrap text-sm wrap-anywhere" dir="ltr">
+                  {envelope.raw}
+                </pre>
+              ) : fileCardsOnly || audioOnly ? null : (
                 <div onCopyCapture={onBodyCopyCapture}>
                   <CollapsibleUserMessageBody
                     text={body.text}
@@ -1366,6 +1403,16 @@ function UserTimelineRow({
                     markdownCwd={ctx.markdownCwd}
                     collapsible={!folded}
                   />
+                  {envelope?.details.map(({ label, text }) => (
+                    <details key={label} className="mt-1 text-sm">
+                      <summary className="cursor-pointer py-1 text-xs text-muted-foreground hover:text-foreground">
+                        {m(label)}
+                      </summary>
+                      <div dir={textDirection(text)} className="whitespace-pre-wrap wrap-anywhere">
+                        {text}
+                      </div>
+                    </details>
+                  ))}
                 </div>
               )}
             </div>

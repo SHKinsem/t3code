@@ -14,6 +14,8 @@ import {
   subagentThreadTarget,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
+  delegationLabels,
+  parseDelegationEnvelope,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
@@ -726,6 +728,9 @@ const UserMessage = memo(function UserMessage(props: {
     message.projectedItem?.item.type === "user_message"
       ? message.projectedItem.item.modelSwitch
       : undefined;
+  const [expanded, setExpanded] = useState(false);
+  const [raw, setRaw] = useState(false);
+  const [openDetails, setOpenDetails] = useState<Record<string, boolean>>({});
   if (isThreadMoveMessage(message)) {
     return (
       <View>
@@ -745,9 +750,17 @@ const UserMessage = memo(function UserMessage(props: {
     );
   }
   const presentation = resolveUserMessagePresentation(message);
+  const envelope =
+    presentation.attribution === "agent"
+      ? parseDelegationEnvelope(message.text, message.context?.delegation)
+      : null;
   const body = splitUserMessageFileQuotes(
     withSecretNames(
-      withoutVoiceReferences(presentation.text, message.context, message.attachments ?? []),
+      withoutVoiceReferences(
+        envelope?.task ?? presentation.text,
+        message.context,
+        message.attachments ?? [],
+      ),
     ),
     message.context?.records,
   );
@@ -829,6 +842,35 @@ const UserMessage = memo(function UserMessage(props: {
             style={voiceOnly ? undefined : styles.userBubble}
           >
             {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
+            {envelope ? (
+              <View layout={ASSISTANT_META_LAYOUT}>
+                <Pressable
+                  onPress={() => setExpanded(!expanded)}
+                  layout={{ ...ASSISTANT_META_LAYOUT, flex: 1, minHeight: 28 }}
+                >
+                  <Text
+                    fontSize={14}
+                    color={theme.userBubbleForeground}
+                    numberOfLines={1}
+                    layout={FLEX_ONE_MIN_ZERO}
+                  >
+                    {envelope.preview}
+                  </Text>
+                  <Chevron expanded={expanded} collapsed="down" size={11} />
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setRaw(!raw);
+                    setExpanded(true);
+                  }}
+                  layout={{ padding: 6 }}
+                >
+                  <Text fontSize={12} color={theme.userBubbleForegroundMuted}>
+                    {m(raw ? delegationLabels.reading : delegationLabels.raw)}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
             {props.entry.pendingFileLabel ? (
               <Text
                 layout={{ width: Math.min(FILE_CARD_WIDTH, mediaWidth - 28) }}
@@ -859,19 +901,48 @@ const UserMessage = memo(function UserMessage(props: {
                 <VoiceMessage duration={voiceMessageDuration(recording)!} />
               </Pressable>
             ))}
-            <UserMessageBubbleContent
-              threadRef={threadRef}
-              citations={citations}
-              bubbleAttachments={bubbleAttachments}
-              inlineAttachmentIds={inlineAttachmentIds}
-              bubbleViews={bubbleViews}
-              mediaWidth={mediaWidth}
-              markdown={markdown}
-              text={text}
-              shown={shown}
-              quotes={body.quotes}
-              reply={message.projectedItem}
-            />
+            {!envelope || expanded ? (
+              <>
+                <UserMessageBubbleContent
+                  threadRef={threadRef}
+                  citations={raw ? [] : citations}
+                  bubbleAttachments={bubbleAttachments}
+                  inlineAttachmentIds={inlineAttachmentIds}
+                  bubbleViews={bubbleViews}
+                  mediaWidth={mediaWidth}
+                  markdown={raw ? null : markdown}
+                  text={raw ? message.text : text}
+                  shown={raw ? message.text : shown}
+                  quotes={raw ? [] : body.quotes}
+                  reply={message.projectedItem}
+                />
+                {!raw &&
+                  envelope?.details.map(({ label, text: detail }) => (
+                    <View key={label}>
+                      <Pressable
+                        layout={{ ...ASSISTANT_META_LAYOUT, minHeight: 30 }}
+                        onPress={() =>
+                          setOpenDetails((current) => ({ ...current, [label]: !current[label] }))
+                        }
+                      >
+                        <Chevron
+                          expanded={openDetails[label] ?? false}
+                          collapsed="down"
+                          size={11}
+                        />
+                        <Text fontSize={12} color={theme.userBubbleForegroundMuted}>
+                          {m(label)}
+                        </Text>
+                      </Pressable>
+                      {openDetails[label] ? (
+                        <Text fontSize={14} color={theme.userBubbleForeground}>
+                          {detail}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ))}
+              </>
+            ) : null}
           </View>
         ) : null}
         {modelSwitch ? (
@@ -884,7 +955,7 @@ const UserMessage = memo(function UserMessage(props: {
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
           </Text>
-          {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
+          {copied.trim().length > 0 ? <CopyButton text={raw ? message.text : copied} /> : null}
         </View>
       </View>
     </View>
@@ -2032,7 +2103,7 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
           />
         );
       }
-      return <UserMessage entry={entry} />;
+      return <UserMessage key={entry.message.id} entry={entry} />;
     case "run-fold":
       return (
         <RunFold
