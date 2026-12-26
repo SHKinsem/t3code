@@ -20683,6 +20683,77 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
   });
+  // Recovery can beat the live run reaction. Commit the repair under the child lock
+  // before either path takes the parent lock to settle the task.
+  const dispatchStrictReportRepairUnlocked = Effect.fn(
+    "Orchestrator.dispatchStrictReportRepairUnlocked",
+  )(
+    function* (threadId: ThreadId, run: OrchestrationV2Run) {
+      if (
+        run.status !== "completed" ||
+        run.outputSchema?.title !== "T3 strict report" ||
+        run.reportRepairOfRunId !== undefined ||
+        run.output ||
+        (yield* awaitsCheckpointCapture(run)) ||
+        (yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
+      )
+        return;
+      const current = yield* projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
+        messageIds: [run.userMessageId],
+        latestRunLimit: 1,
+      });
+      if (
+        current.thread.archivedAt ||
+        current.thread.deletedAt ||
+        !needsReportRepair(run, current.runs, current.messages[0])
+      )
+        return;
+      yield* dispatchWithReceiptEffect({
+        type: "message.dispatch",
+        commandId: CommandId.make(`command:strict-report:${run.id}`),
+        threadId,
+        messageId: MessageId.make(`message:strict-report:${run.id}`),
+        text: "请用 t3_submit_output 补交本轮结构化结果，无需重做任务。",
+        outputSchema: run.outputSchema,
+        reportRepair: {
+          runId: run.id,
+          delegatedTaskId:
+            run.delegatedTaskId ??
+            (current.thread.lineage.relationshipToParent === "subagent" &&
+            current.thread.forkedFrom?.type === "node"
+              ? current.thread.forkedFrom.nodeId
+              : undefined),
+        },
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: threadId,
+        dispatchMode: { type: "queue_after_active" },
+      });
+    },
+    (effect, threadId, run) =>
+      effect.pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Strict report repair unavailable, retaining text.", {
+            threadId,
+            runId: run.id,
+          }),
+        ),
+      ),
+  );
+
+  const recoverStrictReportRepairUnlocked = Effect.fn(
+    "Orchestrator.recoverStrictReportRepairUnlocked",
+  )(function* (threadId: ThreadId, completedRunId?: RunId) {
+    // A newer run rules out repairing any earlier terminal run.
+    const run =
+      completedRunId === undefined
+        ? (yield* projectionStore.getThreadRecords(threadId, ["runs"], { latestRunLimit: 1 }))
+            .runs[0]
+        : yield* projectionStore.getRun(threadId, completedRunId);
+    if (run !== undefined) yield* dispatchStrictReportRepairUnlocked(threadId, run);
+  });
+
   const activated = (yield* ServerActivation) ?? Effect.void;
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
@@ -20703,57 +20774,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // Startup recovery ends by cancelling every unsettled provider start, so a queued run
         // promoted before that would never start.
         yield* activated;
-        // A repair owes the same schema, but never schedules another repair.
-        if (
-          run.status === "completed" &&
-          run.outputSchema?.title === "T3 strict report" &&
-          run.reportRepairOfRunId === undefined &&
-          !run.output
-        ) {
-          yield* threadDispatch
-            .withLock(
-              threadId,
-              Effect.gen(function* () {
-                const current = yield* projectionStore.getThreadRecords(
-                  threadId,
-                  ["runs", "messages"],
-                  { messageIds: [run.userMessageId] },
-                );
-                if (
-                  current.thread.archivedAt ||
-                  current.thread.deletedAt ||
-                  !needsReportRepair(run, current.runs, current.messages[0])
-                )
-                  return;
-                yield* dispatchWithReceiptEffect({
-                  type: "message.dispatch",
-                  commandId: CommandId.make(`command:strict-report:${run.id}`),
-                  threadId,
-                  messageId: MessageId.make(`message:strict-report:${run.id}`),
-                  text: "请用 t3_submit_output 补交本轮结构化结果，无需重做任务。",
-                  outputSchema: run.outputSchema,
-                  reportRepair: {
-                    runId: run.id,
-                    delegatedTaskId:
-                      run.delegatedTaskId ??
-                      (current.thread.lineage.relationshipToParent === "subagent" &&
-                      current.thread.forkedFrom?.type === "node"
-                        ? current.thread.forkedFrom.nodeId
-                        : undefined),
-                  },
-                  attachments: [],
-                  createdBy: "agent",
-                  creationSource: "server",
-                  senderThreadId: threadId,
-                  dispatchMode: { type: "queue_after_active" },
-                });
-              }),
-            )
-            .pipe(
-              Effect.catch(() =>
-                Effect.logWarning("Strict report repair unavailable, retaining text."),
-              ),
-            );
+        if (run.outputSchema !== undefined) {
+          yield* threadDispatch.withLock(
+            threadId,
+            dispatchStrictReportRepairUnlocked(threadId, run),
+          );
         }
         if (run.restartContinuationOfRunId !== undefined) {
           // Before the parent hears of the failure: a pending continuation keeps the task open.
@@ -21056,6 +21081,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               const thread = yield* projectionStore.getThreadShell(threadId);
               const parentThreadId = thread?.lineage.parentThreadId;
               if (parentThreadId === undefined || parentThreadId === null) return;
+              yield* threadDispatch.withLock(threadId, recoverStrictReportRepairUnlocked(threadId));
               yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(threadId));
             }).pipe(
               Effect.catchCause((cause) =>
@@ -21189,21 +21215,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       options?: { readonly sourceRunId?: RunId; readonly completedRunId?: RunId },
     ) {
       const completedRunId = options?.completedRunId;
-      if (completedRunId !== undefined) {
-        yield* threadDispatch.withLock(
-          threadId,
-          Effect.gen(function* () {
-            const message = yield* projectionStore.getRunMessage(threadId, completedRunId);
-            if (message?.delegatedCompletion === undefined) return;
-            // A prior attempt may have committed the next generation before offering its wake.
-            yield* offerDelegatedCompletionDelivery(
-              threadId,
-              message.delegatedCompletion.parentRunId,
-            );
-            yield* finalizeDelegatedCompletionDelivery(threadId, completedRunId);
-          }),
-        );
-      }
+      yield* threadDispatch.withLock(
+        threadId,
+        Effect.gen(function* () {
+          yield* recoverStrictReportRepairUnlocked(threadId, completedRunId);
+          if (completedRunId === undefined) return;
+          const message = yield* projectionStore.getRunMessage(threadId, completedRunId);
+          if (message?.delegatedCompletion === undefined) return;
+          // A prior attempt may have committed the next generation before offering its wake.
+          yield* offerDelegatedCompletionDelivery(
+            threadId,
+            message.delegatedCompletion.parentRunId,
+          );
+          yield* finalizeDelegatedCompletionDelivery(threadId, completedRunId);
+        }),
+      );
       const sourceRunId = options?.sourceRunId;
       if (sourceRunId !== undefined) {
         // A continuation that made no run leaves no retry to take over its source's restart load.

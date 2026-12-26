@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it, vi } from "@effect/vitest";
 import {
+  CheckpointId,
   CommandId,
   EnvironmentId,
   EventId,
@@ -33,6 +34,7 @@ import { assembleEnvelope } from "../mcp/delegatedTaskModes.ts";
 import * as ThreadShortRefs from "../mcp/ThreadShortRefs.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   ThreadWorktreeRestore,
@@ -367,11 +369,13 @@ it.effect.each([
   }).pipe(Effect.provide(layer));
 });
 
-it.effect.each(["submitted", "omitted", "failed"] as const)(
+it.effect.each(["submitted", "omitted", "failed", "checkpoint", "restart"] as const)(
   "settles a strict child only after its single repair (%s)",
-  (result) =>
-    Effect.gen(function* () {
-      const submitted = result === "submitted";
+  (result) => {
+    const recovery = result === "checkpoint" || result === "restart";
+    const activated = Deferred.makeUnsafe<void>();
+    return Effect.gen(function* () {
+      const submitted = result === "submitted" || recovery;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const sink = yield* EventSink.EventSinkV2;
       const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -452,12 +456,25 @@ it.effect.each(["submitted", "omitted", "failed"] as const)(
           ),
           runEvent("strict:first-done", "run.updated", {
             ...first,
+            checkpointId: recovery ? CheckpointId.make("strict:checkpoint") : null,
             status: "completed",
             startedAt: now,
             completedAt: now,
           }),
         ],
       });
+      if (recovery) {
+        // Keep the live run reaction parked until recovery has handled the captured run.
+        const recover =
+          result === "checkpoint"
+            ? orchestrator.recoverDelegatedTask(threadId, { completedRunId: first.id })
+            : orchestrator.recoverDelegatedTasks;
+        yield* recover;
+        expect((yield* parentTask).result).toBeNull();
+        expect((yield* child).runs).toHaveLength(2);
+        yield* recover;
+        yield* Deferred.succeed(activated, undefined);
+      }
       yield* TestClock.adjust("1 millis");
       const repair = (yield* child).runs[1]!;
       expect(repair).toMatchObject({ reportRepairOfRunId: first.id, delegatedTaskId: task.id });
@@ -518,7 +535,11 @@ it.effect.each(["submitted", "omitted", "failed"] as const)(
       expect(links.get(task.id)).toMatch(/^t3:\/\/[a-z0-9]{6,8}$/u);
       expect(wake).toContain(links.get(task.id));
       expect(wake).toContain(submitted ? "OK\nReady" : "[未收到结构化报告]");
-    }).pipe(Effect.provide(Layer.merge(makeLayer(), SqlitePersistence.layerMemory))),
+    }).pipe(
+      Effect.provide(Layer.merge(makeLayer(), SqlitePersistence.layerMemory)),
+      Effect.provideService(ServerActivation, recovery ? Deferred.await(activated) : Effect.void),
+    );
+  },
 );
 
 it.effect(
