@@ -568,6 +568,14 @@ const seedLaptopThreads = Layer.effectDiscard(
  */
 const makeLaptop = Effect.gen(function* () {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+  // These fixture projects have no repository identity. Configure the explicit pairing.
+  yield* Context.get(linking, ServerSettings.ServerSettingsService).updateSettings({
+    projectSettingsOverrides: {
+      [ProjectId.make("project:mcp-test")]: {
+        defaultDelegateEnvironment: { environmentId: box.environmentId, projectId: boxProject },
+      },
+    },
+  });
   const layerLaptopCore = layerOrchestrationCore("peer-forwarding-laptop").pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -1315,7 +1323,10 @@ it.effect(
         expect(read.isError).toBe(false);
         expect(ensured).toMatchObject({ woke: true, link: { environmentId: box.environmentId } });
         expect((yield* Ref.get(seen)).sends).toHaveLength(1);
-        expect((yield* Ref.get(seen)).reads).toHaveLength(1);
+        // The send verifies the target project before passing the message to the box.
+        const reads = (yield* Ref.get(seen)).reads;
+        expect(reads.filter((r) => r.limit === 1)).toHaveLength(1);
+        expect(reads.filter((r) => r.limit === 10)).toHaveLength(1);
         expect(yield* Ref.get(wakeCount)).toBe(1);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),

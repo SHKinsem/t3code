@@ -44,6 +44,7 @@ import {
   type Caller,
   loadCaller,
   readCaller,
+  peerProjectDenied,
   unavailable,
 } from "./threadAccess.ts";
 
@@ -86,7 +87,7 @@ let beforeForwardingOf: <Handler>(
 type Forwarded<P, A, E, R> = (
   params: P,
   environmentId: EnvironmentId,
-  result: A,
+  forward: (input: P) => Effect.Effect<A, OrchestratorMcpFailure>,
 ) => Effect.Effect<A, E, R>;
 let forwardedOf: <Handler>(
   declaration: Declaration<Handler>,
@@ -266,6 +267,8 @@ export const writesThreads = <P, A, E, R>(
             .getThreadShell(threadId)
             .pipe(Effect.mapError(unavailable));
           if (target !== null && target.deletedAt === null) {
+            if (caller.caller && caller.caller.projectId !== target.projectId)
+              return yield* peerProjectDenied;
             yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
             yield* assertSameLink(caller, target);
           }
@@ -376,6 +379,14 @@ export const beforeForwarding = <P, A, E, R, E2, R2>(
   );
 
 export const afterForwarding = <P, A, E, R, E2, R2>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+  after: (params: P, environmentId: EnvironmentId, result: A) => Effect.Effect<A, E2, R2>,
+) =>
+  aroundForwarding(declaration, (params, env, forward) =>
+    forward(params).pipe(Effect.flatMap((result) => after(params, env, result))),
+  );
+
+export const aroundForwarding = <P, A, E, R, E2, R2>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   forwarded: Forwarded<P, A, E2, R2>,
 ) =>
@@ -535,17 +546,20 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         const prepared =
           (before === undefined ? undefined : yield* before(params, target)) ?? params;
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const result = yield* forwarding.value.call(
-          scope,
-          tool,
-          target,
-          {
-            ...prepared,
-            environmentId,
-          },
-          { wakeIfUnreachable: !PeerForwarding.isPassiveProbeTool(tool.name) },
-        );
-        return forwarded === undefined ? result : yield* forwarded(prepared, target, result);
+        const forward = (input: object) =>
+          forwarding.value.call(
+            scope,
+            tool,
+            target,
+            {
+              ...input,
+              environmentId,
+            },
+            { wakeIfUnreachable: !PeerForwarding.isPassiveProbeTool(tool.name) },
+          );
+        return forwarded === undefined
+          ? yield* forward(prepared)
+          : yield* forwarded(prepared, target, forward);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.

@@ -41,6 +41,12 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   [`TaskFolders`](../../apps/server/src/workspace/TaskFolders.ts) at every run.
 - **Namespace idempotency keys.** All callers on the linking side share one session on the receiving
   side, so idempotency keys must be hashed with the caller's namespace before forwarding.
+- **The caller owns the return path.** Links can be one-way. A thread that hands work to a
+  peer follows the accepted run over its own link. The original Coordinator can collect silent
+  updates and paused-channel decisions over its delegation link even after the task settles.
+  Treating a sibling message as a parent follow-up would wake the wrong thread. Requiring the
+  worker to open a reverse link would also break the origin fence. See
+  [peer handoffs](../../apps/server/src/peer/PeerHandoffs.ts).
 - **Clients read linked threads as standard thread streams.**
   [`PeerThreadRelay`](../../apps/server/src/peer/PeerThreadRelay.ts) proxies the same stream format
   read-only so there is no second transcript schema to maintain.

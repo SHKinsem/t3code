@@ -97,6 +97,7 @@ const resultTools = new Set([
   "task_status",
   "create_threads",
   "t3_thread_launch",
+  "t3_peer_channel",
   "t3_thread_send",
   "t3_thread_list",
   "t3_thread_read",

@@ -292,6 +292,7 @@ import {
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { isCoordinatorThread } from "./CoordinatorRollover.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -1067,6 +1068,8 @@ function threadCreateInitialMessage(
 function mayStartSubagentFollowup(
   command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
 ): boolean {
+  if (command.linkedSender !== undefined || command.commandId.startsWith("server:peer:"))
+    return false;
   if (command.scheduledTaskId !== undefined || command.restartContinuationOfRunId !== undefined)
     return false;
   if (isCompactionCommandMessage({ role: "user", ...command })) return false;
@@ -12301,8 +12304,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (!startsAttempt) return;
     const child = yield* projectionStore.getThread(command.threadId);
     const parentThreadId = child.lineage.parentThreadId;
-    // Any thread's send, a sibling's included, is work the parent waits on; a run the child
-    // queues for itself continues its current task instead.
+    // A peer follows its own run. Only the parent may start a follow-up on its task.
+    if (command.senderThreadId !== undefined && command.senderThreadId !== parentThreadId) return;
     if (
       child.lineage.relationshipToParent !== "subagent" ||
       parentThreadId === null ||
@@ -12356,6 +12359,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ],
       })
       .pipe(mapDispatchError(command));
+    // A direct user conversation is delivered to the Coordinator silently on its next turn.
+    if (
+      command.createdBy === "user" &&
+      isCoordinatorThread(
+        parent.thread,
+        (yield* serverSettings.getSettings.pipe(Effect.orDie)).providerInstances[
+          parent.thread.modelSelection.instanceId
+        ]?.displayName,
+      )
+    )
+      return;
     const original = parent.subagents.find(
       (task) =>
         task.origin === "app_owned" &&

@@ -687,7 +687,7 @@ describe("withMessageSenderNote", () => {
         },
       },
       "Hi",
-      '[T3 Code: the agent in T3 thread "r" on linked environment "e" sent this message, not the user.]\n\nHi',
+      '[T3 Code: the agent in T3 thread "r" on linked environment "e" (title "x") sent this message, not the user. Reply in this turn. For a new message use t3_thread_send with that environmentId and threadId if linked.]\n\nHi',
     ],
     [
       { createdBy: "user", creationSource: "web", scheduledTaskId: ScheduledTaskId.make("s") },

@@ -36,6 +36,11 @@ import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
+export const peerProjectDenied = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message: "Direct thread access is limited to the same project.",
+});
+
 const delegatedTaskPrefix = "thread:delegated-task:";
 
 const launchHash = /^[0-9a-f]{64}$/;

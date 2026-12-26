@@ -1403,11 +1403,19 @@ export const DefaultDelegateEnvironment = Schema.Struct({
 });
 export type DefaultDelegateEnvironment = typeof DefaultDelegateEnvironment.Type;
 
+const peerRoundCount = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }));
+const PeerRounds = Schema.Struct({ warn: peerRoundCount, limit: peerRoundCount }).check(
+  Schema.makeFilter(
+    ({ warn, limit }) => warn <= limit || "Warning must be at or below the peer round limit.",
+  ),
+);
+
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
   "defaultDelegateModelSelection",
   "defaultDelegateEnvironment",
+  "peerRounds",
   "defaultRuntimeMode",
   "defaultThreadEnvMode",
   "newWorktreesStartFromOrigin",
@@ -1451,6 +1459,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultDelegateModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultDelegateEnvironment: Schema.optionalKey(Schema.NullOr(DefaultDelegateEnvironment)),
+  peerRounds: Schema.optionalKey(PeerRounds),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
@@ -1724,6 +1733,7 @@ export const ServerSettings = Schema.Struct({
   defaultDelegateEnvironment: Schema.NullOr(DefaultDelegateEnvironment).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  peerRounds: PeerRounds.pipe(Schema.withDecodingDefault(Effect.succeed({ warn: 4, limit: 6 }))),
   peerLinkWakeCommands: Schema.Record(EnvironmentId, PeerLinkWakeConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2565,6 +2575,7 @@ export const ServerSettingsPatch = Schema.Struct({
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultDelegateModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultDelegateEnvironment: Schema.optionalKey(Schema.NullOr(DefaultDelegateEnvironment)),
+  peerRounds: Schema.optionalKey(PeerRounds),
   peerLinkWakeCommands: Schema.optionalKey(
     Schema.Record(EnvironmentId, Schema.NullOr(PeerLinkWakeConfig)),
   ),
