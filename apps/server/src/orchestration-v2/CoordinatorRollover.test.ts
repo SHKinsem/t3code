@@ -1,3 +1,7 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
@@ -832,6 +836,7 @@ describe("CoordinatorRollover", () => {
     }> = [];
     let nativeThreadCounter = 0;
     let turnCounter = 0;
+    const interruptedRuns = new Set<number>();
 
     const fakeAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
       instanceId: coordInstanceId,
@@ -969,12 +974,13 @@ describe("CoordinatorRollover", () => {
                 updatedAt: now,
               },
             });
+            const status = interruptedRuns.has(turn.runOrdinal) ? "interrupted" : "completed";
             yield* Queue.offer(events, {
               type: "provider_turn.updated",
               driver: coordDriver,
               providerTurn: {
                 ...baseTurn,
-                status: "completed",
+                status,
                 completedAt: now,
               },
             });
@@ -984,7 +990,7 @@ describe("CoordinatorRollover", () => {
               providerThreadId: turn.providerThread.id,
               providerTurnId,
               runOrdinal: turn.runOrdinal,
-              status: "completed",
+              status,
               failure: null,
               threadDisposition: "reusable",
             });
@@ -1029,7 +1035,13 @@ describe("CoordinatorRollover", () => {
       ),
     );
 
-    await Effect.gen(function* () {
+    const scenario = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = path.join(yield* HostProcess.HomeDirectory, ".agents");
+      yield* fs.makeDirectory(directory);
+      const guide = path.join(directory, "GLOBAL_GUIDE.md");
+      yield* fs.writeFileString(guide, "Shared rule.\nUse long replies.");
       const sql = yield* SqlClient.SqlClient;
       const projectContext = yield* ProjectContextService.ProjectContextService;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -1056,8 +1068,8 @@ describe("CoordinatorRollover", () => {
         worktreePath: null,
       });
 
-      const dispatchAndWaitForRunCompleted = Effect.fn(
-        "CoordinatorRolloverTest.dispatchAndWaitForRunCompleted",
+      const dispatchAndWaitForTerminal = Effect.fn(
+        "CoordinatorRolloverTest.dispatchAndWaitForTerminal",
       )(function* (
         expectedRunOrdinal: number,
         command: Parameters<typeof threadManagement.dispatch>[0],
@@ -1069,6 +1081,7 @@ describe("CoordinatorRollover", () => {
               stored.event.threadId === coordThreadId &&
               stored.event.payload.ordinal === expectedRunOrdinal &&
               (stored.event.payload.status === "completed" ||
+                stored.event.payload.status === "interrupted" ||
                 stored.event.payload.status === "failed"),
           ),
           Stream.take(1),
@@ -1084,7 +1097,10 @@ describe("CoordinatorRollover", () => {
           );
         }
         const finalEvent = matched.value[0]?.event;
-        if (finalEvent?.type === "run.updated" && finalEvent.payload.status !== "completed") {
+        const expectedStatus = interruptedRuns.has(expectedRunOrdinal)
+          ? "interrupted"
+          : "completed";
+        if (finalEvent?.type === "run.updated" && finalEvent.payload.status !== expectedStatus) {
           const proj = yield* orchestrator.getThreadProjection(coordThreadId);
           throw new Error(
             `Run ${expectedRunOrdinal} ended in ${finalEvent.payload.status}: ${JSON.stringify(proj.turnItems)}`,
@@ -1095,7 +1111,7 @@ describe("CoordinatorRollover", () => {
       const actions = makeManualActions(
         orchestrator,
         Effect.succeed(DEFAULT_SERVER_SETTINGS),
-        (command) => dispatchAndWaitForRunCompleted(4, command),
+        (command) => dispatchAndWaitForTerminal(4, command),
       );
       const otherProject = ProjectId.make("project-no-coordinator");
       yield* actions.memory(otherProject, "Added", "Unrelated");
@@ -1138,7 +1154,7 @@ describe("CoordinatorRollover", () => {
         ),
       ).toEqual(["cloud", "instructions", "memory", "library", "delegate"]);
       // Turn 1: fresh Coordinator thread receives <project_context> even with zero handoffs.
-      yield* dispatchAndWaitForRunCompleted(1, {
+      yield* dispatchAndWaitForTerminal(1, {
         type: "message.dispatch",
         commandId: CommandId.make("cmd-coord-turn-1"),
         threadId: coordThreadId,
@@ -1152,6 +1168,7 @@ describe("CoordinatorRollover", () => {
       });
 
       expect(startedTurns).toHaveLength(1);
+      expect(startedTurns[0]?.text).not.toContain("<system_prompt_update>");
       expect(startedTurns[0]?.text).toContain("<project_context>");
       expect(startedTurns[0]?.text).toContain("<project_manual_actions>");
       expect(startedTurns[0]?.text).toContain("Pinned reference · Checklist");
@@ -1168,8 +1185,8 @@ describe("CoordinatorRollover", () => {
         startedTurns[0]!.text.length - "准备提交桌面端构建工作流".length,
       );
 
-      // Turn 2: same session with unchanged project context sends raw user text without resending.
-      yield* dispatchAndWaitForRunCompleted(2, {
+      yield* fs.writeFileString(guide, "Shared rule.\nKeep replies short.\nUse diagrams.");
+      yield* dispatchAndWaitForTerminal(2, {
         type: "message.dispatch",
         commandId: CommandId.make("cmd-coord-turn-2"),
         threadId: coordThreadId,
@@ -1183,8 +1200,17 @@ describe("CoordinatorRollover", () => {
       });
 
       expect(startedTurns).toHaveLength(2);
-      expect(startedTurns[1]?.text).toBe("帮我检查一下提交清单");
-      expect(startedTurns[1]?.inlineContextLength).toBeUndefined();
+      const hot = startedTurns[1]!;
+      expect(hot.text).toContain("<system_prompt_update>");
+      expect(hot.text).toContain("若与前文历史回复或旧示范冲突，一律以新规为准");
+      expect(hot.text).toContain("Keep replies short.");
+      expect(hot.text).toContain("Use diagrams.");
+      expect(hot.text).not.toContain("Shared rule.");
+      expect(hot.text).not.toContain("Use long replies.");
+      expect(
+        hot.text.endsWith("</system_prompt_update>\n\nUser message:\n帮我检查一下提交清单"),
+      ).toBe(true);
+      expect(hot.inlineContextLength).toBe(hot.text.length - "帮我检查一下提交清单".length);
       expect(startedTurns[1]?.nativeThreadId).toBe(startedTurns[0]?.nativeThreadId);
 
       // Arm manual rollover (simulating the pre-rollover rolling summary state).
@@ -1210,7 +1236,7 @@ describe("CoordinatorRollover", () => {
       `;
 
       // Turn 3: user replies "可以" -> prepareDispatchRollover sets freshContext: true & writes seed.
-      yield* dispatchAndWaitForRunCompleted(3, {
+      yield* dispatchAndWaitForTerminal(3, {
         type: "message.dispatch",
         commandId: CommandId.make("cmd-coord-turn-3"),
         threadId: coordThreadId,
@@ -1241,6 +1267,10 @@ describe("CoordinatorRollover", () => {
       expect(rolloverTurn.text).toContain(
         "需要我现在帮你把这次的新增内容提交并推送到 `origin/main`，立刻触发第一次云端出包吗？",
       );
+      expect(rolloverTurn.text.indexOf("<system_prompt_update>")).toBeGreaterThan(
+        rolloverTurn.text.indexOf("</coordinator_handoff>"),
+      );
+      expect(rolloverTurn.text).toContain("Keep replies short.");
       expect(rolloverTurn.text.endsWith("User message:\n可以")).toBe(true);
       expect(rolloverTurn.inlineContextLength).toBe(rolloverTurn.text.length - "可以".length);
       yield* actions.cloud({
@@ -1252,6 +1282,7 @@ describe("CoordinatorRollover", () => {
       expect(startedTurns).toHaveLength(3);
       expect(yield* actions.notify(coordProjectId, CommandId.make("cmd-coord-notify"))).toBe(true);
       expect(startedTurns).toHaveLength(4);
+      expect(startedTurns[3]?.text).toContain("<system_prompt_update>");
       expect(startedTurns[3]?.text).toContain("<project_manual_actions>");
       expect(startedTurns[3]?.text).toContain("added repo owner/api");
       expect(startedTurns[3]?.text).not.toContain("Pinned reference · Checklist");
@@ -1294,7 +1325,7 @@ describe("CoordinatorRollover", () => {
         ],
       });
 
-      yield* dispatchAndWaitForRunCompleted(5, {
+      yield* dispatchAndWaitForTerminal(5, {
         type: "message.dispatch",
         commandId: CommandId.make("cmd-coord-after-idle-compact"),
         threadId: coordThreadId,
@@ -1309,8 +1340,9 @@ describe("CoordinatorRollover", () => {
       expect(startedTurns).toHaveLength(5);
       expect(startedTurns[4]?.text).toContain('<project_context_reanchor reason="compaction">');
       expect(startedTurns[4]?.text).not.toContain("<project_context_index>");
+      expect(startedTurns[4]?.text).toContain("Use diagrams.");
 
-      yield* dispatchAndWaitForRunCompleted(6, {
+      yield* dispatchAndWaitForTerminal(6, {
         type: "message.dispatch",
         commandId: CommandId.make("cmd-coord-after-reanchor"),
         threadId: coordThreadId,
@@ -1324,7 +1356,42 @@ describe("CoordinatorRollover", () => {
       });
       expect(startedTurns).toHaveLength(6);
       expect(startedTurns[5]?.text).toBe("再确认一下");
-    }).pipe(Effect.provide(runtimeLayer), Effect.runPromise);
+      expect(startedTurns[5]?.inlineContextLength).toBeUndefined();
+
+      yield* fs.writeFileString(guide, "Shared rule.\nKeep replies short.\nUse tables.");
+      interruptedRuns.add(7);
+      interruptedRuns.add(9);
+      for (const ordinal of [7, 8, 9, 10]) {
+        yield* dispatchAndWaitForTerminal(ordinal, {
+          type: "message.dispatch",
+          commandId: CommandId.make(`cmd-coord-turn-${ordinal}`),
+          threadId: coordThreadId,
+          messageId: MessageId.make(`msg-coord-${ordinal}`),
+          text: `继续任务 ${ordinal}`,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const turn = startedTurns[ordinal - 1]!;
+        expect(turn.nativeThreadId).toBe(rolloverTurn.nativeThreadId);
+        if (ordinal === 7) {
+          expect(turn.text).toContain("<system_prompt_update>");
+          expect(turn.text).toContain("Use tables.");
+        } else {
+          expect(turn.text, `hot turn ${ordinal}`).not.toContain("<system_prompt_update>");
+        }
+      }
+    });
+    await Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "coordinator-guide-" });
+      yield* scenario.pipe(
+        Effect.provide(runtimeLayer),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise);
   });
 
   it("defers rollover seed generation for queued freshContext turns until the active foreground turn completes", async () => {
