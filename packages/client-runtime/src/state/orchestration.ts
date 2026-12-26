@@ -1,7 +1,7 @@
 import { toolThreadLink } from "../work-log/itemDetail.ts";
-import type { ShortThreadLink } from "@t3tools/shared/threadLinks";
+import { replaceThreadLinks, type ShortThreadLink } from "@t3tools/shared/threadLinks";
 import { expandShortThreadLinks } from "@t3tools/shared/threadLinksCopy";
-import { threadCode } from "@t3tools/shared/threadShortId";
+import { shortThreadLink, threadCode } from "@t3tools/shared/threadShortId";
 import type { createEnvironmentThreadShellAtoms } from "./threadShell.ts";
 import { msg, type M } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
@@ -237,6 +237,56 @@ export function createShortThreadLinks(
         ? loading
         : missing;
   }
+  const targetFamily = Atom.family((key: string) => {
+    const { environmentId, source, link, children } = JSON.parse(key) as {
+      environmentId: EnvironmentId;
+      source?: ScopedThreadRef;
+      link: ShortThreadLink;
+      children?: readonly ScopedThreadRef[];
+    };
+    return Atom.make((get) => resolve(get, environmentId, source, link, children));
+  });
+  const target = (
+    environmentId: EnvironmentId,
+    source: ScopedThreadRef | undefined,
+    link: ShortThreadLink | undefined,
+    children?: readonly ScopedThreadRef[],
+  ) => {
+    if (!link) return noResult;
+    const ref = ({ environmentId, threadId }: ScopedThreadRef) => ({ environmentId, threadId });
+    return targetFamily(
+      JSON.stringify({
+        environmentId,
+        source: source && ref(source),
+        link: { projectId: link.projectId, code: link.code },
+        children: children?.length ? children.map(ref) : undefined,
+      }),
+    );
+  };
+  const linkKey = (link: ShortThreadLink) => shortThreadLink(link.code, link.projectId);
+  const markdownFamily = Atom.family((key: string) => {
+    const [environmentId, threadId, links] = JSON.parse(key) as [
+      EnvironmentId,
+      ThreadId,
+      ShortThreadLink[],
+    ];
+    const targets = links.map(
+      (link) => [linkKey(link), target(environmentId, { environmentId, threadId }, link)] as const,
+    );
+    return Atom.make((get) => {
+      const answers = new Map(targets.map(([href, atom]) => [href, get(atom)]));
+      return (text: string, m: M) =>
+        expandShortThreadLinks(
+          text,
+          (link) => {
+            const result = answers.get(linkKey(link));
+            return result?.status === "resolved" ? result : (result?.status ?? "loading");
+          },
+          m,
+        );
+    });
+  });
+  const unchanged = Atom.make(() => (text: string, _m: M) => text);
   return {
     read: async (
       registry: AtomRegistry.AtomRegistry,
@@ -255,27 +305,24 @@ export function createShortThreadLinks(
     tool: (item: OrchestrationV2TurnItem | undefined, environmentId: EnvironmentId) => {
       const link = toolThreadLink(item);
       if (!item || !link) return noResult;
-      const source = { environmentId, threadId: item.threadId };
-      return Atom.make((get) => resolve(get, environmentId, source, link));
+      return target(environmentId, { environmentId, threadId: item.threadId }, link);
     },
-    target: (
-      environmentId: EnvironmentId,
-      source: ScopedThreadRef | undefined,
-      link: ShortThreadLink | undefined,
-      children?: readonly ScopedThreadRef[],
-    ) =>
-      link ? Atom.make((get) => resolve(get, environmentId, source, link, children)) : noResult,
-    markdown: (text: string, source: ScopedThreadRef, m: M) =>
-      Atom.make((get) =>
-        expandShortThreadLinks(
-          text,
-          (link) => {
-            const result = resolve(get, source.environmentId, source, link);
-            return result.status === "resolved" ? result : result.status;
-          },
-          m,
-        ),
-      ),
+    target,
+    markdown: (text: string, source: ScopedThreadRef, isStreaming = false) => {
+      if (!text.includes("t3://")) return unchanged;
+      const links = new Map<string, ShortThreadLink>();
+      replaceThreadLinks(
+        text,
+        () => undefined,
+        (link, _label, bareEnd) => {
+          if (!(isStreaming && bareEnd && link.code.length < 8)) links.set(linkKey(link), link);
+          return undefined;
+        },
+      );
+      if (!links.size) return unchanged;
+      const sorted = [...links.keys()].sort().map((key) => links.get(key));
+      return markdownFamily(JSON.stringify([source.environmentId, source.threadId, sorted]));
+    },
   };
 }
 
@@ -328,8 +375,8 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
   return {
     threadCode: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-code",
-      staleTimeMs: 0,
-      idleTtlMs: 0,
+      staleTimeMs: 60_000,
+      idleTtlMs: 60_000,
       execute: lookupCode,
     }),
     threadTitles: createEnvironmentQueryAtomFamily(runtime, {

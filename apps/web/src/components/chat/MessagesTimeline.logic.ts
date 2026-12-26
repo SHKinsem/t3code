@@ -1763,7 +1763,7 @@ function linkedChildren(
     if (cached?.scope !== scope) {
       cached = {
         scope,
-        keys: chatThreadLinkKeys(message.text, environmentId, origins),
+        keys: chatThreadLinkKeys(message.text, environmentId, origins, message.streaming),
       };
       cachedThreadLinks.set(message, cached);
     }
@@ -1776,7 +1776,7 @@ export function delegatedCardIds(
   entries: readonly TimelineEntry[],
   delegation: Delegation | undefined,
 ) {
-  if (!delegation) return undefined;
+  if (!delegation?.byChild.size) return undefined;
   const linked = linkedChildren(entries, delegation);
   const hidden = new Set<string>();
   for (const [key, { task }] of delegation.byChild) {

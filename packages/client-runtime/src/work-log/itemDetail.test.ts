@@ -106,6 +106,21 @@ it("only opens a compact tool result after resolving its project code", () => {
   const send = { ...toolItem(result), toolName: "t3_thread_send" };
   expect(threadActionReference(send, environmentId)).toBeNull();
   expect(threadActionReference(send, environmentId, target)).toEqual(target);
+
+  const interrupt = { ...toolItem({ threadId: "abc123" }), toolName: "t3_thread_interrupt" };
+  expect(toolThreadLink(interrupt)).toEqual({ projectId: undefined, code: "abc123" });
+  expect(threadActionReference(interrupt, environmentId)).toBeNull();
+  expect(threadActionReference(interrupt, environmentId, target)).toEqual(target);
+
+  const pending = {
+    ...read,
+    status: "running" as const,
+    output: null,
+    input: { args: { threadId: "abc12345" } },
+  };
+  expect(toolThreadLink(pending)).toEqual({ projectId: undefined, code: "abc12345" });
+  expect(threadReadTarget(pending, environmentId)).toBeNull();
+  expect(threadReadTarget(pending, environmentId, target)).toEqual({ ref: target, title: null });
 });
 
 describe("fileReadExcerpt", () => {

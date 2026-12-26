@@ -92,15 +92,15 @@ export function useThreadLinkChips(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   variant?: MarkdownStyleVariant,
+  isStreaming = false,
 ): { readonly text: string; readonly linksJson: string } {
   const theme = useTheme();
   const typography = useAppearanceTypography();
   const m = useMessages();
-  const expanded = useMemo(
-    () => shortThreadLinks.markdown(raw, { environmentId, threadId }, m),
-    [raw, environmentId, threadId, m],
+  const expand = useAtomValue(
+    shortThreadLinks.markdown(raw, { environmentId, threadId }, isStreaming),
   );
-  const text = useAtomValue(expanded);
+  const text = expand(raw, m);
   const key = useMemo(
     () =>
       JSON.stringify([environmentId, ...threadLinkRefs(text, environmentId).map(threadLinkKey)]),

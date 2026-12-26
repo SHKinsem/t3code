@@ -8,6 +8,7 @@ import type {
   EnvironmentId,
   OrchestrationV2RunStatus,
   ThreadContextRecord,
+  ScopedThreadRef,
   ProjectId,
 } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -24,6 +25,10 @@ import { readThreadShell, useProject } from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { environmentThreadShells } from "~/state/threads";
+import {
+  bindAndOpenCoordinatorHub,
+  resolveCoordinatorHubRouteFromState,
+} from "./coordinator/coordinatorNavigation";
 import { ContextChip, ContextChipLabel } from "./ContextChip";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ThreadChipHoverCard } from "./ThreadChipHoverCard";
@@ -69,6 +74,7 @@ export function ThreadContextChip(props: {
   unreadable?: boolean;
   messageEnvironmentId?: EnvironmentId;
   runStatus?: OrchestrationV2RunStatus | null;
+  onInspect?: ((ref: ScopedThreadRef) => void) | undefined;
 }) {
   const gt = useGT();
   const { environmentId, threadId } = props.record;
@@ -111,9 +117,30 @@ export function ThreadContextChip(props: {
                 to="/$environmentId/$threadId"
                 params={{ environmentId, threadId }}
                 onClick={(event) => {
+                  if (
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
                   const shell = readThreadShell(threadRef);
-                  if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  const hub = resolveCoordinatorHubRouteFromState({
+                    threadRef,
+                    threadShell: shell,
+                  });
+                  if (hub) {
+                    event.preventDefault();
+                    bindAndOpenCoordinatorHub(navigate, hub);
+                    return;
+                  }
+                  if (props.onInspect) {
+                    event.preventDefault();
+                    props.onInspect(threadRef);
+                    return;
+                  }
+                  if (shell?.lineage.sideChat !== true) return;
                   // A side chat opens as a tab beside its parent, not as its own page.
                   event.preventDefault();
                   void navigate({

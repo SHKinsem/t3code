@@ -27,6 +27,7 @@ import {
 import { ThreadMarkdownVideo } from "../threads/ThreadMarkdownVideo";
 import { markdownFileEmbedLabel, resolveMarkdownMediaPreview } from "../../lib/markdownMedia";
 import {
+  isUnexpandedThreadLink,
   normalizeNativeMarkdownUrl,
   resolveMarkdownLinkPresentation,
 } from "../../lib/markdownLinks";
@@ -241,6 +242,7 @@ export function FileMarkdownPreview(props: {
     openMedia(href, true);
   };
   const onLinkPress = (href: string) => {
+    if (isUnexpandedThreadLink(href)) return;
     if (!openMedia(href)) void tryOpenWebLink(href, "markdown-link");
   };
 

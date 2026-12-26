@@ -21,10 +21,21 @@ export function chatThreadLinkOrigins(environmentId: EnvironmentId | null) {
   ];
 }
 
+// Only generated bare anchors lack a source position. Keep Stop until the code has a boundary.
+export function pendingThreadCode(
+  text: string,
+  node: Element | undefined,
+  href: string,
+  code: string,
+) {
+  return code.length < 8 && !node?.position && text.endsWith(href);
+}
+
 export function chatThreadLinkKeys(
   markdown: string,
   environmentId: EnvironmentId,
   origins = chatThreadLinkOrigins(environmentId),
+  isStreaming = false,
 ): string[] {
   if (!/(?:https?|t3-thread|t3):/i.test(markdown)) return [];
   const keys: string[] = [];
@@ -34,7 +45,9 @@ export function chatThreadLinkKeys(
       if (child.type !== "element") continue;
       const href = child.properties.href;
       if (child.tagName === "a" && typeof href === "string") {
-        if (parseShortThreadLinkHref(href)) keys.push(href);
+        const short = parseShortThreadLinkHref(href);
+        if (short && !(isStreaming && pendingThreadCode(markdown, child, href, short.code)))
+          keys.push(href);
         const link = parseThreadLinkHref(href, origins);
         if (link) {
           for (const ref of threadLinkCandidates(link, environmentId))

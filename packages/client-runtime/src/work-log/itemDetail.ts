@@ -60,6 +60,9 @@ function readToolLink(item: Extract<OrchestrationV2TurnItem, { type: "dynamic_to
       parseShortThreadLinkHref(/^\[.*?\]\((\S+)\)$/u.exec(value)?.[1] ?? "");
     if (link) return link;
   }
+  for (const code of [target?.threadId, raw]) {
+    if (code && /^[a-z0-9]{6,8}$/u.test(code)) return { projectId: undefined, code };
+  }
   return undefined;
 }
 

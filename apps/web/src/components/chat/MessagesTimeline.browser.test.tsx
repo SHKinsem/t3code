@@ -831,10 +831,20 @@ describe("MessagesTimeline work rows", () => {
         : "See [" + title + "](" + href + ")";
       screen.container.classList.add("dark");
       // The row still holds the old text while only the live assistant atom has the link.
+      const live = Atom.make(href.startsWith("t3://") ? "See " + href : reply);
       using _live = vi
         .spyOn(environmentThreadDetails, "assistantMessageTextAtom")
-        .mockReturnValue(Atom.make(reply));
-      await screen.rerender(timeline(unlinked, "running", true));
+        .mockReturnValue(live);
+      await screen.rerender(
+        <RegistryContext value={appAtomRegistry}>
+          {timeline(unlinked, "running", true)}
+        </RegistryContext>,
+      );
+      if (href.startsWith("t3://")) {
+        await expect.element(stopButton).toBeVisible();
+        expect(stopButton.element().closest("[data-thread-find-text]")).toBeNull();
+        await act(() => appAtomRegistry.set(live, reply));
+      }
       await vi.waitFor(() =>
         expect(stopButton.element().closest("[data-thread-find-text]")).not.toBeNull(),
       );

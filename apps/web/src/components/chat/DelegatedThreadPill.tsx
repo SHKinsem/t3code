@@ -170,7 +170,7 @@ export function DelegatedThreadFallback({
 }) {
   const text = useAssistantMessageText(delegation.parent, streaming?.projectedItem?.item.id);
   const linked = linkedChildKeys(
-    text ? chatThreadLinkKeys(text, delegation.parent.environmentId) : [],
+    text ? chatThreadLinkKeys(text, delegation.parent.environmentId, undefined, true) : [],
     delegation,
   );
   const remaining = childrenWithoutLinks.filter((child) => !linked.has(scopedThreadKey(child.ref)));

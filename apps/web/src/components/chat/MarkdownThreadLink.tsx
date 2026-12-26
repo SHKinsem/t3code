@@ -3,7 +3,12 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { DelegatedThreadPill, DelegationContext } from "./DelegatedThreadPill";
-import type { EnvironmentId, ScopedThreadRef, ThreadCodeResult } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectId,
+  ScopedThreadRef,
+  ThreadCodeResult,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
@@ -61,6 +66,7 @@ interface MarkdownThreadLinkProps {
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly link: ThreadLink;
   readonly short?: Extract<ThreadCodeResult, { status: "resolved" }>;
+  readonly shortProjectId?: ProjectId | undefined;
   readonly label: string | null;
 }
 
@@ -98,6 +104,7 @@ function ShortLink({ environmentId, threadRef, link, label }: ShortProps) {
       threadRef={threadRef}
       link={{ environmentId: target.environmentId, threadId: target.threadId, hosted: true }}
       short={target}
+      shortProjectId={link.projectId}
       label={label}
     />
   );
@@ -126,6 +133,7 @@ function CanonicalLink(props: MarkdownThreadLinkProps) {
 }
 
 function RegularThreadLink(props: MarkdownThreadLinkProps) {
+  const delegation = use(DelegationContext);
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
@@ -227,12 +235,19 @@ function RegularThreadLink(props: MarkdownThreadLinkProps) {
   }
   const ref = resolved?.ref ?? writtenRef;
   const title = resolved?.metadata.title.trim() || props.label || gt`Thread`;
+  // An archived thread can have only its short-code answer, without a shell or project metadata.
+  const projectId = resolved?.metadata.projectId ?? props.shortProjectId;
+  const sameProject =
+    delegation &&
+    ref.environmentId === delegation.parent.environmentId &&
+    (projectId ? projectId === delegation.projectId : !!props.short);
   return (
     <ThreadContextChip
       record={{ ...ref, title }}
       messageEnvironmentId={props.environmentId}
       runStatus={props.short?.runStatus ?? null}
-      projectId={resolved?.metadata.projectId ?? null}
+      projectId={projectId ?? null}
+      onInspect={sameProject ? delegation.inspect : undefined}
       copyMarkdown={formatHostedThreadLink(ref, title, configuredHostedAppUrl())}
     />
   );

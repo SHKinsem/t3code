@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { useLinkedEnvironments } from "./peerLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { deriveReportedModelSelection } from "@t3tools/client-runtime/state/thread-execution";
@@ -206,22 +205,18 @@ export function useSideChats(ref: ScopedThreadRef | null) {
   return useAtomValue(ref === null ? EMPTY_SIDE_CHATS : environmentThreadShells.sideChatsAtom(ref));
 }
 
-const noShortLinks = Atom.make<string | null>(null);
 export function useLiveThreadLinkLabels(
   text: string,
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  isStreaming = false,
 ): string {
   const resolve = useMessages();
   const gt = useGT();
-  const expanded = useMemo(
-    () =>
-      text.includes("t3://")
-        ? shortThreadLinks.markdown(text, { environmentId, threadId }, resolve)
-        : noShortLinks,
-    [text, environmentId, threadId, resolve],
+  const expand = useAtomValue(
+    shortThreadLinks.markdown(text, { environmentId, threadId }, isStreaming),
   );
-  const markdown = useAtomValue(expanded) ?? text;
+  const markdown = expand(text, resolve);
   const refs = hasThreadLinks(markdown) ? threadLinkRefs(markdown, environmentId) : [];
   const linked = useLinkedEnvironments(
     refs.length ? environmentId : null,

@@ -911,6 +911,7 @@ function LiveLinkMarkdown(props: MessageMarkdownProps) {
     props.threadRef.environmentId,
     props.threadRef.threadId,
     props.variant,
+    props.streaming,
   );
   const mentions = useMentionLinks(props.threadRef, props.text, props.variant);
   return props.workspaceRoot === undefined ? (

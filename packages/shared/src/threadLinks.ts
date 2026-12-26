@@ -658,7 +658,11 @@ function readParsedThreadDestination(destination: string, decoded: string) {
 export function replaceThreadLinks(
   markdown: string,
   replace: (link: ThreadLink, label: string | undefined) => string | undefined,
-  replaceShort?: (link: ShortThreadLink, label: string | undefined) => string | undefined,
+  replaceShort?: (
+    link: ShortThreadLink,
+    label: string | undefined,
+    bareEnd: boolean,
+  ) => string | undefined,
 ): string {
   if (!hasThreadLinks(markdown)) return markdown;
   // A leading BOM is not content: Markdown blocks such as fences start after it.
@@ -713,7 +717,11 @@ export function replaceThreadLinks(
       (flatLabel && markdown.slice(match.index + 1, match.index + 1 + flatLabel.length));
     const short = href && replaceShort ? parseShortThreadLinkHref(href) : null;
     const rewritten = short
-      ? replaceShort?.(short, label)
+      ? replaceShort?.(
+          short,
+          label,
+          match.groups?.short !== undefined && pattern.lastIndex === markdown.length,
+        )
       : link === null
         ? undefined
         : replace(link, label);

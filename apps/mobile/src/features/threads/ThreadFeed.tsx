@@ -274,6 +274,7 @@ import { resolveHighlightLanguage } from "../../lib/highlightLanguage";
 import { highlightCode, withTokenStarts } from "../../lib/highlights";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 import {
+  isUnexpandedThreadLink,
   normalizeNativeMarkdownUrl,
   resolveMarkdownLinkPresentation,
 } from "../../lib/markdownLinks";
@@ -1459,6 +1460,7 @@ function useFileLinkCheckpoints(
 }
 
 const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
+  readonly streaming?: boolean | undefined;
   readonly markdown: string;
   readonly environmentId: EnvironmentId;
   readonly citationSource?: Pick<AssistantCitation, "threadId" | "messageId">;
@@ -1482,6 +1484,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
     props.markdown,
     props.environmentId,
     props.linkHandlers.threadId,
+    props.streaming,
   );
   const [quoteSelection, setQuoteSelection] = useState<{
     markdown: string;
@@ -2219,6 +2222,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
             markdown={renderedText}
+            streaming={message.streaming}
             environmentId={props.environmentId}
             citationSource={{ threadId: props.threadId, messageId: message.id }}
             onCiteAssistantText={props.onCiteAssistantText}
@@ -4056,6 +4060,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       );
       return;
     }
+    if (isUnexpandedThreadLink(href)) return;
     if (parseMessageThreadLink(href)) {
       const target = resolveLinkedThread(href);
       if (target) openThreadLink(target);

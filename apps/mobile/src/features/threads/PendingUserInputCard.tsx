@@ -26,7 +26,7 @@ import { useControlTheme } from "../../components/ui/useControlTheme";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListSection } from "../../components/ui/ListSection";
 import { cn } from "../../lib/cn";
-import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
+import { isUnexpandedThreadLink, resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
@@ -100,6 +100,7 @@ function QuestionText(props: {
   const openPullRequest = useOpenPullRequest();
   const openThread = useOpenThreadLink(props.environmentId);
   const openLink = (href: string) => {
+    if (isUnexpandedThreadLink(href)) return;
     const thread = parseThreadLinkHref(href);
     if (thread) {
       const target = resolveThreadLink(

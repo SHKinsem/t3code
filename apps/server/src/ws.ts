@@ -3823,6 +3823,7 @@ const layerWsRpc = (
             getOrchestrationV2ArchivedShellSnapshot(input),
           [ORCHESTRATION_V2_WS_METHODS.resolveThreadCodes]: Effect.fn("ws.resolveThreadCodes")(
             function* ({ queries }) {
+              if (queries.length === 0) return [];
               const projects = yield* projectStore.listShells({
                 projectIds: [...new Set(queries.map((q) => q.projectId))],
               });

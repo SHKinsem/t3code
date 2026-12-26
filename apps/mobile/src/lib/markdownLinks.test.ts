@@ -3,9 +3,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { resolveMarkdownLinkPresentation } from "./markdownLinks";
 
 describe("resolveMarkdownLinkPresentation", () => {
-  it("keeps thread codes in the internal link path", () => {
-    for (const href of ["t3://abcdef", "t3://abc%2Fxyz/12345678"])
-      expect(resolveMarkdownLinkPresentation(href)).toEqual({ kind: "link", href });
+  it("blocks unexpanded codes and keeps canonical threads navigable", () => {
+    for (const href of ["t3://abcdef", "t3://abc%2Fxyz/12345678", " <t3://abc123> "])
+      expect(resolveMarkdownLinkPresentation(href)).toEqual({ kind: "link", href: null });
+    const href = "t3-thread://v2/here/full-id";
+    expect(resolveMarkdownLinkPresentation(href)).toEqual({ kind: "link", href });
   });
   it.each([
     ["file:///Users/julius/project/src/main.ts#L42C7", "/Users/julius/project/src/main.ts"],
