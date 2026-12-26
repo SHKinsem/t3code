@@ -79,6 +79,8 @@ import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
   IDLE_COMPACTING_LABELS,
   fileQuotePreview,
+  delegationLabels,
+  parseDelegationEnvelope,
   resolveUserMessageDelivery,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
@@ -2673,13 +2675,21 @@ function renderFeedEntry(
     const styles = isUser ? markdownStyles.user : markdownStyles.assistant;
     const attachments = message.attachments ?? [];
     const pendingAttachments = entry.pendingMessage?.attachments ?? [];
-    const renderedText = isUser
-      ? withoutVoiceReferences(
-          presentation.text,
-          message.context,
-          attachments.length > 0 ? attachments : pendingAttachments,
-        )
-      : presentation.text;
+    const envelope =
+      presentation.attribution === "agent"
+        ? parseDelegationEnvelope(message.text, message.context?.delegation)
+        : null;
+    const rawId = `raw:${message.id}`;
+    const raw = envelope && props.expandedWorkRows[rawId];
+    const renderedText = raw
+      ? envelope.raw
+      : isUser
+        ? withoutVoiceReferences(
+            envelope?.task ?? presentation.text,
+            message.context,
+            attachments.length > 0 ? attachments : pendingAttachments,
+          )
+        : presentation.text;
     const hasReviewCommentContext = presentation.text.includes("<review_comment");
     // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
     const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
@@ -2813,7 +2823,9 @@ function renderFeedEntry(
       const foldExpanded = foldRowId !== null && (props.expandedWorkRows[foldRowId] ?? false);
       const bubbleBodyVisible = foldRowId === null || foldExpanded;
       const referenceIds = new Set(
-        collectComposerContextReferences(renderedText).map((reference) => reference.contextId),
+        collectComposerContextReferences(raw ? "" : renderedText).map(
+          (reference) => reference.contextId,
+        ),
       );
       const inlineAttachmentIds = new Set(
         message.context?.records.flatMap((record) =>
@@ -2929,20 +2941,40 @@ function renderFeedEntry(
             >
               {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
               {foldRowId !== null ? (
-                <AgentMessageFoldHeader
-                  environmentId={senderRef?.environmentId ?? props.environmentId}
-                  senderThreadId={senderRef?.threadId}
-                  {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
-                  summary={composerFileLinksToPlainText(
-                    replaceComposerContextReferences(renderedText, (ref) => ref.label)
-                      .split(/\r?\n/)
-                      .find((line) => line.trim().length > 0)
-                      ?.trim() ?? "",
-                  ).trim()}
-                  expanded={foldExpanded}
-                  onToggle={() => props.onToggleWorkRow(foldRowId, entry.id)}
-                  iconSubtleColor={iconSubtleColor}
-                />
+                <View className="flex-row items-center">
+                  <View className="min-w-0 shrink">
+                    <AgentMessageFoldHeader
+                      environmentId={senderRef?.environmentId ?? props.environmentId}
+                      senderThreadId={senderRef?.threadId}
+                      {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
+                      summary={composerFileLinksToPlainText(
+                        envelope?.preview ??
+                          replaceComposerContextReferences(renderedText, (ref) => ref.label)
+                            .split(/\r?\n/)
+                            .find((line) => line.trim().length > 0)
+                            ?.trim() ??
+                          "",
+                      ).trim()}
+                      expanded={foldExpanded}
+                      onToggle={() => props.onToggleWorkRow(foldRowId, entry.id)}
+                      iconSubtleColor={iconSubtleColor}
+                    />
+                  </View>
+                  {envelope ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      className="ms-auto min-h-10 justify-center px-3.5"
+                      onPress={() => {
+                        props.onToggleWorkRow(rawId, entry.id);
+                        if (!foldExpanded) props.onToggleWorkRow(foldRowId, entry.id);
+                      }}
+                    >
+                      <Text className="font-t3-medium text-xs text-user-bubble-foreground-muted">
+                        {m(raw ? delegationLabels.reading : delegationLabels.raw)}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               ) : null}
               {bubbleBodyVisible ? (
                 <View
@@ -3028,7 +3060,11 @@ function renderFeedEntry(
                       })}
                     </View>
                   ) : null}
-                  {renderedText.trim().length > 0 ? (
+                  {raw ? (
+                    <Text selectable className="text-sm text-user-bubble-foreground">
+                      {renderedText}
+                    </Text>
+                  ) : renderedText.trim().length > 0 ? (
                     <MarkdownImageAvailableWidthContext value={bubbleContentMaxWidth}>
                       <CollapsibleUserMessageBody
                         foldKey={
@@ -3061,6 +3097,36 @@ function renderFeedEntry(
                       </CollapsibleUserMessageBody>
                     </MarkdownImageAvailableWidthContext>
                   ) : null}
+                  {!raw &&
+                    envelope?.details.map(({ label, text }) => {
+                      const key = `detail:${message.id}:${label}`;
+                      const open = props.expandedWorkRows[key] ?? false;
+                      return (
+                        <View key={key}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: open }}
+                            className="min-h-8 flex-row items-center gap-1.5"
+                            onPress={() => props.onToggleWorkRow(key, entry.id)}
+                          >
+                            <ThreadDisclosureChevron
+                              expanded={open}
+                              collapsedDirection="down"
+                              size={11}
+                              tintColor={iconSubtleColor}
+                            />
+                            <Text className="text-xs text-user-bubble-foreground-muted">
+                              {m(label)}
+                            </Text>
+                          </Pressable>
+                          {open ? (
+                            <Text selectable className="text-sm text-user-bubble-foreground">
+                              {text}
+                            </Text>
+                          ) : null}
+                        </View>
+                      );
+                    })}
                 </View>
               ) : null}
             </View>
@@ -3118,9 +3184,9 @@ function renderFeedEntry(
                   text={renderedText}
                   onBeforeCopy={props.onCancelPendingWorkRowCopy}
                   onCopy={
-                    message.context && presentation.attribution !== "guest"
+                    !raw && message.context && presentation.attribution !== "guest"
                       ? () =>
-                          writeComposerContextClipboard(message.text, {
+                          writeComposerContextClipboard(renderedText, {
                             version: 1,
                             source: { environmentId: props.environmentId, messageId: message.id },
                             records: message.context!.records,

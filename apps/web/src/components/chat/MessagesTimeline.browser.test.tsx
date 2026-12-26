@@ -1877,6 +1877,37 @@ describe("MessagesTimeline agent messages", () => {
     expect(screen.text()).not.toContain("drops the index");
   });
 
+  it("previews the task, opens reading details and preserves every raw prompt character", async () => {
+    setup();
+    const raw = [
+      "只做派单内容，以用户原意为准。\n长命令设唤醒超时。\nimplementation: 核查。\n先说结论。",
+      "<selected_memory>\n### 项目规则 [m_12345678]\n先跑测试。\n</selected_memory>",
+      "<user_request>\n  **保留** e\u0301  \n</user_request>",
+      "<task>\n修复显示。验证移动端。\n</task>",
+    ].join("\n\n");
+    await using screen = await renderTimeline([
+      message(raw, { createdBy: "agent", senderThreadId: SENDER_THREAD_ID }),
+    ]);
+    const header = screen.button("修复显示。");
+    expect(header.textContent).not.toContain("验证移动端");
+    expect(screen.text()).not.toContain("只做派单内容");
+    await click(header);
+    expect(screen.text()).toContain("验证移动端。");
+    const details = screen.container.querySelector("details")!;
+    expect(details.open).toBe(false);
+    await click(details.querySelector("summary")!);
+    expect(details.textContent).toContain("项目规则");
+    expect(details.textContent).not.toContain("m_12345678");
+    await click(screen.button("Raw"));
+    expect(screen.container.querySelector("pre")?.textContent).toBe(raw);
+    await click(screen.button("Reading"));
+    expect(screen.container.querySelector("pre")).toBeNull();
+    expect(screen.text()).toContain("验证移动端。");
+    await click(header);
+    await click(screen.button("Raw"));
+    expect(screen.container.querySelector("pre")?.textContent).toBe(raw);
+  });
+
   it("truncates a right-to-left folded preview from its end", async () => {
     setup();
     await using screen = await renderTimeline([

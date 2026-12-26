@@ -5263,7 +5263,7 @@ const make = Effect.gen(function* () {
         const envelope = yield* envelopes.prepare(
           scope,
           input,
-          { threadId: input.threadId },
+          { threadId: input.threadId, messageId },
           parent?.thread.projectId,
         );
         const mode = input.mode ?? "auto";

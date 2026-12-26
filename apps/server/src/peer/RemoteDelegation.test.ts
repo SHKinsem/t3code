@@ -5533,7 +5533,7 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );
 
-it("stamps ids on remote <project_context_expanded> blocks and aligns deduplication with destination turn start", () => {
+it("deduplicates compact and legacy remote context at destination turn start", () => {
   const legacyBlock = [
     "<project_context>",
     "<project_context_expanded>",
@@ -5544,8 +5544,13 @@ it("stamps ids on remote <project_context_expanded> blocks and aligns deduplicat
     "</project_context>",
   ].join("\n");
 
-  const annotated = RemoteDelegation.annotateRemoteExpandedProjectContextIds(legacyBlock);
-  expect(annotated).toContain(
+  expect(
+    extractDelegatedPreExpandedProjectContextIds(
+      "<project_context>\n<selected_memory>\n### 规则 [m_ab123456]\n正文\n### Spec [lib_12345678]\n</selected_memory>\n</project_context>",
+    ),
+  ).toEqual(["m_ab123456", "lib_12345678"]);
+  const annotated = legacyBlock.replace(
+    "<project_context_expanded>",
     '<project_context_expanded ids="pmem_remote-1,plib_remote-2,plib_remote-3">',
   );
   expect(extractDelegatedPreExpandedProjectContextIds(annotated)).toEqual([
@@ -5577,10 +5582,6 @@ it("stamps ids on remote <project_context_expanded> blocks and aligns deduplicat
     "</project_context_expanded>",
     "</project_context>",
   ].join("\n");
-  const annotatedTricky = RemoteDelegation.annotateRemoteExpandedProjectContextIds(trickyBlock);
-  expect(annotatedTricky).toContain(
-    '<project_context_expanded ids="pmem_real-1,m_abc12345,plib_real-2,lib_xyz98765">',
-  );
   expect(extractDelegatedPreExpandedProjectContextIds(trickyBlock)).toEqual([
     "pmem_real-1",
     "m_abc12345",

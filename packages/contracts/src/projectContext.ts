@@ -590,11 +590,6 @@ function clipText(value: string, maxChars: number): string {
   return `${safeUtf16Slice(value, maxChars - 1).trimEnd()}…`;
 }
 
-function formatFullMemoryLine(entry: ProjectMemoryEntry): string {
-  const singleLineContent = compactSingleLine(entry.content);
-  return `- [${entry.category}] ${compactSingleLine(entry.title)} (id=${entry.id}, rev=${entry.revision}): ${singleLineContent}`;
-}
-
 function formatManifestMemoryLine(
   entry: ProjectMemoryEntry,
   note?: string,
@@ -614,13 +609,12 @@ function formatManifestLibraryLine(item: ProjectLibraryItem, displayId: string =
   return `- ${displayId} [${item.kind}] ${compactSingleLine(item.title)}${location}`;
 }
 
-function formatExpandedLibraryLine(item: ProjectLibraryItem): string {
+function expandedLibraryDetails(item: ProjectLibraryItem): string {
   const details: Array<string> = [];
   if (item.filePath !== null) details.push(`path=${compactSingleLine(item.filePath)}`);
   if (item.url !== null) details.push(`url=${compactSingleLine(item.url)}`);
   if (item.summary !== null) details.push(compactSingleLine(item.summary));
-  const detailText = details.length > 0 ? `: ${details.join(" | ")}` : "";
-  return `- [${item.kind}] ${compactSingleLine(item.title)} (id=${item.id})${detailText}`;
+  return details.join(" | ");
 }
 
 export interface FormattedPinnedProjectMemories {
@@ -840,73 +834,59 @@ export function formatSelectedProjectContextForPrompt(input: {
   readonly memories: ReadonlyArray<ProjectMemoryEntry>;
   readonly libraryItems?: ReadonlyArray<ProjectLibraryItem> | undefined;
   readonly maxChars?: number | undefined;
-  readonly tagName?: "project_context_selected" | "project_context_expanded" | undefined;
+  readonly fullDisplayIds?: ReadonlySet<string> | undefined;
 }): {
   readonly text: string;
   readonly includedMemoryIds: ReadonlyArray<ProjectMemoryId>;
   readonly includedLibraryIds: ReadonlyArray<ProjectLibraryItemId>;
 } {
   const maxChars = input.maxChars ?? PROJECT_CONTEXT_EXPANDED_MAX_CHARS;
-  const tagName = input.tagName ?? "project_context_selected";
+  const displayIds = resolveManifestDisplayIds(
+    [...input.memories, ...(input.libraryItems ?? [])].map((item) => item.id),
+    input.fullDisplayIds,
+  );
   const lines: Array<string> = [];
   const includedMemoryIds: Array<ProjectMemoryId> = [];
   const includedLibraryIds: Array<ProjectLibraryItemId> = [];
   let charCount = 0;
 
+  const add = (id: string, title: string, content: string) => {
+    const header = `### ${compactSingleLine(title)} [${displayIds.get(id) ?? id}]`;
+    const line = content ? `${header}\n${content}` : header;
+    const available = maxChars - charCount - (lines.length ? 1 : 0);
+    if (lines.length && line.length > available) return false;
+    // A clipped entry must keep its complete ID for the delivery watermark.
+    const clipped = clipText(line, Math.max(header.length, available));
+    lines.push(clipped);
+    charCount += clipped.length + (lines.length > 1 ? 1 : 0);
+    return true;
+  };
   for (const entry of input.memories) {
     if (entry.status !== "active") continue;
-    const line = formatFullMemoryLine(entry);
-    const cost = (lines.length === 0 ? 0 : 1) + line.length;
-    if (charCount + cost <= maxChars) {
-      lines.push(line);
-      includedMemoryIds.push(entry.id);
-      charCount += cost;
-    } else if (lines.length === 0) {
-      const clipped = clipText(line, Math.max(48, maxChars));
-      lines.push(clipped);
-      includedMemoryIds.push(entry.id);
-      charCount += clipped.length;
-      break;
-    } else {
-      break;
-    }
+    if (!add(entry.id, entry.title, compactSingleLine(entry.content))) break;
+    includedMemoryIds.push(entry.id);
   }
-
   for (const item of input.libraryItems ?? []) {
     if (item.archivedAt !== null) continue;
-    const line = formatExpandedLibraryLine(item);
-    const cost = (lines.length === 0 ? 0 : 1) + line.length;
-    if (charCount + cost <= maxChars) {
-      lines.push(line);
-      includedLibraryIds.push(item.id);
-      charCount += cost;
-    } else if (lines.length === 0) {
-      const clipped = clipText(line, Math.max(48, maxChars));
-      lines.push(clipped);
-      includedLibraryIds.push(item.id);
-      charCount += clipped.length;
-      break;
-    } else {
-      break;
-    }
+    if (!add(item.id, item.title, expandedLibraryDetails(item))) break;
+    includedLibraryIds.push(item.id);
   }
 
   if (lines.length === 0) {
     return { text: "", includedMemoryIds: [], includedLibraryIds: [] };
   }
-  const allIds = [...includedMemoryIds, ...includedLibraryIds];
-  const openTag =
-    tagName === "project_context_selected"
-      ? `<${tagName} ids="${allIds.join(",")}">`
-      : `<${tagName}>`;
   return {
-    text: `${openTag}\n${lines.join("\n")}\n</${tagName}>`,
+    text: `<selected_memory>\n${lines.join("\n")}\n</selected_memory>`,
     includedMemoryIds,
     includedLibraryIds,
   };
 }
 
 export function extractPreExpandedProjectContextIds(text: string): ReadonlyArray<string> {
+  const selected = /(?:^|\n)<selected_memory>\n([\s\S]*?)\n<\/selected_memory>/.exec(text)?.[1];
+  if (selected !== undefined) {
+    return Array.from(selected.matchAll(/^### .+ \[([^\]\s]+)\]$/gm), (match) => match[1]!);
+  }
   const match = /<project_context_selected\s+ids="([^"]+)">/.exec(text);
   if (match?.[1] === undefined) return [];
   return match[1]
@@ -989,7 +969,7 @@ export function formatProgressiveProjectContextForPrompt(input: {
     const expanded = formatSelectedProjectContextForPrompt({
       memories: requestedMemories,
       libraryItems: requestedLibrary,
-      tagName: "project_context_expanded",
+      fullDisplayIds: input.fullDisplayIds,
     });
     if (expanded.text.length > 0) {
       sections.push(expanded.text);

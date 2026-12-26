@@ -768,12 +768,12 @@ it.effect(
         filePath: "docs/worker.md",
       });
 
-      // Remote-style preExpandIds puts only requested IDs in <project_context_expanded>.
+      // Remote-style preExpandIds puts only requested IDs in <selected_memory>.
       const remotePrompt = yield* service.formatPromptContext({
         projectId: projectA,
         preExpandIds: [memA1.id, libA.id, memB.id],
       });
-      expect(remotePrompt).toContain("<project_context_expanded>");
+      expect(remotePrompt).toContain("<selected_memory>");
       expect(remotePrompt).toContain("Use progressive disclosure for workers.");
       expect(remotePrompt).toContain("Detailed worker protocol notes.");
       expect(remotePrompt).toContain("<project_context_index>");
@@ -788,6 +788,10 @@ it.effect(
       });
       expect(selectedBlock).toContain("Use progressive disclosure for workers.");
       expect(selectedBlock).not.toContain("CROSS_PROJECT_SECRET");
+      for (const prompt of [remotePrompt, selectedBlock]) {
+        expect(prompt).toContain(`### ${memA1.title} [${memA1.id}]\n`);
+        expect(prompt).not.toMatch(/ids=|rev=/);
+      }
       const extractedIds = extractPreExpandedProjectContextIds(selectedBlock);
       expect(extractedIds).toEqual([memA1.id, libA.id]);
 
@@ -1847,7 +1851,7 @@ it.effect(
         projectId: legacyProject,
         ids: [firstLegacyShort],
       });
-      expect(selectedByShort).toContain(firstLegacyFull);
+      expect(selectedByShort).toContain(`[${firstLegacyShort}]`);
       expect(selectedByShort).toContain("Legacy body 0");
 
       const updatedByShort = yield* service.upsertMemory({

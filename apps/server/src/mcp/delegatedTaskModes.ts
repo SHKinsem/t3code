@@ -6,7 +6,7 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpInteractionMode,
   type OrchestratorMcpRuntimeMode,
-  type OrchestratorMcpTaskRole,
+  OrchestratorMcpTaskRole,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -153,7 +153,7 @@ export const providerOptionDescriptors = (
   provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
 const workerProtocol = [
-  "只做派单内容，以用户原意为准。需用户决定时立即用提问卡片（ask_question / request_user_input 等），无工具再用文字。",
+  "只做派单内容，按用户原意。需用户决定立即用提问卡片（ask_question/request_user_input），无工具再用文字。",
   "长命令设唤醒超时，日志落盘，只回关键行。",
 ].join("\n");
 
@@ -244,16 +244,23 @@ export function assembleEnvelope(
   input: EnvelopeInput,
   context = "",
   messageIds: Envelope["messageIds"] = [],
+  previous?: Envelope,
 ) {
   const first = "task" in input;
   const task = first ? input.task : input.message;
-  const role = input.role ?? "general";
+  const priorRole = OrchestratorMcpTaskRole.literals.find((role) => role === previous?.role);
+  const role = input.role ?? priorRole ?? "general";
+  const mode =
+    input.reportMode === undefined && previous && role === priorRole
+      ? previous.reportMode
+      : reportMode(input);
   const protocol =
     first ||
     input.freshContext === true ||
-    input.role !== undefined ||
-    input.includeProtocol === true;
-  const mode = reportMode(input);
+    input.includeProtocol === true ||
+    (previous
+      ? role !== priorRole || mode !== previous.reportMode
+      : input.role !== undefined || input.reportMode !== undefined);
   const sections: Array<Envelope["sections"][number]> = [];
   let text = "";
   const add = (kind: Envelope["sections"][number]["kind"], value: string) => {
@@ -271,22 +278,27 @@ export function assembleEnvelope(
     input.reportMode !== undefined;
   if (slash) add("brief", task);
   if (!slash || wrap) {
-    const prefix = protocol ? [workerProtocol, `${role}: ${roleInstructions[role]}`] : [];
-    if (protocol || input.reportMode !== undefined) prefix.push(reports[mode]);
-    add("protocol", prefix.join("\n"));
+    if (protocol)
+      add(
+        "protocol",
+        [workerProtocol, `${role}: ${roleInstructions[role]}`, reports[mode]].join("\n"),
+      );
     add("context", context);
-    if (input.userRequest !== undefined)
-      add("request", `## Verbatim User Request\n${input.userRequest}`);
-    if (!slash)
-      add("brief", input.userRequest === undefined ? task : `## Coordinator Brief\n${task}`);
+    const request = input.userRequest;
+    if (request !== undefined) add("request", `<user_request>\n${request}\n</user_request>`);
+    if (!slash) {
+      const brief =
+        request && task.startsWith(request + "\n")
+          ? task.slice(request.length).replace(/^\n+/, "")
+          : task;
+      if (brief && brief !== request) add("brief", text ? `<task>\n${brief}\n</task>` : brief);
+    }
   }
   const delegation = { role, reportMode: mode, messageIds, sections } satisfies Envelope;
   return {
     text,
     delegation,
-    ...(mode === "strict" && (protocol || input.reportMode !== undefined) && (!slash || wrap)
-      ? { outputSchema: reportSchema(role) }
-      : {}),
+    ...(mode === "strict" && (!slash || wrap) ? { outputSchema: reportSchema(role) } : {}),
   };
 }
 
