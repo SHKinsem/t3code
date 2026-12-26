@@ -373,6 +373,17 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect("refuses to list another project's thread pull requests", () =>
+      Effect.gen(function* () {
+        const thread = { ...makeThread([]), id: ThreadId.make("thread-foreign") };
+        const harness = yield* makeHarness({ thread });
+        const error = yield* harness
+          .call("list_thread_pull_requests", { threadId: thread.id })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({ code: "capability_denied" });
+      }),
+    );
+
     it.effect("asks a thread-less client for threadId only where the tool takes one", () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness();

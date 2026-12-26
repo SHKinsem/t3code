@@ -242,6 +242,15 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
   } satisfies Caller;
 });
 
+export const assertThreadReadProject = Effect.fn("mcp.assertThreadReadProject")(function* (
+  target: Pick<OrchestrationV2ThreadShell, "id" | "projectId">,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (!scope.thread || scope.thread.threadId === target.id) return;
+  const { caller } = yield* loadCaller();
+  if (caller?.projectId !== target.projectId) return yield* peerProjectDenied;
+});
+
 // A peer link's approved access, not the caller's own modes, refused a target running above it.
 const refusedByLinkAccess = (
   client: McpInvocationContext.McpClientCaller | undefined,

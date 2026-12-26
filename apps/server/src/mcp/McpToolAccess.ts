@@ -556,15 +556,19 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           targetThreadId?: ThreadId;
           projectId?: ProjectId;
         };
+        const options = { wakeIfUnreachable: !PeerForwarding.isPassiveProbeTool(tool.name) };
         let checkedInput = prepared;
         if (scope.thread && name !== "t3_thread_send" && name !== "t3_peer_channel") {
-          for (const id of [threadId, targetThreadId]) {
+          // Library threadId identifies the artifact's source, which can be on another machine.
+          const registeringArtifact = name === "t3_project_library_register";
+          for (const id of [registeringArtifact ? undefined : threadId, targetThreadId]) {
             if (id === undefined) continue;
             if (Option.isNone(delegation)) return yield* peerProjectDenied;
-            yield* delegation.value.checkProject(scope, target, id);
+            yield* delegation.value.checkProject(scope, target, id, options);
           }
           if (
             name === "t3_thread_search" ||
+            registeringArtifact ||
             (name === "t3_thread_launch" && projectId !== undefined)
           ) {
             if (Option.isNone(delegation)) return yield* peerProjectDenied;
@@ -583,7 +587,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
               ...input,
               environmentId,
             },
-            { wakeIfUnreachable: !PeerForwarding.isPassiveProbeTool(tool.name) },
+            options,
           );
         return forwarded === undefined
           ? yield* forward(checkedInput)

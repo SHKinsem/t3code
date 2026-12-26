@@ -503,7 +503,15 @@ const make = Effect.gen(function* () {
     const { thread } = yield* threads
       .getThreadRecords(scope.thread.threadId, [])
       .pipe(Effect.mapError(() => PeerHandoffs.denied));
+    if (thread.deletedAt || thread.archivedAt) return yield* PeerHandoffs.denied;
     if (yield* peers.owns(thread.id, environmentId, threadId)) return true;
+    // Repository matching and remote delegation provenance may authorize an online peer,
+    // but only a project mapping known here may wake one for the initial check.
+    const wakeIfUnreachable =
+      options?.wakeIfUnreachable === true &&
+      (thread.delegatedFrom?.environmentId === environmentId
+        ? thread.delegatedFrom.projectId !== undefined
+        : (yield* peers.mapping(thread.projectId, environmentId)) !== undefined);
     const { thread: remote } = yield* forwarding
       .readThread(
         scope,
@@ -514,7 +522,7 @@ const make = Effect.gen(function* () {
           runLimit: 1,
           maxCharsPerItem: 1,
         },
-        options,
+        { wakeIfUnreachable },
       )
       .pipe(
         Effect.mapError((error) =>
