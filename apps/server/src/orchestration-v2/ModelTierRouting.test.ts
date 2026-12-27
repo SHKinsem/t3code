@@ -284,6 +284,25 @@ describe("candidate ordering", () => {
 });
 
 describe("quota and cooldown boundaries", () => {
+  it("treats overage as exhausted even with the warning threshold disabled", () => {
+    expect(
+      route({
+        providers: [withUsage(primary, window(105)), provider(backup)],
+        tiers: { T1: { ...top, minRemainingPercent: 0 } },
+      }),
+    ).toMatchObject({
+      candidateId: "second",
+      attempts: [
+        {
+          candidates: [
+            { reason: "quota_exhausted", remainingPercent: 0, retryAt: Date.parse(soon) },
+            { reason: "eligible" },
+          ],
+        },
+      ],
+    });
+  });
+
   it("exhausts same-tier choices before downgrading once and respects the exact warning line", () => {
     const low = withUsage(primary, window(90.1));
     expect(
@@ -430,6 +449,12 @@ describe("quota and cooldown boundaries", () => {
       ],
     } as const;
     expect(route({ usageSources: [http] })).toMatchObject({ candidateId: "second" });
+    expect(route({ now: now - 5_000, usageSources: [http] })).toMatchObject({
+      candidateId: "second",
+    });
+    expect(route({ now: now - 5_001, usageSources: [http] })).toMatchObject({
+      candidateId: "first",
+    });
     const origin = "https://hub.example.com";
     const providers = [
       provider(primary, { auth: { status: "authenticated", endpoint: origin } }),

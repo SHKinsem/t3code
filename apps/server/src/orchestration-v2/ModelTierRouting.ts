@@ -186,16 +186,13 @@ function assess(
     advertised.slug,
     tier.minRemainingPercent,
   );
-  if (
-    hardLimit ||
-    (remainingPercent !== null &&
-      (remainingPercent === 0 || remainingPercent < tier.minRemainingPercent))
-  ) {
+  const exhausted = hardLimit || (remainingPercent !== null && remainingPercent <= 0);
+  if (exhausted || (remainingPercent !== null && remainingPercent < tier.minRemainingPercent)) {
     return {
       id,
       remainingPercent,
       score: null,
-      reason: hardLimit || remainingPercent === 0 ? "quota_exhausted" : "low_quota",
+      reason: exhausted ? "quota_exhausted" : "low_quota",
       retryAt: retryAt === null ? null : Math.max(until, retryAt),
     };
   }

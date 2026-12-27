@@ -25,6 +25,7 @@ interface Quota {
 }
 
 const unknown: Quota = { remainingPercent: null, retryAt: null };
+const MAX_CLOCK_SKEW_MS = 5_000;
 
 function quotaForModel(
   provider: ServerProvider,
@@ -55,12 +56,12 @@ function quotaForModel(
     .sort((a, b) => b - a)
     .find((percent) => blockedAt(percent, now));
   if (used === undefined) return unknown;
-  const remainingPercent = 100 - used;
+  const remainingPercent = Math.max(0, Math.min(100, 100 - used));
   if (remainingPercent > 0 && remainingPercent >= minimum) {
     return { remainingPercent, retryAt: null };
   }
   const limited = windows.filter(
-    (window) => window.usedPercent === 100 || 100 - window.usedPercent < minimum,
+    (window) => window.usedPercent >= 100 || 100 - window.usedPercent < minimum,
   );
   const threshold = Math.min(...limited.map((window) => window.usedPercent));
   const retryAt = limited
@@ -74,7 +75,7 @@ export function modelTierUsage(input: ModelTierSignals) {
   const { now, usageSources = [] } = input;
   const fresh = (iso: string) => {
     const age = now - Date.parse(iso);
-    return age >= 0 && age <= input.maxUsageAgeMs;
+    return age >= -MAX_CLOCK_SKEW_MS && age <= input.maxUsageAgeMs;
   };
   const readable = (limits: ServerProviderUsageLimits | undefined) =>
     limits && !limits.unavailable && !limits.needsUsageAccess && fresh(limits.checkedAt)
@@ -129,7 +130,7 @@ export function modelTierUsage(input: ModelTierSignals) {
       return {
         remainingPercent,
         retryAt:
-          (remainingPercent === 0 || remainingPercent < minimum) && resets.length
+          (remainingPercent <= 0 || remainingPercent < minimum) && resets.length
             ? Math.min(...resets)
             : null,
       };
