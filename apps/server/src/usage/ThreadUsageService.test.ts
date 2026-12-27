@@ -105,7 +105,7 @@ const seedFixture = Effect.fn("ThreadUsageService.test.seedFixture")(function* (
       'pt:co-1', '2026-08-01T08:00:00.000Z', '2026-08-01T10:30:00.000Z', NULL, NULL,
       ${JSON.stringify({
         title: "Coordinator",
-        modelSelection: { instanceId: "antigravity-coordinator", model: "gemini-4-neon" },
+        modelSelection: { instanceId: "antigravity-coordinator", model: "selected-model" },
         lineage: { rootThreadId: "thread:co-1", parentThreadId: null, relationshipToParent: null },
         activeProviderThreadId: "pt:co-1",
       })}
@@ -384,6 +384,7 @@ describe("ThreadUsageService", () => {
 
         const coSession = summary.sessions.find((s) => s.threadId === ThreadId.make("thread:co-1"));
         assert.isDefined(coSession);
+        assert.strictEqual(coSession?.model, "selected-model");
         assert.strictEqual(coSession?.runs, 2);
         assert.strictEqual(coSession?.latestContextTokens, 92_000);
       }).pipe(
@@ -716,6 +717,11 @@ describe("ThreadUsageService", () => {
         );
         assert.strictEqual(dupSession?.totals.totalInputTokens, 1_020);
         assert.strictEqual(dupSession?.latestContextTokens, 1_020);
+        const switched = tzSummary.sessions.find(
+          (s) => s.threadId === ThreadId.make("thread:switched"),
+        );
+        assert.strictEqual(switched?.driver, "codex");
+        assert.strictEqual(switched?.model, "gpt-5.4");
 
         // 2. Querying driver="codex" must exclude Claude's 20k from the switched thread!
         const codexOnly = yield* service.readSummary({ driver: "codex" });
@@ -732,6 +738,7 @@ describe("ThreadUsageService", () => {
         assert.strictEqual(claudeOnly.totals.totalInputTokens, 20_000);
         assert.strictEqual(claudeOnly.sessions.length, 1);
         assert.strictEqual(claudeOnly.sessions[0]?.latestContextTokens, 20_500);
+        assert.strictEqual(claudeOnly.sessions[0]?.model, "claude-sonnet-4-6");
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -829,6 +836,7 @@ describe("ThreadUsageService", () => {
         const summary = yield* service.readSummary({ driver: "codex", limit: 1 });
 
         assert.strictEqual(summary.sessions.length, 1);
+        assert.strictEqual(summary.sessions[0]?.model, "model-0");
         // Capped at MAX_PROVIDER_MODEL_BREAKDOWN (50) with overflow summary bucket.
         assert.strictEqual(
           summary.byProviderModel.length,

@@ -726,36 +726,41 @@ function startsAssignmentAt(
  * begins another assignment `nextKey = <valid-rhs>`. Because the main scanner immediately
  * advances to the returned `keyStart`, each character is visited O(1) times overall (O(n)).
  */
-function peekChainedAssignmentKeyStart(
+function peekChainedAssignment(
   text: string,
-  rawKey: string,
-  afterOp: number,
-  opKind: "=" | ":",
+  { afterOp, kind: opKind }: KeyValueSeparator,
   effectiveSensitivity: SensitiveFieldKeyKind,
-): number {
+  isEnvCredential: boolean,
+  hasBarePrefix: boolean,
+  openQuotes: ReadonlySet<number>,
+): {
+  readonly keyStart: number;
+  readonly possiblePaddingEnd?: number;
+  readonly compactKeyLength?: number;
+} | null {
   const len = text.length;
   let keyStart = afterOp;
   while (keyStart < len && isHorizontalWhitespace(text.charCodeAt(keyStart))) {
     keyStart += 1;
   }
-  if (keyStart >= len || !isIdentStartChar(text.charCodeAt(keyStart))) return -1;
+  if (keyStart >= len || !isIdentStartChar(text.charCodeAt(keyStart))) return null;
 
   const hasSpaceAfterFirstOp = keyStart > afterOp;
   const nextKey = parseUnquotedKeyAt(text, keyStart, false);
-  if (nextKey === null) return -1;
+  if (nextKey === null) return null;
 
   let nextOpPos = nextKey.end;
   while (nextOpPos < len && isHorizontalWhitespace(text.charCodeAt(nextOpPos))) {
     nextOpPos += 1;
   }
-  if (nextOpPos >= len || text.charCodeAt(nextOpPos) !== 61 /* = */) return -1;
+  if (nextOpPos >= len || text.charCodeAt(nextOpPos) !== 61 /* = */) return null;
   const hasSpaceBeforeSecondEq = nextOpPos > nextKey.end;
-  if (nextKey.endedWithDash && !hasSpaceBeforeSecondEq) return -1;
+  if (nextKey.endedWithDash && !hasSpaceBeforeSecondEq) return null;
 
   const afterNextEq = nextOpPos + 1;
   if (afterNextEq < len) {
     const afterChar = text.charCodeAt(afterNextEq);
-    if (afterChar === 61 /* == */ || afterChar === 62 /* => */) return -1;
+    if (afterChar === 61 /* == */ || afterChar === 62 /* => */) return null;
   }
 
   let rhsStart = afterNextEq;
@@ -770,27 +775,41 @@ function peekChainedAssignmentKeyStart(
 
   // Require a valid non-terminating, non-comment RHS after the second `=`; across a newline,
   // only quoted/backtick values may continue the chain (e.g. `auth.token = cached =\n  "secret"`).
-  if (rhsStart >= len) return -1;
+  if (rhsStart >= len) return null;
   const rhsChar = text.charCodeAt(rhsStart);
   const rhsIsQuoted = isQuoteValueStartAt(text, rhsStart);
   if (rhsCrossedNewline) {
-    if (!rhsIsQuoted || startsAssignmentAt(text, rhsStart, true, true)) return -1;
+    if (!rhsIsQuoted || startsAssignmentAt(text, rhsStart, true, true)) return null;
   } else {
-    if (isRhsTerminatorChar(rhsChar) || isCommentStartAt(text, rhsStart)) return -1;
+    if (isRhsTerminatorChar(rhsChar) || isCommentStartAt(text, rhsStart)) return null;
   }
 
   if (rhsIsQuoted) {
-    // Reject embedded closing quotes like `{"cmd":"DB_PASSWORD=YWJjZGU="}` where the quote closes
-    // an outer string rather than opening a new quoted RHS value.
-    const quoteLen = rhsChar === 92 ? 2 : 1;
-    if (
-      !hasSpaceBeforeSecondEq &&
-      !hasSpaceAfterSecondEq &&
-      (rhsStart + quoteLen >= len || isRhsTerminatorChar(text.charCodeAt(rhsStart + quoteLen)))
-    ) {
-      return -1;
+    const quoted = parseQuotedValueAt(text, rhsStart);
+    if (quoted === null) return null;
+    // A separator can include the next unquoted key (`" , user: "alice"`).
+    // Check the enclosing string so a real quoted secret like " ,value=" still matches.
+    if (!hasSpaceBeforeSecondEq && !hasSpaceAfterSecondEq) {
+      if (isRhsTerminatorChar(text.charCodeAt(quoted.contentStart))) return null;
+      const trimmed = text.slice(quoted.contentStart, quoted.contentEnd).trim();
+      if (
+        trimmed.length > 0 &&
+        isRhsTerminatorChar(trimmed.charCodeAt(0)) &&
+        (openQuotes.has(rhsChar) || isBoundaryChar(trimmed.charCodeAt(trimmed.length - 1)))
+      ) {
+        return null;
+      }
     }
-    if (parseQuotedValueAt(text, rhsStart) === null) return -1;
+  }
+
+  if (
+    opKind === "=" &&
+    !hasSpaceAfterFirstOp &&
+    !hasSpaceBeforeSecondEq &&
+    !hasSpaceAfterSecondEq &&
+    !rhsIsQuoted
+  ) {
+    return { keyStart, compactKeyLength: nextKey.rawKey.length };
   }
 
   // Standalone env/CLI/config assignments with Base64 trailing `=` padding (e.g.
@@ -799,28 +818,39 @@ function peekChainedAssignmentKeyStart(
   if (
     effectiveSensitivity !== "none" &&
     !hasSpaceBeforeSecondEq &&
-    (hasSpaceAfterSecondEq || rhsCrossedNewline) &&
-    isPlainBase64Candidate(nextKey.rawKey)
+    hasSpaceAfterSecondEq &&
+    (hasBarePrefix || isEnvCredential || nextKey.rawKey.length >= 3)
   ) {
-    if (opKind === "=" && !hasSpaceAfterFirstOp) {
-      if (
-        (effectiveSensitivity === "explicit_credential" &&
-          (isUpperEnvKey(rawKey) || rawKey.includes("-"))) ||
-        startsAssignmentAt(text, rhsStart, false, rhsCrossedNewline)
-      ) {
-        return -1;
+    const plain = isPlainBase64Candidate(nextKey.rawKey);
+    if (
+      (hasBarePrefix || (isEnvCredential && plain)) &&
+      startsAssignmentAt(text, rhsStart, false, true)
+    ) {
+      return null;
+    }
+    if (plain) {
+      if (hasBarePrefix || isEnvCredential) {
+        if (!rhsIsQuoted) return null;
+        if (nextKey.rawKey.length >= 3 && !isUpperEnvKey(nextKey.rawKey)) return null;
+        // An uppercase padded value followed by a quoted command can also look like a
+        // chained assignment. Protect both values when the padding fits a Base64 quartet.
+        if ((nextKey.rawKey.length + 1) % 4 === 0) {
+          return { keyStart, possiblePaddingEnd: afterNextEq };
+        }
+      } else if (opKind === "=" && !hasSpaceAfterFirstOp) {
+        if (startsAssignmentAt(text, rhsStart, false, rhsCrossedNewline)) return null;
+      } else if (startsAssignmentAt(text, rhsStart, true, opKind === ":")) {
+        return null;
       }
-    } else if (startsAssignmentAt(text, rhsStart, true, opKind === ":")) {
-      return -1;
     }
   }
 
   if (opKind === ":") {
     const hasSpaceAroundEq = hasSpaceBeforeSecondEq || hasSpaceAfterSecondEq;
-    if (!hasSpaceAroundEq && !rhsIsQuoted) return -1;
+    if (!hasSpaceAroundEq && !rhsIsQuoted) return null;
   }
 
-  return keyStart;
+  return { keyStart };
 }
 
 function parseQuotedValueAt(text: string, start: number): ParsedQuotedValue | null {
@@ -910,6 +940,9 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
   const len = text.length;
   let i = 0;
   let chainSensitivity: SensitiveFieldKeyKind = "none";
+  let barePrefixStart: number | undefined;
+  // Track delimiters independently so shell quotes inside a log string cannot hide its end.
+  const openQuotes = new Set<number>();
 
   while (i < len) {
     const code = text.charCodeAt(i);
@@ -920,6 +953,7 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     }
 
     if (isBoundaryChar(code) || code === 61 /* = */ || code === 58 /* : */) {
+      if (isVerticalWhitespace(code)) openQuotes.clear();
       chainSensitivity = "none";
       i += 1;
       continue;
@@ -936,11 +970,7 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     let sep: KeyValueSeparator | null = null;
 
     // 1. Potential quoted key: "...", '...', or \"...\"
-    if (
-      code === 34 /* " */ ||
-      code === 39 /* ' */ ||
-      (code === 92 /* \ */ && i + 1 < len && text.charCodeAt(i + 1) === 34) /* " */
-    ) {
+    if (isQuoteValueStartAt(text, i)) {
       const openingLen = code === 92 ? 2 : 1;
       const parsedKey = parseQuotedKeyAt(text, i);
       if (parsedKey !== null) {
@@ -956,6 +986,7 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
       }
       if (sep === null) {
         // Step inside the quote so embedded assignments like `{"log": "auth.token=secret"}` match.
+        if (!openQuotes.delete(code)) openQuotes.add(code);
         chainSensitivity = "none";
         i += openingLen;
         continue;
@@ -996,23 +1027,42 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     // 3. Key-value pair matched (`rawKey`, `sep`).
     const keySensitivity = classifySensitiveFieldKey(rawKey!);
     const effectiveSensitivity = maxSensitiveFieldKeyKind(chainSensitivity, keySensitivity);
+    const isEnvCredential =
+      effectiveSensitivity === "explicit_credential" &&
+      sep.kind === "=" &&
+      !isAnyWhitespace(text.charCodeAt(sep.afterOp)) &&
+      (isUpperEnvKey(rawKey!) || rawKey!.includes("-"));
 
     // Chained assignment: inherit max sensitivity and advance straight to the next LHS key.
-    const chainedKeyStart = peekChainedAssignmentKeyStart(
+    const chain = peekChainedAssignment(
       text,
-      rawKey!,
-      sep.afterOp,
-      sep.kind,
+      sep,
       effectiveSensitivity,
+      isEnvCredential,
+      barePrefixStart !== undefined,
+      openQuotes,
     );
-    if (chainedKeyStart !== -1) {
+    if (chain !== null) {
+      if (chain.possiblePaddingEnd !== undefined) {
+        ranges.push({ start: barePrefixStart ?? chain.keyStart, end: chain.possiblePaddingEnd });
+        if (stopAtFirst) return ranges;
+      }
+      // A bare credential such as v1=abc or a=b=c must be checked as a whole.
+      // Defer the decision until we know the chain doesn't end in a quoted assignment.
+      if (chain.compactKeyLength === undefined) {
+        barePrefixStart = undefined;
+      } else if (effectiveSensitivity !== "none" && chain.compactKeyLength < 3) {
+        barePrefixStart ??= chain.keyStart;
+      }
       chainSensitivity = effectiveSensitivity;
-      i = chainedKeyStart;
+      i = chain.keyStart;
       continue;
     }
 
     // Terminal value reached; reset chain state before evaluating the value.
     chainSensitivity = "none";
+    const prefixStart = barePrefixStart;
+    barePrefixStart = undefined;
 
     // Non-sensitive key at terminal position: advance only past the separator so nested objects
     // and string values (e.g. `{"log": "auth.token=secret"}`, `{ auth: { token: ... } }`) are scanned.
@@ -1062,19 +1112,23 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     }
 
     // Unquoted terminal value (preserving optional `Bearer` / `Basic` / `Token` / `ApiKey` scheme).
-    const bareStart = skipAuthSchemePrefix(text, valStart);
-    let bareEnd = bareStart;
+    const valueStart = skipAuthSchemePrefix(text, valStart);
+    let bareEnd = valueStart;
     while (bareEnd < len && isUnquotedValueChar(text.charCodeAt(bareEnd))) {
       bareEnd += 1;
     }
-    if (bareEnd === bareStart) {
+    if (bareEnd === valueStart) {
       // E.g. `token = { ... }`, `token = (...)`, or `token = [REDACTED]`: land on delimiter to scan inside.
-      i = bareStart;
+      i = valueStart;
       continue;
     }
 
+    const bareStart = prefixStart ?? valueStart;
     const rawValue = text.slice(bareStart, bareEnd);
-    if (isSensitiveUnquotedValue(rawValue, effectiveSensitivity === "ambiguous_token")) {
+    if (
+      (isEnvCredential && rawValue.endsWith("=")) ||
+      isSensitiveUnquotedValue(rawValue, effectiveSensitivity === "ambiguous_token")
+    ) {
       ranges.push({ start: bareStart, end: bareEnd });
       if (stopAtFirst) return ranges;
     }
@@ -1084,12 +1138,13 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
   return ranges;
 }
 
-const READ_CONTINUATION_SUFFIX = /^(.*)#byteOffset=(\d+)$/;
+const READ_CONTINUATION_SUFFIX = /^(.*?)[\\/]?#byteOffset=(\d+)$/;
 
-/** Formats an executable continuation path selector for reading oversized single lines. */
+// A regular file cannot have a child, so a sibling named `file#byteOffset=N` cannot
+// shadow this selector. Continue accepting the original suffix on read.
 export function formatReadContinuationPath(filePath: string, byteOffset: number): string {
   const offset = Math.max(0, Math.floor(byteOffset));
-  return offset > 0 ? `${filePath}#byteOffset=${offset}` : filePath;
+  return offset > 0 ? `${filePath}/#byteOffset=${offset}` : filePath;
 }
 
 /** Parses a `#byteOffset=<N>` continuation selector from a read path when present. */

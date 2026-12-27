@@ -15,6 +15,7 @@ import {
   boundExplicitLineSlice,
   boundMcpTextBlocks,
   containsSensitiveToolOutput,
+  parseReadContinuationPath,
   readAuthorizedSpillFile,
   redactSensitiveToolOutput,
   spillDirectoryForThread,
@@ -92,6 +93,10 @@ describe("ToolOutputGuard", () => {
     expect(sliced.content).not.toContain("line=2");
     expect(sliced.content).toContain("byteOffset=");
     expect(sliced.nextByteOffset).toBeGreaterThan(0);
+    expect(parseReadContinuationPath("C:\\logs\\single.txt\\#byteOffset=42")).toEqual({
+      filePath: "C:\\logs\\single.txt",
+      byteOffset: 42,
+    });
 
     // Byte-offset continuation reads the next chunk cleanly within limit.
     const nextChunk = boundExplicitLineSlice({
@@ -1218,6 +1223,99 @@ describe("ToolOutputGuard", () => {
             secrets: ["fake_918273"],
           },
           {
+            label: "short prefix and numeric suffix form a single credential",
+            snippet: "DB_PASSWORD=ab=123",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]",
+            secrets: ["ab=123"],
+          },
+          {
+            label: "repeated single-letter segments form a single credential",
+            snippet: "DB_PASSWORD=a=b=c",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]",
+            secrets: ["a=b=c"],
+          },
+          {
+            label: "version prefix is part of the bare credential",
+            snippet: "DB_PASSWORD=v1=fake_918273 DB_USER=alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] DB_USER=alice",
+            secrets: ["v1=", "fake_918273"],
+            preserved: ["DB_USER=alice"],
+          },
+          {
+            label: "versioned padded credential before a shell command",
+            snippet: "DB_PASSWORD=v1=YWJjZGU= psql -U alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] psql -U alice",
+            secrets: ["v1=", "YWJjZGU="],
+            preserved: ["psql -U alice"],
+          },
+          {
+            label: "short padded credential before a lowercase assignment",
+            snippet: "DB_PASSWORD=ab= foo=bar",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] foo=bar",
+            secrets: ["ab="],
+            preserved: ["foo=bar"],
+          },
+          {
+            label: "versioned short padded credential before a user variable",
+            snippet: "DB_PASSWORD=v1=ab= DB_USER=alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] DB_USER=alice",
+            secrets: ["v1=", "ab="],
+            preserved: ["DB_USER=alice"],
+          },
+          {
+            label: "single-letter credential segments before a tab-separated assignment",
+            snippet: "DB_PASSWORD=a=b=\tfoo=bar",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]\tfoo=bar",
+            secrets: ["a=b="],
+            preserved: ["foo=bar"],
+          },
+          {
+            label: "short padded credential before a quoted log key",
+            snippet: 'DB_PASSWORD=v1=ab= "user"="alice"',
+            expectedRedacted: 'DB_PASSWORD=[REDACTED] "user"="alice"',
+            secrets: ["v1=", "ab="],
+            preserved: ['"user"="alice"'],
+          },
+          {
+            label: "a prefixed credential can end in a sensitive field name",
+            snippet: "DB_PASSWORD=v1=secret= foo=bar",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] foo=bar",
+            secrets: ["v1=", "secret="],
+            preserved: ["foo=bar"],
+          },
+          {
+            label: "short intermediate before an unspaced quoted assignment",
+            snippet: 'DB_PASSWORD=A=CACHE_VAR="fake_918273"',
+            expectedRedacted: 'DB_PASSWORD=A=CACHE_VAR="[REDACTED]"',
+            secrets: ["fake_918273"],
+          },
+          {
+            label: "uppercase intermediate variable before a spaced quoted value",
+            snippet: 'DB_PASSWORD=CACHE_VAR= "fake_918273"',
+            expectedRedacted: 'DB_PASSWORD=CACHE_VAR= "[REDACTED]"',
+            secrets: ["fake_918273"],
+            preserved: ["CACHE_VAR="],
+          },
+          {
+            label: "inherited credential sensitivity across uppercase variables and a newline",
+            snippet: "auth.token = A= CACHE_VAR=\n  'fake_918273'",
+            expectedRedacted: "auth.token = A= CACHE_VAR=\n  '[REDACTED]'",
+            secrets: ["fake_918273"],
+            preserved: ["A= CACHE_VAR="],
+          },
+          {
+            label: "uppercase padded Base64 is ambiguous before a quoted command",
+            snippet: 'DB_PASSWORD=QUJDRAA= "fake_918273"',
+            expectedRedacted: 'DB_PASSWORD=[REDACTED] "[REDACTED]"',
+            secrets: ["QUJDRAA=", "fake_918273"],
+          },
+          {
+            label: "ambiguous uppercase padding includes the version prefix",
+            snippet: 'DB_PASSWORD=v1=QUJDRAA= "fake_918273"',
+            expectedRedacted: 'DB_PASSWORD=[REDACTED] "[REDACTED]"',
+            secrets: ["v1=", "QUJDRAA=", "fake_918273"],
+          },
+          {
             label: "Base64 single = followed by # comment",
             snippet: "DB_PASSWORD=YWJjZGU= # sample",
             expectedRedacted: "DB_PASSWORD=[REDACTED] # sample",
@@ -1299,6 +1397,61 @@ describe("ToolOutputGuard", () => {
             expectedRedacted: '{"cmd": "DB_PASSWORD=[REDACTED]", "user": "alice"}',
             secrets: ["YWJjZGU="],
             preserved: ['"user": "alice"'],
+          },
+          {
+            label: "padded Base64 before JSON whitespace and a comma",
+            snippet: '{"cmd": "DB_PASSWORD=YWJjZGU=" \t, "user": "alice"}',
+            expectedRedacted: '{"cmd": "DB_PASSWORD=[REDACTED]" \t, "user": "alice"}',
+            secrets: ["YWJjZGU="],
+            preserved: ['"user": "alice"'],
+          },
+          {
+            label: "punctuation at the start of a quoted credential is not a JSON separator",
+            snippet: 'DB_PASSWORD=CACHE_VAR=" ,fake_918273"',
+            expectedRedacted: 'DB_PASSWORD=CACHE_VAR="[REDACTED]"',
+            secrets: ["fake_918273"],
+          },
+          {
+            label: "a quoted credential can resemble a separator and an assignment",
+            snippet: 'DB_PASSWORD=CACHE_VAR=" ,fake_918273=" user="alice"',
+            expectedRedacted: 'DB_PASSWORD=CACHE_VAR="[REDACTED]" user="alice"',
+            secrets: ["fake_918273"],
+            preserved: ['user="alice"'],
+          },
+          {
+            label: "padded credential before an unquoted object key",
+            snippet: '{ cmd: "DB_PASSWORD=YWJjZGU=" , user: "alice" }',
+            expectedRedacted: '{ cmd: "DB_PASSWORD=[REDACTED]" , user: "alice" }',
+            secrets: ["YWJjZGU="],
+            preserved: ['" , user: "alice" }'],
+          },
+          {
+            label: "padded credential before a closing object and a log field",
+            snippet: 'log={"cmd":"DB_PASSWORD=YWJjZGU=" } user="alice"',
+            expectedRedacted: 'log={"cmd":"DB_PASSWORD=[REDACTED]" } user="alice"',
+            secrets: ["YWJjZGU="],
+            preserved: ['" } user="alice"'],
+          },
+          {
+            label: "versioned padded credential before a closing array and a log field",
+            snippet: `log=["echo 'ready' DB_PASSWORD=v1=YWJjZGU=" \t] user="alice"`,
+            expectedRedacted: `log=["echo 'ready' DB_PASSWORD=[REDACTED]" \t] user="alice"`,
+            secrets: ["v1=", "YWJjZGU="],
+            preserved: ['" \t] user="alice"'],
+          },
+          {
+            label: "padded Base64 before whitespace and an object boundary",
+            snippet: '[{"cmd":"password=YWJjZGU=" }, {"user":"alice"}]',
+            expectedRedacted: '[{"cmd":"password=[REDACTED]" }, {"user":"alice"}]',
+            secrets: ["YWJjZGU="],
+            preserved: ['"user":"alice"'],
+          },
+          {
+            label: "padded Base64 before whitespace and an array boundary",
+            snippet: '[["DB_PASSWORD=YWJjZGU=" \t], ["alice"]]',
+            expectedRedacted: '[["DB_PASSWORD=[REDACTED]" \t], ["alice"]]',
+            secrets: ["YWJjZGU="],
+            preserved: ['["alice"]'],
           },
           {
             label: "empty DB_PASSWORD followed by quoted JSON api_key on next line",

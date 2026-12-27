@@ -1025,7 +1025,6 @@ const make = Effect.gen(function* () {
       }
 
       const sessionTotals = emptyTotals();
-      let observedModel = defaultModel;
       const modelByProviderThread = new Map<string, string>();
 
       // Resolve latest context tokens across both per-turn tokenUsage (Claude/Codex) and
@@ -1076,7 +1075,6 @@ const make = Effect.gen(function* () {
               compactionTokensSaved: 0,
             };
             const modelName = record.model.trim() || defaultModel;
-            observedModel = modelName;
             modelByProviderThread.set(pt.providerThreadId, modelName);
             addTotals(sessionTotals, delta);
             addProviderModelDelta(ptDriver, modelName, thread.threadId, delta);
@@ -1159,13 +1157,14 @@ const make = Effect.gen(function* () {
             compactionTokensSaved: 0,
           };
           const modelName = row.model.trim() || defaultModel;
-          observedModel = modelName;
           modelByProviderThread.set(pt.providerThreadId, modelName);
           addTotals(sessionTotals, delta);
           addProviderModelDelta(ptDriver, modelName, thread.threadId, delta);
         }
       }
 
+      // Provider threads are visited active-first. Updating an existing map key keeps that order.
+      const observedModel = modelByProviderThread.values().next().value ?? defaultModel;
       for (const comp of matchingCompactionRows) {
         const compactionCount = toNonNegInt(comp.compactions);
         const tokensSaved = toNonNegInt(comp.tokensSaved);
@@ -1232,7 +1231,8 @@ const make = Effect.gen(function* () {
         title: thread.title ?? "",
         role,
         driver: sessionDriver,
-        model: observedModel,
+        model:
+          sessionDriver === defaultDriver ? thread.model?.trim() || observedModel : observedModel,
         runs: NonNegativeInt.make(runCount),
         latestContextTokens:
           latestContextTokens === null ? null : NonNegativeInt.make(latestContextTokens),
