@@ -95,7 +95,7 @@ const reportedBy = (runId: RunId) =>
     return event.payload.reportedByRunId;
   });
 
-const writeThread = (worker = false) =>
+const writeThread = (depth?: 1 | 2) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -113,11 +113,22 @@ const writeThread = (worker = false) =>
             id: threadId,
             projectId: ProjectId.make("project:ingest-plan"),
             title: "Plan",
-            ...(worker
+            ...(depth
               ? {
                   delegatedFrom: {
                     environmentId: EnvironmentId.make("peer"),
-                    threadId: ThreadId.make("co"),
+                    threadId: ThreadId.make(depth === 1 ? "co" : "topic"),
+                    ...(depth === 2
+                      ? {
+                          assignment: {
+                            depth: 2 as const,
+                            parent: {
+                              environmentId: EnvironmentId.make("peer"),
+                              threadId: ThreadId.make("topic"),
+                            },
+                          },
+                        }
+                      : {}),
                     title: "Coordinator",
                     workerMcpServers: [],
                   },
@@ -148,83 +159,87 @@ const writeThread = (worker = false) =>
   });
 
 const createThread = writeThread();
-it.effect("starts only a delegated user question in review and leaves approvals alone", () =>
-  Effect.gen(function* () {
-    yield* writeThread(true);
-    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
-    const now = yield* DateTime.now;
-    for (const kind of ["user_input", "command"] as const) {
-      const input = {
-        threadId,
-        runId: originRunId,
-        providerInstanceId: instanceId,
-        providerSessionId: ProviderSessionId.make("session:worker"),
-        event: {
-          type: "runtime_request.updated",
-          driver: ProviderDriverKind.make("acp"),
-          runtimeRequest: {
-            kind,
-            id: RuntimeRequestId.make(kind),
-            nodeId: NodeId.make("node:worker"),
-            providerTurnId: null,
-            nativeRequestRef: null,
-            status: "pending",
-            createdAt: now,
-            resolvedAt: null,
-            responseCapability: {
-              type: "live",
-              providerSessionId: ProviderSessionId.make("session:worker"),
+it.effect.each([1, 2] as const)(
+  "starts only a delegated user question in review with its direct parent at L%s",
+  (depth) =>
+    Effect.gen(function* () {
+      yield* writeThread(depth);
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const now = yield* DateTime.now;
+      for (const kind of ["user_input", "command"] as const) {
+        const input = {
+          threadId,
+          runId: originRunId,
+          providerInstanceId: instanceId,
+          providerSessionId: ProviderSessionId.make("session:worker"),
+          event: {
+            type: "runtime_request.updated",
+            driver: ProviderDriverKind.make("acp"),
+            runtimeRequest: {
+              kind,
+              id: RuntimeRequestId.make(kind),
+              nodeId: NodeId.make("node:worker"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              status: "pending",
+              createdAt: now,
+              resolvedAt: null,
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("session:worker"),
+              },
             },
           },
-        },
-      } as const;
-      const [event] = yield* ingestor.normalize(input);
-      assert(event?.type === "runtime-request.updated");
-      assert.equal(
-        event.payload.triageState,
-        kind === "user_input" ? "awaiting_coordinator" : undefined,
-      );
-      if (kind === "user_input") {
-        const sink = yield* EventSink.EventSinkV2;
-        const locks = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-        const store = yield* ProjectionStore.ProjectionStoreV2;
-        yield* sink.write({ events: [event] });
-        const recommendation = { optionIndex: 0, reason: "Known target" };
-        const replay = yield* locks.withLock(
-          threadId,
-          Effect.gen(function* () {
-            const pending = yield* Effect.forkChild(ingestor.ingestNormalized(input));
-            yield* TestClock.adjust("1 millis");
-            assert.isUndefined(pending.pollUnsafe());
-            yield* sink.write({
-              events: [
-                {
-                  ...event,
-                  id: EventId.make("release"),
-                  payload: {
-                    ...event.payload,
-                    triageState: "escalated_to_user",
-                    coordinatorRecommendation: recommendation,
-                  },
-                },
-              ],
-            });
-            return pending;
-          }),
-        );
-        yield* Fiber.join(replay);
-        yield* sink.write({ events: [{ ...event, id: EventId.make("stale-replay") }] });
-        const stored = yield* store.getRuntimeRequest(threadId, event.payload.id);
-        assert.equal(stored?.triageState, "escalated_to_user");
-        assert.deepEqual(stored?.coordinatorRecommendation, recommendation);
-        assert.equal(event.payload.triageCoordinator?.environmentId, "peer");
+        } as const;
+        const [event] = yield* ingestor.normalize(input);
+        assert(event?.type === "runtime-request.updated");
         assert.equal(
-          event.payload.triageDeadlineAt,
-          DateTime.formatIso(DateTime.add(now, { seconds: 30 })),
+          event.payload.triageState,
+          kind === "user_input" ? "awaiting_coordinator" : undefined,
         );
+        if (kind === "user_input") {
+          const sink = yield* EventSink.EventSinkV2;
+          const locks = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          yield* sink.write({ events: [event] });
+          const recommendation = { optionIndex: 0, reason: "Known target" };
+          const replay = yield* locks.withLock(
+            threadId,
+            Effect.gen(function* () {
+              const pending = yield* Effect.forkChild(ingestor.ingestNormalized(input));
+              yield* TestClock.adjust("1 millis");
+              assert.isUndefined(pending.pollUnsafe());
+              yield* sink.write({
+                events: [
+                  {
+                    ...event,
+                    id: EventId.make("release"),
+                    payload: {
+                      ...event.payload,
+                      triageState: "escalated_to_user",
+                      coordinatorRecommendation: recommendation,
+                    },
+                  },
+                ],
+              });
+              return pending;
+            }),
+          );
+          yield* Fiber.join(replay);
+          yield* sink.write({ events: [{ ...event, id: EventId.make("stale-replay") }] });
+          const stored = yield* store.getRuntimeRequest(threadId, event.payload.id);
+          assert.equal(stored?.triageState, "escalated_to_user");
+          assert.deepEqual(stored?.coordinatorRecommendation, recommendation);
+          assert.equal(stored?.id, input.event.runtimeRequest.id);
+          assert.equal(stored?.triageCoordinator?.threadId, depth === 1 ? "co" : "topic");
+          assert.equal(event.payload.triageCoordinator?.environmentId, "peer");
+          assert.equal(
+            event.payload.triageDeadlineAt,
+            DateTime.formatIso(DateTime.add(now, { seconds: 30 })),
+          );
+        }
       }
-    }
-  }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.provide(layer)),
 );
 
 describe("ProviderEventIngestor plan updates", () => {

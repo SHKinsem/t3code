@@ -133,8 +133,11 @@ export function withCreationProvenance(
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
-    case "delegated_task.request":
       return { ...command, ...provenance };
+    case "delegated_task.request": {
+      const { assignment: _assignment, workerMcpServers: _servers, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     default:
       return command;
   }
@@ -2757,7 +2760,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
+const noopWorktreeRestore = {
   restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
     return Effect.void;
   }),
@@ -2780,7 +2783,12 @@ const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
   ) {
     return yield* setup;
   }),
-});
+} satisfies ThreadWorktreeRestore["Service"];
+
+// The provider harness can load workspace restoration before this module.
+const layerThreadWorktreeRestoreNoop = Layer.suspend(() =>
+  Layer.succeed(ThreadWorktreeRestore, noopWorktreeRestore),
+);
 
 const layerCommandOutputPassThrough = Layer.mock(CommandOutputHub.CommandOutputHub)({
   withLiveOutput: Effect.succeed,

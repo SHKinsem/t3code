@@ -26,7 +26,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Struct from "effect/Struct";
 import { derive, deriveLegacyRunSignalTurnItemId } from "./IdAllocator.ts";
-import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
+import {
+  isOrchestrationV2WorkActive,
+  latestProviderTurnForAttempt,
+  reportsRequestedModel,
+} from "@t3tools/contracts";
 
 function trimmed(value: string | null | undefined): string | undefined {
   const result = value?.trim();
@@ -47,6 +51,7 @@ export function subagentThreadTitle(input: {
 }
 
 export function makeSubagentChildThread(input: {
+  readonly assignment?: OrchestrationV2AppThread["lineage"]["assignment"];
   readonly icon?: OrchestrationV2AppThread["lineage"]["icon"];
   readonly role?: OrchestrationV2AppThread["lineage"]["role"];
   readonly parentThread: OrchestrationV2AppThread;
@@ -85,6 +90,7 @@ export function makeSubagentChildThread(input: {
     modelSelection: input.modelSelection,
     activeProviderThreadId: input.activeProviderThreadId,
     lineage: {
+      ...(input.assignment ? { assignment: input.assignment } : {}),
       ...(input.icon ? { icon: input.icon } : {}),
       ...(input.role ? { role: input.role } : {}),
       parentThreadId: input.parentThread.id,
@@ -186,18 +192,6 @@ export function makeSubagentConversationArtifacts(input: {
           streaming: false,
         };
   return { message, turnItem };
-}
-
-const THINKING_LEVEL_SUFFIXES = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
-
-/** Some agents (e.g. Antigravity) report the model ID with its thinking level appended. */
-function reportsRequestedModel(requestedModel: string, executedModel: string): boolean {
-  if (executedModel === requestedModel) return true;
-  const prefix = `${requestedModel}-`;
-  return (
-    executedModel.startsWith(prefix) &&
-    THINKING_LEVEL_SUFFIXES.has(executedModel.slice(prefix.length))
-  );
 }
 
 /** A delegated result, led by a note when the provider reported running another model than requested. */

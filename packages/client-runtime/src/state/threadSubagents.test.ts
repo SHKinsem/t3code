@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  EnvironmentId,
   NodeId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -8,9 +9,15 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
+import { mSource } from "gt-i18n";
 import * as DateTime from "effect/DateTime";
 
+import { v2Projection } from "./orchestrationV2TestFixtures.ts";
+import { initialThreadStreamState } from "./threadStream.ts";
 import {
+  linkedTopicReview,
+  topicReview,
+  topicTasks,
   deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,
   hasAnyThreadSubagents,
@@ -61,6 +68,80 @@ const run = (
   }) as never;
 const activeRun = run("run-1", "running");
 const finishedRun = run("run-1", "completed");
+
+describe("topic tasks", () => {
+  const parent = { environmentId: EnvironmentId.make("host"), threadId: ThreadId.make("thread-1") };
+  const commitSha = "a".repeat(40);
+  const review = {
+    implementer: { instanceId: ProviderInstanceId.make("codex"), model: "astra" },
+    reviewer: { instanceId: ProviderInstanceId.make("antigravity"), model: "neon" },
+    commitSha,
+  };
+  const task = subagent({
+    id: "review",
+    status: "completed",
+    executedModel: "neon",
+    assignment: { parent, depth: 2, review },
+    report: { verdict: "pass", p0: 0, p1: 0, details: "source report" },
+  });
+  it("retains a settled report under only its scoped topic, even after later turns", () => {
+    const source = {
+      runs: [finishedRun, run("run-2", "running"), run("run-3", "rolled_back")],
+      subagents: [
+        task,
+        subagent({ id: "unrelated" }),
+        subagent({ id: "rolled", runId: RunId.make("run-3"), assignment: task.assignment }),
+      ],
+    };
+    expect(topicTasks(parent, source)).toEqual([task]);
+    expect(topicTasks({ ...parent, environmentId: EnvironmentId.make("other") }, source)).toEqual(
+      [],
+    );
+    expect(topicReview(task, commitSha, mSource)).toMatchObject({
+      state: "passed",
+      model: "neon",
+      sha: commitSha,
+      original: JSON.stringify(task.report, null, 2),
+    });
+  });
+  it("uses only live owner evidence for the linked review badge", () => {
+    const view = {
+      thread: {
+        ...initialThreadStreamState,
+        projection: { ...v2Projection, subagents: [{ ...task, executedModel: "neon-high" }] },
+      },
+      reviewHead: commitSha,
+      snapshot: null,
+      error: null,
+      history: { loading: false, failed: false },
+      loadedHistory: null,
+      loadEarlier: () => {},
+    };
+    expect(linkedTopicReview(parent, view, mSource)?.state).toBe("passed");
+    expect(linkedTopicReview(parent, { ...view, reviewHead: null }, mSource)?.state).toBe("stale");
+    expect(linkedTopicReview(parent, { ...view, error: "offline" }, mSource)?.state).toBe(
+      "unknown",
+    );
+    expect(linkedTopicReview(parent, view, mSource, true)?.state).toBe("unknown");
+  });
+  it("invalidates on commit changes, fallback, offline reads and blocking findings", () => {
+    expect(topicReview(task, "b".repeat(40), mSource)?.state).toBe("stale");
+    expect(topicReview(task, undefined, mSource)?.state).toBe("unknown");
+    expect(topicReview(task, null, mSource)?.state).toBe("stale");
+    const linked = { ...task, reviewHead: commitSha, executedModel: "neon-high" };
+    expect(topicReview(linked, undefined, mSource)?.state).toBe("passed");
+    expect(topicReview(linked, null, mSource)?.state).toBe("stale");
+    expect(topicReview({ ...task, executedModel: "astra" }, commitSha, mSource)?.state).toBe(
+      "unknown",
+    );
+    for (const report of [
+      { verdict: "pass", p0: 0, p1: 1 },
+      { verdict: "pass", p0: 1, p1: 0 },
+      { verdict: "changes_requested", p0: 0, p1: 0 },
+    ])
+      expect(topicReview({ ...task, report }, commitSha, mSource)?.state).toBe("blocked");
+  });
+});
 
 describe("deriveThreadTurnSubagents", () => {
   it.each(["running"] as const)("keeps finished workflows after a later %s turn", (status) => {

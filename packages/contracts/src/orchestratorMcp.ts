@@ -60,6 +60,8 @@ import {
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
   OrchestratorMcpTaskRole,
+  DelegationAssignment,
+  IndependentReviewState,
   DelegatedTaskIcon,
   WorkerMcpServers,
 } from "./orchestrationV2.ts";
@@ -223,6 +225,12 @@ const envelopeFields = {
   ),
 };
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  topic: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Project Coordinator only. Start a topic Coordinator in a new worktree. Only topics may delegate L2 tasks. Use role review with an explicit different model for an independent review of the topic HEAD.",
+    }),
+  ),
   icon: Schema.optional(DelegatedTaskIcon),
   task: OrchestratorMcpPrompt,
   mcpServers: Schema.optional(
@@ -346,6 +354,9 @@ export const OrchestratorMcpThreadContextSignal = OrchestrationV2ThreadContextSi
 export type OrchestratorMcpThreadContextSignal = OrchestrationV2ThreadContextSignal;
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  assignment: Schema.optional(DelegationAssignment),
+  currentHead: Schema.optional(Schema.String),
+  reviewStatus: Schema.optional(IndependentReviewState),
   output: Schema.optional(Schema.Json),
   taskId: NodeId,
   /** Present for local tasks; omitted for tasks running in a linked environment (see `remoteChild`). */
@@ -836,6 +847,7 @@ export type OrchestratorMcpThreadWaitPendingApproval =
   typeof OrchestratorMcpThreadWaitPendingApproval.Type;
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
+  reviewStatus: Schema.optional(IndependentReviewState),
   questionTriage: Schema.optional(Schema.Array(DelegatedQuestion)),
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   /** Subset of `pendingQuestionRequestIds` whose child kept working (non-blocking message questions). */
@@ -1107,6 +1119,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
+    maxDelegationDepth: Schema.optional(Schema.Literal(2)),
     asyncPolling: Schema.Boolean,
     cancellation: Schema.Boolean,
     batchThreadCreation: Schema.Boolean,

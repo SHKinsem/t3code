@@ -1,4 +1,5 @@
 import {
+  isTopicCoordinator,
   OrchestrationV2GetTurnItemResult,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadStreamItem,
@@ -19,6 +20,8 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
+import { readTopicHead } from "../mcp/delegationPolicy.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -67,6 +70,7 @@ const admitLink = Effect.gen(function* () {
   }
   return {
     threadId: shell.value.id,
+    topic: isTopicCoordinator(shell.value),
     params,
     linkExpiresAt: client.value.linkExpiresAt,
     /** Completes once the link's session no longer admits it. */
@@ -111,9 +115,34 @@ const streamRoute = HttpRouter.add(
         : {}),
     }).pipe(Effect.option);
     if (items._tag === "None") return refusal(500, "thread_read_failed");
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    // Only the owner has this checkout. Refresh on task and run boundaries, never on text deltas.
+    const withReviewHead = Effect.fnUntraced(function* (item: OrchestrationV2ThreadStreamItem) {
+      if (
+        item.kind !== "snapshot" &&
+        !(
+          item.kind === "event" &&
+          ((item.event.type === "subagent.updated" && item.event.payload.completedAt !== null) ||
+            (item.event.type === "run.updated" && item.event.payload.completedAt !== null))
+        )
+      )
+        return item;
+      const cwd =
+        item.kind === "snapshot"
+          ? item.projection.thread.worktreePath
+          : (yield* threads
+              .getThreadShell(admitted.threadId)
+              .pipe(Effect.orElseSucceed(() => null)))?.worktreePath;
+      const head = yield* readTopicHead(cwd ?? null).pipe(
+        Effect.provideService(GitVcsDriver.GitVcsDriver, git),
+      );
+      return { ...item, reviewHead: head ?? null };
+    });
+    const stream = admitted.topic ? Stream.mapEffect(items.value, withReviewHead) : items.value;
     return withLinkExpiry(
       eventStreamResponse(
-        items.value.pipe(
+        stream.pipe(
           // A failed read closes the response; the linking environment reports it and reconnects.
           Stream.catchCause(() => Stream.empty),
           Stream.interruptWhen(admitted.revoked),

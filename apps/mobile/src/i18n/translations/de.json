@@ -7748,5 +7748,9 @@
   "35191466396e93e0": ["+", ["percent"], " % jetzt"],
   "eb1790e015a8b351": ["+", ["percent"], " % Wird gleich zurückgesetzt"],
   "8e371011c030c973": ["+", ["percent"], " % in ", ["duration"]],
-  "69b9a667f6add019": ["Referenz in ", ["source"]]
+  "69b9a667f6add019": ["Referenz in ", ["source"]],
+  "d9f2529d4bb58078": "Prüfung bestanden",
+  "53f52445ad43b433": "Prüfung veraltet",
+  "5643ed337d5a0918": "Prüfung nicht bestätigt",
+  "9db30902441e85e6": "Prüfung läuft"
 }

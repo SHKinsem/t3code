@@ -34,6 +34,7 @@ import {
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV,
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
   ANTIGRAVITY_COORDINATOR_RUN_ID_ENV,
+  ANTIGRAVITY_INDEPENDENT_REVIEW_ENV,
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
   COORDINATOR_SESSION_PROMPT,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
@@ -4591,31 +4592,48 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
-  it.effect(
-    "falls back to inline runtime instructions for Coordinator prompt when agy does not advertise systemPrompt.append",
-    () =>
+  it.effect.each([false, true])(
+    "only falls back to the inline Coordinator prompt outside an independent review (review %s)",
+    (independentReview) =>
       Effect.gen(function* () {
         const capturedPrompts: Array<string> = [];
         const agy = yield* openAgyHarness({
           runtimeMode: "full-access",
-          runtimePolicy: { coordinatorReadOnly: true },
-          runtime: {
-            onPrompt: (params, _opts, ctrl) =>
-              Effect.gen(function* () {
-                capturedPrompts.push(
-                  params.prompt
-                    .flatMap((block) => (block.type === "text" ? [block.text] : []))
-                    .join("\n"),
-                );
-                yield* ctrl.emitSessionUpdate(u.msg("Understood."));
-                yield* ctrl.emitSessionUpdate(AGY_USAGE);
-                return END_TURN;
-              }),
+          runtimePolicy: { coordinatorReadOnly: true, independentReview },
+          runtime: (_index, input) => {
+            assert.equal(
+              input.processEnvironment?.[ANTIGRAVITY_INDEPENDENT_REVIEW_ENV],
+              independentReview ? "1" : "0",
+            );
+            if (independentReview) assert.equal(input.sessionSystemPromptAppend, "");
+            return {
+              onPrompt: (params, _opts, ctrl) =>
+                Effect.gen(function* () {
+                  capturedPrompts.push(
+                    params.prompt
+                      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                      .join("\n"),
+                  );
+                  yield* ctrl.emitSessionUpdate(u.msg("Understood."));
+                  yield* ctrl.emitSessionUpdate(AGY_USAGE);
+                  return END_TURN;
+                }),
+            };
           },
         });
 
-        yield* agy.thread.turn("Coordinate the rollout.");
-        assert.include(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
+        yield* agy.thread.turn(
+          independentReview
+            ? "Delegated task finished. Review the commit."
+            : "Coordinate the rollout.",
+        );
+        if (independentReview) {
+          assert.include(capturedPrompts[0] ?? "", "Review the commit.");
+          assert.notInclude(capturedPrompts[0] ?? "", COORDINATOR_BRIDGE_DIGEST_ANCHOR);
+          assert.notInclude(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
+        } else {
+          assert.include(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
+        }
       }).pipe(Effect.provide(layerSession)),
   );
 

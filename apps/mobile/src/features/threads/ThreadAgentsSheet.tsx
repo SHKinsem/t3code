@@ -1,3 +1,7 @@
+import { AuthFilesystemReadScope, topicReviewHead } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
+import { useEnvironmentQuery } from "../../state/query";
+import { vcsEnvironment } from "../../state/vcs";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { LegendList } from "@legendapp/list/react-native";
@@ -620,6 +624,16 @@ function AgentRowBody(props: {
   const { row, tree } = props;
   const gt = useGT();
   const messages = useMessages();
+  const canReadFiles = useEnvironmentScope(tree.environmentId, AuthFilesystemReadScope);
+  const review = row.subagent?.assignment?.review;
+  const cwd =
+    review && canReadFiles
+      ? (tree.shellsById.get(row.parentThreadId) ?? tree.parentShell)?.worktreePath
+      : null;
+  const statusQuery = cwd
+    ? vcsEnvironment.status({ environmentId: tree.environmentId, input: { cwd } })
+    : null;
+  const head = topicReviewHead(useEnvironmentQuery(statusQuery).data);
   const displaySubagent =
     row.subagent ??
     (row.childShell !== null
@@ -648,7 +662,12 @@ function AgentRowBody(props: {
       : row.childThreadId !== null
         ? { environmentId: tree.environmentId, threadId: row.childThreadId }
         : null;
-  const presentation = resolveSubagentRowPresentation(displaySubagent, target !== null, messages);
+  const presentation = resolveSubagentRowPresentation(
+    displaySubagent,
+    target !== null,
+    messages,
+    head,
+  );
 
   return (
     <TreeRow
@@ -694,7 +713,7 @@ function AgentRowBody(props: {
         presentation.detail ? (
           <Text
             textRole="label"
-            numberOfLines={3}
+            {...(review ? { selectable: true } : { numberOfLines: 3 })}
             className={cn(
               "text-foreground-muted",
               presentation.tone === "failed" && SUBAGENT_TONE_TEXT_CLASS.failed,

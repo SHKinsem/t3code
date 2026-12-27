@@ -1,5 +1,12 @@
 import * as ThreadShortRefs from "../mcp/ThreadShortRefs.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  depthDenied,
+  readTopicHead,
+  topicDelivery,
+  validAssignment,
+} from "../mcp/delegationPolicy.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
@@ -2015,6 +2022,7 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
   );
 
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
+  const reviewGit = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
   const localEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const wakeEnvironmentId = Option.isSome(localEnvironment)
     ? yield* localEnvironment.value.getEnvironmentId
@@ -11970,6 +11978,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
           ),
         );
+      if (
+        !validAssignment(
+          parentProjection.thread,
+          wakeEnvironmentId,
+          command.assignment,
+          command.role,
+        )
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: depthDenied.message,
+        });
+      }
       const parentRun = parentProjection.runs.find(
         (candidate) => candidate.id === command.parentRunId,
       );
@@ -12039,6 +12061,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...makeSubagentChildThread({
           icon: command.icon,
           role: command.role,
+          assignment: command.assignment,
           parentThread: parentProjection.thread,
           childThreadId,
           parentNodeId: taskNodeId,
@@ -12073,6 +12096,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         icon: command.icon,
         role: command.role,
+        ...(command.assignment ? { assignment: command.assignment } : {}),
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.isolationFallback === undefined
@@ -12732,6 +12756,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
         ),
       );
+    if (
+      !validAssignment(parentProjection.thread, wakeEnvironmentId, command.assignment, command.role)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: depthDenied.message,
+      });
+    }
     // A follow-up to a finished task there, or a new run queued behind an in-flight
     // run-scoped task on the same remote thread, binds as one to a child here does.
     const followsUp = parentProjection.subagents.some(
@@ -12846,6 +12879,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         icon: command.icon,
         role: command.role,
+        ...(command.assignment ? { assignment: command.assignment } : {}),
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
@@ -18803,11 +18837,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const parentTurnItem = parentTask.turnItems.find(
         (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
       );
+      const executedModel = latestProviderTurnForAttempt(
+        childProjection.providerTurns,
+        (source ?? childRun).activeAttemptId,
+      )?.model;
+      let deliveryFailure = "";
+      if (task.assignment?.topic && terminalStatus === "completed") {
+        const cwd = childControls.thread.worktreePath;
+        const head =
+          cwd && Option.isSome(reviewGit)
+            ? yield* readTopicHead(cwd).pipe(
+                Effect.provideService(GitVcsDriver.GitVcsDriver, reviewGit.value),
+              )
+            : undefined;
+        const state = topicDelivery(
+          childControls.thread,
+          yield* projectionStore.getThreadRecords(childThreadId, ["runs", "subagents"]),
+          head,
+        );
+        if (state !== "passed") {
+          terminalStatus = "failed";
+          deliveryFailure = `[Topic delivery blocked: independent review ${state}. Review the current commit and clear P0/P1 before delivery.]\n`;
+        }
+      }
       const updatedTask: OrchestrationV2Subagent = {
         ...task,
+        ...(executedModel ? { executedModel } : {}),
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
-        result: missingReport ? result.text + "\n\n[未收到结构化报告]" : result.text,
+        result:
+          deliveryFailure + (missingReport ? result.text + "\n\n[未收到结构化报告]" : result.text),
         ...(report === undefined ? {} : { report }),
         completedAt: now,
         updatedAt: now,

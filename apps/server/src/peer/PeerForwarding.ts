@@ -1,3 +1,4 @@
+import { delegationDepth, depthDenied } from "../mcp/delegationPolicy.ts";
 import {
   type EnvironmentId,
   OrchestratorMcpFailure,
@@ -229,6 +230,16 @@ const make = Effect.gen(function* () {
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
+    if (toolName === "t3_thread_launch" && caller) {
+      const depth = delegationDepth(caller);
+      if (
+        depth === 2 ||
+        (depth === 1 && args.delegatedFrom === undefined) ||
+        (args.delegatedFrom !== undefined && args.parentDepth !== depth)
+      )
+        return yield* depthDenied;
+      args.parentDepth = depth;
+    }
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {

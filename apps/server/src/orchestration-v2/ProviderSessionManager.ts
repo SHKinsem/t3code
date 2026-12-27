@@ -4,6 +4,8 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   coordinatorWorkerServers,
+  delegationAssignment,
+  isTopicCoordinator,
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -624,6 +626,7 @@ export const layerWithOptions = (
         providerInstanceId: ProviderInstanceId,
         settings: ServerSettingsValue | undefined,
       ): boolean =>
+        delegationAssignment(thread)?.review !== undefined ||
         isCoordinatorThread(
           {
             ...thread,
@@ -1037,8 +1040,10 @@ export const layerWithOptions = (
             }
             const threadRecord = yield* projectionStore.getThread(threadId).pipe(Effect.option);
             const subagent = Option.isSome(threadRecord)
-              ? threadRecord.value.lineage.relationshipToParent === "subagent"
-              : false;
+              ? threadRecord.value.lineage.relationshipToParent === "subagent" ||
+                threadRecord.value.delegatedFrom != null ||
+                threadRecord.value.linkOrigin != null
+              : true;
             const settingsForCoordinator = Option.isSome(serverSettings)
               ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
               : undefined;
@@ -1048,6 +1053,10 @@ export const layerWithOptions = (
                   settingsForCoordinator?.providerInstances[providerInstanceId]?.displayName,
                 )
               : false;
+            const topicCoordinator =
+              Option.isSome(threadRecord) && isTopicCoordinator(threadRecord.value);
+            const independentReview =
+              Option.isSome(threadRecord) && !!delegationAssignment(threadRecord.value)?.review;
             const requested =
               !coordinator && !coordinatorReadOnly && Option.isSome(threadRecord)
                 ? coordinatorWorkerServers(threadRecord.value)
@@ -1078,6 +1087,8 @@ export const layerWithOptions = (
                   resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                 // A credential issued while the lineage read failed is replaced once it works.
                 (resolved.thread.subagent === true) === subagent &&
+                (resolved.thread.topicCoordinator === true) === topicCoordinator &&
+                (resolved.thread.independentReview === true) === independentReview &&
                 (resolved.thread.coordinator === true) === coordinator &&
                 (resolved.thread.coordinatorWorker === true) === (requested !== undefined)
               ) {
@@ -1130,6 +1141,8 @@ export const layerWithOptions = (
               capabilities,
               subagent,
               coordinator,
+              topicCoordinator,
+              independentReview,
               ...(requested === undefined ? {} : { coordinatorWorker: true }),
             });
             yield* mcpSessions.set({

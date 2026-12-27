@@ -39,6 +39,8 @@ export interface McpThreadCaller {
   /** A read-only Coordinator root thread. */
   readonly coordinator?: boolean;
   readonly coordinatorWorker?: boolean;
+  readonly topicCoordinator?: boolean;
+  readonly independentReview?: boolean;
 }
 
 export interface McpClientCaller {

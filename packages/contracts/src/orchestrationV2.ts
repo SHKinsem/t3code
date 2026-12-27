@@ -183,7 +183,24 @@ const taskAppearance = {
   role: Schema.optional(OrchestratorMcpTaskRole),
 };
 
+export const IndependentReview = Schema.Struct({
+  commitSha: Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u)),
+  implementer: ModelSelection,
+  reviewer: ModelSelection,
+});
+export type IndependentReview = typeof IndependentReview.Type;
+
+// Missing stamps on old children confer no authority to delegate.
+export const DelegationAssignment = Schema.Struct({
+  parent: Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId }),
+  depth: Schema.Literals([1, 2]),
+  topic: Schema.optional(Schema.Literal(true)),
+  review: Schema.optional(IndependentReview),
+});
+export type DelegationAssignment = typeof DelegationAssignment.Type;
+
 export const OrchestrationV2DelegatedFrom = Schema.Struct({
+  assignment: Schema.optional(DelegationAssignment),
   ...taskAppearance,
   workerMcpServers: Schema.optional(WorkerMcpServers),
   environmentId: EnvironmentId,
@@ -293,6 +310,7 @@ export const OrchestrationV2ProviderRef = Schema.Struct({
 export type OrchestrationV2ProviderRef = typeof OrchestrationV2ProviderRef.Type;
 
 export const OrchestrationV2AppThreadLineage = Schema.Struct({
+  assignment: Schema.optional(DelegationAssignment),
   ...taskAppearance,
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
@@ -792,6 +810,24 @@ export const coordinatorWorkerServers = (
 ) =>
   thread.delegatedFrom?.workerMcpServers ??
   (thread.lineage.relationshipToParent === "subagent" ? thread.workerMcpServers : undefined);
+
+type DelegationThread = Pick<OrchestrationV2AppThread, "lineage"> & {
+  readonly delegatedFrom?: OrchestrationV2DelegatedFrom | null | undefined;
+};
+
+export const delegationAssignment = (thread: DelegationThread) =>
+  thread.delegatedFrom?.assignment ?? thread.lineage.assignment;
+
+export const isTopicCoordinator = (thread: DelegationThread): boolean => {
+  const stamp = delegationAssignment(thread);
+  if (stamp?.depth !== 1 || !stamp.topic || stamp.review) return false;
+  const remote = thread.delegatedFrom;
+  return remote != null
+    ? remote.threadId === stamp.parent.threadId &&
+        remote.environmentId === stamp.parent.environmentId
+    : thread.lineage.relationshipToParent === "subagent" &&
+        thread.lineage.parentThreadId === stamp.parent.threadId;
+};
 
 export const isDelegatedAppThread = (
   thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">,
@@ -1353,6 +1389,7 @@ export const DelegatedQuestion = Schema.Struct({
 export type DelegatedQuestion = typeof DelegatedQuestion.Type;
 
 export const OrchestrationV2Subagent = Schema.Struct({
+  assignment: Schema.optional(DelegationAssignment),
   pendingQuestions: Schema.optional(Schema.Array(DelegatedQuestion)),
   ...taskAppearance,
   id: NodeId,
@@ -1424,6 +1461,67 @@ export function isOrchestrationV2WorkActive(
   status: OrchestrationV2ExecutionNode["status"],
 ): boolean {
   return status === "pending" || status === "running" || status === "waiting";
+}
+
+export const IndependentReviewState = Schema.Literals([
+  "stale",
+  "running",
+  "blocked",
+  "passed",
+  "unknown",
+]);
+export type IndependentReviewState = typeof IndependentReviewState.Type;
+
+const THINKING_LEVEL_SUFFIXES = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
+
+/** Some agents (e.g. Antigravity) report the model ID with its thinking level appended. */
+export function reportsRequestedModel(requestedModel: string, executedModel: string): boolean {
+  if (executedModel === requestedModel) return true;
+  const prefix = `${requestedModel}-`;
+  return (
+    executedModel.startsWith(prefix) &&
+    THINKING_LEVEL_SUFFIXES.has(executedModel.slice(prefix.length))
+  );
+}
+
+/** null means there are edits beyond HEAD. Undefined means the checkout could not be verified. */
+export function topicReviewHead(
+  status:
+    | {
+        readonly hasWorkingTreeChanges: boolean;
+        readonly headSha?: string | null | undefined;
+      }
+    | null
+    | undefined,
+) {
+  return status?.hasWorkingTreeChanges ? null : (status?.headSha ?? undefined);
+}
+
+export function independentReviewState(
+  task: Pick<OrchestrationV2Subagent, "assignment" | "executedModel" | "status" | "report">,
+  head: string | null | undefined,
+): IndependentReviewState {
+  const binding = task.assignment?.review;
+  if (!binding || task.assignment?.depth !== 2) return "unknown";
+  if (head !== undefined && head !== binding.commitSha) return "stale";
+  if (isOrchestrationV2WorkActive(task.status)) return "running";
+  const report = task.report;
+  if (
+    task.status !== "completed" ||
+    !task.executedModel ||
+    !reportsRequestedModel(binding.reviewer.model, task.executedModel) ||
+    !report ||
+    typeof report !== "object" ||
+    !("verdict" in report) ||
+    !("p0" in report) ||
+    !("p1" in report)
+  )
+    return "unknown";
+  if (report.verdict === "changes_requested" || Number(report.p0) > 0 || Number(report.p1) > 0)
+    return "blocked";
+  return head && report.verdict === "pass" && report.p0 === 0 && report.p1 === 0
+    ? "passed"
+    : "unknown";
 }
 
 export const OrchestrationV2CheckpointScope = Schema.Struct({
@@ -4324,6 +4422,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    assignment: Schema.optional(DelegationAssignment),
     ...taskAppearance,
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
@@ -4521,6 +4620,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.request"),
+    assignment: Schema.optional(DelegationAssignment),
     ...taskAppearance,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -5254,6 +5354,8 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       latestLocalTurnOrdinal: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
       historyGapCursor: Schema.optionalKey(TrimmedNonEmptyString),
       turnItemsOmitLocalVisible: Schema.optionalKey(Schema.Literal(true)),
+      /** Only the linked thread's owner can verify its checkout. */
+      reviewHead: Schema.optional(Schema.NullOr(Schema.String)),
       /** For linked thread views that opt in to reusing an unchanged snapshot. */
       snapshotHash: Schema.optionalKey(Schema.String),
       idTable: IdTableMarker,
@@ -5262,6 +5364,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       kind: Schema.Literal("event"),
       sequence: NonNegativeInt,
       event: OrchestrationV2DomainEvent,
+      reviewHead: Schema.optional(Schema.NullOr(Schema.String)),
     }),
     ...OrchestrationV2ThreadTextDelta.members,
     OrchestrationV2UnknownThreadStreamEvent,

@@ -11,6 +11,7 @@ import {
   type PeerLinkThreadReadError,
   PEER_LINK_THREAD_HISTORY_ROUTE,
   PEER_LINK_THREAD_STREAM_ROUTE,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -22,6 +23,8 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -36,10 +39,14 @@ import { TestClock } from "effect/testing";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import {
+  makeRun,
   makeTurnItem,
   threadCreatedEvent,
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+import * as ServerConfig from "../config.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ServerHttp from "../http.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
@@ -74,6 +81,12 @@ const archivedEvent = (id: string): OrchestrationV2DomainEvent => ({
   payload: boxProjection.thread,
 });
 
+const layerGit = GitVcsDriver.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-linked-topic-" })),
+  Layer.provide(VcsProcess.layer),
+  Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+);
+
 const createdEvent = threadCreatedEvent("event:created", boxProjection.thread);
 
 /**
@@ -82,6 +95,7 @@ const createdEvent = threadCreatedEvent("event:created", boxProjection.thread);
  * `closed` completes when B's stream is torn down.
  */
 const serveBox = <E = never, R = never>(options?: {
+  readonly topicWorktree?: string;
   readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly routes?: Layer.Layer<never, E, R>;
 }) =>
@@ -123,7 +137,25 @@ const serveBox = <E = never, R = never>(options?: {
     const eventSink = Context.get(coreContext, EventSink.EventSinkV2);
     const realThreads = Context.get(coreContext, ThreadManagement.ThreadManagementService);
     const initialEvents: Array<OrchestrationV2DomainEvent> = [
-      createdEvent,
+      options?.topicWorktree
+        ? threadCreatedEvent("event:created", {
+            ...boxProjection.thread,
+            worktreePath: options.topicWorktree,
+            delegatedFrom: {
+              threadId: ThreadId.make("thread:root"),
+              environmentId: laptop.environmentId,
+              title: "Root",
+              assignment: {
+                depth: 1,
+                topic: true,
+                parent: {
+                  threadId: ThreadId.make("thread:root"),
+                  environmentId: laptop.environmentId,
+                },
+              },
+            },
+          })
+        : createdEvent,
       ...(options?.turnItems ?? []).map((item, index) =>
         turnItemUpdatedEvent(`event:turn-item-${index}`, item),
       ),
@@ -149,6 +181,7 @@ const serveBox = <E = never, R = never>(options?: {
     ).pipe(
       Effect.provide(
         Layer.mergeAll(
+          layerGit,
           Layer.succeedContext(coreContext),
           Layer.succeed(ThreadManagement.ThreadManagementService, wrappedThreads),
         ),
@@ -175,6 +208,50 @@ const makeLaptop = Effect.gen(function* () {
 
 const encodeStreamItem = Schema.encodeSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadStreamItem)),
+);
+
+it.effect(
+  "projects the owner's clean commit and invalidates a linked topic after uncommitted edits",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-linked-topic-repo-" });
+      const runGit = (...args: string[]) =>
+        git.execute({ operation: "linked-topic-test", cwd, args });
+      yield* runGit("init", "-b", "main");
+      yield* runGit(
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "user.name=Test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+      );
+      const { commitSha } = yield* git.resolveCommit({ cwd, revision: "HEAD" });
+      const b = yield* serveBox({ topicWorktree: cwd });
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "read-only");
+      const received = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+      yield* a.relay.subscribe({ ...input, ifSnapshotMatches: null }).pipe(
+        Stream.runForEach((item) => Queue.offer(received, item)),
+        Effect.forkScoped,
+      );
+      const first = yield* Queue.take(received);
+      expect(first).toMatchObject({ kind: "snapshot", reviewHead: commitSha });
+      yield* fs.writeFileString((yield* Path.Path).join(cwd, "untracked"), "pending edit");
+      const now = DateTime.makeUnsafe(1);
+      yield* b.publish({
+        id: EventId.make("event:done"),
+        threadId: boxThread,
+        type: "run.updated",
+        occurredAt: now,
+        payload: makeRun(boxThread, RunId.make("run:topic"), now),
+      });
+      expect(yield* Queue.take(received)).toMatchObject({ kind: "event", reviewHead: null });
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerGit, NodeHttpServer.layerTest))),
 );
 
 it.effect("relays a linked thread's snapshot and live items, and stops when the client does", () =>

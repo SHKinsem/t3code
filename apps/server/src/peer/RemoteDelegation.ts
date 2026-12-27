@@ -1,3 +1,11 @@
+import {
+  childAssignment,
+  guardDelegation,
+  independentModels,
+  independentReviewPrompt,
+  independentReviewSchema,
+} from "../mcp/delegationPolicy.ts";
+import { isTopicCoordinator } from "@t3tools/contracts";
 import { PendingRequestTool } from "../mcp/toolkits/thread/tools.ts";
 import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
 import {
@@ -165,6 +173,7 @@ export class RemoteDelegation extends Context.Service<
         readonly defaultModelSelection?: ModelSelection | null;
         /** Skip redundant wake/reachability pre-check when caller already ran `ensureReachable`. */
         readonly alreadyReachable?: boolean;
+        readonly reviewCommit?: string;
       },
     ) => Effect.Effect<
       { readonly taskId: NodeId; readonly warning?: string },
@@ -578,10 +587,26 @@ const make = Effect.gen(function* () {
           message: "Delegated tasks require an active run owned by this MCP provider session.",
         });
       }
+      yield* guardDelegation(parent.thread, scope.thread.coordinator === true, input);
+      const nested = isTopicCoordinator(parent.thread);
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
       if (input.alreadyReachable !== true) {
         yield* ensureReachable(target.environmentId);
+      }
+      if (nested || input.topic) {
+        const capabilities = yield* forwarding.call(
+          scope,
+          RemoteCapabilitiesTool,
+          target.environmentId,
+          {},
+        );
+        if (capabilities.features.maxDelegationDepth !== 2)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Upgrade the linked environment before launching topics or L2 tasks. It cannot enforce the delegation limit.",
+          });
       }
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
@@ -720,40 +745,68 @@ const make = Effect.gen(function* () {
         input.interactionMode === undefined || input.interactionMode === "inherit"
           ? undefined
           : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
-      const projectId = yield* resolveRemoteProject(
-        scope,
-        target.environmentId,
-        parent.thread.projectId,
-        target.projectId,
-      );
+      const review = nested && input.role === "review";
+      if (
+        review &&
+        (!input.reviewCommit || !independentModels(parent.thread.modelSelection, selectedModel))
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "model_unavailable",
+          message: "A review requires a fixed commit and a different model family and provider.",
+        });
+      const binding =
+        review && input.reviewCommit
+          ? {
+              commitSha: input.reviewCommit,
+              implementer: parent.thread.modelSelection,
+              reviewer: selectedModel,
+            }
+          : undefined;
+      const assignment = childAssignment(parent.thread, hereId, input.topic === true, binding);
+      const projectId =
+        nested || input.topic
+          ? yield* peerProject(scope, target.environmentId, target.projectId)
+          : yield* resolveRemoteProject(
+              scope,
+              target.environmentId,
+              parent.thread.projectId,
+              target.projectId,
+            );
       // One key for the launch there and the record here, so a retry finds both.
       // Both are scoped to the provider session, as every key a caller passes is:
       // the forwarder scopes the launch's, and the record's names it.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
-      const projectContextBlock = Option.isSome(projectContext)
-        ? yield* projectContext.value
-            .formatPromptContext({
-              projectId: parent.thread.projectId,
-              remoteHome: { environmentId: hereId, projectId: parent.thread.projectId },
-              ...(input.contextIds === undefined ? {} : { preExpandIds: input.contextIds }),
-            })
-            .pipe(
-              Effect.tapError((cause) =>
-                Effect.logWarning("remote-delegation.project-context-read-failed", {
-                  parentProjectId: parent.thread.projectId,
-                  cause,
-                }),
-              ),
-              Effect.orElseSucceed(() => ""),
-            )
-        : "";
-      const envelope = yield* envelopes.prepare(
-        scope,
-        input,
-        { environmentId: target.environmentId },
-        parent.thread.projectId,
-        projectContextBlock,
-      );
+      const projectContextBlock =
+        !binding && Option.isSome(projectContext)
+          ? yield* projectContext.value
+              .formatPromptContext({
+                projectId: parent.thread.projectId,
+                remoteHome: { environmentId: hereId, projectId: parent.thread.projectId },
+                ...(input.contextIds === undefined ? {} : { preExpandIds: input.contextIds }),
+              })
+              .pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("remote-delegation.project-context-read-failed", {
+                    parentProjectId: parent.thread.projectId,
+                    cause,
+                  }),
+                ),
+                Effect.orElseSucceed(() => ""),
+              )
+          : "";
+      const envelope = binding
+        ? {
+            text: independentReviewPrompt(binding.commitSha),
+            outputSchema: independentReviewSchema(),
+            peerEnvelope: undefined,
+          }
+        : yield* envelopes.prepare(
+            scope,
+            input,
+            { environmentId: target.environmentId },
+            parent.thread.projectId,
+            projectContextBlock,
+          );
       const launchMessage = envelope.text;
       if (launchMessage.length > THREAD_LAUNCH_MESSAGE_LIMIT) {
         return yield* new OrchestratorMcpFailure({
@@ -773,8 +826,9 @@ const make = Effect.gen(function* () {
             ...(interactionMode === undefined ? {} : { interactionMode }),
             // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
             // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
-            workspaceStrategy:
-              input.isolation === "worktree"
+            workspaceStrategy: binding
+              ? { type: "worktree" as const, baseRef: binding.commitSha, startFromOrigin: false }
+              : input.topic || input.isolation === "worktree"
                 ? { type: "worktree" as const, startFromOrigin: true }
                 : { type: "root" as const },
             message: launchMessage,
@@ -782,9 +836,13 @@ const make = Effect.gen(function* () {
             ...(envelope.outputSchema ? { outputSchema: envelope.outputSchema } : {}),
             clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
             // The thread there shows it is this thread's subagent, with a way back.
+            parentDepth: nested ? 1 : 0,
             delegatedFrom: {
               ...appearance,
-              ...(scope.thread.coordinator ? { workerMcpServers: input.mcpServers ?? [] } : {}),
+              assignment,
+              ...(scope.thread.coordinator || nested
+                ? { workerMcpServers: input.mcpServers ?? [] }
+                : {}),
               environmentId: hereId,
               threadId: parent.thread.id,
               title: parent.thread.title,
@@ -794,6 +852,7 @@ const make = Effect.gen(function* () {
           .pipe(
             Effect.catchIf(
               (error) =>
+                !review &&
                 input.isolation === "worktree" &&
                 error.code === "invalid_request" &&
                 error.message.includes("baseRef"),
@@ -812,7 +871,8 @@ const make = Effect.gen(function* () {
             (error.code === "invalid_request" && /disabled/i.test(error.message))));
       const launched = yield* launchWith(selectedModel).pipe(
         Effect.catchIf(
-          (error) => fallbackSelection !== undefined && isDefaultModelLaunchFailure(error),
+          (error) =>
+            !review && fallbackSelection !== undefined && isDefaultModelLaunchFailure(error),
           (error) => {
             const fallback = fallbackSelection!;
             modelWarning = `Default delegate model ${selectedModel.instanceId}/${selectedModel.model} is unavailable (${error.message}); fell back to ${fallback.instanceId}/${fallback.model}.`;
@@ -850,6 +910,7 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId,
           task: input.task,
+          assignment,
           ...appearance,
           ...(input.title === undefined ? {} : { title: input.title }),
           // The driver runs there; this side only labels the task with it.
@@ -916,6 +977,7 @@ const make = Effect.gen(function* () {
       const parentThreadId = scope.thread.threadId;
       const parent = yield* threads
         .getThreadRecords(parentThreadId, ["runs", "subagents"], {
+          subagentRemoteChild: { environmentId, threadId: sent.threadId },
           runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
           includeLatestExecutedRun: true,
         })
@@ -973,6 +1035,7 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task: request.message,
+          ...(existing.assignment ? { assignment: existing.assignment } : {}),
           icon: existing.icon,
           role: existing.role,
           ...(existing.title === null ? {} : { title: existing.title }),
@@ -1851,6 +1914,8 @@ const make = Effect.gen(function* () {
     // through the first commit so late followers (including after restart) can reuse it.
     const { environmentId, threadId } = remote;
     const { runId, status } = resultRun;
+    const deliveryBlocked =
+      task.assignment?.topic && status === "completed" && waited.reviewStatus !== "passed";
     yield* peers
       .syncTarget(hereId, parentThreadId, environmentId, threadId)
       .pipe(Effect.timeoutOption("3 seconds"), Effect.ignore);
@@ -1874,14 +1939,17 @@ const make = Effect.gen(function* () {
         yield* complete(
           parentThreadId,
           taskId,
-          terminalStatus(status),
-          remote.hasOutputSchema &&
-            waited.output === undefined &&
-            owner?.report === undefined &&
-            status === "completed" &&
-            !owner
-            ? (reply.text ?? noReply) + "\n\n[未收到结构化报告]"
-            : (reply.text ?? noReply),
+          deliveryBlocked ? "failed" : terminalStatus(status),
+          deliveryBlocked
+            ? "[Topic delivery blocked: a passing independent review of the current commit is required.]\n" +
+                (reply.text ?? noReply)
+            : remote.hasOutputSchema &&
+                waited.output === undefined &&
+                owner?.report === undefined &&
+                status === "completed" &&
+                !owner
+              ? (reply.text ?? noReply) + "\n\n[未收到结构化报告]"
+              : (reply.text ?? noReply),
           "ran-out",
           undefined,
           { runId, executedModel: reply.executedModel, report: waited.output ?? owner?.report },

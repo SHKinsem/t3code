@@ -1,6 +1,7 @@
 import {
   CoordinatorHubContext,
   isHubCoordinator,
+  hubTopicChildren,
 } from "~/components/coordinator/CoordinatorHubContext";
 import { DelegatedThreadFallback, DelegationContext, type Delegation } from "./DelegatedThreadPill";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
@@ -789,7 +790,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
   const hub = use(CoordinatorHubContext);
-  const coordinatorTimeline = isHubCoordinator(hub, delegation?.parent ?? citationThreadRef);
+  const parentRef = delegation?.parent ?? citationThreadRef;
+  const coordinatorTimeline =
+    isHubCoordinator(hub, parentRef) || hubTopicChildren(hub, parentRef) !== null;
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
     pendingApprovalRequestIds,

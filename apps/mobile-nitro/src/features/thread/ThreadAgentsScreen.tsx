@@ -1,3 +1,6 @@
+import { useFilesystemReadAccess } from "../../state/filesystem.ts";
+import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
+import { vcsEnvironment } from "../../state/vcs.ts";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -18,6 +21,7 @@ import {
   type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { topicReviewHead } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   OrchestrationProjectShell,
@@ -353,6 +357,19 @@ function AgentRowBody(props: {
   const m = useMessages();
   const { row, tree } = props;
   const { environmentId, reach } = tree;
+  const canReadFiles = useFilesystemReadAccess(tree.environmentId).canReadFiles;
+  const review = row.subagent?.assignment?.review;
+  const cwd =
+    review && canReadFiles
+      ? (tree.shellsById.get(row.parentThreadId) ?? tree.parentShell)?.worktreePath
+      : null;
+  const statusQuery = cwd
+    ? vcsEnvironment.status({ environmentId: tree.environmentId, input: { cwd } })
+    : null;
+  const statusResult = useOptionalAtomValue(statusQuery);
+  const head = topicReviewHead(
+    statusResult ? AsyncResult.getOrElse(statusResult, () => null) : null,
+  );
   const displaySubagent =
     row.subagent ??
     (row.childShell !== null
@@ -376,7 +393,7 @@ function AgentRowBody(props: {
       : row.childThreadId !== null
         ? { environmentId, threadId: row.childThreadId }
         : null;
-  const presentation = resolveSubagentRowPresentation(displaySubagent, target !== null, m);
+  const presentation = resolveSubagentRowPresentation(displaySubagent, target !== null, m, head);
 
   return (
     <TreeRow
@@ -421,7 +438,7 @@ function AgentRowBody(props: {
           <Text
             fontSize={13}
             color={presentation.tone === "failed" ? theme.closed : theme.muted}
-            numberOfLines={3}
+            {...(review ? { selectable: true } : { numberOfLines: 3 })}
           >
             {presentation.detail}
           </Text>

@@ -1,6 +1,7 @@
 const BRIDGE_ANCHOR_HEADER = "[Coordinator Bridge Anchor]";
 export const ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME = "coordinator-denials.jsonl";
 export const ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV = "T3_COORDINATOR_DENIAL_LOG";
+export const ANTIGRAVITY_INDEPENDENT_REVIEW_ENV = "T3_ANTIGRAVITY_INDEPENDENT_REVIEW";
 export const ANTIGRAVITY_COORDINATOR_RUN_ID_ENV = "T3_COORDINATOR_RUN_ID";
 
 export interface CoordinatorHookDenialRecord {
@@ -103,9 +104,11 @@ const COORDINATOR_DENIED_TOOL_NAMES_LIST = [
   "terminal",
   "killshell",
   "kill_shell",
+  "spawn_agent",
   "invoke_subagent",
   "define_subagent",
   "manage_subagents",
+  "workflow",
   "run_workflow",
   "swarm",
   "agent",
@@ -119,6 +122,7 @@ const COORDINATOR_DENIED_TOOL_NAMES: ReadonlySet<string> = new Set(
 );
 
 const COORDINATOR_DENIED_TOOL_PREFIXES = [
+  "swarm_",
   "browser_",
   "mcp__claude-in-chrome__",
   "write_",
@@ -176,6 +180,7 @@ export const CLAUDE_COORDINATOR_DISALLOWED_TOOLS: ReadonlyArray<string> = [
   "WebFetch",
   "Agent",
   "Task",
+  "Workflow",
   "TeamCreate",
   "TeamDelete",
 ];
@@ -193,6 +198,7 @@ export const COORDINATOR_SESSION_PROMPT = [
   '8. Naming: Always pass a short Chinese `title` (<=10 chars, colloquial, e.g. "额度悬浮窗") and a `role` on every delegate_task, so child threads are named by the Coordinator, not auto-generated from the brief.',
   "9. Reuse before spawn: Prefer continuing an existing idle child thread (t3_thread_send) when the follow-up touches the same files/context. Use model or options on t3_thread_send to switch within that provider. Spawn a new delegate for independent parallel work, a different provider, or a fresh-eyes review. Lean against reuse mainly when the old thread is BOTH large (context > ~200k tokens) AND its prompt cache is likely cold (idle > ~5 min; cache TTL varies by provider). These are heuristics, not hard thresholds: the Coordinator makes the final call weighing context relevance, size, cache warmth and cost.",
   "10. Never wait or poll tracked child tasks (派单后继续其他工作，空闲即结束当前轮): Local and remote `delegate_task` runs and tracked `t3_thread_send` follow-ups automatically wake this Coordinator thread on completion, child questions, and child approvals. Never call `t3_thread_wait` or poll `task_status` on a tracked child task; after dispatching, continue other independent work, and end your turn immediately when none is left so new user guidance is read without delay. Reserve `t3_thread_wait` only for independent top-level threads (`t3_thread_launch`, `create_threads`, or unowned threads, which do not guarantee automatic completion callbacks) or reading `outputSchema` (`untilOutput: true`) results.",
+  "For an autonomous coding topic use delegate_task(topic:true). The topic owns its worktree, investigation, implementation, and independent review. Observe direct user conversations silently. Reserve publishing, merging and memory changes for the project Coordinator with user authorization.",
   "11. Keep `task` to the assignment, constraints and acceptance criteria. T3 injects the worker protocol by role.",
   '12. Bridge reporting (immune to robotic worker jargon): You are the user\'s Chief of Staff and translator, NEVER a pass-through relay for Worker logs. Never parrot commit hashes, file lists, lint/test counts, or repetitive boilerplate ("本地提交、没有 push、还没实测") unless the user asks for engineering details; compress technical refs into at most one brief footnote when genuinely useful. Lead with what the user will actually see or experience on screen, merge multi-worker updates into one compact status table, and end with the single concrete action needed (or state that none is needed). For UI/layout/flow changes, prefer a crisp Before/After table, small ASCII sketch, or `html_preview`/`html_render` over walls of prose.',
   "13. Acceptance sanity-check before reporting: Before relaying a UI/UX or behavior change as done, check whether the Worker's implementation actually matches what the user asked for (use read-only `read_file` on key JSX/logic if the summary is vague or suspicious). If it drifted from the user's intent (for example rendering a top banner instead of a popover), reject and bounce it straight back to the Worker instead of handing a half-baked result to the user.",
@@ -300,7 +306,7 @@ export function splitCoordinatorPromptSections(maxBytes = 3_600): ReadonlyArray<
 }
 
 /** Generates the zero-dependency CJS hook script installed inside Antigravity's managed Coordinator sub-profile. */
-export function renderAntigravityCoordinatorHookScript(): string {
+export function renderAntigravityCoordinatorHookScript(worker = false): string {
   return `#!/usr/bin/env node
 "use strict";
 
@@ -519,6 +525,17 @@ function handlePayload(payload) {
       ? payload.conversationId.trim()
       : "default";
 
+  if (${worker}) {
+    if (eventName !== "PreToolUse") return {};
+    const name = String(payload?.toolCall?.name ?? "").toLowerCase();
+    return /^(?:invoke_subagent|define_subagent|manage_subagents|spawn_agent|workflow|run_workflow|swarm(?:_.*)?|agent|task|teamcreate|teamdelete)$/.test(name)
+      ? { decision: "deny", reason: "Native subagents are disabled for delegated threads. L2 cannot start L3." }
+      : { decision: "allow" };
+  }
+
+  const reviewing = process.env.${ANTIGRAVITY_INDEPENDENT_REVIEW_ENV} === "1";
+  if (reviewing && eventName !== "PreToolUse") return {};
+
   if (eventName === "SessionStart") {
     logDecision(eventName, "", "inject");
     return {
@@ -557,7 +574,7 @@ function handlePayload(payload) {
         reason,
       };
     }
-    if (isWorkerReadToolCall(toolCall)) {
+    if (!reviewing && isWorkerReadToolCall(toolCall)) {
       const statePath = resolveBridgeStatePath(payload, conversationId);
       const prev = readBridgeState(statePath);
       if (prev.anchoredThisTurn === true) {

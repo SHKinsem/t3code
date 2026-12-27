@@ -52,6 +52,7 @@ import ChatView from "../ChatView";
 import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { LinkedThreadPane } from "../chat/LinkedThreadPane";
+import { TopicSubagents } from "../chat/TopicSubagents";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import SideThreadPane from "../chat/SideThreadPane";
 import { Button } from "../ui/button";
@@ -1200,6 +1201,19 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
                 )
               }
             />
+          ) : null}
+          {activeCard?.topicTasks?.length ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
+              <TopicSubagents
+                key={scopedThreadKey(mode.workerRef)}
+                tasks={activeCard.topicTasks}
+                topic={mode.workerRef}
+                cwd={activeCard.remoteConnectionState === "linked" ? null : activeCard.worktreePath}
+              />
+              <span className="text-2xs text-muted-foreground">
+                <T>Direct replies sync quietly with the project Coordinator.</T>
+              </span>
+            </div>
           ) : null}
           {coordinatorRef !== null &&
           coordinatorRef.environmentId === mode.workerRef.environmentId &&
