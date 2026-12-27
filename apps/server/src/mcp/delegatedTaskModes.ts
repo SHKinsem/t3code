@@ -153,7 +153,7 @@ export const providerOptionDescriptors = (
   provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
 const workerProtocol = [
-  "只做派单内容，按用户原意。需用户决定立即用提问卡片（ask_question/request_user_input），无工具再用文字。",
+  "只做派单内容，按用户原意。需用户决定立即用提问卡片，无工具再用文字。技术求助直接汇报给 CO，不弹卡。",
   "长命令设唤醒超时，日志落盘，只回关键行。",
 ].join("\n");
 

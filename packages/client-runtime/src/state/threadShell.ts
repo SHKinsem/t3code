@@ -161,6 +161,7 @@ export function resolveListedAncestorThreadRef(
 }
 
 const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null => {
+  if (thread.pendingRuntimeRequest?.triageState === "awaiting_coordinator") return null;
   const kind = thread.pendingRuntimeRequest?.kind;
   if (kind === undefined || kind === "auth_refresh") return null;
   return kind === "user_input" ? "user_input" : "approval";
@@ -181,7 +182,9 @@ export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSuba
   }
   // A link card still asks the user after the run that posted it ends.
   return (
-    (isChildRunLive(thread) || thread.pendingRuntimeRequest?.userOnly === true
+    (isChildRunLive(thread) ||
+    thread.pendingRuntimeRequest?.userOnly === true ||
+    thread.pendingRuntimeRequest?.triageState === "escalated_to_user"
       ? requestOf(thread)
       : null) ??
     (thread.pendingUserInputRequest?.userOnly === true ? "user_input" : null) ??
@@ -216,7 +219,8 @@ const rolledUpRequest = (
   request: PendingSubagentRequest | null,
 ): RolledUpRequest | null =>
   request === "user_input" &&
-  (thread.pendingRuntimeRequest?.userOnly === true ||
+  (thread.pendingRuntimeRequest?.triageState === "escalated_to_user" ||
+    thread.pendingRuntimeRequest?.userOnly === true ||
     thread.pendingUserInputRequest?.userOnly === true ||
     waitsOnUser(thread))
     ? "user_only_input"

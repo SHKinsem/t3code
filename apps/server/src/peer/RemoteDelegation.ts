@@ -1,3 +1,4 @@
+import { PendingRequestTool } from "../mcp/toolkits/thread/tools.ts";
 import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
 import {
   canonicalJsonDigest,
@@ -80,6 +81,7 @@ import {
   remoteApprovalPrefix,
   remoteQuestionNotice,
   remoteQuestionPrefix,
+  questionCursor,
   runtimeRequestCursor,
 } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -1642,9 +1644,62 @@ const make = Effect.gen(function* () {
           Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
         ),
       );
+    const awaiting = (task.pendingQuestions ?? []).filter(
+      (q) => q.triageState === "awaiting_coordinator",
+    );
+    const triageEnded = Effect.gen(function* () {
+      if (!awaiting.length) return yield* Effect.never;
+      const ids = new Map(
+        awaiting.map((q) => [
+          MessageId.make(`message:${remoteQuestionPrefix(taskId)}${q.requestId}`),
+          q.requestId,
+        ]),
+      );
+      const finished = (run: { userMessageId: MessageId; status: string }) =>
+        ids.has(run.userMessageId) &&
+        ["completed", "failed", "cancelled", "interrupted", "waiting", "rolled_back"].includes(
+          run.status,
+        );
+      const { runs } = yield* threads.getThreadRecords(parentThreadId, ["runs"]);
+      let ended = runs.find(finished);
+      if (!ended) {
+        const update = yield* threads
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: sequence,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              (stored) => stored.event.type === "run.updated" && finished(stored.event.payload),
+            ),
+            Stream.runHead,
+          );
+        if (Option.isNone(update) || update.value.event.type !== "run.updated")
+          return yield* Effect.never;
+        ended = update.value.event.payload;
+      }
+      const requestId = ids.get(ended.userMessageId)!;
+      yield* forwarding.call(scope, PendingRequestTool, remote.environmentId, {
+        threadId: remote.threadId,
+        requestId,
+        action: "escalate",
+      });
+      return yield* Effect.never;
+    }).pipe(Effect.catch(() => Effect.never));
     const pending = task.status === "pending";
     const waitOptions: PeerForwarding.PeerForwardingWaitOptions = {
-      questionCursor: runtimeRequestCursor(questions),
+      questionCursor: questionCursor(
+        new Set([
+          ...questions,
+          ...(task.pendingQuestions ?? [])
+            .filter((q) => q.triageState === "escalated_to_user")
+            .map((q) => q.requestId),
+        ]),
+        task.pendingQuestions,
+      ),
+      questionTriage:
+        "v1:" + (task.pendingQuestions ?? []).map((q) => encodeURIComponent(q.requestId)).join(","),
       approvalCursor: runtimeRequestCursor(approvals),
     };
     const waited = yield* forwarding
@@ -1664,7 +1719,7 @@ const make = Effect.gen(function* () {
         },
         waitOptions,
       )
-      .pipe(Effect.raceFirst(endedHere));
+      .pipe(Effect.raceFirst(endedHere), Effect.raceFirst(triageEnded));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
     // A legacy peer may never repair a missing output. After a terminal timeout
@@ -1672,11 +1727,27 @@ const make = Effect.gen(function* () {
     if (waited.timedOut && waited.status === "completed" && waited.output === undefined)
       outputWait.expired = true;
     if (waited.pendingQuestionRequestIds !== undefined) {
+      if (waited.questionTriage?.length || task.pendingQuestions?.length) {
+        yield* threads.dispatch({
+          type: "delegated_task.questions.sync",
+          parentThreadId,
+          taskId,
+          commandId: CommandId.make(
+            `server:sync-questions:${taskId}:${canonicalJsonDigest([task.pendingQuestions ?? [], waited.questionTriage ?? []])}`,
+          ),
+          questions: waited.questionTriage ?? [],
+        });
+      }
       yield* syncQuestions(
         parentThreadId,
         taskId,
         questions,
-        waited.pendingQuestionRequestIds,
+        waited.pendingQuestionRequestIds.filter(
+          (id) =>
+            !waited.questionTriage?.some(
+              (q) => q.requestId === id && q.triageState === "escalated_to_user",
+            ),
+        ),
         waited.pendingNonBlockingQuestionRequestIds,
       );
     }

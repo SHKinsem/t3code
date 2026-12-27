@@ -696,13 +696,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     showWarningIndicator || showDestructiveRowStyle
       ? undefined
       : (workEntry.toolIcon ?? workEntry.toolSource?.icon ?? serverIcon);
-  const answerPreview = workEntry.questionAnswer
-    ? getQuestionAnswerHistory(
-        workEntry.questionAnswer,
-        userInputRequestQuestions(workEntry.structuredPayload),
-        m,
-      ).preview
-    : null;
+  const source =
+    workEntry.structuredPayload?.type === "user_input_request"
+      ? workEntry.structuredPayload.questionSource
+      : undefined;
+  const answerPreview =
+    !source && workEntry.questionAnswer
+      ? getQuestionAnswerHistory(
+          workEntry.questionAnswer,
+          userInputRequestQuestions(workEntry.structuredPayload),
+          m,
+        ).preview
+      : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
   const mcpSignIn =
@@ -802,7 +807,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         ? "text-secondary-label"
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, workEntry, threadTarget, m);
-  const accessiblePreview = [threadLabel?.text ?? previewText, answerPreview]
+  const coordinatorLabel = source
+    ? gt`CO answered for ${{ thread: source.title ?? source.threadId }}`
+    : undefined;
+  const accessiblePreview = [coordinatorLabel ?? threadLabel?.text ?? previewText, answerPreview]
     .filter(Boolean)
     .join(": ");
   const accessibleDisplayText = showFailedIndicator
@@ -888,7 +896,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               )}
               dir={thoughtPreview === null ? undefined : thoughtPreviewDirection(thoughtPreview)}
             >
-              {thoughtPreview !== null ? (
+              {coordinatorLabel ? (
+                coordinatorLabel
+              ) : thoughtPreview !== null ? (
                 <ChatMarkdown
                   inline
                   text={thoughtPreview}
@@ -1025,6 +1035,20 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             onImageExpand={expandImage}
           />
         </WorkLogDetails>
+      ) : null}
+      {expanded && source && payload?.type === "user_input_request" ? (
+        <div className="flex items-center gap-2 px-3 py-1 text-xs">
+          <span className="min-w-0 flex-1 whitespace-pre-wrap text-muted-foreground">
+            {payload.coordinatorReason}
+          </span>
+          <button
+            type="button"
+            className="shrink-0 text-primary hover:underline"
+            onClick={() => ctx.onOpenThread(source.threadId, source.environmentId)}
+          >
+            <T>Open chat</T>
+          </button>
+        </div>
       ) : null}
       {(expanded || ctx.findActive) && workEntry.questionAnswer ? (
         <QuestionAnswerHistory

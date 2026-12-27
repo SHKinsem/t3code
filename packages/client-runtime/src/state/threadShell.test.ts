@@ -521,6 +521,19 @@ describe("v2 thread shell lists", () => {
       });
       return registry.get(parent)?.pendingSubagentRequest;
     };
+    for (const triageState of ["awaiting_coordinator", "escalated_to_user"] as const) {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [
+          root,
+          { ...child, pendingRuntimeRequest: { ...child.pendingRuntimeRequest, triageState } },
+        ],
+      });
+      expect(registry.get(parent)?.pendingSubagentRequest).toBe(
+        triageState === "awaiting_coordinator" ? null : "user_input",
+      );
+      expect(registry.get(inputs).length).toBe(triageState === "awaiting_coordinator" ? 0 : 1);
+    }
     // An idle coordinator is woken for the question in a later commit.
     const before = DateTime.makeUnsafe("2026-06-19T23:00:00.000Z");
     expect(requestWith({ status: "completed", latestRunRequestedAt: before })).toBeNull();

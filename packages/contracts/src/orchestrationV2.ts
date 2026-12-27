@@ -1304,7 +1304,56 @@ export const OrchestrationV2IsolationFallback = Schema.Struct({
 });
 export type OrchestrationV2IsolationFallback = typeof OrchestrationV2IsolationFallback.Type;
 
+export const OrchestrationV2UserInputQuestion = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  header: TrimmedNonEmptyString,
+  question: TrimmedNonEmptyString,
+  options: Schema.Array(
+    Schema.Struct({
+      label: TrimmedNonEmptyString,
+      description: TrimmedNonEmptyString,
+      value: Schema.optional(Schema.String),
+      preview: Schema.optional(Schema.String),
+    }),
+  ),
+  multiSelect: Schema.optional(Schema.Boolean),
+  /** The fewest options a non-empty multi-select answer may check. */
+  minSelections: Schema.optional(PositiveInt),
+  allowCustomAnswer: Schema.optional(Schema.Boolean),
+  initialAnswer: Schema.optional(Schema.String),
+  required: Schema.optional(Schema.Boolean),
+});
+export type OrchestrationV2UserInputQuestion = typeof OrchestrationV2UserInputQuestion.Type;
+
+export const CoordinatorRecommendation = Schema.Struct({
+  questionId: Schema.optional(TrimmedNonEmptyString),
+  optionIndex: Schema.optional(NonNegativeInt),
+  label: Schema.optional(TrimmedNonEmptyString),
+  reason: TrimmedNonEmptyString,
+});
+
+const triageFields = {
+  triageState: Schema.optional(
+    Schema.Literals(["awaiting_coordinator", "escalated_to_user", "answered_by_coordinator"]),
+  ),
+  triageDeadlineAt: Schema.optional(Schema.String),
+  triageCoordinator: Schema.optional(OrchestrationV2ThreadReference),
+  coordinatorRecommendation: Schema.optional(CoordinatorRecommendation),
+  coordinatorReason: Schema.optional(TrimmedNonEmptyString),
+};
+
+export const DelegatedQuestion = Schema.Struct({
+  ...triageFields,
+  requestId: RuntimeRequestId,
+  questions: Schema.Array(OrchestrationV2UserInputQuestion),
+  answers: Schema.optional(ProviderUserInputAnswers),
+  createdAt: Schema.String,
+  responseMode: Schema.optional(Schema.Literal("message")),
+});
+export type DelegatedQuestion = typeof DelegatedQuestion.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
+  pendingQuestions: Schema.optional(Schema.Array(DelegatedQuestion)),
   ...taskAppearance,
   id: NodeId,
   threadId: ThreadId,
@@ -1753,6 +1802,7 @@ export function isQueuedProviderThreadPlaceholder(
 }
 
 export const OrchestrationV2RuntimeRequest = Schema.Struct({
+  ...triageFields,
   id: RuntimeRequestId,
   nodeId: NodeId,
   providerTurnId: Schema.NullOr(ProviderTurnId),
@@ -1949,27 +1999,6 @@ export const OrchestrationV2PlanStep = Schema.Struct({
   durationMs: Schema.optional(NonNegativeInt),
 });
 export type OrchestrationV2PlanStep = typeof OrchestrationV2PlanStep.Type;
-
-export const OrchestrationV2UserInputQuestion = Schema.Struct({
-  id: TrimmedNonEmptyString,
-  header: TrimmedNonEmptyString,
-  question: TrimmedNonEmptyString,
-  options: Schema.Array(
-    Schema.Struct({
-      label: TrimmedNonEmptyString,
-      description: TrimmedNonEmptyString,
-      value: Schema.optional(Schema.String),
-      preview: Schema.optional(Schema.String),
-    }),
-  ),
-  multiSelect: Schema.optional(Schema.Boolean),
-  /** The fewest options a non-empty multi-select answer may check. */
-  minSelections: Schema.optional(PositiveInt),
-  allowCustomAnswer: Schema.optional(Schema.Boolean),
-  initialAnswer: Schema.optional(Schema.String),
-  required: Schema.optional(Schema.Boolean),
-});
-export type OrchestrationV2UserInputQuestion = typeof OrchestrationV2UserInputQuestion.Type;
 
 const OrchestrationV2PlanArtifactBaseFields = {
   id: PlanId,
@@ -2457,6 +2486,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       requestId: RuntimeRequestId,
       questions: Schema.Array(OrchestrationV2UserInputQuestion),
       questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),
+      questionSource: Schema.optional(OrchestrationV2ThreadReference),
+      coordinatorReason: Schema.optional(TrimmedNonEmptyString),
       /** The thread whose agent answered, when a person did not. */
       answeredBy: Schema.optional(OrchestrationV2ThreadReference),
       responseMode: Schema.optional(Schema.Literal("message")),
@@ -2909,6 +2940,7 @@ export const OrchestrationV2ShellThreadStatus = Schema.Union([
 export type OrchestrationV2ShellThreadStatus = typeof OrchestrationV2ShellThreadStatus.Type;
 
 export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
+  triageState: triageFields.triageState,
   id: RuntimeRequestId,
   kind: OrchestrationV2RuntimeRequest.fields.kind,
   createdAt: Schema.DateTimeUtc,
@@ -4239,6 +4271,9 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
+    escalate: Schema.optional(Schema.Literal(true)),
+    recommendation: Schema.optional(CoordinatorRecommendation),
+    coordinatorReason: Schema.optional(TrimmedNonEmptyString),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
@@ -4547,6 +4582,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.questions.sync"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    questions: Schema.Array(DelegatedQuestion),
   }),
   /** Synchronizes remote worker watchdog state onto the local parent's subagent record. */
   Schema.Struct({

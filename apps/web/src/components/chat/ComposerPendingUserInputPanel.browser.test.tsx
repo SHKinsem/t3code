@@ -9,6 +9,7 @@ import { render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
+import { BackgroundThreadContext } from "./backgroundThread";
 import { useChatShortcuts } from "./useChatShortcuts";
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
@@ -239,4 +240,41 @@ it("shows the next question from the top after the previous one was scrolled", a
 
   const current = document.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
   expect(current.scrollTop).toBe(0);
+});
+
+it("routes a focused worker shortcut to its reviewing card only", async () => {
+  const main = vi.fn(() => true);
+  const worker = vi.fn(() => true);
+  await using screen = await render(
+    <>
+      {panel(main)}
+      <div data-side-chat-pane="thread" data-question-worker="thread">
+        <BackgroundThreadContext value>
+          <input data-testid="composer-editor" aria-label="Worker answer" />
+          <ComposerPendingUserInputPanel
+            pendingUserInputs={[
+              {
+                ...prompt,
+                triageState: "awaiting_coordinator",
+                triageDeadlineAt: "2099-01-01T00:00:00.000Z",
+              },
+            ]}
+            cwd={undefined}
+            threadRef={threadRef}
+            respondingRequestIds={[]}
+            answers={{}}
+            questionIndex={0}
+            onToggleOption={worker}
+            navigation={{ activeIndex: 0, selectRequest: vi.fn(), queuedBackgroundCount: 0 }}
+            onDismiss={vi.fn()}
+          />
+        </BackgroundThreadContext>
+      </div>
+    </>,
+  );
+  await expect.element(screen.getByText(/CO reviewing/)).toBeVisible();
+  screen.getByLabelText("Worker answer").element().focus();
+  await userEvent.keyboard("{Alt>}1{/Alt}");
+  expect(worker).toHaveBeenCalledExactlyOnceWith("question", "Incremental");
+  expect(main).not.toHaveBeenCalled();
 });

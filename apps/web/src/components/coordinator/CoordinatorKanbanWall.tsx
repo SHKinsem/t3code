@@ -252,6 +252,7 @@ function ConnectedWorkerThreadPane(props: {
   return (
     <div
       data-side-chat-pane={props.workerRef.threadId}
+      data-question-worker={props.workerRef.threadId}
       data-testid="remote-worker-thread-pane"
       className="flex min-h-0 flex-1 flex-col"
     >

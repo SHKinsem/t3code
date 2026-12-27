@@ -9,6 +9,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Equal from "effect/Equal";
 import {
+  linkedPendingRequests,
   derivePendingThreadRequests,
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
@@ -472,7 +473,7 @@ export function ProjectCoordinatorHubPage(props: {
       if (
         !remote ||
         task.result !== null ||
-        !notified.has(task.id) ||
+        (!notified.has(task.id) && !task.pendingQuestions?.length) ||
         ownEnvironmentsById.has(remote.environmentId) ||
         !linkedEnvironmentLabels.has(remote.environmentId)
       )
@@ -486,13 +487,23 @@ export function ProjectCoordinatorHubPage(props: {
       const requests = new Map<string, PendingThreadRequests>();
       if (!targetEnvironmentId) return requests;
       for (const [key, input] of linkedTargets) {
+        const synced = coordinatorProjection?.subagents.find(
+          (task) =>
+            task.remoteChild?.environmentId === input.environmentId &&
+            task.remoteChild.threadId === input.threadId &&
+            task.result === null,
+        )?.pendingQuestions;
         const result = get(
           peerLinkEnvironment.threadView({ environmentId: targetEnvironmentId, input }),
         );
-        if (!AsyncResult.isSuccess(result) || result.value.error) continue;
-        const projection = result.value.thread.projection;
-        if (!projection) continue;
-        const pending = derivePendingThreadRequests(projection);
+        const projection =
+          AsyncResult.isSuccess(result) && !result.value.error
+            ? result.value.thread.projection
+            : undefined;
+        const pending = linkedPendingRequests(
+          synced,
+          projection ? derivePendingThreadRequests(projection) : undefined,
+        );
         if (pending.approvals.length || pending.userInputs.length) requests.set(key, pending);
       }
       return requests;

@@ -12,7 +12,7 @@ import {
   RuntimeRequestId,
   NodeId,
   type ProjectId,
-  ProviderUserInputAnswers,
+  OrchestrationV2RuntimeRequestJson,
   ThreadId,
   ThreadTokenUsageSnapshot,
 } from "@t3tools/contracts";
@@ -498,8 +498,8 @@ const layerBase: Layer.Layer<
 
     // Live adapters report a resolved question from their own pending copy, which
     // never carries the user's answer. Keep the answer the orchestrator recorded.
-    const decodeStoredAnswers = Schema.decodeUnknownEffect(
-      Schema.fromJsonString(ProviderUserInputAnswers),
+    const decodeAnsweredRequest = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(OrchestrationV2RuntimeRequestJson),
     );
     // The enclosing write span already traces this projection bookkeeping.
     const keepRecordedAnswer = Effect.fnUntraced(function* (
@@ -510,15 +510,31 @@ const layerBase: Layer.Layer<
         event.payload.kind === "user_input" &&
         event.payload.answers === undefined
       ) {
-        const rows = yield* sql<{ readonly answers: string | null }>`
-          SELECT json_extract(payload_json, '$.answers') AS answers
+        const rows = yield* sql<{ readonly payload: string }>`
+          SELECT payload_json AS payload
           FROM orchestration_v2_projection_runtime_requests
           WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
+            AND json_type(payload_json, '$.answers') IS NOT NULL
         `;
-        const stored = rows[0]?.answers;
+        const stored = rows[0]?.payload;
         if (stored != null) {
-          const answers = yield* decodeStoredAnswers(stored);
-          return { ...event, payload: { ...event.payload, answers } };
+          const request = yield* decodeAnsweredRequest(stored);
+          if (request.status === "resolved" && event.payload.status === "pending")
+            return { ...event, payload: request };
+          return {
+            ...event,
+            payload: {
+              ...event.payload,
+              answers: request.answers,
+              ...(request.triageCoordinator
+                ? { triageCoordinator: request.triageCoordinator }
+                : {}),
+              ...(request.triageState ? { triageState: request.triageState } : {}),
+              ...(request.coordinatorReason
+                ? { coordinatorReason: request.coordinatorReason }
+                : {}),
+            },
+          };
         }
       }
       if (
@@ -536,7 +552,11 @@ const layerBase: Layer.Layer<
         ) {
           return {
             ...event,
-            payload: { ...event.payload, questionAnswer: current.questionAnswer },
+            payload: {
+              ...event.payload,
+              questionAnswer: current.questionAnswer,
+              ...(current.answeredBy ? { answeredBy: current.answeredBy } : {}),
+            },
           };
         }
       }

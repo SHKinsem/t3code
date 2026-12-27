@@ -6,6 +6,22 @@ import {
 } from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
+  it("names only the native tool for the active harness, including coordinator sessions", () => {
+    const tools = {
+      Codex: "request_user_input",
+      "Claude Code": "AskUserQuestion",
+      Antigravity: "ask_question",
+    };
+    for (const [harness, tool] of Object.entries(tools)) {
+      const text = buildRuntimeInstructions({ harness, coordinatorPrompt: true });
+      assert.deepEqual(
+        Object.values(tools).filter((name) => text.includes(name)),
+        [tool],
+      );
+      assert.include(text, "technical help");
+    }
+  });
+
   it("lists a multi-folder thread's folders and leaves single-folder text unchanged", () => {
     const base = { runtimeMode: "full-access", interactionMode: "default" } as const;
     const single = buildRuntimeInstructions({ harness: "Codex" });

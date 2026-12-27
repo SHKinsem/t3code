@@ -5571,6 +5571,7 @@ const make = Effect.gen(function* () {
           projectId: target.thread.projectId,
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
+          ...(scope.questionTriage !== undefined ? { questionTriage: scope.questionTriage } : {}),
           ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
           ...(scope.approvalCursor !== undefined ? { approvalCursor: scope.approvalCursor } : {}),
           timeoutMs,
@@ -5626,6 +5627,7 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,
+        ...(result.questionTriage === undefined ? {} : { questionTriage: result.questionTriage }),
         ...(result.pendingQuestionRequestIds === undefined
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),

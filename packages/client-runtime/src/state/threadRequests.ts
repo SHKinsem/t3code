@@ -1,4 +1,5 @@
 import type {
+  DelegatedQuestion,
   EnvironmentId,
   ModelSelection,
   ScopedThreadRef,
@@ -343,13 +344,78 @@ export interface ThreadUserInputQuestion extends Omit<
   readonly multiSelect: boolean;
 }
 
-export interface ThreadPendingUserInput {
+export interface ThreadPendingUserInput extends Pick<
+  OrchestrationV2RuntimeRequest,
+  "triageState" | "triageDeadlineAt" | "triageCoordinator" | "coordinatorRecommendation"
+> {
   readonly requestId: RuntimeRequestId;
   readonly createdAt: string;
   readonly questions: ReadonlyArray<ThreadUserInputQuestion>;
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
-  readonly responseMode?: "message";
+  readonly responseMode?: "message" | undefined;
   readonly dismissible: boolean;
+}
+
+export function canAnswerQuestion(request: ThreadPendingUserInput) {
+  return (
+    request.responseCapability !== "not_resumable" &&
+    request.triageState !== "answered_by_coordinator"
+  );
+}
+
+export function questionReviewSeconds(request: ThreadPendingUserInput, now: number) {
+  if (request.triageState !== "awaiting_coordinator" || !request.triageDeadlineAt) return 0;
+  return (
+    Math.min(30, Math.max(0, Math.ceil((Date.parse(request.triageDeadlineAt) - now) / 1000))) || 0
+  );
+}
+
+export function questionRecommendation(
+  request: ThreadPendingUserInput,
+  question: ThreadUserInputQuestion,
+) {
+  const suggestion = request.coordinatorRecommendation;
+  if (!suggestion || (suggestion.questionId ?? request.questions[0]?.id) !== question.id)
+    return null;
+  const option =
+    suggestion.optionIndex === undefined
+      ? question.options.find((o) => o.label === suggestion.label)
+      : question.options[suggestion.optionIndex];
+  if (!option || (suggestion.label && option.label !== suggestion.label)) return null;
+  return { label: option.label, value: option.value ?? option.label, reason: suggestion.reason };
+}
+
+export function delegatedQuestionInput(question: DelegatedQuestion): ThreadPendingUserInput {
+  return {
+    ...question,
+    questions: question.questions.map((q) => ({ ...q, multiSelect: q.multiSelect ?? false })),
+    responseCapability: question.responseMode ?? "live",
+    dismissible: question.responseMode === "message",
+  };
+}
+
+/** Merge the peer wait snapshot with live details. Legacy peers only send live details. */
+export function linkedPendingRequests(
+  synced: readonly DelegatedQuestion[] | undefined,
+  live?: PendingThreadRequests,
+): PendingThreadRequests {
+  const visible = new Map(
+    (live?.userInputs ?? [])
+      .filter(
+        (q) =>
+          q.triageState !== "awaiting_coordinator" &&
+          (!synced ||
+            !q.triageState ||
+            synced.some((current) => current.requestId === q.requestId)),
+      )
+      .map((q) => [q.requestId, q]),
+  );
+  for (const question of synced ?? []) {
+    if (question.triageState === "escalated_to_user" && question.questions.length)
+      visible.set(question.requestId, delegatedQuestionInput(question));
+    else if (question.triageState === "awaiting_coordinator") visible.delete(question.requestId);
+  }
+  return { approvals: live?.approvals ?? [], userInputs: [...visible.values()] };
 }
 
 export function questionAnswerModel(
@@ -561,6 +627,14 @@ export function derivePendingThreadRequests(
       if (item === undefined || item.type !== "user_input_request" || item.questions.length === 0)
         continue;
       userInputs.push({
+        ...(request.triageState
+          ? {
+              triageState: request.triageState,
+              triageDeadlineAt: request.triageDeadlineAt,
+              triageCoordinator: request.triageCoordinator,
+              coordinatorRecommendation: request.coordinatorRecommendation,
+            }
+          : {}),
         requestId: request.id,
         createdAt: DateTime.formatIso(request.createdAt),
         questions: item.questions.map((question) => ({
@@ -749,11 +823,13 @@ export function createChildThreadUserInputsAtom(input: {
         if (!child.hasPendingUserInput) return [];
         const thread = { environmentId: child.environmentId, threadId: child.id };
         // Only children asking a question need a detail subscription.
-        return (get(input.pendingRequestsAtom(thread))?.userInputs ?? []).map((userInput) => ({
-          thread,
-          title: child.title,
-          userInput,
-        }));
+        return (get(input.pendingRequestsAtom(thread))?.userInputs ?? [])
+          .filter((q) => q.triageState !== "awaiting_coordinator")
+          .map((userInput) => ({
+            thread,
+            title: child.title,
+            userInput,
+          }));
       });
       if (
         next.length === previous.length &&

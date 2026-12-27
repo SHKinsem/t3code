@@ -42,6 +42,7 @@ import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
+  DelegatedQuestion,
   ThreadGroup,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
@@ -835,6 +836,7 @@ export type OrchestratorMcpThreadWaitPendingApproval =
   typeof OrchestratorMcpThreadWaitPendingApproval.Type;
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
+  questionTriage: Schema.optional(Schema.Array(DelegatedQuestion)),
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   /** Subset of `pendingQuestionRequestIds` whose child kept working (non-blocking message questions). */
   pendingNonBlockingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),

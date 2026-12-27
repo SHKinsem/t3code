@@ -1,3 +1,4 @@
+import { questionCursor, runtimeRequestCursor } from "./remoteQuestion.ts";
 import { threadCode } from "@t3tools/shared/threadShortId";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
@@ -3950,6 +3951,14 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
   return { thread, a, b, started, queued, remoteThreadId, send };
 });
 
+it("keeps legacy question cursors and signals same-id releases", () => {
+  const requestId = RuntimeRequestId.make("q");
+  expect(questionCursor([requestId])).toEqual(runtimeRequestCursor([requestId]));
+  expect(
+    questionCursor([requestId], [{ requestId, triageState: "awaiting_coordinator" }]),
+  ).not.toEqual(questionCursor([requestId], [{ requestId, triageState: "escalated_to_user" }]));
+});
+
 it.effect("a linked question wakes its parent once and an answer withdraws the queued wake", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -3958,6 +3967,7 @@ it.effect("a linked question wakes its parent once and an answer withdraws the q
       const now = yield* DateTime.now;
       const request = {
         id: RuntimeRequestId.make("request:node-version"),
+        triageState: "awaiting_coordinator",
         nodeId: run.rootNodeId!,
         providerTurnId: null,
         nativeRequestRef: null,
@@ -3994,6 +4004,37 @@ it.effect("a linked question wakes its parent once and an answer withdraws the q
         Effect.map(Option.getOrThrow),
       );
       expect(wake.text).toContain(box.environmentId);
+      yield* a.sink.write({
+        events: [
+          {
+            ...event,
+            id: EventId.make("event:escalated"),
+            payload: {
+              ...request,
+              triageState: "escalated_to_user",
+              coordinatorRecommendation: { optionIndex: 0, reason: "Supported" },
+            },
+          },
+        ],
+      });
+      const change = yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: 0,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filterMap(({ event }) =>
+            event.type === "subagent.updated" &&
+            event.payload.pendingQuestions?.[0]?.triageState === "escalated_to_user"
+              ? Result.succeed(event.payload.pendingQuestions[0])
+              : Result.failVoid,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      expect(change.requestId).toBe(request.id);
+      expect(change.coordinatorRecommendation?.reason).toBe("Supported");
       expect(wake.text).toContain(remoteThreadId);
       expect(wake.notification?.sourceRunId).toBe(parentRunId);
       expect(wake.notification?.source).toMatchObject({

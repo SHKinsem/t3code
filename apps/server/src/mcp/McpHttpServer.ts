@@ -571,6 +571,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
+      questionTriage:
+        limited.client?.linked === true
+          ? request.headers[McpInvocationContext.QUESTION_TRIAGE_HEADER]
+          : undefined,
       questionCursor:
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
@@ -1241,7 +1245,7 @@ const HANDOFF_TOOLS: ReadonlySet<string> = new Set([
 /** Tool actions that hand work over with only a `{ sequence }` result; the input names the thread. */
 const INPUT_TARGET_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   t3_queue: new Set(["edit", "promote_to_steer"]),
-  t3_pending_request: new Set(["respond"]),
+  t3_pending_request: new Set(["respond", "escalate"]),
 };
 
 /** Tool actions that hand work over and name the receiving thread in their result. */

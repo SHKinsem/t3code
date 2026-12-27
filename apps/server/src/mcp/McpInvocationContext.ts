@@ -85,6 +85,7 @@ export const LINK_EXPIRES_AT_HEADER = "t3-link-expires-at";
 export const SENDER_THREAD_HEADER = "t3-sender-thread";
 
 /** A header because older peers reject unknown tool arguments. */
+export const QUESTION_TRIAGE_HEADER = "t3-question-triage";
 export const QUESTION_CURSOR_HEADER = "t3-question-cursor";
 /** A header because older peers reject unknown tool arguments. */
 export const APPROVAL_CURSOR_HEADER = "t3-approval-cursor";
@@ -164,6 +165,7 @@ export const withRuntimeModeCeiling = (
 
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
+  readonly questionTriage?: string | undefined;
   readonly questionCursor?: string | undefined;
   readonly approvalCursor?: string | undefined;
   readonly environmentId: EnvironmentId;

@@ -1,7 +1,12 @@
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
-import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  canAnswerQuestion,
+  questionReviewSeconds,
+  questionRecommendation,
+  type ThreadUserInputQuestion,
+} from "@t3tools/client-runtime/state/thread-requests";
 import {
   markdownFieldsDirection,
   markdownProseDirection,
@@ -10,7 +15,8 @@ import {
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT, plural, part } from "gt-react-native";
-import { useRef } from "react";
+import { secondTick } from "@t3tools/client-runtime/clock";
+import { useRef, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -147,11 +153,22 @@ function QuestionText(props: {
   );
 }
 
+function ReviewHint({ request }: { request: PendingUserInput }) {
+  const gt = useGT();
+  const seconds = questionReviewSeconds(
+    request,
+    useSyncExternalStore(secondTick.subscribe, secondTick.getSnapshot),
+  );
+  return seconds > 0 ? (
+    <Text className="font-sans text-sm text-foreground-muted">{gt`CO reviewing · ${{ seconds }}s left · You can answer now`}</Text>
+  ) : null;
+}
+
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const { colorScheme } = useControlTheme();
   const count = props.pendingUserInput.questions.length;
-  const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
+  const canRespond = canAnswerQuestion(props.pendingUserInput);
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
   const setDirection = markdownFieldsDirection(
@@ -262,6 +279,11 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
+        {props.pendingUserInput.triageState === "awaiting_coordinator" ? (
+          <ReviewHint request={props.pendingUserInput} />
+        ) : props.pendingUserInput.triageState === "escalated_to_user" ? (
+          <Text className="font-sans text-sm text-foreground-muted">{gt`CO passed this to you`}</Text>
+        ) : null}
         {!canRespond ? (
           <Text className="font-sans text-sm leading-5 text-foreground-muted">
             <T>
@@ -272,8 +294,33 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         ) : null}
         {props.pendingUserInput.questions.map((question) => {
           const draft = props.drafts[question.id];
+          const recommendation = questionRecommendation(props.pendingUserInput, question);
           return (
             <View key={question.id} className="gap-2 pt-1">
+              {recommendation ? (
+                <View className="gap-1">
+                  <Text className="font-sans text-sm">
+                    {gt`CO recommends ${{ option: recommendation.label }}`} ·{" "}
+                    {recommendation.reason}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={
+                      responseDisabled ||
+                      isPendingUserInputOptionSelected(question, draft, recommendation.value)
+                    }
+                    onPress={() =>
+                      props.onSelectOption(
+                        props.pendingUserInput.requestId,
+                        question,
+                        recommendation.value,
+                      )
+                    }
+                  >
+                    <Text className="font-sans text-sm text-primary">{gt`Use recommendation`}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               <QuestionText
                 markdown={question.question}
                 environmentId={props.environmentId}

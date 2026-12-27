@@ -9,25 +9,22 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  canAnswerQuestion,
   seedUserInputDraftAnswers,
   type ChildThreadUserInput,
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
 
-import { cn } from "~/lib/utils";
+import { ComposerPendingUserInputCard } from "./ComposerPendingUserInputPanel";
 import { derivePendingUserInputProgress } from "~/pendingUserInput";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { markdownProseDirection, textDirection } from "~/textDirection";
-import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
-import { CheckboxMark } from "../ui/checkbox";
-import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 
 export interface ChildPendingThreadSource {
@@ -42,28 +39,12 @@ export interface ChildPendingThreadSource {
   };
 }
 
-function BubbledOptionRadio({ checked }: { readonly checked: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-foreground/55 bg-background not-dark:bg-clip-padding dark:bg-input/32",
-        checked ? "shadow-none" : "shadow-xs/5",
-      )}
-    >
-      {checked ? (
-        <span className="-inset-px absolute flex items-center justify-center rounded-full bg-primary before:size-1.5 before:rounded-full before:bg-primary-foreground forced-colors:bg-[Highlight]" />
-      ) : null}
-    </span>
-  );
-}
-
 export function ChildUserInputCard({
   entry,
-  onInspectThread,
+  active,
 }: {
   readonly entry: ChildThreadUserInput;
-  readonly onInspectThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  readonly active: boolean;
 }) {
   const gt = useGT();
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
@@ -81,12 +62,10 @@ export function ChildUserInputCard({
   const activeQuestion = progress.activeQuestion;
   if (!activeQuestion) return null;
 
-  const isAnswerable = userInput.responseCapability !== "not_resumable";
+  const isAnswerable = canAnswerQuestion(userInput);
   const disabled = !canRespond || !isAnswerable || submitting;
-  const customAnswerActive = progress.customAnswer.trim().length > 0;
   const totalQuestions = userInput.questions.length;
   const isLastQuestion = progress.questionIndex >= totalQuestions - 1;
-  const allowCustomAnswer = activeQuestion.allowCustomAnswer !== false;
 
   const submitAnswers = async (drafts: Record<string, PendingUserInputDraftAnswer>) => {
     if (disabled) return;
@@ -150,164 +129,47 @@ export function ChildUserInputCard({
     void submitAnswers(answers);
   };
 
-  const promptDirection = markdownProseDirection(
-    [
-      activeQuestion.header,
-      activeQuestion.question,
-      ...activeQuestion.options.flatMap((option) => [option.label, option.description ?? ""]),
-    ].join(" "),
-  );
-  const textAlign = promptDirection === "rtl" ? "text-right" : "text-left";
   const canSubmitNow = buildPendingUserInputAnswers(userInput.questions, answers) !== null;
   return (
     <section
-      dir={promptDirection}
+      data-question-card=""
       aria-label={gt`Question from ${{ title: entry.title }}`}
       data-testid="child-thread-user-input-card"
       className="px-3 pb-3 text-xs"
     >
-      <div className="mb-1 flex items-center justify-end gap-2 empty:hidden">
-        {totalQuestions > 1 ? (
-          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-            {progress.questionIndex + 1}/{totalQuestions}
-          </span>
-        ) : null}
-        {onInspectThread ? (
-          <Button size="micro" variant="ghost-muted" onClick={() => onInspectThread(entry.thread)}>
-            <T>View thread</T>
-            <ArrowUpRightIcon aria-hidden />
-          </Button>
-        ) : null}
-        {userInput.dismissible ? (
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={gt`Dismiss question without answering`}
-            disabled={!canRespond || submitting}
-            onClick={() => void handleDismiss()}
-          >
-            <XIcon aria-hidden />
-          </Button>
-        ) : null}
-      </div>
-
-      {activeQuestion.header ? (
-        <p
-          className="mb-1 text-2xs font-medium tracking-wide text-muted-foreground uppercase"
-          dir={textDirection(activeQuestion.header)}
-        >
-          {activeQuestion.header}
-        </p>
-      ) : null}
-
-      <ChatMarkdown
-        text={activeQuestion.question}
-        cwd={undefined}
+      <ComposerPendingUserInputCard
+        prompt={userInput}
         threadRef={entry.thread}
-        lineBreaks
-        className={cn("text-xs leading-relaxed text-foreground/90", textAlign)}
+        cwd={undefined}
+        disabled={!canRespond || !active}
+        isResponding={submitting}
+        answers={answers}
+        questionIndex={questionIndex}
+        customAnswer={{
+          onChange: (nextValue) => {
+            setAnswers((current) => ({
+              ...current,
+              [activeQuestion.id]: setPendingUserInputCustomAnswer(
+                activeQuestion,
+                current[activeQuestion.id],
+                nextValue,
+              ),
+            }));
+            setError(null);
+          },
+          onSubmit: handleAdvanceOrSubmit,
+        }}
+        onDismiss={() => void handleDismiss()}
+        onToggleOption={(_, value) => {
+          handleOptionClick(value);
+          return true;
+        }}
       />
-
       {!isAnswerable ? (
         <p className="mt-2 text-2xs text-warning-foreground">
           <T>Provider process is gone. Open the worker thread to continue.</T>
         </p>
       ) : null}
-
-      {activeQuestion.options.length > 0 ? (
-        <div className="mt-2 flex flex-col gap-1">
-          {activeQuestion.options.map((option) => {
-            const optionValue = option.value ?? option.label;
-            const isSelected =
-              !customAnswerActive && progress.selectedOptionValues.includes(optionValue);
-            return (
-              <div key={`${activeQuestion.id}:${optionValue}`}>
-                <button
-                  type="button"
-                  aria-pressed={isSelected}
-                  disabled={disabled}
-                  onClick={() => handleOptionClick(optionValue)}
-                  className={cn(
-                    textAlign,
-                    "flex w-full items-start gap-2.5 rounded-lg border px-2.5 py-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    isSelected
-                      ? "border-primary/45 bg-accent/60 text-foreground"
-                      : "border-border/60 bg-background/70 text-foreground/85 hover:border-border hover:bg-accent/40",
-                    disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer",
-                  )}
-                >
-                  <span className="pointer-events-none mt-0.5 flex shrink-0 items-center">
-                    {activeQuestion.multiSelect ? (
-                      <CheckboxMark checked={isSelected} variant="contrast" />
-                    ) : (
-                      <BubbledOptionRadio checked={isSelected} />
-                    )}
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="text-xs font-medium" dir={textDirection(option.label)}>
-                      {option.label}
-                    </span>
-                    {option.description && option.description !== option.label ? (
-                      <span
-                        className="text-2xs leading-relaxed text-muted-foreground"
-                        dir={textDirection(option.description)}
-                      >
-                        {option.description}
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-                {option.preview ? (
-                  <ChatMarkdown
-                    text={option.preview}
-                    cwd={undefined}
-                    threadRef={entry.thread}
-                    lineBreaks
-                    className="ps-8 pe-2 pt-1 pb-1.5 text-2xs text-muted-foreground"
-                  />
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {allowCustomAnswer ? (
-        <div className="mt-2 flex items-center gap-1.5">
-          <div className="min-w-0 flex-1">
-            <Input
-              size="sm"
-              disabled={disabled}
-              placeholder={gt`Or type a custom answer…`}
-              value={progress.customAnswer}
-              onChange={(event) => {
-                const nextValue = event.target.value;
-                setAnswers((current) => ({
-                  ...current,
-                  [activeQuestion.id]: setPendingUserInputCustomAnswer(
-                    activeQuestion,
-                    current[activeQuestion.id],
-                    nextValue,
-                  ),
-                }));
-                setError(null);
-              }}
-              onKeyDown={(event) => {
-                if (
-                  customAnswerActive &&
-                  event.key === "Enter" &&
-                  !event.shiftKey &&
-                  !event.nativeEvent.isComposing
-                ) {
-                  event.preventDefault();
-                  handleAdvanceOrSubmit();
-                }
-              }}
-            />
-          </div>
-        </div>
-      ) : null}
-
       <div className="mt-2.5 flex items-center justify-between gap-2">
         <div>
           {progress.questionIndex > 0 ? (

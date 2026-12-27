@@ -891,6 +891,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "delegated_task.remote.complete":
     case "delegated_task.remote.start":
     case "delegated_task.remote.stop":
+    case "delegated_task.questions.sync":
     case "delegated_task.remote.watchdog":
     case "delegated_task.wake-policy":
     case "delegated_task.completion-delivery.acknowledge":
@@ -13745,6 +13746,84 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const dispatchQuestionSync = Effect.fn("Orchestrator.dispatchQuestionSync")(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "delegated_task.questions.sync" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { thread, subagents } = yield* projectionStore
+      .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
+        ),
+      );
+    const task = subagents.find(
+      (candidate) => candidate.id === command.taskId && candidate.origin === "app_owned",
+    );
+    const threadId = task?.remoteChild?.threadId ?? task?.childThreadId;
+    if (!task || !threadId) return;
+    const now = yield* DateTime.now;
+    const base = {
+      threadId: thread.id,
+      ...(task.runId ? { runId: task.runId } : {}),
+      nodeId: task.id,
+      occurredAt: now,
+    };
+    const write = emit(events, command);
+    if (task.remoteChild)
+      yield* write({
+        ...base,
+        type: "subagent.updated",
+        payload: { ...task, pendingQuestions: command.questions.filter((q) => !q.answers) },
+      });
+    let ordinal: number | undefined;
+    for (const q of command.questions) {
+      if (!q.answers || q.triageState !== "answered_by_coordinator") continue;
+      ordinal ??= yield* nextTurnItemOrdinal({ thread });
+      yield* write({
+        ...base,
+        type: "turn-item.updated",
+        payload: {
+          type: "user_input_request",
+          id: TurnItemId.make(`co-answer:${task.id}:${q.requestId}`),
+          threadId: thread.id,
+          runId: task.runId,
+          nodeId: task.id,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: ordinal++,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          requestId: q.requestId,
+          questions: q.questions,
+          questionSource: {
+            threadId,
+            ...(task.remoteChild ? { environmentId: task.remoteChild.environmentId } : {}),
+            title: task.title ?? task.remoteChild?.title ?? threadId,
+          },
+          ...(q.coordinatorReason ? { coordinatorReason: q.coordinatorReason } : {}),
+          answeredBy: { threadId: thread.id },
+          questionAnswer: {
+            requestId: q.requestId,
+            answers: q.answers,
+            attachmentsByQuestionId: {},
+            questionTextById: Object.fromEntries(
+              q.questions.map((question) => [question.id, question.question]),
+            ),
+          },
+        },
+      });
+    }
+  });
+
   const dispatchRemoteDelegatedTaskWatchdog = Effect.fn(
     "orchestrationV2.dispatch.remoteDelegatedTaskWatchdog",
   )(function* (
@@ -14102,6 +14181,58 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Runtime request ${command.requestId} was not found.`,
         });
       }
+      if (runtimeRequest.kind === "user_input") {
+        if (
+          runtimeRequest.status !== "pending" &&
+          (command.escalate ||
+            (runtimeRequest.status === "resolved" &&
+              command.answers !== undefined &&
+              runtimeRequest.triageCoordinator))
+        )
+          return;
+        const owner = runtimeRequest.triageCoordinator;
+        const agent = command.createdBy === "agent";
+        if (
+          owner &&
+          agent &&
+          (command.answeredBy?.threadId !== owner.threadId ||
+            command.answeredBy.environmentId !== owner.environmentId)
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Only the assigned coordinator may triage this question.",
+          });
+        }
+        if (command.escalate) {
+          if (runtimeRequest.triageState !== "awaiting_coordinator") return;
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "runtime-request.updated",
+            threadId: command.threadId,
+            nodeId: runtimeRequest.nodeId,
+            ...(context.node?.runId ? { runId: context.node.runId } : {}),
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...runtimeRequest,
+              triageState: "escalated_to_user",
+              ...(command.recommendation
+                ? { coordinatorRecommendation: command.recommendation }
+                : {}),
+            },
+          });
+          return;
+        }
+        if (agent && runtimeRequest.triageState === "escalated_to_user") return;
+      } else if (command.escalate) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Only questions can be escalated.",
+        });
+      }
       if (runtimeRequest.status !== "pending") {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -14304,8 +14435,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
+      const {
+        triageState: _state,
+        triageDeadlineAt: _deadline,
+        ...settledRequest
+      } = runtimeRequest;
       const resolvedRequest = {
-        ...runtimeRequest,
+        ...settledRequest,
+        ...(runtimeRequest.triageCoordinator &&
+        command.createdBy === "agent" &&
+        answers !== undefined
+          ? {
+              triageState: "answered_by_coordinator" as const,
+              ...(command.coordinatorReason
+                ? { coordinatorReason: command.coordinatorReason }
+                : {}),
+            }
+          : {}),
         status: "resolved" as const,
         resolvedAt: now,
         ...(command.decision === undefined ? {} : { decision: command.decision }),
@@ -19954,6 +20100,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "delegated_task.remote.stop":
         yield* dispatchRemoteDelegatedTaskStop(command, events);
         break;
+      case "delegated_task.questions.sync":
+        yield* dispatchQuestionSync(command, events);
+        break;
       case "delegated_task.remote.watchdog":
         yield* dispatchRemoteDelegatedTaskWatchdog(command, events);
         break;
@@ -20181,6 +20330,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.group.set" ||
           command.type === "thread.watchdog.set" ||
           command.type === "delegated_task.remote.watchdog" ||
+          command.type === "delegated_task.questions.sync" ||
+          (command.type === "runtime-request.respond" &&
+            (command.escalate || command.answers !== undefined)) ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

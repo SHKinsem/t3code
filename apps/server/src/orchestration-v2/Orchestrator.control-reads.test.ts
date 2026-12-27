@@ -1605,6 +1605,124 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
     ])).messages.find((message) =>
       message.text.includes(`requestId ${followupQuestion.payload.id}`),
     )!;
+    for (const release of ["turn", "deadline", "manual"]) {
+      const base = requestEvent(
+        `event:triage-${release}`,
+        `request:triage-${release}`,
+        "message",
+        "user_input",
+        followup,
+      );
+      const reviewing = {
+        ...base,
+        payload: {
+          ...base.payload,
+          triageState: "awaiting_coordinator" as const,
+          triageDeadlineAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 30 })),
+          triageCoordinator: { threadId: parentThreadId },
+        },
+      };
+      yield* eventSink.write({ events: [reviewing] });
+      yield* reactor.handle(reviewing);
+      const requestId = base.payload.id;
+      const threadId = base.threadId;
+      const read = () => projections.getRuntimeRequest(threadId, requestId);
+      const wake = (yield* projections.getThreadRecords(parentThreadId, ["runs"])).runs.find(
+        (run) =>
+          run.userMessageId === `message:delegated-task-question:${parentThreadId}:${requestId}`,
+      )!;
+      assert.isDefined(wake);
+      assert.isTrue(
+        (yield* projections.getAwaitingQuestions).some((row) => row.requestId === requestId),
+      );
+      if (release === "deadline") {
+        yield* TestClock.adjust("29 seconds");
+        assert.equal((yield* read())?.triageState, "awaiting_coordinator");
+        yield* TestClock.adjust("1 second");
+      } else if (release === "turn") {
+        yield* reactor.handle({ ...parentCompleted, payload: { ...wake, status: "completed" } });
+      } else {
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          threadId,
+          requestId,
+          commandId: CommandId.make("manual"),
+          escalate: true,
+          recommendation: { optionIndex: 0, reason: "Compatible" },
+        });
+      }
+      assert.equal((yield* read())?.triageState, "escalated_to_user");
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        threadId,
+        requestId,
+        commandId: CommandId.make(`duplicate-${release}`),
+        escalate: true,
+      });
+      assert.equal((yield* read())?.status, "pending");
+      assert.equal(
+        (yield* read())?.coordinatorRecommendation?.reason,
+        release === "manual" ? "Compatible" : undefined,
+      );
+    }
+    const orphan = requestEvent(
+      "event:restart",
+      "request:restart",
+      "message",
+      "user_input",
+      followup,
+    );
+    yield* eventSink.write({
+      events: [
+        {
+          ...orphan,
+          payload: {
+            ...orphan.payload,
+            triageState: "awaiting_coordinator",
+            triageDeadlineAt: DateTime.formatIso(
+              DateTime.add(yield* DateTime.now, { seconds: 30 }),
+            ),
+            triageCoordinator: { threadId: parentThreadId },
+          },
+        },
+      ],
+    });
+    yield* reactor.start();
+    yield* TestClock.adjust("1 second");
+    assert.equal(
+      (yield* projections.getRuntimeRequest(orphan.threadId, orphan.payload.id))?.triageState,
+      "escalated_to_user",
+    );
+    const history = {
+      type: "delegated_task.questions.sync",
+      commandId: CommandId.make("record-co-answer"),
+      parentThreadId,
+      taskId: followup.delegatedTaskId!,
+      questions: [
+        {
+          requestId: followupQuestion.payload.id,
+          triageState: "answered_by_coordinator",
+          createdAt: DateTime.formatIso(now),
+          questions: [{ id: "mode", header: "Mode", question: "How?", options: [] }],
+          answers: { mode: "Stable" },
+          coordinatorReason: "Use existing policy",
+        },
+      ],
+    } as const;
+    yield* orchestrator.dispatch(history);
+    yield* orchestrator.dispatch(history);
+    const items = (yield* projections.getThreadRecords(parentThreadId, ["turnItems"], {
+      turnItemTypes: ["user_input_request"],
+    })).turnItems;
+    const records = items.filter(
+      (item) =>
+        item.type === "user_input_request" && item.questionSource?.threadId === task.childThreadId,
+    );
+    assert.lengthOf(records, 1);
+    const record = records[0]!;
+    assert(record.type === "user_input_request");
+    assert.equal(record.coordinatorReason, "Use existing policy");
+    assert.deepEqual(record.questionAnswer?.answers, { mode: "Stable" });
     assert.deepEqual(followupWake.notification?.source, {
       kind: "delegated_task",
       taskIds: [followup.delegatedTaskId],
@@ -3558,7 +3676,11 @@ it.effect("keeps a live question's answer after the provider reports it resolved
       type: "runtime-request.updated",
       threadId,
       occurredAt: now,
-      payload: pendingRequest,
+      payload: {
+        ...pendingRequest,
+        triageState: "awaiting_coordinator",
+        triageCoordinator: { threadId: ThreadId.make("co") },
+      },
     });
     yield* projections.apply({
       id: EventId.make("live-answer-kept:node"),
@@ -3600,6 +3722,20 @@ it.effect("keeps a live question's answer after the provider reports it resolved
       createdBy: "user",
       creationSource: "web",
     });
+
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("late-co"),
+      threadId,
+      requestId,
+      answers: { colour: "Red" },
+      createdBy: "agent",
+      answeredBy: { threadId: ThreadId.make("co") },
+    });
+    assert.equal(
+      (yield* projections.getRuntimeRequest(threadId, requestId))?.triageState,
+      undefined,
+    );
 
     // A live adapter (Pi) reports the resolution from its own copy of the request and item.
     yield* eventSink.write({

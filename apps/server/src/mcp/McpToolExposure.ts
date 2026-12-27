@@ -21,8 +21,6 @@ export const WORKER_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   TOOL_SEARCH,
   TOOL_CALL,
   "t3_submit_output",
-  "ask_question",
-  "request_user_input",
 ]);
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.

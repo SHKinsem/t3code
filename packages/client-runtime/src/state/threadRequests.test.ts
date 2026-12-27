@@ -22,6 +22,11 @@ import {
 } from "./orchestrationV2Projection.ts";
 import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
+  canAnswerQuestion,
+  questionReviewSeconds,
+  questionRecommendation,
+  delegatedQuestionInput,
+  linkedPendingRequests,
   createQuestionHistoryProjector,
   createChildThreadApprovalsAtom,
   createChildThreadUserInputsAtom,
@@ -296,6 +301,43 @@ const projection: OrchestrationV2ThreadProjection = {
 };
 
 describe("pending v2 questions", () => {
+  it("keeps a reviewing question answerable across clients and maps the recommended label to its provider value", () => {
+    const q = derivePendingThreadRequests({
+      ...projection,
+      runtimeRequests: [
+        {
+          ...projection.runtimeRequests[0]!,
+          triageState: "awaiting_coordinator",
+          triageDeadlineAt: "2026-06-20T00:00:30Z",
+        },
+      ],
+    }).userInputs[0]!;
+    expect(canAnswerQuestion(q)).toBe(true);
+    expect(questionReviewSeconds(q, Date.parse(q.createdAt))).toBe(30);
+    const released = delegatedQuestionInput({
+      ...q,
+      triageState: "escalated_to_user",
+      coordinatorRecommendation: { label: "Continue", reason: "Safe" },
+    });
+    expect(questionRecommendation(released, q.questions[0]!)).toEqual({
+      label: "Continue",
+      value: "  continue  ",
+      reason: "Safe",
+    });
+    const live = { userInputs: [q], approvals: [] };
+    expect(linkedPendingRequests(undefined, live).userInputs).toHaveLength(0);
+    const legacy = projection.runtimeRequests[0]!;
+    const details = derivePendingThreadRequests({ ...projection, runtimeRequests: [legacy] });
+    expect(linkedPendingRequests(undefined, details)).toEqual(details);
+    expect(
+      linkedPendingRequests([{ ...released, triageState: "escalated_to_user" }], details)
+        .userInputs,
+    ).toEqual([released]);
+    expect(linkedPendingRequests([], { userInputs: [released], approvals: [] }).userInputs).toEqual(
+      [],
+    );
+    expect(canAnswerQuestion({ ...released, triageState: "answered_by_coordinator" })).toBe(false);
+  });
   it("keeps message responses available after the originating runtime exits", () => {
     expect(projection.providerSessions).toEqual([]);
     expect(derivePendingThreadRequests(projection).userInputs).toEqual([

@@ -2,6 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  EnvironmentId,
+  RuntimeRequestId,
   MessageId,
   NodeId,
   OrchestrationV2DomainEventJson,
@@ -90,46 +92,104 @@ const reportedBy = (runId: RunId) =>
     return event.payload.reportedByRunId;
   });
 
-const createThread = Effect.gen(function* () {
-  const now = yield* DateTime.now;
-  const idAllocator = yield* IdAllocator.IdAllocatorV2;
-  const eventSink = yield* EventSink.EventSinkV2;
-  yield* eventSink.write({
-    events: [
-      {
-        id: yield* idAllocator.allocate.event({ threadId }),
-        type: "thread.created",
-        threadId,
-        occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
-          id: threadId,
-          projectId: ProjectId.make("project:ingest-plan"),
-          title: "Plan",
-          providerInstanceId: instanceId,
-          modelSelection: { instanceId, model: "test" },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          branchPullRequest: null,
-          activeOrderKey: null,
-          activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
-          createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
+const writeThread = (worker = false) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    yield* eventSink.write({
+      events: [
+        {
+          id: yield* idAllocator.allocate.event({ threadId }),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project:ingest-plan"),
+            title: "Plan",
+            ...(worker
+              ? {
+                  delegatedFrom: {
+                    environmentId: EnvironmentId.make("peer"),
+                    threadId: ThreadId.make("co"),
+                    title: "Coordinator",
+                    workerMcpServers: [],
+                  },
+                }
+              : {}),
+            providerInstanceId: instanceId,
+            modelSelection: { instanceId, model: "test" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            branchPullRequest: null,
+            activeOrderKey: null,
+            activeProviderThreadId: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
         },
-      },
-    ],
+      ],
+    });
   });
-});
+
+const createThread = writeThread();
+it.effect("starts only a delegated user question in review and leaves approvals alone", () =>
+  Effect.gen(function* () {
+    yield* writeThread(true);
+    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+    const now = yield* DateTime.now;
+    for (const kind of ["user_input", "command"] as const) {
+      const [event] = yield* ingestor.normalize({
+        threadId,
+        runId: originRunId,
+        providerInstanceId: instanceId,
+        providerSessionId: ProviderSessionId.make("session:worker"),
+        event: {
+          type: "runtime_request.updated",
+          driver: ProviderDriverKind.make("acp"),
+          runtimeRequest: {
+            kind,
+            id: RuntimeRequestId.make(kind),
+            nodeId: NodeId.make("node:worker"),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            status: "pending",
+            createdAt: now,
+            resolvedAt: null,
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session:worker"),
+            },
+          },
+        },
+      });
+      assert(event?.type === "runtime-request.updated");
+      assert.equal(
+        event.payload.triageState,
+        kind === "user_input" ? "awaiting_coordinator" : undefined,
+      );
+      if (kind === "user_input") {
+        assert.equal(event.payload.triageCoordinator?.environmentId, "peer");
+        assert.equal(
+          event.payload.triageDeadlineAt,
+          DateTime.formatIso(DateTime.add(now, { seconds: 30 })),
+        );
+      }
+    }
+  }).pipe(Effect.provide(layer)),
+);
 
 describe("ProviderEventIngestor plan updates", () => {
   it.effect("records the run that reported each todo list update", () =>

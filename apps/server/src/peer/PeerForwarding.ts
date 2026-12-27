@@ -48,6 +48,7 @@ export interface PeerForwardingCallOptions {
 }
 
 export interface PeerForwardingWaitOptions extends PeerForwardingCallOptions {
+  readonly questionTriage?: string | undefined;
   readonly questionCursor?: string | undefined;
   readonly approvalCursor?: string | undefined;
 }
@@ -215,6 +216,7 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     params: unknown,
     options?: {
+      readonly questionTriage?: string | undefined;
       readonly questionCursor?: string | undefined;
       readonly approvalCursor?: string | undefined;
       readonly requestTimeout?: Duration.Duration | undefined;
@@ -251,6 +253,7 @@ const make = Effect.gen(function* () {
       peers.call({
         environmentId,
         tool: toolName,
+        questionTriage: options?.questionTriage,
         questionCursor: options?.questionCursor,
         approvalCursor: options?.approvalCursor,
         requestTimeout: options?.requestTimeout,
@@ -344,6 +347,7 @@ const make = Effect.gen(function* () {
         timeoutMs,
       },
       {
+        questionTriage: options?.questionTriage,
         questionCursor: options?.questionCursor,
         approvalCursor: options?.approvalCursor,
         requestTimeout: Duration.millis(timeoutMs + WAIT_RESPONSE_GRACE_MS),

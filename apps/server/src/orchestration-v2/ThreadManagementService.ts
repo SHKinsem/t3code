@@ -10,6 +10,8 @@ import type {
   ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
 import {
+  type DelegatedQuestion,
+  type OrchestrationV2RuntimeRequest,
   type ChatAttachment,
   CommandId,
   isCompactionCommandMessage,
@@ -95,6 +97,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import {
+  questionCursor,
   runtimeRequestCursor,
   sortByRuntimeRequestId,
   sortRuntimeRequestIds,
@@ -164,6 +167,7 @@ function existingThreadIdsForCommand(
     case "delegated_task.remote.complete":
     case "delegated_task.remote.start":
     case "delegated_task.remote.stop":
+    case "delegated_task.questions.sync":
     case "delegated_task.remote.watchdog":
       return [command.parentThreadId];
     case "thread.created.record":
@@ -213,6 +217,7 @@ export interface ThreadManagementSendResult {
 }
 
 export interface ThreadManagementWaitInput {
+  readonly questionTriage?: string;
   readonly questionCursor?: string;
   readonly approvalCursor?: string;
   readonly projectId: ProjectId;
@@ -235,6 +240,7 @@ export interface ThreadManagementWaitInput {
 }
 
 export interface ThreadManagementWaitResult {
+  readonly questionTriage?: ReadonlyArray<DelegatedQuestion>;
   readonly pendingQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly pendingNonBlockingQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly pendingApprovals?: ReadonlyArray<{
@@ -1572,6 +1578,7 @@ const make = Effect.gen(function* () {
       );
       if (active.length === 0) {
         return {
+          triage: [] as OrchestrationV2RuntimeRequest[],
           pendingQuestionRequestIds: [] as Array<RuntimeRequestId>,
           pendingNonBlockingQuestionRequestIds: [] as Array<RuntimeRequestId>,
           pendingApprovals: [] as Array<{
@@ -1606,15 +1613,13 @@ const make = Effect.gen(function* () {
         readonly requestId: RuntimeRequestId;
         readonly kind: ProviderRequestKind;
       }> = [];
+      const activeNodes = new Set<OrchestrationV2RuntimeRequest["nodeId"]>();
       if (allCandidates.length > 0) {
         const { nodes } = yield* getProjectThreadRecords(input, ["nodes"], {
           nodeIds: [...new Set(allCandidates.map((request) => request.nodeId))],
         });
-        const activeNodes = new Set(
-          nodes
-            .filter((node) => active.some((run) => run.id === node.runId))
-            .map((node) => node.id),
-        );
+        for (const node of nodes)
+          if (active.some((run) => run.id === node.runId)) activeNodes.add(node.id);
         for (const question of candidateQuestions) {
           if (!activeNodes.has(question.nodeId)) continue;
           pendingQuestionRequestIds.push(question.id);
@@ -1628,6 +1633,10 @@ const make = Effect.gen(function* () {
         }
       }
       return {
+        triage:
+          input.questionTriage === undefined
+            ? []
+            : candidateQuestions.filter((q) => q.triageState && activeNodes.has(q.nodeId)),
         pendingQuestionRequestIds: sortRuntimeRequestIds(pendingQuestionRequestIds),
         pendingNonBlockingQuestionRequestIds: sortRuntimeRequestIds(
           pendingNonBlockingQuestionRequestIds,
@@ -1655,12 +1664,60 @@ const make = Effect.gen(function* () {
         const pending = yield* pendingActiveRequests(delegated?.runs ?? [current.run]);
         const questionChanged =
           input.questionCursor !== undefined &&
-          runtimeRequestCursor(pending.pendingQuestionRequestIds) !== input.questionCursor;
+          questionCursor(
+            pending.pendingQuestionRequestIds,
+            pending.triage.map((q) => ({ requestId: q.id, triageState: q.triageState })),
+          ) !== input.questionCursor;
         const approvalChanged =
           input.approvalCursor !== undefined &&
           runtimeRequestCursor(pending.pendingApprovals.map((entry) => entry.requestId)) !==
             input.approvalCursor;
         if (questionChanged || approvalChanged) {
+          const questionTriage: DelegatedQuestion[] = [];
+          if (questionChanged && input.questionTriage !== undefined) {
+            const changed = [...pending.triage];
+            const previous = new Set(input.questionTriage.slice(3).split(",").filter(Boolean));
+            for (const id of pending.pendingQuestionRequestIds)
+              previous.delete(encodeURIComponent(id));
+            if (previous.size) {
+              const { runtimeRequests } = yield* getProjectThreadRecords(
+                input,
+                ["runtimeRequests"],
+                { runtimeRequestStatuses: ["resolved"] },
+              );
+              for (const q of runtimeRequests)
+                if (
+                  q.triageState === "answered_by_coordinator" &&
+                  previous.has(encodeURIComponent(q.id))
+                )
+                  changed.push(q);
+            }
+            if (changed.length) {
+              const { turnItems } = yield* getProjectThreadRecords(input, ["turnItems"], {
+                turnItemRequestIds: changed.map((q) => q.id),
+                turnItemTypes: ["user_input_request"],
+              });
+              for (const q of changed) {
+                const item = turnItems.findLast(
+                  (item) => item.type === "user_input_request" && item.requestId === q.id,
+                );
+                questionTriage.push({
+                  requestId: q.id,
+                  ...(q.triageState ? { triageState: q.triageState } : {}),
+                  ...(q.triageDeadlineAt ? { triageDeadlineAt: q.triageDeadlineAt } : {}),
+                  ...(q.triageCoordinator ? { triageCoordinator: q.triageCoordinator } : {}),
+                  ...(q.coordinatorRecommendation
+                    ? { coordinatorRecommendation: q.coordinatorRecommendation }
+                    : {}),
+                  ...(q.coordinatorReason ? { coordinatorReason: q.coordinatorReason } : {}),
+                  ...(q.answers ? { answers: q.answers } : {}),
+                  createdAt: DateTime.formatIso(q.createdAt),
+                  questions: item?.type === "user_input_request" ? item.questions : [],
+                  ...(q.responseCapability.type === "message" ? { responseMode: "message" } : {}),
+                });
+              }
+            }
+          }
           return {
             ...current,
             settled: true,
@@ -1669,6 +1726,7 @@ const make = Effect.gen(function* () {
             resultRun: undefined,
             ...(questionChanged
               ? {
+                  ...(input.questionTriage === undefined ? {} : { questionTriage }),
                   pendingQuestionRequestIds: pending.pendingQuestionRequestIds,
                   ...(pending.pendingNonBlockingQuestionRequestIds.length === 0
                     ? {}
@@ -1703,6 +1761,9 @@ const make = Effect.gen(function* () {
       threadId: input.threadId,
       run: current.run,
       timedOut: !current.settled,
+      ...("questionTriage" in current && current.questionTriage
+        ? { questionTriage: current.questionTriage }
+        : {}),
       ...("pendingQuestionRequestIds" in current && current.pendingQuestionRequestIds !== undefined
         ? { pendingQuestionRequestIds: current.pendingQuestionRequestIds }
         : {}),

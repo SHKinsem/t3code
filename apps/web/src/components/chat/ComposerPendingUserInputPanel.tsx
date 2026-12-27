@@ -1,5 +1,12 @@
+import { Input } from "../ui/input";
 import { type RuntimeRequestId, type ScopedThreadRef } from "@t3tools/contracts";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
+import {
+  canAnswerQuestion,
+  questionReviewSeconds,
+  questionRecommendation,
+} from "@t3tools/client-runtime/state/thread-requests";
+import { useNowSecond } from "~/hooks/useNowSecond";
 import { useGT } from "gt-react";
 import { memo, use, useEffect, useEffectEvent, useId, useState, useSyncExternalStore } from "react";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
@@ -111,7 +118,15 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   );
 });
 
-const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard({
+function ReviewHint({ prompt }: { prompt: PendingUserInput }) {
+  const gt = useGT();
+  const seconds = questionReviewSeconds(prompt, useNowSecond());
+  return seconds > 0 ? (
+    <p className="px-3 py-1 text-xs text-primary">{gt`CO reviewing · ${{ seconds }}s left · You can answer now`}</p>
+  ) : null;
+}
+
+export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard({
   prompt,
   cwd,
   threadRef,
@@ -121,7 +136,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   questionIndex,
   onToggleOption,
   onDismiss,
+  customAnswer,
 }: {
+  customAnswer?: { onChange: (text: string) => void; onSubmit: () => void };
   prompt: PendingUserInput;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -134,7 +151,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 }) {
   const gt = useGT();
   // Message-mode requests remain answerable after their provider turn ends.
-  const canRespond = prompt.responseCapability !== "not_resumable";
+  const canRespond = canAnswerQuestion(prompt);
   const responseDisabled = disabled || isResponding || !canRespond;
   const questionTextId = useId();
   const [collapsedQuestionId, setCollapsedQuestionId] = useState<string | null>(null);
@@ -158,14 +175,17 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 
   const selectOptionFromShortcut = useEffectEvent(handleOptionSelection);
   const backgroundThread = use(BackgroundThreadContext);
+  const focus = useSyncExternalStore(
+    (onChange) => subscribeToDocumentFocus(ownerDocument, onChange),
+    () => ownerDocument.activeElement,
+  );
+  const workerPane = focus?.closest("[data-question-worker]");
+  const focusedWorker = workerPane?.getAttribute("data-question-worker") === threadRef.threadId;
   const shortcutOptionCount =
-    activeQuestion && !responseDisabled && !isCollapsed && !backgroundThread
+    activeQuestion && !responseDisabled && !isCollapsed && (!backgroundThread || focusedWorker)
       ? Math.min(activeQuestion.options.length, 9)
       : 0;
-  const answerBoxFocused = useSyncExternalStore(
-    (onChange) => subscribeToDocumentFocus(ownerDocument, onChange),
-    () => isComposerEditorElement(ownerDocument.activeElement),
-  );
+  const answerBoxFocused = isComposerEditorElement(focus);
   const shortcutBadgePrefix =
     shortcutOptionCount > 0 && answerBoxFocused
       ? isMacPlatform(navigator.platform)
@@ -179,7 +199,14 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     const handler = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const target = event.target;
-      if (isInSideChatPane(target)) return;
+      const pane = target instanceof Element ? target.closest("[data-question-worker]") : null;
+      const questionElement = ownerDocument.getElementById(questionTextId);
+      if (pane ? !pane.contains(questionElement) : isInSideChatPane(target) || backgroundThread)
+        return;
+      const focused = target instanceof Element ? target.closest("[data-question-card]") : null;
+      const owner =
+        focused ?? (pane ?? ownerDocument).querySelector("[data-pending-user-input-options]");
+      if (owner && !owner.contains(questionElement)) return;
       // Focus starts in the answer box, where a bare digit types, so a modifier selects there.
       let digit: number;
       if (isComposerEditorElement(target)) {
@@ -208,7 +235,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     };
     ownerDocument.addEventListener("keydown", handler);
     return () => ownerDocument.removeEventListener("keydown", handler);
-  }, [activeQuestion, shortcutOptionCount, ownerDocument]);
+  }, [activeQuestion, shortcutOptionCount, ownerDocument, questionTextId, backgroundThread]);
 
   if (!activeQuestion) {
     return null;
@@ -221,6 +248,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
     ]),
   );
+  const recommended = questionRecommendation(prompt, activeQuestion);
   const questionTextAlign = promptDirection === "rtl" ? "text-right" : "text-left";
 
   return (
@@ -232,6 +260,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         setCollapsedQuestionId(open ? null : activeQuestion.id);
       }}
     >
+      {prompt.triageState === "awaiting_coordinator" ? <ReviewHint prompt={prompt} /> : null}
       <CollapsibleTrigger
         render={<ComposerBanner.Row render={<button type="button" />} />}
         title={
@@ -297,6 +326,24 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         {/* A new question starts at the top, not at the previous question's scroll offset. */}
         <ComposerBanner.Scroll key={activeQuestion.id}>
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
+            {recommended ? (
+              <div className="mb-1 flex items-center gap-2 text-xs">
+                <span className="max-w-[45%] truncate text-primary">{gt`CO recommends ${{ option: recommended.label }}`}</span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                  {recommended.reason}
+                </span>
+                <Button
+                  size="micro"
+                  variant="outline"
+                  disabled={
+                    responseDisabled ||
+                    (!customAnswerActive &&
+                      progress.selectedOptionValues.includes(recommended.value))
+                  }
+                  onClick={() => handleOptionSelection(activeQuestion.id, recommended.value)}
+                >{gt`Use recommendation`}</Button>
+              </div>
+            ) : null}
             <div id={questionTextId}>
               <ChatMarkdown
                 text={activeQuestion.question}
@@ -376,6 +423,31 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             </div>
           </ComposerBanner.Body>
         </ComposerBanner.Scroll>
+        {customAnswer && activeQuestion.allowCustomAnswer !== false ? (
+          <div className="mt-2 flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <Input
+                data-question-answer=""
+                size="sm"
+                disabled={responseDisabled}
+                placeholder={gt`Or type a custom answer…`}
+                value={progress.customAnswer}
+                onChange={(event) => customAnswer.onChange(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    customAnswerActive &&
+                    event.key === "Enter" &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    event.preventDefault();
+                    customAnswer.onSubmit();
+                  }
+                }}
+              />
+            </div>
+          </div>
+        ) : null}
       </CollapsiblePanel>
     </Collapsible>
   );
@@ -400,8 +472,8 @@ function OptionRadio({ checked }: { checked: boolean }) {
 function isComposerEditorElement(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
-    !isInSideChatPane(target) &&
-    target.closest('[data-testid="composer-editor"]') !== null
+    (!isInSideChatPane(target) || target.closest("[data-question-worker]") !== null) &&
+    target.closest('[data-testid="composer-editor"], [data-question-answer]') !== null
   );
 }
 

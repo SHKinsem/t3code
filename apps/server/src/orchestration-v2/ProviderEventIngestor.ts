@@ -1,6 +1,7 @@
 import {
   NodeId,
   CommandId,
+  coordinatorWorkerServers,
   isOrchestrationV2WorkActive,
   OrchestrationV2DomainEvent,
   OrchestrationV2StoredEvent,
@@ -266,19 +267,6 @@ const isEndedProviderTurn = (status: OrchestrationV2ProviderTurn["status"]) =>
   status === "interrupted" ||
   status === "failed" ||
   status === "cancelled";
-
-/**
- * A live question a running turn starts to wait on. Session-scoped requests (no turn) arrive
- * under the session's request permit and never block a steer, so they stay unlocked.
- */
-const opensLiveTurnQuestion = (
-  event: ProviderAdapter.ProviderAdapterEvent,
-): event is Extract<ProviderAdapter.ProviderAdapterEvent, { type: "runtime_request.updated" }> =>
-  event.type === "runtime_request.updated" &&
-  event.runtimeRequest.status === "pending" &&
-  event.runtimeRequest.kind === "user_input" &&
-  event.runtimeRequest.responseCapability.type === "live" &&
-  event.runtimeRequest.providerTurnId !== null;
 
 export const layer: Layer.Layer<
   ProviderEventIngestorV2,
@@ -814,15 +802,56 @@ export const layer: Layer.Layer<
                 }),
               ];
             }
-            case "runtime_request.updated":
+            case "runtime_request.updated": {
+              const threadId = input.event.threadId ?? input.threadId;
+              let request = input.event.runtimeRequest;
+              if (request.kind === "user_input" && request.status === "pending") {
+                const existing = yield* projections.getRuntimeRequest(threadId, request.id);
+                if (existing && existing.status !== "pending") return [];
+                if (existing?.triageState) {
+                  request = { ...existing, responseCapability: request.responseCapability };
+                } else if (request.responseCapability.type !== "not_resumable") {
+                  const thread = yield* projections.getThread(threadId);
+                  const parentId =
+                    thread.lineage.relationshipToParent === "subagent"
+                      ? thread.lineage.parentThreadId
+                      : null;
+                  const parent = parentId ? yield* projections.getThread(parentId) : undefined;
+                  const remote = thread.delegatedFrom;
+                  const coordinator = remote
+                    ? {
+                        threadId: remote.threadId,
+                        environmentId: remote.environmentId,
+                        title: remote.title,
+                      }
+                    : parent
+                      ? { threadId: parent.id, title: parent.title }
+                      : undefined;
+                  if (
+                    coordinator &&
+                    (coordinatorWorkerServers(thread) !== undefined ||
+                      (parent && coordinatorWorkerServers(parent) !== undefined))
+                  ) {
+                    request = {
+                      ...request,
+                      triageState: "awaiting_coordinator",
+                      triageCoordinator: coordinator,
+                      triageDeadlineAt: DateTime.formatIso(
+                        DateTime.add(yield* DateTime.now, { seconds: 30 }),
+                      ),
+                    };
+                  }
+                }
+              }
               return [
                 yield* makeDomainEvent(input, {
                   type: "runtime-request.updated",
                   ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
-                  payload: input.event.runtimeRequest,
+                  payload: request,
                   nodeId: input.event.runtimeRequest.nodeId,
                 }),
               ];
+            }
             case "plan.updated": {
               const occurredAt = yield* DateTime.now;
               const plan = input.event.plan;
@@ -1184,7 +1213,10 @@ export const layer: Layer.Layer<
                   ? threadCommands.withLock(input.event.appThread.id, effect)
                   : input.event.type === "thread_model_selection.updated"
                     ? threadCommands.withLock(input.event.threadId, effect)
-                    : opensLiveTurnQuestion(input.event)
+                    : input.event.type === "runtime_request.updated" &&
+                        input.event.runtimeRequest.kind === "user_input" &&
+                        input.event.runtimeRequest.providerTurnId !== null &&
+                        input.event.runtimeRequest.status === "pending"
                       ? // An agent's steer checks for this question under the same lock.
                         threadCommands.withLock(input.event.threadId ?? input.threadId, effect)
                       : effect,

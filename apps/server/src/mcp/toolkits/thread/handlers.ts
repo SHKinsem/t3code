@@ -130,6 +130,7 @@ export function normalizeAnswerKeys(
 }
 
 const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
+  allowAnswered?: boolean;
   threadId?: ThreadId | undefined;
   requestId: RuntimeRequestId;
 }) {
@@ -145,7 +146,10 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
       code: "invalid_request",
       message: "The pending user-input request was not found.",
     });
-  if (request.status !== "pending")
+  if (
+    request.status !== "pending" &&
+    !(input.allowAnswered && request.status === "resolved" && request.triageCoordinator)
+  )
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message:
@@ -341,7 +345,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
   ),
   t3_pending_request: McpToolAccess.either(
-    (input) => input.action !== "respond",
+    (input) => input.action === "list" || input.action === "read",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         if (input.action === "list") {
@@ -353,21 +357,43 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
-        const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
-        return { requestId, questions: item.questions };
+        const { item, request } = yield* readQuestion({ threadId: input.threadId, requestId });
+        return {
+          requestId,
+          questions: item.questions,
+          ...(request.triageState ? { triageState: request.triageState } : {}),
+        };
       }),
     ),
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
-        const answers = yield* required(input.answers, "answers");
+
         const answeredBy = McpInvocationContext.callerThread(
           yield* McpInvocationContext.McpInvocationContext,
         );
         const { threads, projection, item } = yield* readQuestion({
+          allowAnswered: true,
           threadId: input.threadId,
           requestId,
         });
+        if (input.action === "escalate") {
+          const result = yield* threads
+            .dispatch({
+              type: "runtime-request.respond",
+              threadId: projection.thread.id,
+              requestId,
+              commandId: yield* newCommandId(),
+              escalate: true,
+              ...(input.recommendation ? { recommendation: input.recommendation } : {}),
+              createdBy: "agent",
+              creationSource: "mcp",
+              ...(answeredBy ? { answeredBy } : {}),
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          return { sequence: result.sequence };
+        }
+        const answers = yield* required(input.answers, "answers");
         const questionIds = new Set(item.questions.map((question) => question.id));
         const result = yield* threads
           .dispatch({
@@ -376,6 +402,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             commandId: yield* newCommandId(),
             requestId,
             answers: normalizeAnswerKeys(answers, questionIds),
+            ...(input.reason ? { coordinatorReason: input.reason } : {}),
             createdBy: "agent",
             creationSource: "mcp",
             ...(answeredBy === undefined ? {} : { answeredBy }),

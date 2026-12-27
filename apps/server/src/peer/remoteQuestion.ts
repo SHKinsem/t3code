@@ -1,4 +1,8 @@
-import { canonicalJsonDigest, type ProviderRequestKind } from "@t3tools/contracts";
+import {
+  canonicalJsonDigest,
+  type DelegatedQuestion,
+  type ProviderRequestKind,
+} from "@t3tools/contracts";
 
 /** Strict Unicode code-point comparison (never locale-dependent). */
 function compareCodePoints(left: string, right: string): number {
@@ -31,6 +35,16 @@ export function runtimeRequestCursor(ids: Iterable<string>): string {
   return canonicalJsonDigest(sortRuntimeRequestIds(ids));
 }
 
+export function questionCursor(
+  ids: Iterable<string>,
+  questions: ReadonlyArray<Pick<DelegatedQuestion, "requestId" | "triageState">> = [],
+) {
+  const states = new Map(questions.map((q) => [q.requestId as string, q.triageState]));
+  return runtimeRequestCursor(
+    Array.from(ids, (id) => (states.has(id) ? JSON.stringify([id, states.get(id)]) : id)),
+  );
+}
+
 export const REMOTE_QUESTION_MESSAGE_PREFIX = "message:remote-question:";
 export const REMOTE_APPROVAL_MESSAGE_PREFIX = "message:remote-approval:";
 
@@ -61,7 +75,7 @@ export function remoteQuestionNotice(
     options?.nonBlocking === true
       ? `Delegated task ${taskId} asked a question and is still working.`
       : `Delegated task ${taskId} is blocked on a question.`;
-  return `${situation} Use t3_pending_request with ${JSON.stringify({ environmentId, threadId, requestId })} for both actions. Read it with action read. If still pending, answer with action respond when the answer follows from the task or the user's instructions. Otherwise ask the user first.`;
+  return `${situation} Use t3_pending_request with ${JSON.stringify({ environmentId, threadId, requestId })}. Read it with action read. If still pending, answer with action respond when the answer follows from the task or the user's instructions. Include a short reason. Otherwise use action escalate if supported, optionally with recommendation {optionIndex (zero-based), reason}. Leave the original visible. Never re-ask.`;
 }
 
 export function remoteApprovalNotice(

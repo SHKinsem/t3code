@@ -7,6 +7,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
+import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
@@ -127,10 +128,11 @@ it("deduplicates a replayed worker question and keeps the choice until explicit 
     />,
   );
   await expect.element(screen.getByText("Needs your attention · 2")).toBeVisible();
-  const question = screen.getByRole("button", { name: /Choose build/ });
+  const question = screen.getByRole("button", { name: "Choose build", exact: true });
   await question.click();
   const choice = screen.getByRole("button", { name: /Debug/ });
-  await choice.click();
+  await userEvent.keyboard("1");
+  await expect.element(choice).toHaveAttribute("aria-pressed", "true");
   await screen.getByRole("button", { name: /Compile task/ }).click();
   await question.click();
   await expect.element(choice).toHaveAttribute("aria-pressed", "true");
@@ -140,4 +142,63 @@ it("deduplicates a replayed worker question and keeps the choice until explicit 
     environmentId: thread.environmentId,
     input: { threadId: thread.threadId, requestId: "build", answers: { variant: "Debug" } },
   });
+});
+
+it("keeps review silent and exposes one source and one recommendation for the original request", async () => {
+  const thread = setup();
+  const inspect = vi.fn();
+  const entry: ChildThreadUserInput = {
+    thread,
+    title: "Build",
+    userInput: {
+      requestId: RuntimeRequestId.make("build"),
+      createdAt: "2026-11-01T00:01:00.000Z",
+      responseCapability: "live",
+      dismissible: false,
+      triageState: "escalated_to_user",
+      triageCoordinator: { threadId: ThreadId.make("topic"), title: "Deploy" },
+      coordinatorRecommendation: { optionIndex: 1, reason: "Keep symbols" },
+      questions: [
+        {
+          id: "variant",
+          header: "Target",
+          question: "Which build?",
+          multiSelect: false,
+          options: [
+            { label: "Release", description: "Fast" },
+            { label: "Debug", description: "Include symbols" },
+          ],
+        },
+      ],
+    },
+  };
+  state.approvalsAtom = Atom.make([]);
+  state.questionsAtom = Atom.make([
+    entry,
+    {
+      ...entry,
+      title: "Hidden",
+      userInput: {
+        ...entry.userInput,
+        requestId: RuntimeRequestId.make("hidden"),
+        triageState: "awaiting_coordinator",
+      },
+    },
+  ]);
+  await using screen = await render(
+    <ChildThreadRequests threadRef={thread} onInspectThread={inspect} />,
+  );
+  await expect.element(screen.getByText("Needs your attention · 1")).toBeVisible();
+  await expect.element(screen.getByText("View thread")).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Open Deploy · Build" }).click();
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(thread);
+  await screen.getByRole("button", { name: "Use recommendation" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: /Debug/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await screen.getByRole("textbox").fill("3");
+  await userEvent.keyboard("{Alt>}1{/Alt}");
+  await expect
+    .element(screen.getByRole("button", { name: /Release/ }))
+    .toHaveAttribute("aria-pressed", "true");
 });

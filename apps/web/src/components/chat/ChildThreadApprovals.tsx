@@ -181,6 +181,7 @@ function pendingChildRequests(
   return Atom.make((get) => {
     const entries = new Map<string, ChildRequest>();
     function add(entry: ChildRequest) {
+      if ("userInput" in entry && entry.userInput.triageState === "awaiting_coordinator") return;
       const id = "approval" in entry ? entry.approval.requestId : entry.userInput.requestId;
       const key = JSON.stringify([entry.thread.environmentId, entry.thread.threadId, id]);
       if (!entries.has(key)) entries.set(key, entry);
@@ -211,6 +212,7 @@ function pendingChildRequests(
 }
 
 function ChildRequestRow({
+  coordinator,
   entry,
   expanded,
   toggle,
@@ -218,6 +220,7 @@ function ChildRequestRow({
   onOpenThread,
 }: {
   entry: ChildRequest;
+  coordinator: ScopedThreadRef;
   expanded: boolean;
   toggle: () => void;
   onInspectThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
@@ -227,21 +230,47 @@ function ChildRequestRow({
   const environment = useEnvironment(entry.thread.environmentId);
   const approval = "approval" in entry;
   const Icon = approval ? ShieldCheckIcon : MessageCircleQuestionIcon;
+  const parent = approval ? undefined : entry.userInput.triageCoordinator;
+  const sourceTitle =
+    parent?.title && parent.threadId !== coordinator.threadId
+      ? `${parent.title} · ${entry.title}`
+      : entry.title;
+  const inspect = onInspectThread
+    ? () => onInspectThread(entry.thread)
+    : onOpenThread
+      ? () => onOpenThread(entry.thread.threadId, entry.thread.environmentId)
+      : undefined;
   return (
     <div className="border-t border-border/60">
       <div className="relative flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent/50">
-        <Icon aria-hidden className="size-3.5 shrink-0 text-warning" />
-        {onInspectThread ? (
+        {!approval ? (
           <button
             type="button"
-            aria-label={gt`Open ${{ title: entry.title }}`}
-            className="relative z-10 min-w-0 cursor-pointer truncate font-medium hover:underline"
-            onClick={() => onInspectThread(entry.thread)}
+            disabled={!inspect}
+            onClick={inspect}
+            aria-label={gt`Open ${{ title: sourceTitle }}`}
+            className="relative z-10 inline-flex min-w-0 items-center gap-1 rounded-full bg-muted px-2 py-1 hover:bg-accent"
           >
-            {entry.title}
+            <Icon aria-hidden className="size-3.5 shrink-0" />
+            <span className="truncate">{sourceTitle}</span>
+            <ArrowUpRightIcon aria-hidden className="size-3 shrink-0" />
           </button>
         ) : (
-          <strong className="min-w-0 truncate font-medium">{entry.title}</strong>
+          <>
+            <Icon aria-hidden className="size-3.5 shrink-0 text-warning" />
+            {onInspectThread ? (
+              <button
+                type="button"
+                aria-label={gt`Open ${{ title: entry.title }}`}
+                className="relative z-10 min-w-0 cursor-pointer truncate font-medium hover:underline"
+                onClick={() => onInspectThread(entry.thread)}
+              >
+                {entry.title}
+              </button>
+            ) : (
+              <strong className="min-w-0 truncate font-medium">{entry.title}</strong>
+            )}
+          </>
         )}
         <button
           type="button"
@@ -250,9 +279,17 @@ function ChildRequestRow({
           aria-expanded={expanded}
           onClick={toggle}
         />
-        <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-2xs text-warning-foreground">
+        <span
+          className={
+            approval
+              ? "shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-2xs text-warning-foreground"
+              : "shrink-0 text-2xs text-muted-foreground"
+          }
+        >
           {approval ? (
             <T>Needs approval</T>
+          ) : entry.userInput.triageState === "escalated_to_user" ? (
+            gt`CO passed this to you`
           ) : entry.userInput.responseMode === "message" ? (
             <T>Optional reply</T>
           ) : (
@@ -276,7 +313,7 @@ function ChildRequestRow({
             onOpenThread={onOpenThread}
           />
         ) : (
-          <ChildUserInputCard entry={entry} onInspectThread={onInspectThread} />
+          <ChildUserInputCard entry={entry} active={expanded} />
         )}
       </div>
     </div>
@@ -295,10 +332,19 @@ export function ChildThreadRequests({
   onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
 }) {
   const requests = useAtomValue(pendingChildRequests(threadRef, extraPendingThreads));
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>();
   const [collapsed, setCollapsed] = useState(false);
   const gt = useGT();
   if (requests.length === 0) return null;
+  const active =
+    expanded === null
+      ? null
+      : requests.some(([key]) => key === expanded)
+        ? expanded
+        : requests.find(
+            ([, entry]) =>
+              "userInput" in entry && entry.userInput.triageState === "escalated_to_user",
+          )?.[0];
   return (
     <div className="mx-auto w-full max-w-(--chat-content-max-width) shrink-0 px-3 py-1">
       <section className="max-h-[min(42dvh,26rem)] overflow-y-auto rounded-xl border border-warning/35 bg-card shadow-xs">
@@ -320,8 +366,9 @@ export function ChildThreadRequests({
             <ChildRequestRow
               key={key}
               entry={entry}
-              expanded={key === expanded}
-              toggle={() => setExpanded(key === expanded ? null : key)}
+              coordinator={threadRef}
+              expanded={!collapsed && key === active}
+              toggle={() => setExpanded(key === active ? null : key)}
               onInspectThread={onInspectThread}
               onOpenThread={onOpenThread}
             />

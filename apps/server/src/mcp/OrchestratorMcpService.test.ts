@@ -658,7 +658,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       assert.notInclude(legacy, "## Verbatim User Request");
       const prefix = legacy.slice(0, -"<task>\nFirst brief\n</task>".length);
       assert.include(prefix, role);
-      assert.match(prefix, /ask_question.*request_user_input/);
+      assert.match(prefix, /提问卡片.*技术求助/);
       assert.notInclude(prefix, "技术附录");
       prefixes.add(prefix);
       assert.equal(
@@ -8030,7 +8030,7 @@ describe("OrchestratorMcpService thread stop", () => {
             { threadId },
           );
         yield* service.sendToThread(client, { threadId, message: "first", ...protocol });
-        assert.include((yield* follow()).text, "ask_question");
+        assert.include((yield* follow()).text, "提问卡片");
         yield* worker.drain();
         yield* Fiber.join(running);
         assert.equal((yield* follow({ reportMode: "light" })).text, "follow");
@@ -8046,7 +8046,7 @@ describe("OrchestratorMcpService thread stop", () => {
           { role: "implementation" },
           { reportMode: "standard" },
         ] as const) {
-          assert.include((yield* follow(option)).text, "ask_question");
+          assert.include((yield* follow(option)).text, "提问卡片");
         }
 
         const projection = yield* orchestrator.getThreadProjection(threadId);
@@ -8059,14 +8059,14 @@ describe("OrchestratorMcpService thread stop", () => {
           freshContext: true,
         });
         yield* store.apply(runEvent("event:reset", "run.created", reset));
-        assert.include((yield* follow()).text, "ask_question");
+        assert.include((yield* follow()).text, "提问卡片");
         yield* store.apply(
           runEvent("event:rollback-reset", "run.updated", { ...reset, status: "rolled_back" }),
         );
         assert.equal((yield* follow()).text, "follow");
         for (const status of ["failed", "cancelled", "rolled_back"] as const) {
           yield* store.apply(runEvent(`event:${status}`, "run.updated", { ...run, status }));
-          assert.include((yield* follow()).text, "ask_question");
+          assert.include((yield* follow()).text, "提问卡片");
         }
         yield* store.apply(runEvent("event:running", "run.updated", run));
         assert.equal((yield* follow()).text, "follow");
@@ -8079,7 +8079,7 @@ describe("OrchestratorMcpService thread stop", () => {
           occurredAt: EPOCH,
           payload: { ...turn, promptDropped: true },
         });
-        assert.include((yield* follow()).text, "ask_question");
+        assert.include((yield* follow()).text, "提问卡片");
       }).pipe(Effect.provide(layerTest));
     }),
   );
@@ -8263,7 +8263,7 @@ describe("OrchestratorMcpService thread stop", () => {
         const sent = (yield* orchestrator.getThreadProjection(threadId)).messages;
         for (const key of ["change-role", "same-protocol"]) {
           const text = sent.find((row) => row.text.includes(key))?.text ?? "";
-          assert.include(text, "ask_question");
+          assert.include(text, "提问卡片");
           assert.include(text, "test:");
         }
         const freshToPlainConflict = yield* service
@@ -8627,13 +8627,13 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
         const threadId = ThreadId.make("thread:worker");
         const follow = { threadId, message: "Check again" };
         assert.equal(assembleEnvelope(follow).text, follow.message);
-        assert.include(assembleEnvelope({ ...follow, freshContext: true }).text, "ask_question");
+        assert.include(assembleEnvelope({ ...follow, freshContext: true }).text, "提问卡片");
         for (const reportMode of ["brief", "standard", "strict"] as const) {
           const first = assembleEnvelope({ task: "Check", role: "review", reportMode });
           const send = assembleEnvelope({ ...follow, reportMode });
           assert.equal(first.delegation.reportMode, reportMode);
           assert.equal(send.delegation.reportMode, reportMode);
-          assert.include(send.text, "ask_question");
+          assert.include(send.text, "提问卡片");
           assert.equal(!!first.outputSchema, reportMode === "strict");
           assert.equal(!!send.outputSchema, reportMode === "strict");
           if (reportMode === "brief") assert.include(send.text, "一句话");
@@ -8848,7 +8848,7 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
           { threadId: target, message: forced.text, peerEnvelope: forced.peerEnvelope },
           { threadId: target },
         );
-        assert.include(repeated.text, "ask_question");
+        assert.include(repeated.text, "提问卡片");
         assert.include(repeated.text, "implementation:");
         assert.include(repeated.text, "<task>\nrepeat\n</task>");
         const taskSection = resumed.context?.delegation?.sections.at(-1);

@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isPendingUserInputOptionSelected } from "@t3tools/client-runtime/state/pending-user-input";
 import {
+  canAnswerQuestion,
+  questionReviewSeconds,
+  questionRecommendation,
   approvalTextParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
@@ -18,7 +21,8 @@ import {
 } from "@t3tools/contracts";
 import { msg, plural, part as gtPart } from "gt-i18n";
 import { isLiquidGlassSupported } from "nitro-ui-glass";
-import { useState } from "react";
+import { secondTick } from "@t3tools/client-runtime/clock";
+import { useState, useSyncExternalStore } from "react";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
@@ -326,6 +330,20 @@ export function StopOverlay(props: { readonly onStop: () => void }) {
  * apps/mobile's PendingUserInputCard: the agent's questions with their options and a written
  * answer, collapsible to a bar so the thread stays readable while the user thinks.
  */
+function ReviewHint({ request }: { request: ThreadPendingUserInput }) {
+  const m = useMessages();
+  const theme = useTheme();
+  const seconds = questionReviewSeconds(
+    request,
+    useSyncExternalStore(secondTick.subscribe, secondTick.getSnapshot),
+  );
+  return seconds > 0 ? (
+    <Text fontSize={14} color={theme.secondary}>
+      {m(msg`CO reviewing · ${{ seconds }}s left · You can answer now`)}
+    </Text>
+  ) : null;
+}
+
 export function PendingUserInputCard(props: {
   readonly threadRef: ScopedThreadRef;
   readonly request: ThreadPendingUserInput;
@@ -340,7 +358,7 @@ export function PendingUserInputCard(props: {
   const drafts = userInputDrafts(useAtomValue(userInputDraftsAtom), props.threadRef, request);
   const responding = useAtomValue(respondingRequestsAtom)[request.requestId] === true;
   const answers = buildPendingUserInputAnswers(request.questions, drafts);
-  const canRespond = request.responseCapability !== "not_resumable";
+  const canRespond = canAnswerQuestion(request);
   const disabled = !canRespond || responding;
   const stop = props.onStop ? (
     <View
@@ -404,6 +422,13 @@ export function PendingUserInputCard(props: {
 
   return (
     <ScreenBoundCard>
+      {request.triageState === "awaiting_coordinator" ? (
+        <ReviewHint request={request} />
+      ) : request.triageState === "escalated_to_user" ? (
+        <Text fontSize={14} color={theme.secondary}>
+          {m(msg("CO passed this to you"))}
+        </Text>
+      ) : null}
       {canRespond ? null : (
         <Text fontSize={14} lineHeight={20} color={theme.muted}>
           {m(NO_LONGER_AVAILABLE)}
@@ -417,9 +442,43 @@ export function PendingUserInputCard(props: {
         <ScrollViewContent layout={{ gap: 10 }}>
           {request.questions.map((question) => {
             const draft = drafts[question.id];
+            const recommendation = questionRecommendation(request, question);
             const hint = question.multiSelect ? m(msg("Select all that apply")) : null;
             return (
               <View key={question.id} layout={{ gap: 8, paddingTop: 4 }}>
+                {recommendation ? (
+                  <View layout={{ gap: 4 }}>
+                    <Text fontSize={14} color={theme.secondary}>
+                      {m(msg`CO recommends ${{ option: recommendation.label }}`)} ·{" "}
+                      {recommendation.reason}
+                    </Text>
+                    <View layout={{ minHeight: 40, justifyContent: "center" }}>
+                      <Text fontSize={14} color={theme.primaryText}>
+                        {m(msg("Use recommendation"))}
+                      </Text>
+                      {disabled ||
+                      isPendingUserInputOptionSelected(
+                        question,
+                        draft,
+                        recommendation.value,
+                      ) ? null : (
+                        <MenuOverlay
+                          items={[]}
+                          onSelect={NOOP_SELECT}
+                          accessibilityTitle={m(msg("Use recommendation"))}
+                          onPress={() =>
+                            selectUserInputOption(
+                              props.threadRef,
+                              request,
+                              question,
+                              recommendation.value,
+                            )
+                          }
+                        />
+                      )}
+                    </View>
+                  </View>
+                ) : null}
                 <MessageMarkdown threadRef={props.threadRef} text={question.question} />
                 {question.header.trim() && question.header.trim() !== question.question.trim() ? (
                   <Text fontSize={14} fontWeight="medium" color={theme.secondary}>

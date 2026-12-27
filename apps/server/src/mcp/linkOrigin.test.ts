@@ -840,6 +840,11 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         type: "runtime-request.updated",
         payload: {
           id: requestId,
+          triageState: "awaiting_coordinator",
+          triageCoordinator: {
+            environmentId: EnvironmentId.make("environment-laptop"),
+            threadId: ThreadId.make("thread:laptop-asker"),
+          },
           nodeId,
           providerTurnId: null,
           nativeRequestRef: null,
@@ -896,6 +901,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         action: "respond",
         threadId,
         requestId,
+        reason: "Match prior choice",
         answers: { colour: "Green" },
       });
       assert.equal(answered.isError, false, JSON.stringify(answered.content));
@@ -903,6 +909,78 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const { messages, turnItems } = yield* projections.getThreadProjection(threadId);
       const question = turnItems.find((item) => item.type === "user_input_request");
       assert.deepEqual(question?.answeredBy, sender);
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        threadId,
+        requestId,
+        commandId: CommandId.make("late-user"),
+        createdBy: "user",
+        answers: { colour: "Red" },
+      });
+      const winner = yield* projections.getRuntimeRequest(threadId, requestId);
+      assert.equal(winner?.triageState, "answered_by_coordinator");
+      assert.equal(winner?.coordinatorReason, "Match prior choice");
+      assert.deepEqual(winner?.answers, { colour: "Green" });
+      assert(winner);
+      const {
+        answers: _answers,
+        triageState: _state,
+        triageCoordinator: _coordinator,
+        coordinatorReason: _reason,
+        ...echo
+      } = winner;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: [
+          {
+            ...event,
+            id: EventId.make("triage-provider-echo"),
+            type: "runtime-request.updated",
+            payload: echo,
+          },
+        ],
+      });
+      assert.deepEqual(yield* projections.getRuntimeRequest(threadId, requestId), winner);
+      const releasedId = RuntimeRequestId.make("question:escalation");
+      assert(winner && question);
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("triage-pending"),
+        type: "runtime-request.updated",
+        payload: {
+          ...echo,
+          triageCoordinator: winner.triageCoordinator,
+          id: releasedId,
+          status: "pending",
+          resolvedAt: null,
+          triageState: "awaiting_coordinator",
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("triage-item"),
+        type: "turn-item.updated",
+        payload: {
+          ...question,
+          id: TurnItemId.make("triage:question"),
+          requestId: releasedId,
+          ordinal: 5,
+          questionAnswer: undefined,
+        },
+      });
+      for (const reason of ["Previous request", "Retry"]) {
+        const result = yield* call(answering, "t3_pending_request", {
+          action: "escalate",
+          threadId,
+          requestId: releasedId,
+          recommendation: { label: "Green", reason },
+        });
+        assert.equal(result.isError, false, JSON.stringify(result.content));
+      }
+      const released = yield* projections.getRuntimeRequest(threadId, releasedId);
+      assert.equal(released?.status, "pending");
+      assert.equal(released?.triageState, "escalated_to_user");
+      assert.equal(released?.coordinatorRecommendation?.reason, "Previous request");
       const reply = messages.find((message) => message.role === "user");
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");

@@ -1239,6 +1239,10 @@ export interface ProjectionStoreV2Shape {
   readonly isNodeStored: (
     node: OrchestrationV2ExecutionNode,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly getAwaitingQuestions: Effect.Effect<
+    ReadonlyArray<{ threadId: ThreadId; requestId: RuntimeRequestId }>,
+    ProjectionStoreV2Error
+  >;
   readonly getRuntimeRequest: (
     threadId: ThreadId,
     requestId: RuntimeRequestId,
@@ -2443,6 +2447,7 @@ function pendingRuntimeRequestSummary(
     kind: request.kind,
     createdAt: request.createdAt,
     blocking: request.responseCapability.type !== "message",
+    ...(request.triageState ? { triageState: request.triageState } : {}),
   };
 }
 
@@ -2531,6 +2536,8 @@ export function threadShellFromProjection(
     pendingRequests.toSorted(
       (left, right) =>
         Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
+        Number(left.triageState === "awaiting_coordinator") -
+          Number(right.triageState === "awaiting_coordinator") ||
         DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt) ||
         compareIdDesc(left.id, right.id),
     )[0] ?? null,
@@ -2540,6 +2547,8 @@ export function threadShellFromProjection(
       .filter((request) => request.kind === "user_input")
       .toSorted(
         (left, right) =>
+          Number(left.triageState === "awaiting_coordinator") -
+            Number(right.triageState === "awaiting_coordinator") ||
           DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt) ||
           compareIdDesc(left.id, right.id),
       )[0] ?? null,
@@ -13028,6 +13037,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE request.thread_id = t.thread_id
                   AND request.status = 'pending'
                 ORDER BY (request.kind = 'user_input') ASC,
+                  (json_extract(request.payload_json,'$.triageState') IS 'awaiting_coordinator') ASC,
                   request.created_at DESC, request.runtime_request_id DESC
                 LIMIT 1
               ) AS pending_request_payload_json,
@@ -13037,7 +13047,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE request.thread_id = t.thread_id
                   AND request.status = 'pending'
                   AND request.kind = 'user_input'
-                ORDER BY request.created_at DESC, request.runtime_request_id DESC
+                ORDER BY (json_extract(request.payload_json,'$.triageState') IS 'awaiting_coordinator') ASC,
+                  request.created_at DESC, request.runtime_request_id DESC
                 LIMIT 1
               ) AS pending_user_input_request_payload_json,
               (
@@ -14811,6 +14822,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getForkSourceRunIds: readOnReader(getForkSourceRunIds),
       getThreadRecords: (threadId, fields, filter) =>
         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),
+      getAwaitingQuestions: sql<{
+        thread_id: string;
+        runtime_request_id: string;
+      }>`
+        SELECT thread_id, runtime_request_id
+        FROM orchestration_v2_projection_runtime_requests
+        WHERE status='pending' AND kind='user_input' AND json_extract(payload_json,'$.triageState')='awaiting_coordinator'
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({
+            threadId: ThreadId.make(row.thread_id),
+            requestId: RuntimeRequestId.make(row.runtime_request_id),
+          })),
+        ),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+        NodeSqliteClient.readOnly,
+      ),
       getRuntimeRequest: readOnReader(getRuntimeRequest),
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),

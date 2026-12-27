@@ -1371,6 +1371,41 @@ describe("MessagesTimeline work rows", () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
+  it("keeps a coordinator answer folded and opens its original worker", async () => {
+    setup();
+    const onOpenThread = vi.fn();
+    await using screen = await renderTimeline(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          v2Item("user_input_request", {
+            updatedAt: DateTime.makeUnsafe(CREATED_AT),
+            requestId: "original",
+            questionSource: { threadId: "worker", environmentId: "linked", title: "Build" },
+            coordinatorReason: "Use existing policy",
+            questions: [{ id: "mode", header: "Mode", question: "Which mode?", options: [] }],
+            questionAnswer: {
+              requestId: "original",
+              answers: { mode: "Release" },
+              attachmentsByQuestionId: {},
+              questionTextById: { mode: "Which mode?" },
+            },
+          }),
+        ],
+        optimisticMessages: [],
+      }),
+      { onOpenThread },
+    );
+    const row = screen.button(/CO answered for Build/);
+    expect(screen.text()).not.toContain("Release");
+    expect(screen.text()).not.toContain("Use existing policy");
+    await click(row);
+    await vi.waitFor(() => expect(screen.text()).toContain("Use existing policy"));
+    expect(screen.text()).toContain("Which mode?");
+    expect(screen.text()).toContain("Release");
+    await click(screen.button(/Open chat/));
+    expect(onOpenThread).toHaveBeenCalledWith("worker", "linked");
+  });
+
   it("shows empty answers to a question in the row and its details", async () => {
     setup();
     await using screen = await renderTimeline(
