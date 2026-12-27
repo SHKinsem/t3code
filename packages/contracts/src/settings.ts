@@ -1,3 +1,8 @@
+import {
+  CoordinatorProfiles,
+  DEFAULT_COORDINATOR_PROFILES,
+  SelectCoordinatorProfile,
+} from "./coordinatorProfiles.ts";
 import { ReadAloudPreference } from "./readAloud.ts";
 import {
   CoordinatorRolloverSettings,
@@ -1442,6 +1447,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "responseStreamingMode",
   "speechProjectCustomWords",
   "coordinatorRollover",
+  "coordinatorProfileId",
   "mcpServers",
   "disabledSkills",
 ] as const;
@@ -1486,6 +1492,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   coordinatorRollover: Schema.optionalKey(CoordinatorRolloverSettings),
+  coordinatorProfileId: ForwardCompatibleOptional(Schema.String),
   providerInstances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
@@ -1811,6 +1818,10 @@ export const ServerSettings = Schema.Struct({
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  coordinatorProfiles: CoordinatorProfiles.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_PROFILES)),
+  ),
+  coordinatorProfileId: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("balanced"))),
   /** Rolling session management for long-lived Coordinator threads. */
   coordinatorRollover: CoordinatorRolloverSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_ROLLOVER_SETTINGS)),
@@ -2427,6 +2438,7 @@ export const ServerSettingsOperation = Schema.Literals([
   "write-file",
   "prepare-directory",
   "write-managed-setting",
+  "coordinator-profile-conflict",
   "use-disallowed-provider",
 ]);
 export type ServerSettingsOperation = typeof ServerSettingsOperation.Type;
@@ -2451,6 +2463,8 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
   },
 ) {
   override get message(): string {
+    if (this.operation === "coordinator-profile-conflict")
+      return "Coordinator profiles changed. Review the latest settings and try again.";
     if (this.operation === "write-managed-setting") {
       return `${this.managedSetting ?? "This setting"} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
     }
@@ -2620,6 +2634,9 @@ export const ServerSettingsPatch = Schema.Struct({
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   coordinatorRollover: Schema.optionalKey(CoordinatorRolloverSettingsPatch),
+  coordinatorProfiles: Schema.optionalKey(CoordinatorProfiles),
+  coordinatorProfileId: Schema.optionalKey(TrimmedNonEmptyString),
+  selectCoordinatorProfile: Schema.optionalKey(SelectCoordinatorProfile),
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
   eagerMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
   setMcpServerEager: Schema.optionalKey(

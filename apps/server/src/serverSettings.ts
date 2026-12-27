@@ -1,4 +1,6 @@
 import {
+  coordinatorProfileId,
+  resolveCoordinatorProfile,
   DEFAULT_SERVER_SETTINGS,
   type McpServerName,
   type McpServerProjectOverride,
@@ -154,6 +156,18 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
     ]),
   );
   return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
+}
+
+// Compare under the settings write lock so a stale editor cannot resurrect a deleted preset.
+function profileConflict(current: ServerSettings, patch: ServerSettingsPatch) {
+  const selection = patch.selectCoordinatorProfile;
+  return (
+    (patch.coordinatorProfiles !== undefined &&
+      patch.coordinatorProfiles.revision !== current.coordinatorProfiles.revision + 1) ||
+    (selection !== undefined &&
+      (resolveCoordinatorProfile(current, selection.projectId).id !== selection.previousId ||
+        coordinatorProfileId(current.coordinatorProfiles, selection.id) !== selection.id))
+  );
 }
 
 const normalizeServerSettings = (
@@ -490,7 +504,15 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     getSettings,
     updateSettings: (patch, guard) =>
       updateTestSettings(
-        (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        (currentSettings) =>
+          profileConflict(currentSettings, patch)
+            ? Effect.fail(
+                new ServerSettingsError({
+                  settingsPath: "test settings",
+                  operation: "coordinator-profile-conflict",
+                }),
+              )
+            : Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
         guard,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
@@ -1605,6 +1627,12 @@ const make = Effect.gen(function* () {
           // Stored settings contain redaction markers in place of the credentials being compared.
           const snapshot = yield* getMaterializedSettings;
           if (!guard(snapshot)) return snapshot;
+        }
+        if (profileConflict(current, patch)) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "coordinator-profile-conflict",
+          });
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.

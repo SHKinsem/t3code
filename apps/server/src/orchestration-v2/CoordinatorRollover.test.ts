@@ -5,6 +5,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_COORDINATOR_PROMPTS,
   decodeCloudEnv,
   EnvironmentId,
   EventId,
@@ -48,6 +49,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectContextService from "../project/ProjectContextService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { prepareCoordinatorPrompt } from "./CoordinatorPrompt.ts";
 import { makeManualActions } from "./ProjectManualActions.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -818,6 +820,42 @@ describe("CoordinatorRollover", () => {
     }).pipe(Effect.provide(serviceLayer), Effect.runPromise);
   });
 
+  it("delivers the full latest strategy independently of guide diffs and replays only after rebuild", () => {
+    const prepare = (
+      strategy: string | undefined,
+      prior?: ReturnType<typeof prepareCoordinatorPrompt>["state"],
+      rebuilt = false,
+      guide: string | null = "a",
+    ) => prepareCoordinatorPrompt({ strategy, prior, guide, rebuilt, recentTurnsToKeep: 4 });
+    const legacy = prepare(undefined).state;
+    const long = "line1\nline2\n" + "文".repeat(500) + "</system_prompt_update>";
+    const transition = prepare(long, legacy, false, "a\nb\nc\nd\ne");
+    expect(transition.text).toContain("文".repeat(500));
+    expect(transition.text.match(/<\/system_prompt_update>/g)).toHaveLength(1);
+    expect(transition.text).toContain("其余 1 条变更");
+    expect(prepare(long, legacy, false, "a\nb\nc\nd\ne")).toEqual(transition);
+    const next = prepare(
+      long.replace("line1\nline2", "line2\nline1"),
+      transition.state,
+      false,
+      null,
+    );
+    expect(next.text).toContain("line2\nline1");
+    expect(next.state?.rules).toEqual(transition.state?.rules);
+    const balanced = DEFAULT_COORDINATOR_PROMPTS.balanced;
+    const reverted = prepare(balanced, next.state, false, null);
+    expect(reverted.text).toContain(balanced);
+    expect(reverted.text).not.toContain("line2");
+    const hot = prepare(balanced, reverted.state, false, "a\nb\nc\nd\ne");
+    expect(hot.text).toBe("");
+    const compacted = prepare(balanced, hot.state, true, "a\nb\nc\nd\ne");
+    expect(compacted.text).toContain(balanced);
+    const last = prepare(balanced, compacted.state, false, "a\nb\nc\nd\ne");
+    expect(last.text).toContain(balanced);
+    expect(last.state?.pending).toBeUndefined();
+    expect(prepare(balanced, last.state, false, "a\nb\nc\nd\ne").text).toBe("");
+  });
+
   it("injects project context and rollover seed into provider startTurn across Coordinator rollover", async () => {
     const coordInstanceId = ProviderInstanceId.make("antigravity_anticoordinator");
     const coordDriver = ProviderDriverKind.make("antigravity");
@@ -830,6 +868,7 @@ describe("CoordinatorRollover", () => {
       "收到，马上委派提交并推送到 origin/main。",
     ];
     const startedTurns: Array<{
+      readonly strategy: string | undefined;
       readonly text: string;
       readonly inlineContextLength: number | undefined;
       readonly nativeThreadId: string | undefined;
@@ -904,6 +943,7 @@ describe("CoordinatorRollover", () => {
             const index = turnCounter;
             turnCounter += 1;
             startedTurns.push({
+              strategy: turn.runtimePolicy.initialCoordinatorStrategy,
               text: turn.message.text,
               inlineContextLength: turn.inlineContextLength,
               nativeThreadId: turn.providerThread.nativeThreadRef?.nativeId ?? undefined,
@@ -1159,6 +1199,7 @@ describe("CoordinatorRollover", () => {
         commandId: CommandId.make("cmd-coord-turn-1"),
         threadId: coordThreadId,
         messageId: MessageId.make("msg-coord-1"),
+        context: { version: 1, records: [], coordinatorThreadId: coordThreadId },
         text: "准备提交桌面端构建工作流",
         attachments: [],
         createdBy: "user",
@@ -1168,6 +1209,7 @@ describe("CoordinatorRollover", () => {
       });
 
       expect(startedTurns).toHaveLength(1);
+      expect(startedTurns[0]?.strategy).toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
       expect(startedTurns[0]?.text).not.toContain("<system_prompt_update>");
       expect(startedTurns[0]?.text).toContain("<project_context>");
       expect(startedTurns[0]?.text).toContain("<project_manual_actions>");
@@ -1201,6 +1243,8 @@ describe("CoordinatorRollover", () => {
 
       expect(startedTurns).toHaveLength(2);
       const hot = startedTurns[1]!;
+      expect(hot.strategy).toBeUndefined();
+      expect(hot.text).not.toContain("调度策略");
       expect(hot.text).toContain("<system_prompt_update>");
       expect(hot.text).toContain("若与前文历史回复或旧示范冲突，一律以新规为准");
       expect(hot.text).toContain("Keep replies short.");

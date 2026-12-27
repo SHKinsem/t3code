@@ -59,6 +59,7 @@ export * from "./project.ts";
 export * from "./projectContext.ts";
 export * from "./cloudProjectEnv.ts";
 export * from "./coordinatorRollover.ts";
+export * from "./coordinatorProfiles.ts";
 export * from "./workspaceFolders.ts";
 export * from "./filesystem.ts";
 export * from "./agentSessions.ts";

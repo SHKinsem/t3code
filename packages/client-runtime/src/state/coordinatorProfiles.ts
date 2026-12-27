@@ -1,0 +1,217 @@
+import {
+  COORDINATOR_PROFILE_IDS,
+  DEFAULT_COORDINATOR_PROMPTS,
+  CoordinatorProfiles,
+  coordinatorProfileNameKey,
+  isManagedSettingPath,
+  isReservedCoordinatorProfileName,
+  resolveCoordinatorProfile,
+  type CoordinatorBuiltinId,
+  type ProjectId,
+  type ServerConfig,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { msg, type M } from "gt-i18n";
+import type { EnvironmentThreadShell } from "./models.ts";
+import { isCoordinatorInstance } from "./unstartedThreadModel.ts";
+
+export const profileCopy = {
+  picker: msg("Dispatch profile"),
+  back: msg("Back"),
+  title: msg("Dispatch profiles and prompt presets"),
+  description: msg(
+    "Switch profiles in the Coordinator model menu. The new strategy applies on the next turn. Running tasks continue.",
+  ),
+  manage: msg("Manage profile prompts…"),
+  add: msg("Add profile"),
+  name: msg("Profile name"),
+  prompt: msg("System prompt"),
+  reset: msg("Restore default"),
+  remove: msg("Delete"),
+  cancel: msg("Cancel"),
+  save: msg("Save"),
+  current: msg("Current"),
+  default: msg("Default"),
+  custom: msg("Custom"),
+  economy: msg("Economy"),
+  balanced: msg("Balanced"),
+  turbo: msg("Turbo"),
+  failed: msg(
+    "Could not save the profile. Check the connection and the latest settings, then try again.",
+  ),
+  conflict: msg(
+    "Profiles changed on another device. Reopen the editor to review the latest version.",
+  ),
+  invalid: msg("Enter a valid name and a non-empty prompt of up to 8,000 characters."),
+  duplicate: msg("A profile with this name already exists."),
+  unavailable: msg("Reconnect with permission to edit settings to change profiles."),
+  chooseEnvironment: msg("Select one environment to manage its profiles."),
+};
+
+export const profileLabel = (name: string) => msg`Dispatch profile · ${{ name }}`;
+export const confirmProfileDeletion = (name: string) =>
+  msg`Delete “${{ name }}”? Projects using it will switch to Balanced.`;
+
+export interface CoordinatorProfile {
+  readonly id: string;
+  readonly name: string;
+  readonly prompt: string;
+  readonly builtin?: CoordinatorBuiltinId;
+}
+
+export function coordinatorProfileList(
+  settings: ServerSettings,
+  projectId: ProjectId | null,
+  m: M,
+) {
+  const library = settings.coordinatorProfiles;
+  const profiles: CoordinatorProfile[] = [
+    ...COORDINATOR_PROFILE_IDS.map((id) => ({
+      id,
+      builtin: id,
+      name: m(profileCopy[id]),
+      prompt: library.overrides[id] ?? DEFAULT_COORDINATOR_PROMPTS[id],
+    })),
+    ...library.custom,
+  ];
+  const active = resolveCoordinatorProfile(settings, projectId).id;
+  const current = profiles.find((profile) => profile.id === active)!;
+  return { profiles, current, library };
+}
+
+export function profileSelectionLocked(config: ServerConfig, projectId: ProjectId) {
+  return (
+    isManagedSettingPath(config.managedPolicy, "coordinatorProfileId") ||
+    isManagedSettingPath(
+      config.managedPolicy,
+      `projectSettingsOverrides.${projectId}.coordinatorProfileId`,
+    )
+  );
+}
+
+export function selectProfile(
+  projectId: ProjectId,
+  previousId: string,
+  id: string,
+): ServerSettingsPatch {
+  return { selectCoordinatorProfile: { projectId, previousId, id } };
+}
+
+export function profileDraft(library: CoordinatorProfiles, profile?: CoordinatorProfile) {
+  return {
+    profile,
+    revision: library.revision,
+    name: profile?.name ?? "",
+    prompt: profile?.prompt ?? "",
+  };
+}
+export type ProfileDraft = ReturnType<typeof profileDraft>;
+
+const isValidLibrary = Schema.is(CoordinatorProfiles);
+
+export function editProfile(
+  list: ReturnType<typeof coordinatorProfileList>,
+  draft: ProfileDraft,
+  resetOrDelete = false,
+) {
+  const { library, profiles } = list;
+  const { profile, revision } = draft;
+  if (revision !== library.revision) return { error: profileCopy.conflict };
+  const prompt = draft.prompt;
+  const name = draft.name.trim();
+  const overrides = { ...library.overrides };
+  const custom = [...library.custom];
+  if (profile?.builtin) {
+    if (resetOrDelete || prompt === DEFAULT_COORDINATOR_PROMPTS[profile.builtin]) {
+      delete overrides[profile.builtin];
+    } else {
+      overrides[profile.builtin] = prompt;
+    }
+  } else if (resetOrDelete) {
+    const index = custom.findIndex((item) => item.id === profile?.id);
+    if (index < 0) return { error: profileCopy.conflict };
+    custom.splice(index, 1);
+  } else {
+    if (
+      isReservedCoordinatorProfileName(name) ||
+      profiles.some(
+        (item) =>
+          item.id !== profile?.id &&
+          coordinatorProfileNameKey(item.name) === coordinatorProfileNameKey(name),
+      )
+    ) {
+      return { error: profileCopy.duplicate };
+    }
+    if (profile) {
+      const index = custom.findIndex((item) => item.id === profile.id);
+      if (index < 0) return { error: profileCopy.conflict };
+      custom[index] = { id: profile.id, name, prompt };
+    } else {
+      let serial = revision + 1;
+      while (custom.some((item) => item.id === "custom-" + serial)) serial++;
+      custom.push({ id: "custom-" + serial, name, prompt });
+    }
+  }
+  const coordinatorProfiles = { revision: revision + 1, overrides, custom };
+  if (!isValidLibrary(coordinatorProfiles)) return { error: profileCopy.invalid };
+  return {
+    patch: { coordinatorProfiles },
+    unchanged:
+      !resetOrDelete &&
+      profile?.prompt === prompt &&
+      (profile.builtin !== undefined || profile.name === name),
+  };
+}
+
+// Mobile opens the coordinator's root thread directly, without the web hub's side panes.
+export function mobileCoordinatorThread(
+  thread:
+    | Pick<
+        EnvironmentThreadShell,
+        "id" | "title" | "modelSelection" | "lineage" | "delegatedFrom" | "archivedAt" | "deletedAt"
+      >
+    | null
+    | undefined,
+  config: ServerConfig | null | undefined,
+) {
+  if (
+    !thread ||
+    thread.lineage.parentThreadId !== null ||
+    thread.delegatedFrom != null ||
+    thread.archivedAt != null ||
+    thread.deletedAt != null
+  )
+    return false;
+  const instanceId = thread.modelSelection.instanceId;
+  return (
+    thread.title.trim().toLowerCase().startsWith("[coordinator]") ||
+    isCoordinatorInstance({
+      instanceId,
+      displayName: config?.settings.providerInstances[instanceId]?.displayName,
+    })
+  );
+}
+
+export function profilePickerItems(list: ReturnType<typeof coordinatorProfileList>, m: M) {
+  return [
+    ...list.profiles.map((profile) => ({
+      id: profile.id,
+      title: profile.name,
+      on: profile.id === list.current.id,
+    })),
+    { id: "manage", title: m(profileCopy.manage), on: false },
+  ];
+}
+
+export function mobileProfileHint(list: ReturnType<typeof coordinatorProfileList> | null, m: M) {
+  if (!list || list.current.id === "balanced") return null;
+  const icon =
+    list.current.builtin === "economy"
+      ? "leaf"
+      : list.current.builtin === "turbo"
+        ? "flame"
+        : "slider.horizontal.3";
+  return { icon, label: m(profileLabel(list.current.name)) } as const;
+}

@@ -278,7 +278,10 @@ export function buildCoordinatorBridgeAnchorNote(rawInput: string): string | und
 }
 
 /** Splits the Coordinator prompt on line boundaries so each Codex additionalContext entry stays under its 4,000-byte cap. */
-export function splitCoordinatorPromptSections(maxBytes = 3_600): ReadonlyArray<string> {
+export function splitCoordinatorPromptSections(
+  maxBytes = 3_600,
+  strategy?: string,
+): ReadonlyArray<string> {
   const lines = COORDINATOR_SESSION_PROMPT.split("\n");
   const sections: Array<string> = [];
   let current: Array<string> = [];
@@ -296,6 +299,22 @@ export function splitCoordinatorPromptSections(maxBytes = 3_600): ReadonlyArray<
     }
   }
   if (current.length > 0) sections.push(current.join("\n"));
+  // A custom strategy can be a single long line. Keep the host's existing entries byte-stable.
+  if (strategy) {
+    let part = "";
+    let bytes = 0;
+    for (const char of strategy) {
+      const length = textEncoder.encode(char).length;
+      if (bytes + length > maxBytes) {
+        sections.push(part);
+        part = "";
+        bytes = 0;
+      }
+      part += char;
+      bytes += length;
+    }
+    if (part) sections.push(part);
+  }
   return sections;
 }
 

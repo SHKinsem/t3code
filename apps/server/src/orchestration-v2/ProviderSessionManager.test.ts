@@ -2569,7 +2569,7 @@ it.effect.each([
             ...modelSelection,
             options: [{ id: "reasoningEffort", value: "medium" }],
           },
-          runtimePolicy,
+          runtimePolicy: { ...runtimePolicy, initialCoordinatorStrategy: "Use one thread." },
         });
         yield* resumeSecondThread;
         yield* resumeSecondThread;

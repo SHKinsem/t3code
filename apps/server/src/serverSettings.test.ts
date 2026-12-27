@@ -2,6 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  resolveCoordinatorProfile,
+  DEFAULT_COORDINATOR_PROMPTS,
   type ManagedPolicyDocument,
   ModelSelection,
   ProjectId,
@@ -112,6 +114,59 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("persists Coordinator profiles and repairs only referencing projects on deletion", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("co-a");
+      const other = ProjectId.make("co-b");
+      const old = yield* decodeServerSettings({});
+      assert.equal(
+        resolveCoordinatorProfile(old, projectId).prompt,
+        DEFAULT_COORDINATOR_PROMPTS.balanced,
+      );
+      const custom = { id: "custom-1", name: "Review", prompt: "Independent review." };
+      const coordinatorProfiles = {
+        revision: 1,
+        overrides: { balanced: "Default." },
+        custom: [custom],
+      };
+      yield* service.updateSettings({
+        coordinatorProfiles,
+        projectSettingsOverrides: {
+          [projectId]: { defaultAutoPull: true },
+          [other]: { coordinatorProfileId: "turbo" },
+        },
+      });
+      const selectCoordinatorProfile = { projectId, id: custom.id, previousId: "balanced" };
+      yield* service.updateSettings({ selectCoordinatorProfile });
+      const read = fs.readFileString(settingsPath).pipe(Effect.flatMap(decodeServerSettingsJson));
+      assert.deepEqual(resolveCoordinatorProfile(yield* read, projectId), custom);
+      assert.equal(
+        (yield* Effect.flip(service.updateSettings({ coordinatorProfiles }))).operation,
+        "coordinator-profile-conflict",
+      );
+      yield* service.updateSettings({
+        coordinatorProfiles: { revision: 2, overrides: {}, custom: [] },
+      });
+      const saved = yield* read;
+      assert.equal(
+        resolveCoordinatorProfile(saved, projectId).prompt,
+        DEFAULT_COORDINATOR_PROMPTS.balanced,
+      );
+      assert.deepEqual(saved.projectSettingsOverrides[projectId], {
+        defaultAutoPull: true,
+        coordinatorProfileId: "balanced",
+      });
+      assert.equal(resolveCoordinatorProfile(saved, other).id, "turbo");
+      assert.equal(
+        (yield* Effect.flip(service.updateSettings({ selectCoordinatorProfile }))).operation,
+        "coordinator-profile-conflict",
+      );
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and revokes one Codex tool approval without losing another", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

@@ -330,11 +330,12 @@ it.effect("merges only current Coordinator rules and expires them across compact
       guide: string,
       compactionOrdinal = 0,
       accepted = true,
+      strategy?: string,
     ) {
       const prepared = yield* service.preparePromptContextDelivery({
         projectId,
         deliveryKey,
-        coordinator: { guide, recentTurnsToKeep: 3, priorDeliveryKeys: [deliveryKey] },
+        coordinator: { guide, strategy, recentTurnsToKeep: 3, priorDeliveryKeys: [deliveryKey] },
         sessionMetrics: { compactionOrdinal },
       });
       if (accepted) yield* service.recordPromptContextDelivery(prepared.watermark);
@@ -362,6 +363,18 @@ it.effect("merges only current Coordinator rules and expires them across compact
     expect(many).toContain("其余 7 条变更已省略");
     expect(yield* deliver([second, ...longRules].join("\n"), 3)).toBe(many);
     expect(many?.length).toBeLessThan(850);
+
+    // A legacy hot session has no strategy fingerprint. Only accepted deliveries advance it.
+    const guide = [second, ...longRules].join("\n");
+    const firstStrategy = yield* deliver(guide, 3, false, "Use one thread.");
+    expect(firstStrategy).toContain("Use one thread.");
+    expect(yield* deliver(guide, 3, true, "Use one thread.")).toBe(firstStrategy);
+    expect(yield* deliver(guide, 3, true, "Use one thread.")).toBe("");
+    const replacement = yield* deliver(guide, 3, true, "Parallelize.");
+    expect(replacement).toContain("Parallelize.");
+    expect(replacement).not.toContain("Use one thread.");
+    expect(yield* deliver(guide, 4)).not.toContain("Parallelize.");
+    expect(yield* deliver(guide, 4, true, "Parallelize.")).toContain("Parallelize.");
   }).pipe(Effect.provide(makeTestLayer())),
 );
 

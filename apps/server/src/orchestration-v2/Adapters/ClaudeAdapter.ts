@@ -2943,6 +2943,7 @@ export function makeClaudeQueryOptions(input: {
    */
   readonly claudeInChrome?: boolean;
   readonly coordinatorReadOnly?: boolean;
+  readonly initialCoordinatorStrategy?: string | undefined;
   readonly managedMcpConfig?: boolean;
   readonly isDelegatedWorker?: boolean;
   readonly coordinatorWorker?: boolean;
@@ -3143,6 +3144,9 @@ export function makeClaudeQueryOptions(input: {
                   ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                   : "")),
         ...(input.coordinatorReadOnly === true ? [COORDINATOR_SESSION_PROMPT] : []),
+        ...(input.coordinatorReadOnly && input.initialCoordinatorStrategy
+          ? [input.initialCoordinatorStrategy]
+          : []),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -16526,7 +16530,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(queryPolicy.disallowedTools === undefined
               ? {}
               : { disallowedTools: queryPolicy.disallowedTools }),
-            ...(queryPolicy.coordinatorReadOnly === true ? { coordinatorReadOnly: true } : {}),
+            ...(queryPolicy.coordinatorReadOnly === true
+              ? {
+                  coordinatorReadOnly: true,
+                  initialCoordinatorStrategy: turnInput.runtimePolicy.initialCoordinatorStrategy,
+                }
+              : {}),
             ...(mcpSession?.coordinatorWorker && !queryPolicy.coordinatorReadOnly
               ? { coordinatorWorker: true }
               : {}),

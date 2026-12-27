@@ -56,6 +56,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
   COORDINATOR_SESSION_PROMPT,
+  splitCoordinatorPromptSections,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -69,6 +70,8 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import { isCodexAudio } from "../../provider/CodexAudio.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
+// Initialize thread management before the replay harness loads its worktree restore layer.
+import "../ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./CodexAdapterSupport.ts";
 import * as CodexAdapter from "./CodexAdapter.ts";
@@ -336,6 +339,7 @@ describe("CodexAdapter runtime policy", () => {
     "locks Codex sandbox and approval policy to read-only and splits Coordinator prompt plus bridge anchor into bounded additionalContext entries",
     () =>
       Effect.gen(function* () {
+        const strategy = "复核🌿".repeat(1200);
         const params = yield* CodexAdapter.buildCodexTurnStartParams({
           nativeThreadId: "native-coordinator-lock",
           codexInput: [{ type: "text", text: "Delegated task finished in child thread thr_1." }],
@@ -344,6 +348,7 @@ describe("CodexAdapter runtime policy", () => {
             interactionMode: "default",
             cwd: "/work/app",
             coordinatorReadOnly: true,
+            initialCoordinatorStrategy: strategy,
           },
           modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
           hasT3Mcp: true,
@@ -361,10 +366,11 @@ describe("CodexAdapter runtime policy", () => {
         for (const [, entry] of coordinatorEntries) {
           assert.isBelow(new TextEncoder().encode(entry.value).length, 4_000);
         }
-        assert.equal(
-          coordinatorEntries.map(([, entry]) => entry.value).join("\n"),
-          COORDINATOR_SESSION_PROMPT,
-        );
+        const host = splitCoordinatorPromptSections();
+        const values = coordinatorEntries.map(([, entry]) => entry.value);
+        assert.deepEqual(values.slice(0, host.length), host);
+        assert.equal(host.join("\n"), COORDINATOR_SESSION_PROMPT);
+        assert.equal(values.slice(host.length).join(""), strategy);
         assert.equal(
           context["t3_code_coordinator_bridge"]?.value,
           COORDINATOR_BRIDGE_DIGEST_ANCHOR,

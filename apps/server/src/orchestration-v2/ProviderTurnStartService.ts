@@ -12,6 +12,7 @@ import {
   coordinatorWorkerServers,
   DEFAULT_COORDINATOR_ROLLOVER_RECENT_TURNS,
   resolveCoordinatorRolloverSettings,
+  resolveCoordinatorProfile,
   extractPreExpandedProjectContextIds,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
@@ -61,6 +62,7 @@ import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectContextService from "../project/ProjectContextService.ts";
+import { coordinatorStrategyRule } from "./CoordinatorPrompt.ts";
 import { isCoordinatorThread } from "./CoordinatorRollover.ts";
 import * as CoordinatorRolloverService from "./CoordinatorRolloverService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -1579,11 +1581,29 @@ export const layer: Layer.Layer<
           { ...projection.thread, modelSelection: run.modelSelection },
           settingsForPolicy?.providerInstances[run.modelSelection.instanceId]?.displayName,
         );
+      const strategy =
+        coordinatorReadOnly &&
+        !isDelegatedAppThread(projection.thread) &&
+        providerMessage.createdBy === "user" &&
+        providerMessage.scheduledTaskId === undefined &&
+        providerMessage.context?.coordinatorThreadId === projection.thread.id &&
+        !providerMessage.context.guest &&
+        !isSlashCommandMessage(providerMessage) &&
+        !isCompactionCommandMessage(providerMessage) &&
+        settingsForPolicy
+          ? resolveCoordinatorProfile(settingsForPolicy, projection.thread.projectId).prompt
+          : undefined;
+      const initialStrategy =
+        strategy !== undefined && providerThread.nativeThreadRef === null
+          ? coordinatorStrategyRule(strategy)
+          : undefined;
       const resolvedRuntimePolicy =
-        coordinatorReadOnly && resolvedPolicy.success.coordinatorReadOnly !== true
+        coordinatorReadOnly &&
+        (initialStrategy !== undefined || resolvedPolicy.success.coordinatorReadOnly !== true)
           ? ProviderAdapter.ProviderAdapterRuntimePolicy.make({
               ...resolvedPolicy.success,
               coordinatorReadOnly: true,
+              ...(initialStrategy ? { initialCoordinatorStrategy: initialStrategy } : {}),
             })
           : !coordinatorReadOnly && coordinatorWorkerServers(projection.thread) !== undefined
             ? ProviderAdapter.ProviderAdapterRuntimePolicy.make({
@@ -3766,6 +3786,8 @@ export const layer: Layer.Layer<
             const coordinator =
               coordinatorReadOnly && !isDelegatedAppThread(projection.thread)
                 ? {
+                    strategy,
+                    initialStrategyLoaded: initialStrategy !== undefined,
                     guide: yield* fileSystem.readFileString(guidePath).pipe(
                       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("")),
                       Effect.orElseSucceed(() => null),

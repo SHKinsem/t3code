@@ -1,5 +1,6 @@
 import type { ModelPreferences } from "@t3tools/contracts/settings";
 import {
+  coordinatorProfileId,
   codexMcpToolApprovalKey,
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -423,6 +424,8 @@ export function applyServerSettingsPatch(
   const patch = translateLegacyProjectOverridePatch(current, rawPatch);
   const selectionPatch = patch.textGenerationModelSelection;
   const {
+    selectCoordinatorProfile,
+    coordinatorProfiles,
     migrateModelPreferences,
     setModelFavorites,
     setModelsHidden,
@@ -771,6 +774,37 @@ export function applyServerSettingsPatch(
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,
     backgroundActivityProfile: resolvedBackgroundActivity.profile,
   };
+  if (coordinatorProfiles) {
+    updated.coordinatorProfiles = coordinatorProfiles;
+    updated.coordinatorProfileId = coordinatorProfileId(
+      coordinatorProfiles,
+      updated.coordinatorProfileId,
+    );
+    updated.projectSettingsOverrides = Object.fromEntries(
+      Object.entries(updated.projectSettingsOverrides).map(([id, entry]) => [
+        id,
+        entry.coordinatorProfileId === undefined
+          ? entry
+          : {
+              ...entry,
+              coordinatorProfileId: coordinatorProfileId(
+                coordinatorProfiles,
+                entry.coordinatorProfileId,
+              ),
+            },
+      ]),
+    );
+  }
+  if (selectCoordinatorProfile) {
+    const { projectId, id } = selectCoordinatorProfile;
+    updated.projectSettingsOverrides = {
+      ...updated.projectSettingsOverrides,
+      [projectId]: {
+        ...updated.projectSettingsOverrides[projectId],
+        coordinatorProfileId: coordinatorProfileId(updated.coordinatorProfiles, id),
+      },
+    };
+  }
   const nextWithReplacements = removeProjectMcpServer
     ? setProjectMcpServer(
         updated,
