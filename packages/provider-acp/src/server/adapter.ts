@@ -12140,13 +12140,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const thoughtLevel = (yield* runtime.getConfigOptions).find(
             (option) => option.type === "select" && option.category === "thought_level",
           );
-          const needsCoordinatorPrompt =
-            turnInput.runtimePolicy.coordinatorReadOnly === true &&
-            (sessionSetup === null ||
-              flavor.sessionCarriesCoordinatorPrompt?.(
-                sessionSetup.initializeResult,
-                turnInput.runtimePolicy,
-              ) !== true);
           const runtimeInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
@@ -12157,7 +12150,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             pullRequestLinking:
               sessionSetup === null ||
               flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
-            coordinatorPrompt: needsCoordinatorPrompt,
+            coordinatorPrompt:
+              turnInput.runtimePolicy.coordinatorReadOnly === true &&
+              (sessionSetup === null ||
+                flavor.sessionCarriesCoordinatorPrompt?.(
+                  sessionSetup.initializeResult,
+                  turnInput.runtimePolicy,
+                ) !== true),
           });
           const bridgeAnchor =
             turnInput.runtimePolicy.coordinatorReadOnly === true && !isNativeSlashCommand
@@ -12193,13 +12192,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           if (sendRuntimeInstructions) {
             prompt.push({ type: "text", text: runtimeInstructions });
-          }
-          if (
-            !isNativeSlashCommand &&
-            needsCoordinatorPrompt &&
-            turnInput.runtimePolicy.initialCoordinatorStrategy
-          ) {
-            prompt.push({ type: "text", text: turnInput.runtimePolicy.initialCoordinatorStrategy });
           }
           return {
             prompt,

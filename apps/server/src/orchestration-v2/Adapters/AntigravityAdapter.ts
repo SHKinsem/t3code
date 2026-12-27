@@ -302,13 +302,7 @@ export function makeAntigravityAcpAdapterFlavor(
               `acp-server-t3-${yield* options.random.uuidV4()}.log`,
             );
       const sessionSystemPromptAppend = coordinatorReadOnly
-        ? [
-            PULL_REQUEST_LINKING_INSTRUCTIONS,
-            COORDINATOR_SESSION_PROMPT,
-            input.runtimePolicy?.initialCoordinatorStrategy,
-          ]
-            .filter(Boolean)
-            .join("\n\n")
+        ? `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${COORDINATOR_SESSION_PROMPT}`
         : PULL_REQUEST_LINKING_INSTRUCTIONS;
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;

@@ -331,11 +331,18 @@ it.effect("merges only current Coordinator rules and expires them across compact
       compactionOrdinal = 0,
       accepted = true,
       strategy?: string,
+      classicView = false,
     ) {
       const prepared = yield* service.preparePromptContextDelivery({
         projectId,
         deliveryKey,
-        coordinator: { guide, strategy, recentTurnsToKeep: 3, priorDeliveryKeys: [deliveryKey] },
+        coordinator: {
+          guide,
+          strategy,
+          classicView,
+          recentTurnsToKeep: 3,
+          priorDeliveryKeys: [deliveryKey],
+        },
         sessionMetrics: { compactionOrdinal },
       });
       if (accepted) yield* service.recordPromptContextDelivery(prepared.watermark);
@@ -373,7 +380,7 @@ it.effect("merges only current Coordinator rules and expires them across compact
     const replacement = yield* deliver(guide, 3, true, "Parallelize.");
     expect(replacement).toContain("Parallelize.");
     expect(replacement).not.toContain("Use one thread.");
-    expect(yield* deliver(guide, 4)).not.toContain("Parallelize.");
+    expect(yield* deliver(guide, 4, true, undefined, true)).not.toContain("Parallelize.");
     expect(yield* deliver(guide, 4, true, "Parallelize.")).toContain("Parallelize.");
   }).pipe(Effect.provide(makeTestLayer())),
 );

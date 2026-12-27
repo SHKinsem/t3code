@@ -504,10 +504,7 @@ function providerThreadLoadKey(input: {
   return JSON.stringify({
     providerThread: providerThreadRuntimeKey(input.providerThread),
     modelSelection: modelSelection ?? null,
-    // The dispatch strategy is only an initial instruction. Hot updates ride on the turn.
-    runtimePolicy: input.runtimePolicy
-      ? { ...input.runtimePolicy, initialCoordinatorStrategy: undefined }
-      : null,
+    runtimePolicy: input.runtimePolicy ?? null,
     // Redacted values serialize as a placeholder, so a changed token needs its own digest.
     environment: ProviderAdapter.runtimePolicyEnvironmentKey(input.runtimePolicy),
   });

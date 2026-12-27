@@ -69,6 +69,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
@@ -867,8 +868,8 @@ describe("CoordinatorRollover", () => {
       "需要我现在帮你把这次的新增内容提交并推送到 `origin/main`，立刻触发第一次云端出包吗？",
       "收到，马上委派提交并推送到 origin/main。",
     ];
+    const sessions: Array<ProviderAdapter.ProviderAdapterOpenSessionInput> = [];
     const startedTurns: Array<{
-      readonly strategy: string | undefined;
       readonly text: string;
       readonly inlineContextLength: number | undefined;
       readonly nativeThreadId: string | undefined;
@@ -883,6 +884,7 @@ describe("CoordinatorRollover", () => {
       getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
       openSession: Effect.fn("CoordinatorRolloverTest.openSession")(function* (session) {
+        sessions.push(session);
         const openedAt = yield* DateTime.now;
         const events = yield* Queue.unbounded<
           ProviderAdapter.ProviderAdapterEvent,
@@ -943,7 +945,6 @@ describe("CoordinatorRollover", () => {
             const index = turnCounter;
             turnCounter += 1;
             startedTurns.push({
-              strategy: turn.runtimePolicy.initialCoordinatorStrategy,
               text: turn.message.text,
               inlineContextLength: turn.inlineContextLength,
               nativeThreadId: turn.providerThread.nativeThreadRef?.nativeId ?? undefined,
@@ -1129,14 +1130,7 @@ describe("CoordinatorRollover", () => {
           Effect.forkChild,
         );
         yield* threadManagement.dispatch(command);
-        const matched = yield* Fiber.join(done).pipe(Effect.timeoutOption("3 seconds"));
-        if (matched._tag === "None") {
-          const proj = yield* orchestrator.getThreadProjection(coordThreadId);
-          throw new Error(
-            `Timed out waiting for run ${expectedRunOrdinal}. startedTurns=${startedTurns.length} runs=${JSON.stringify(proj.runs)} turns=${JSON.stringify(proj.providerTurns)} items=${JSON.stringify(proj.turnItems)}`,
-          );
-        }
-        const finalEvent = matched.value[0]?.event;
+        const finalEvent = (yield* Fiber.join(done))[0]?.event;
         const expectedStatus = interruptedRuns.has(expectedRunOrdinal)
           ? "interrupted"
           : "completed";
@@ -1209,8 +1203,12 @@ describe("CoordinatorRollover", () => {
       });
 
       expect(startedTurns).toHaveLength(1);
-      expect(startedTurns[0]?.strategy).toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
-      expect(startedTurns[0]?.text).not.toContain("<system_prompt_update>");
+      expect(startedTurns[0]?.text).toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
+      expect(startedTurns[0]?.text).toContain("<system_prompt_update>");
+      expect(sessions[0]?.runtimePolicy.coordinatorReadOnly).toBe(true);
+      expect(JSON.stringify(sessions[0]?.runtimePolicy)).not.toContain(
+        DEFAULT_COORDINATOR_PROMPTS.balanced,
+      );
       expect(startedTurns[0]?.text).toContain("<project_context>");
       expect(startedTurns[0]?.text).toContain("<project_manual_actions>");
       expect(startedTurns[0]?.text).toContain("Pinned reference · Checklist");
@@ -1227,12 +1225,19 @@ describe("CoordinatorRollover", () => {
         startedTurns[0]!.text.length - "准备提交桌面端构建工作流".length,
       );
 
+      // A new CLI process resumes the native transcript, including the first turn's strategy.
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      yield* manager.release({
+        providerSessionId: sessions[0]!.providerSessionId,
+        reason: "idle_timeout",
+      });
       yield* fs.writeFileString(guide, "Shared rule.\nKeep replies short.\nUse diagrams.");
       yield* dispatchAndWaitForTerminal(2, {
         type: "message.dispatch",
         commandId: CommandId.make("cmd-coord-turn-2"),
         threadId: coordThreadId,
         messageId: MessageId.make("msg-coord-2"),
+        context: { version: 1, records: [], coordinatorThreadId: coordThreadId },
         text: "帮我检查一下提交清单",
         attachments: [],
         createdBy: "user",
@@ -1243,7 +1248,9 @@ describe("CoordinatorRollover", () => {
 
       expect(startedTurns).toHaveLength(2);
       const hot = startedTurns[1]!;
-      expect(hot.strategy).toBeUndefined();
+      expect(sessions).toHaveLength(2);
+      expect(sessions[1]?.initialNativeThreadId).toBe(startedTurns[0]?.nativeThreadId);
+      expect(sessions[1]?.runtimePolicy).toEqual(sessions[0]?.runtimePolicy);
       expect(hot.text).not.toContain("调度策略");
       expect(hot.text).toContain("<system_prompt_update>");
       expect(hot.text).toContain("若与前文历史回复或旧示范冲突，一律以新规为准");
@@ -1285,6 +1292,7 @@ describe("CoordinatorRollover", () => {
         commandId: CommandId.make("cmd-coord-turn-3"),
         threadId: coordThreadId,
         messageId: MessageId.make("msg-coord-3"),
+        context: { version: 1, records: [], coordinatorThreadId: coordThreadId },
         text: "可以",
         attachments: [],
         createdBy: "user",
@@ -1315,6 +1323,7 @@ describe("CoordinatorRollover", () => {
         rolloverTurn.text.indexOf("</coordinator_handoff>"),
       );
       expect(rolloverTurn.text).toContain("Keep replies short.");
+      expect(rolloverTurn.text).toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
       expect(rolloverTurn.text.endsWith("User message:\n可以")).toBe(true);
       expect(rolloverTurn.inlineContextLength).toBe(rolloverTurn.text.length - "可以".length);
       yield* actions.cloud({
@@ -1369,28 +1378,36 @@ describe("CoordinatorRollover", () => {
         ],
       });
 
-      yield* dispatchAndWaitForTerminal(5, {
-        type: "message.dispatch",
-        commandId: CommandId.make("cmd-coord-after-idle-compact"),
-        threadId: coordThreadId,
-        messageId: MessageId.make("msg-coord-after-idle-compact"),
-        text: "继续下一步",
-        attachments: [],
-        createdBy: "user",
-        creationSource: "web",
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      const workerCompleted = (ordinal: number) =>
+        dispatchAndWaitForTerminal(ordinal, {
+          type: "message.dispatch",
+          commandId: CommandId.make(`cmd-worker-${ordinal}`),
+          threadId: coordThreadId,
+          messageId: MessageId.make(`msg-worker-${ordinal}`),
+          text: "Worker completed.",
+          notification: {
+            source: { kind: "delegated_task", taskIds: [NodeId.make(`worker-${ordinal}`)] },
+            outcome: "completed",
+            summary: "Worker completed.",
+          },
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          dispatchMode: { type: "queue_after_active" },
+        });
+      yield* workerCompleted(5);
       expect(startedTurns).toHaveLength(5);
       expect(startedTurns[4]?.text).toContain('<project_context_reanchor reason="compaction">');
       expect(startedTurns[4]?.text).not.toContain("<project_context_index>");
       expect(startedTurns[4]?.text).toContain("Use diagrams.");
+      expect(startedTurns[4]?.text).toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
 
       yield* dispatchAndWaitForTerminal(6, {
         type: "message.dispatch",
         commandId: CommandId.make("cmd-coord-after-reanchor"),
         threadId: coordThreadId,
         messageId: MessageId.make("msg-coord-after-reanchor"),
+        context: { version: 1, records: [], coordinatorThreadId: coordThreadId },
         text: "再确认一下",
         attachments: [],
         createdBy: "user",
@@ -1402,6 +1419,16 @@ describe("CoordinatorRollover", () => {
       expect(startedTurns[5]?.text).toBe("再确认一下");
       expect(startedTurns[5]?.inlineContextLength).toBeUndefined();
 
+      // Classic-view turns must leave the switch for the next Coordinator wake.
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        selectCoordinatorProfile: {
+          projectId: coordProjectId,
+          previousId: "balanced",
+          id: "turbo",
+        },
+      });
+      const beforeSwitch = sessions.length;
       yield* fs.writeFileString(guide, "Shared rule.\nKeep replies short.\nUse tables.");
       interruptedRuns.add(7);
       interruptedRuns.add(9);
@@ -1420,6 +1447,7 @@ describe("CoordinatorRollover", () => {
         });
         const turn = startedTurns[ordinal - 1]!;
         expect(turn.nativeThreadId).toBe(rolloverTurn.nativeThreadId);
+        expect(turn.text).not.toContain("调度策略");
         if (ordinal === 7) {
           expect(turn.text).toContain("<system_prompt_update>");
           expect(turn.text).toContain("Use tables.");
@@ -1427,6 +1455,14 @@ describe("CoordinatorRollover", () => {
           expect(turn.text, `hot turn ${ordinal}`).not.toContain("<system_prompt_update>");
         }
       }
+
+      yield* workerCompleted(11);
+      yield* workerCompleted(12);
+      expect(sessions).toHaveLength(beforeSwitch);
+      expect(startedTurns[10]?.text).toContain("<system_prompt_update>");
+      expect(startedTurns[10]?.text).toContain(DEFAULT_COORDINATOR_PROMPTS.turbo);
+      expect(startedTurns[10]?.text).not.toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
+      expect(startedTurns[11]?.text).not.toContain("调度策略");
     });
     await Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

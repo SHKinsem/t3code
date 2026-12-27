@@ -88,8 +88,6 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
   /** Thread-level hard read-only lock and orchestration protocol for Project Coordinator threads. */
   coordinatorReadOnly: Schema.optional(Schema.Boolean),
   coordinatorWorker: Schema.optional(Schema.Boolean),
-  /** First delivery only. Changes on a live thread travel in the accepted turn's context. */
-  initialCoordinatorStrategy: Schema.optional(Schema.String),
   /** Owning project id, used to scope thread-private spill read-back without widening roots. */
   projectId: Schema.optional(ProjectId),
 });

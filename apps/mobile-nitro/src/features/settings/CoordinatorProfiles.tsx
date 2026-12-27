@@ -84,7 +84,7 @@ export function CoordinatorProfilesSection({
     if (result._tag === "Success") open(null);
     else setFailure(true);
   };
-  const validation = draft && editProfile(list, draft);
+  const validation = draft?.dirty ? editProfile(list, draft) : null;
   const editor = draft && (
     <View
       key={draft.profile?.id ?? "new"}
@@ -113,7 +113,7 @@ export function CoordinatorProfilesSection({
                     ? event.text
                     : event.proposedText
                 }
-                onTextChanged={(event) => setDraft({ ...draft, [field]: event.text })}
+                onTextChanged={(event) => setDraft({ ...draft, dirty: true, [field]: event.text })}
                 layout={{ minHeight: multiline ? 96 : 36 }}
               />
             </View>

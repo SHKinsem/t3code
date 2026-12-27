@@ -1064,10 +1064,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
         : undefined;
     const coordinatorPromptContext = isCoordinatorReadOnly
       ? Object.fromEntries(
-          splitCoordinatorPromptSections(
-            undefined,
-            input.runtimePolicy.initialCoordinatorStrategy,
-          ).map((section, index) => [
+          splitCoordinatorPromptSections().map((section, index) => [
             `t3_code_coordinator_${String(index + 1).padStart(2, "0")}`,
             { kind: "application" as const, value: section },
           ]),

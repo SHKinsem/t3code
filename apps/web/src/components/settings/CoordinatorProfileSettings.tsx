@@ -94,12 +94,13 @@ function ProfileLibrary({
     if (result._tag === "Success") open(null);
     else setFailure(true);
   };
-  const validation = draft && editProfile(list, draft);
+  const validation = draft?.dirty ? editProfile(list, draft) : null;
   const editor = draft && (
     <form
       className="space-y-3 py-3"
       onSubmit={(event) => {
         event.preventDefault();
+        if (!draft.dirty) setDraft({ ...draft, dirty: true });
         void save(false);
       }}
     >
@@ -111,7 +112,7 @@ function ProfileLibrary({
             value={draft.name}
             maxLength={COORDINATOR_PROFILE_NAME_LIMIT}
             disabled={disabled}
-            onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+            onChange={(event) => setDraft({ ...draft, dirty: true, name: event.target.value })}
           />
         </label>
       ) : null}
@@ -123,7 +124,7 @@ function ProfileLibrary({
           value={draft.prompt}
           maxLength={COORDINATOR_PROMPT_LIMIT}
           disabled={disabled}
-          onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
+          onChange={(event) => setDraft({ ...draft, dirty: true, prompt: event.target.value })}
         />
       </label>
       {validation?.error || failure ? (

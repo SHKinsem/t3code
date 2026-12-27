@@ -68,7 +68,7 @@ export function CoordinatorProfilesSection({
     if (result._tag === "Success") open(null);
     else setFailure(true);
   };
-  const validation = draft && editProfile(list, draft);
+  const validation = draft?.dirty ? editProfile(list, draft) : null;
   const editor = draft && (
     <View className="gap-3 px-4 pb-3">
       {!draft.profile?.builtin ? (
@@ -80,7 +80,7 @@ export function CoordinatorProfilesSection({
             value={draft.name}
             editable={!disabled}
             maxLength={COORDINATOR_PROFILE_NAME_LIMIT}
-            onChangeText={(name) => setDraft({ ...draft, name })}
+            onChangeText={(name) => setDraft({ ...draft, dirty: true, name })}
           />
         </>
       ) : null}
@@ -92,7 +92,7 @@ export function CoordinatorProfilesSection({
         value={draft.prompt}
         editable={!disabled}
         maxLength={COORDINATOR_PROMPT_LIMIT}
-        onChangeText={(prompt) => setDraft({ ...draft, prompt })}
+        onChangeText={(prompt) => setDraft({ ...draft, dirty: true, prompt })}
       />
       {validation?.error || failure ? (
         <Text className="text-sm text-danger">{m(validation?.error ?? profileCopy.failed)}</Text>

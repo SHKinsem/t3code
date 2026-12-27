@@ -4491,10 +4491,7 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
         const permissionOutcomes: Array<EffectAcpSchema.RequestPermissionResponse> = [];
         const agy = yield* openAgyHarness({
           runtimeMode: "full-access",
-          runtimePolicy: {
-            coordinatorReadOnly: true,
-            initialCoordinatorStrategy: "Independent review.",
-          },
+          runtimePolicy: { coordinatorReadOnly: true },
           runtime: (_index, input) => {
             capturedRuntimeInputs.push(input);
             return {
@@ -4580,11 +4577,6 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
           capturedRuntimeInputs[0]?.sessionSystemPromptAppend ?? "",
           COORDINATOR_SESSION_PROMPT,
         );
-        assert.include(
-          capturedRuntimeInputs[0]?.sessionSystemPromptAppend ?? "",
-          "Independent review.",
-        );
-        assert.notInclude(capturedPrompts[0] ?? "", "Independent review.");
         assert.deepEqual(agy.controller().modeWrites(), ["default"]);
         assert.deepEqual(permissionOutcomes, [
           { outcome: { outcome: "selected", optionId: "reject_once" } },
@@ -4606,10 +4598,7 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
         const capturedPrompts: Array<string> = [];
         const agy = yield* openAgyHarness({
           runtimeMode: "full-access",
-          runtimePolicy: {
-            coordinatorReadOnly: true,
-            initialCoordinatorStrategy: "Independent review.",
-          },
+          runtimePolicy: { coordinatorReadOnly: true },
           runtime: {
             onPrompt: (params, _opts, ctrl) =>
               Effect.gen(function* () {
@@ -4627,7 +4616,6 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
 
         yield* agy.thread.turn("Coordinate the rollout.");
         assert.include(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
-        assert.include(capturedPrompts[0] ?? "", "Independent review.");
       }).pipe(Effect.provide(layerSession)),
   );
 

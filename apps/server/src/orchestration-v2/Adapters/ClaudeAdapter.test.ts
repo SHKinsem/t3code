@@ -942,7 +942,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
             interactionMode: "default",
             cwd: "/workspace",
             coordinatorReadOnly: true,
-            initialCoordinatorStrategy: "Independent review.",
           },
         });
         yield* h.startTurn("Delegated task finished in child thread thr_1.");
@@ -960,7 +959,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
             ? opened.options.systemPrompt.append
             : undefined;
         assert.include(append, COORDINATOR_SESSION_PROMPT);
-        assert.include(append, "Independent review.");
         const sentContent = h.claude.offers().at(-1)?.message.content;
         const sentText = Array.isArray(sentContent)
           ? sentContent.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")

@@ -103,6 +103,7 @@ export function profileDraft(library: CoordinatorProfiles, profile?: Coordinator
   return {
     profile,
     revision: library.revision,
+    dirty: false,
     name: profile?.name ?? "",
     prompt: profile?.prompt ?? "",
   };

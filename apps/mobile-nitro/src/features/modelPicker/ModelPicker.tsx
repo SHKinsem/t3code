@@ -15,7 +15,7 @@ import {
 import { Button } from "../../ui/Button.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { alert } from "../../ui/uikit.ts";
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtom, useAtomValue } from "@effect/atom-react";
 import { rankModelPickerSearch } from "@t3tools/client-runtime/model-search";
 import { isReasoningSelect } from "@t3tools/client-runtime/model-traits";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -96,6 +96,13 @@ import {
   optionDescriptors,
   withOption,
 } from "./modelOptions.ts";
+import {
+  expandedLegacyAtom,
+  managingProfilesAtom,
+  queryAtom,
+  railAtom,
+  resetModelSheet,
+} from "./modelSheetState.ts";
 import { ProviderIcon } from "./ProviderIcon.tsx";
 
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -126,12 +133,7 @@ export const RUNTIME_MODE_CHOICES: ReadonlyArray<{
   { mode: "full-access", label: msg("Full access") },
 ];
 
-// The picker is one native sheet, reused: these say which thread or draft it edits and what it shows.
 const targetAtom = Atom.make<PickerTarget | null>(null).pipe(Atom.keepAlive);
-const queryAtom = Atom.make("").pipe(Atom.keepAlive);
-/** The providers whose older models "Show more" has revealed, until the sheet opens again. */
-const expandedLegacyAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
-const railAtom = Atom.make<Rail | null>(null).pipe(Atom.keepAlive);
 
 /** The thread's model and permissions as the next message uses them: the composer's picks first. */
 export function useThreadPicks(ref: ThreadRef | null) {
@@ -714,7 +716,7 @@ function ModelPickerContent() {
   const threadTarget = isDraftTarget(target) ? null : target;
   const draftTarget = isDraftTarget(target) ? target : null;
   const threadPicks = useThreadPicks(threadTarget);
-  const [managing, setManaging] = useState(false);
+  const [managing, setManaging] = useAtom(managingProfilesAtom);
   const draftConfig = useAtomValue(
     serverEnvironment.configValueAtom(draftTarget?.environmentId ?? null),
   );
@@ -1167,9 +1169,7 @@ let sheet: ViewController | undefined;
 
 function presentModelSheet(target: PickerTarget): void {
   appAtomRegistry.set(targetAtom, target);
-  appAtomRegistry.set(queryAtom, "");
-  appAtomRegistry.set(railAtom, null);
-  appAtomRegistry.set(expandedLegacyAtom, new Set<string>());
+  resetModelSheet(appAtomRegistry);
   if (sheet === undefined) {
     sheet = new ViewController();
     renderRoot(

@@ -42,7 +42,7 @@ const hostRules = promptRules(
   [COORDINATOR_SESSION_PROMPT, PULL_REQUEST_LINKING_INSTRUCTIONS].join("\n"),
 );
 
-export function coordinatorStrategyRule(prompt: string) {
+function coordinatorStrategyRule(prompt: string) {
   return (
     "调度策略（替换上一档）：" +
     prompt.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") +
@@ -56,11 +56,11 @@ export function prepareCoordinatorPrompt(input: {
   readonly rebuilt: boolean;
   readonly recentTurnsToKeep: number;
   readonly strategy?: string | undefined;
-  readonly initialStrategyLoaded?: boolean | undefined;
+  readonly classicView?: boolean | undefined;
 }) {
   const { prior, guide, strategy } = input;
   // A session rebuilt from the classic view has not received any dispatch strategy.
-  const resetStrategy = strategy === undefined && input.rebuilt && prior?.strategy !== undefined;
+  const resetStrategy = input.classicView && input.rebuilt && prior?.strategy !== undefined;
   if (guide === null && strategy === undefined && !resetStrategy) return { state: prior, text: "" };
   const current = new Map(
     [...hostRules, ...promptRules(guide ?? "")].map(({ id, text }) => [id, text]),
@@ -74,10 +74,9 @@ export function prepareCoordinatorPrompt(input: {
     : strategy === undefined
       ? prior?.strategy
       : digest(strategy);
+  // The first delivery establishes a baseline, not a switch that needs a replay window.
   const strategyUpdated =
-    strategy !== undefined &&
-    strategyId !== prior?.strategy &&
-    !(input.initialStrategyLoaded && prior?.strategy === undefined);
+    strategy !== undefined && prior?.strategy !== undefined && strategyId !== prior.strategy;
   const updated = rulesUpdated || strategyUpdated;
   const carry =
     resetStrategy && prior?.pending?.strategy && !prior.pending.rules.length
@@ -108,9 +107,7 @@ export function prepareCoordinatorPrompt(input: {
   // Compaction can discard the last strategy even after the replay window has elapsed.
   const includeStrategy =
     strategy !== undefined &&
-    (strategyUpdated ||
-      (input.rebuilt && !input.initialStrategyLoaded) ||
-      (replay && carry?.strategy));
+    (strategyId !== prior?.strategy || input.rebuilt || (replay && carry?.strategy));
   const includeRules =
     guide !== null &&
     (rulesUpdated || (replay && carry !== undefined && (pending.length > 0 || !carry.strategy)));
