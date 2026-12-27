@@ -509,11 +509,14 @@ export function NewTaskFlowProvider(
     selectedProject?.id ?? null,
   );
 
+  const ordinaryOptions = modelOptions.filter((option) =>
+    models.allows(option.selection.instanceId),
+  );
   const selectedDefaultModel = resolveNewTaskModelSelection({
     draftSelection: draftModelSelection,
     projectDefaultSelection: projectDefaultModelSelection,
     stickySelection: stickyModelSelection,
-    modelOptions: modelOptions.filter((option) => models.allows(option.selection.instanceId)),
+    modelOptions: ordinaryOptions.length ? ordinaryOptions : modelOptions,
   });
   const selectedModel = resolveNewThreadModelSelection({
     defaultSelection: selectedDefaultModel,

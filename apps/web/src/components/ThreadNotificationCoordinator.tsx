@@ -152,7 +152,10 @@ export function startThreadNotifications(
       : resolveThreadRouteRef(matches.at(-1)?.params ?? {});
     const keys = new Set<string>();
     if (primary) keys.add(threadKey(primary));
-    if (projectKey) {
+    if (
+      projectKey &&
+      useCoordinatorHubStore.getState().boardOpenByProjectKey[projectKey] !== false
+    ) {
       const mode = parseCoordinatorRightPaneMode(
         validateCoordinatorHubSearch(matches.at(-1)?.search ?? {}),
       );

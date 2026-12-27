@@ -287,9 +287,9 @@ export function defaultNewThreadModel(
 ): ModelSelection | null {
   const settings = projectSettingsOf(config, project);
   const models = classicThreadModels(config?.providers ?? []);
-  const options = buildModelOptions(config, null, project?.id ?? null).filter((option) =>
-    models.allows(option.selection.instanceId),
-  );
+  const allOptions = buildModelOptions(config, null, project?.id ?? null);
+  const ordinaryOptions = allOptions.filter((option) => models.allows(option.selection.instanceId));
+  const options = ordinaryOptions.length ? ordinaryOptions : allOptions;
   const projectDefault = models.selection(settings.defaultModelSelection);
   const usableDefault =
     projectDefault !== null && findModelOption(config, options, projectDefault) !== null

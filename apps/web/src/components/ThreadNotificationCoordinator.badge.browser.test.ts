@@ -343,6 +343,27 @@ it("suppresses the active Coordinator toast but still announces a different envi
   );
 });
 
+it("announces a completed worker when the board is collapsed with its route still selected", async () => {
+  await using app = setup();
+  focused = true;
+  state.inApp = true;
+  const key = "one:/repo/project";
+  app.openCoordinator(key, { workerEnv: "one", workerId: "thread", pane: "thread" });
+  app.start();
+  useCoordinatorHubStore.getState().setBoardOpen(key, false);
+  state.shells.set(
+    "one",
+    shell({
+      latestTurn: {
+        turnId: "turn",
+        state: "completed",
+        completedAt: "2026-09-13T07:05:00.000Z",
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(state.toast).toHaveBeenCalledTimes(1));
+});
+
 it("quiets the open worker and Coordinator while still notifying for another environment", async () => {
   await using app = setup();
   focused = true;

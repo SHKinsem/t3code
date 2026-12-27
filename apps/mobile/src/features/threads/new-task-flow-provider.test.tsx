@@ -309,11 +309,13 @@ it("keeps the draft on a project the screen picks as it mounts", async () => {
 });
 
 it.each([
-  { enabled: true, expected: "codex" },
-  { enabled: false, expected: "lead" },
+  { enabled: true, installed: true, projectDisabled: false, expected: "codex" },
+  { enabled: false, installed: true, projectDisabled: false, expected: "lead" },
+  { enabled: true, installed: false, projectDisabled: false, expected: "lead" },
+  { enabled: true, installed: true, projectDisabled: true, expected: "lead" },
 ])(
-  "seeds a task with $expected when the ordinary instance has enabled=$enabled",
-  async ({ enabled, expected }) => {
+  "seeds a task with $expected when the ordinary instance has enabled=$enabled installed=$installed projectDisabled=$projectDisabled",
+  async ({ enabled, installed, projectDisabled, expected }) => {
     using screen = setup();
     const provider = {
       driver: "codex",
@@ -329,11 +331,24 @@ it.each([
           lead: { driver: "codex", enabled: true },
           codex: { driver: "codex", enabled },
         },
+        projectSettingsOverrides: projectDisabled
+          ? {
+              [screen.projects[0]!.id]: { providerInstances: { codex: { enabled: false } } },
+            }
+          : {},
         defaultModelSelection: { instanceId: "lead", model: "test-model" },
       },
       providers: [
         { ...provider, instanceId: "lead", displayName: "Antigravity Coordinator" },
-        { ...provider, enabled, instanceId: "codex", displayName: "Codex" },
+        {
+          ...provider,
+          enabled,
+          installed,
+          instanceId: "codex",
+          displayName: "Codex",
+          status: installed ? "ready" : "error",
+          auth: { status: installed ? "authenticated" : "unknown" },
+        },
       ],
     });
     await screen.render(true, screen.projects[0]!);

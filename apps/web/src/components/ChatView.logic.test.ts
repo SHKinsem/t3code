@@ -309,6 +309,15 @@ describe("resolveComposerProviderSelection", () => {
       }).selectedProviderEntry;
     const ordinary = entry("claudeAgent");
     expect(select(ordinary)).toBe(ordinary);
+    expect(
+      select(
+        entry("codex", "codex", {
+          installed: false,
+          status: "error",
+          auth: { status: "unknown" },
+        }),
+      ),
+    ).toBe(lead);
     expect(select({ ...ordinary, enabled: false })).toBe(lead);
     expect(select({ ...ordinary, isAvailable: false })).toBe(lead);
   });

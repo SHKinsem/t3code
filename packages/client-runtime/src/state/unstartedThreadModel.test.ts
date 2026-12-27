@@ -57,13 +57,35 @@ describe("resolveUnstartedThreadModelSelection", () => {
 
 it("excludes dedicated instances from defaults, sticky picks and quota fallback candidates", () => {
   const dedicated = codexProvider({ displayName: "Antigravity COORDINATOR" });
-  const ordinary = codexProvider({ instanceId: claude.instanceId });
+  const ordinary = codexProvider({
+    instanceId: claude.instanceId,
+    installed: true,
+    status: "ready",
+  });
   const byId = codexProvider({ instanceId: ProviderInstanceId.make("local-Coordinator-1") });
   const models = classicThreadModels([dedicated, byId, ordinary]);
   expect(models.providers).toEqual([ordinary]);
   expect(models.selection(codex)).toBeNull();
   expect(models.selection(claude)).toBe(claude);
   expect(models.allows(byId.instanceId)).toBe(false);
+});
+
+it("keeps a healthy Coordinator when built-in providers cannot start", () => {
+  const lead = codexProvider({
+    instanceId: claude.instanceId,
+    displayName: "Coordinator",
+    installed: true,
+    status: "ready",
+  });
+  for (const ordinary of [
+    codexProvider({}),
+    codexProvider({ installed: true }),
+    codexProvider({ installed: true, status: "ready", auth: { status: "unauthenticated" } }),
+  ]) {
+    const models = classicThreadModels([ordinary, lead]);
+    expect(models.providers).toContain(lead);
+    expect(models.selection(claude)).toBe(claude);
+  }
 });
 
 it("retains all candidates when no ordinary provider is enabled and available", () => {

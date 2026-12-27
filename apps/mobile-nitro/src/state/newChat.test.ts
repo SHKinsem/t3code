@@ -3,6 +3,8 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
   ThreadId,
   type ServerConfig,
 } from "@t3tools/contracts";
@@ -264,6 +266,40 @@ it("prefers ordinary instances but accepts a dedicated instance as the only opti
     },
   } as unknown as ServerConfig;
   expect(defaultNewThreadModel(config, null)).toMatchObject({ instanceId: "codex" });
+  const [coordinator, ordinary] = config.providers;
+  expect(
+    defaultNewThreadModel(
+      {
+        ...config,
+        providers: [
+          coordinator!,
+          { ...ordinary!, installed: false, status: "error", auth: { status: "unknown" } },
+        ],
+      },
+      null,
+    ),
+  ).toMatchObject({ instanceId: "lead" });
+  expect(
+    defaultNewThreadModel(
+      {
+        ...config,
+        providers: [
+          coordinator!,
+          {
+            ...ordinary!,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+          },
+        ],
+        managedPolicy: {
+          organization: "Example",
+          lockedSettings: [],
+          limits: { providers: { allowedDrivers: [ProviderDriverKind.make("codex")] } },
+        },
+      },
+      null,
+    ),
+  ).toMatchObject({ instanceId: "lead" });
   expect(
     defaultNewThreadModel({ ...config, providers: config.providers.slice(0, 1) }, null),
   ).toMatchObject({ instanceId: "lead", model: "gpt-5" });

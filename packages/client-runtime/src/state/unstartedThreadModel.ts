@@ -37,7 +37,12 @@ export function isCoordinatorInstance(entry: {
 export function classicThreadModels(providers: readonly ServerProvider[]) {
   const preferOrdinary = providers.some(
     (provider) =>
-      provider.enabled && isProviderAvailable(provider) && !isCoordinatorInstance(provider),
+      provider.enabled &&
+      isProviderAvailable(provider) &&
+      provider.installed &&
+      provider.status !== "error" &&
+      provider.auth.status !== "unauthenticated" &&
+      !isCoordinatorInstance(provider),
   );
   const allows = (instanceId: string) =>
     !preferOrdinary ||
