@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Duration from "effect/Duration";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientResponse } from "effect/http";
@@ -42,7 +43,7 @@ import {
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
-import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
+import { PROXY_DIRECT_TOOLS, TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
 import { ANTIGRAVITY_PLUGIN_MANIFEST_PATHS } from "../Drivers/AntigravitySkills.ts";
 import {
   antigravityModelOptions,
@@ -1043,6 +1044,27 @@ export const antigravityProfileMcpPollSchedule = Schedule.spaced(
     Effect.succeed(PROFILE_MCP_EARLY_POLL_DELAYS[attempt - 1] ?? duration),
   ),
 );
+
+class AntigravityMcpStartupError extends Schema.TaggedError<AntigravityMcpStartupError>()(
+  "AntigravityMcpStartupError",
+  { message: Schema.String },
+) {}
+
+export const waitForAntigravityT3Tools = Effect.fn("waitForAntigravityT3Tools")(function* (
+  listed: Deferred.Deferred<ReadonlyArray<string>>,
+  worker: boolean,
+) {
+  const names = yield* Deferred.await(listed).pipe(Effect.timeoutOption("15 seconds"));
+  const required = worker ? [TOOL_SEARCH, TOOL_CALL] : [...PROXY_DIRECT_TOOLS];
+  const missing = required.filter((name) => !names.valueOrUndefined?.includes(name));
+  if (missing.length === 0) return;
+  const reason = Option.isNone(names) ? "timed out" : `did not return ${missing.join(", ")}`;
+  const detail = `Antigravity t3-code MCP tools/list ${reason}. Retry the turn to reconnect.`;
+  return yield* new EffectAcpErrors.AcpTransportError({
+    detail,
+    cause: new AntigravityMcpStartupError({ message: detail }),
+  });
+});
 
 // agy registers profile MCP tools asynchronously. The language server in this process knows
 // which servers have settled; the shared schema cache belongs to the whole profile.

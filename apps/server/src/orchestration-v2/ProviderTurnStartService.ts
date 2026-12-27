@@ -117,7 +117,7 @@ import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2M
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
-  knownProviderFailureMessage,
+  providerStartFailureMessage,
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -484,18 +484,6 @@ const RESUME_PROMPT = "Continue where you left off.";
 
 const START_GAVE_UP_MESSAGE =
   "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
-
-const startFailureMessage = (error: Error): string => {
-  const nestedCause = "cause" in error ? error.cause : undefined;
-  return (
-    knownProviderFailureMessage(error) ??
-    (nestedCause instanceof Error
-      ? nestedCause.message
-      : typeof nestedCause === "string"
-        ? nestedCause
-        : error.message)
-  );
-};
 
 export interface ProviderTurnStartServiceV2Shape {
   readonly start: (input: {
@@ -1284,7 +1272,7 @@ export const layer: Layer.Layer<
               title: failed.title,
               failure: makeProviderFailure({
                 cause: failed.error,
-                message: failed.message ?? startFailureMessage(failed.error),
+                message: failed.message ?? providerStartFailureMessage(failed.error),
                 class: "provider_error",
                 code: failed.code,
               }),
@@ -2618,7 +2606,7 @@ export const layer: Layer.Layer<
             });
             nativeForkFailure = makeProviderFailure({
               cause: forked.failure,
-              message: startFailureMessage(forked.failure),
+              message: providerStartFailureMessage(forked.failure),
               class: "provider_error",
             }).message;
             sourceProjection = {

@@ -18,6 +18,7 @@ import * as Layer from "effect/Layer";
 
 import {
   knownProviderFailureMessage,
+  providerStartFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
@@ -133,6 +134,24 @@ it("preserves actionable T3 errors wrapped by turn startup", () => {
       cause: Cause.fail({ _tag: "ProviderAdapterEventStreamError", cause: unanswered }),
     }).message,
     unanswered.message,
+  );
+});
+
+it("reports the innermost sanitized startup reason through session wrappers and Effect causes", () => {
+  const detail = "Antigravity profile managed file 'GEMINI.md' must not be a symlink.";
+  const open = new ProviderAdapter.ProviderAdapterOpenSessionError({
+    driver: ProviderDriverKind.make("antigravity"),
+    providerSessionId: ProviderSessionId.make("ps:private"),
+    cause: Cause.fail({ _tag: "AcpTransportError", detail, message: "ACP transport failed" }),
+  });
+  const wrapper = new Error("Failed to open", { cause: open });
+  assert.equal(providerStartFailureMessage(wrapper), detail);
+  assert.equal(makeProviderFailure({ cause: open }).message, detail);
+  const inner = new Error("Unable to connect: Bearer hidden token=private");
+  inner.cause = inner;
+  assert.equal(
+    providerStartFailureMessage(new Error("outer", { cause: inner })),
+    "Unable to connect: Bearer [REDACTED] token=[REDACTED]",
   );
 });
 

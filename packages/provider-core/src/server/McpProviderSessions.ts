@@ -11,6 +11,8 @@ import { stableStringify } from "@t3tools/shared/relaySigning";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import type * as Scope from "effect/Scope";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
@@ -110,10 +112,16 @@ export class McpProviderSessions extends Context.Service<
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
     readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly watchDirectMcpTools: (
+      threadId: ThreadId,
+      providerSessionId: string,
+      activation: string,
+    ) => Effect.Effect<Deferred.Deferred<ReadonlyArray<string>>, never, Scope.Scope>;
     /** Records that an MCP client connected directly and listed T3 tools for this provider session. */
     readonly recordDirectMcpToolsListed: (
       threadId: ThreadId,
       providerSessionId: string,
+      listing?: { readonly activation: string; readonly names: ReadonlyArray<string> },
     ) => Effect.Effect<void>;
     readonly hasDirectMcpToolsListed: (
       threadId: ThreadId,
@@ -310,6 +318,14 @@ interface ThreadStoreState {
 }
 
 const make = Effect.gen(function* () {
+  const listings = new Map<
+    string,
+    {
+      readonly threadId: ThreadId;
+      readonly providerSessionId: string;
+      readonly listed: Deferred.Deferred<ReadonlyArray<string>>;
+    }
+  >();
   const failures = yield* SubscriptionRef.make<ReadonlyArray<StartupFailure>>([]);
   // Settings shows one row per server; each thread still waiting on it keeps its own report here,
   // so one thread recovering or signing in leaves the row to the others.
@@ -477,9 +493,30 @@ const make = Effect.gen(function* () {
         approvalRequests: withoutThread(current.approvalRequests, threadId),
       }));
     }),
+    watchDirectMcpTools: Effect.fn("McpProviderSessions.watchDirectMcpTools")(
+      function* (threadId, providerSessionId, activation) {
+        const listed = yield* Deferred.make<ReadonlyArray<string>>();
+        yield* Effect.acquireRelease(
+          Effect.sync(() => listings.set(activation, { threadId, providerSessionId, listed })),
+          () => Effect.sync(() => listings.delete(activation)),
+        );
+        return listed;
+      },
+    ),
     recordDirectMcpToolsListed: Effect.fn("McpProviderSessions.recordDirectMcpToolsListed")(
-      function (threadId, providerSessionId) {
-        return Ref.update(store, (current) => {
+      function* (threadId, providerSessionId, listing) {
+        if (listing !== undefined) {
+          const pending = listings.get(listing.activation);
+          if (
+            pending?.threadId !== threadId ||
+            pending.providerSessionId !== providerSessionId ||
+            (yield* Ref.get(store)).sessions.get(threadId)?.providerSessionId !== providerSessionId
+          )
+            return;
+          yield* Deferred.succeed(pending.listed, listing.names);
+          if (listing.names.length === 0) return;
+        }
+        yield* Ref.update(store, (current) => {
           if (current.directMcpToolsListed.get(threadId) === providerSessionId) {
             return current;
           }

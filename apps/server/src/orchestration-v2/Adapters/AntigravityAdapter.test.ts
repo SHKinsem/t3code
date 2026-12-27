@@ -37,6 +37,10 @@ import {
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
   COORDINATOR_SESSION_PROMPT,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
+import {
+  makeProviderFailure,
+  providerStartFailureMessage,
+} from "@t3tools/provider-core/server/failure";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -100,6 +104,31 @@ const AGY_MODELS = [
   { modelId: "gemini-test-low", name: "Gemini Test Low" },
   { modelId: "gemini-test-high", name: "Gemini Test High" },
 ] as const;
+
+const coreMcpTools = [
+  "orchestrator_capabilities",
+  "delegate_task",
+  "task_status",
+  "tool_call",
+  "tool_search",
+];
+const listAgyTools = Effect.fnUntraced(function* (
+  sessions: McpProviderSessions.McpProviderSessions["Service"],
+  threadId: ThreadId,
+  servers: AcpSessionRuntime.AcpSessionActivationOptions,
+  names: ReadonlyArray<string> = coreMcpTools,
+) {
+  const session = yield* sessions.read(threadId);
+  const server = servers.httpMcpServers?.[0];
+  if (!session || !server || !("url" in server) || typeof server.url !== "string")
+    return assert.fail("missing t3-code");
+  const activation = new URL(server.url).searchParams.get("t3Activation");
+  if (!activation) return assert.fail("missing activation");
+  yield* sessions.recordDirectMcpToolsListed(threadId, session.providerSessionId, {
+    activation,
+    names,
+  });
+});
 
 const agyConfigOptions = (): ReadonlyArray<EffectAcpSchema.SessionConfigOption> => [
   {
@@ -1646,6 +1675,10 @@ describe("AntigravityAdapter html_render pages", () => {
         instanceId,
         threadId,
         runtime: {
+          onStart: (ctrl) =>
+            listAgyTools(mcpSessions, threadId, ctrl.attachedInput()).pipe(
+              Effect.as(agyStartResult()),
+            ),
           onPrompt: Effect.fn("htmlRender.onPrompt")(function* (_p, _o, ctrl) {
             const emitNorm = (update: EffectAcpSchema.SessionUpdate) =>
               ctrl.emitSessionUpdate(
@@ -4280,9 +4313,9 @@ describe("AntigravityAdapter forwarded child tool calls", () => {
 });
 
 describe("AntigravityAdapter Coordinator read-only enforcement", () => {
-  it.effect(
-    "binds the T3 context proxy before the first ordinary Coordinator prompt after session/resume",
-    () =>
+  it.effect.each(["new", "resume"] as const)(
+    "binds the T3 context proxy before the first ordinary Coordinator prompt after session/%s",
+    (method) =>
       Effect.gen(function* () {
         const sessions = yield* McpProviderSessions.McpProviderSessions;
         const instanceId = ProviderInstanceId.make("agy-resume");
@@ -4301,17 +4334,22 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
         const agy = yield* openAgyHarness({
           instanceId,
           threadId,
-          initialNativeThreadId: SESSION_ID,
+          ...(method === "resume" ? { initialNativeThreadId: SESSION_ID } : {}),
           runtimePolicy,
           agentVersion: "1.5.29",
           runtime: (_index, input) => {
-            assert.equal(input.resumeSessionId, SESSION_ID);
+            assert.equal(input.resumeSessionId, method === "resume" ? SESSION_ID : undefined);
             assert.deepEqual(input.eagerMcpServers, ["t3-code"]);
             assert.deepEqual(
               input.mcpServers?.map((server) => server.name),
               ["t3-code"],
             );
             return {
+              onStart: () =>
+                listAgyTools(sessions, threadId, input).pipe(
+                  Effect.tap(() => Effect.sync(() => ops.push("list"))),
+                  Effect.as(agyStartResult(SESSION_ID, { version: "1.5.29" })),
+                ),
               onCancel: () => Effect.sync(() => void ops.push("cancel")),
               onPrompt: (params, _opts, ctrl) =>
                 Effect.gen(function* () {
@@ -4346,7 +4384,7 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
             "completed",
           );
         }
-        assert.deepEqual(ops, ["cancel", "prompt", "prompt"]);
+        assert.deepEqual(ops, ["list", "cancel", "prompt", "prompt"]);
         assert.isTrue(
           agy.harness
             .turnItems()
@@ -4814,7 +4852,7 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
   );
 
   it.effect(
-    "keeps ACP fallback on Turn 1 when profileMcpNames filters t3-code, and falls back on Turn 2 when eager MCP is unconfirmed on agy >= 1.5.29",
+    "keeps fallback for profile-only MCP and rejects incomplete injected tool lists before prompting",
     () =>
       Effect.gen(function* () {
         const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -4846,7 +4884,11 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
               runtime: (_index, input) => {
                 input.onProfileMcpNames?.(opts.profileMcpNames);
                 return {
-                  sessionId: `agy-sess-${opts.id}`,
+                  onStart: () =>
+                    (opts.id === "filtered"
+                      ? Effect.void
+                      : listAgyTools(mcpSessions, threadId, input, ["tool_call"])
+                    ).pipe(Effect.as(agyStartResult(`agy-sess-${opts.id}`))),
                   onPrompt: (payload) => {
                     seenPrompts.push(promptText(payload));
                     return Effect.succeed(END_TURN);
@@ -4868,17 +4910,72 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
         assert.include(filteredPrompts[0], "ACP fallback:");
         assert.notInclude(filteredPrompts[1], "<t3_code_instructions>");
 
-        // Profile does not define "t3-code" -> Turn 1 optimistically omits fallback, and Turn 2
-        // recovers with ACP fallback when runtime never observes tools/list (e.g. Enterprise strip).
-        const unconfirmedPrompts = yield* runCase({
-          id: "unconfirmed",
-          profileMcpNames: ["other-mcp"],
+        const failure = yield* Effect.flip(
+          runCase({ id: "unconfirmed", profileMcpNames: ["other-mcp"] }),
+        );
+        assert.include(providerStartFailureMessage(failure), "tools/list did not return");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "requires a fresh list on handoff even if the old session lists again and the new ACP connection opens",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const instanceId = ProviderInstanceId.make("agy-handoff");
+        const threadId = ThreadId.make("thread-agy-handoff");
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("env-agy-handoff"),
+          threadId,
+          providerInstanceId: instanceId,
+          providerSessionId: "mcp-handoff",
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: false,
         });
-        assert.equal(unconfirmedPrompts.length, 2);
-        assert.include(unconfirmedPrompts[0], "<t3_code_instructions>");
-        assert.notInclude(unconfirmedPrompts[0], "ACP fallback:");
-        assert.include(unconfirmedPrompts[1], "<t3_code_instructions>");
-        assert.include(unconfirmedPrompts[1], "ACP fallback:");
+        const connected = yield* Deferred.make<void>();
+        const runtimePolicy = {
+          coordinatorReadOnly: true,
+          interactionMode: "default",
+          runtimeMode: "full-access",
+          cwd: "/workspace/project",
+        } as const;
+        let previous: AntigravityAdapterRuntimeInput;
+        const agy = yield* openAgyHarness({
+          instanceId,
+          threadId,
+          runtimePolicy,
+          agentVersion: "1.6.4",
+          runtime: (index, input) => ({
+            onStart: (ctrl) =>
+              Effect.gen(function* () {
+                if (index === 0) {
+                  previous = input;
+                  yield* listAgyTools(sessions, threadId, input);
+                  return agyStartResult();
+                }
+                yield* ctrl.mcpConnect({ serverId: "t3-code" });
+                yield* listAgyTools(sessions, threadId, previous);
+                yield* Deferred.succeed(connected, undefined);
+                return agyStartResult("handoff-new");
+              }),
+            onPrompt: () => Effect.die("unexpected prompt"),
+          }),
+        });
+        const opening = yield* agy.harness.session
+          .ensureThread({
+            threadId,
+            runtimePolicy,
+            modelSelection: agy.modelSelection,
+            existingProviderThread: agy.thread.currentProviderThread(),
+            forceNewNativeThread: true,
+          })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(connected);
+        yield* TestClock.adjust("16 seconds");
+        const failure = yield* Fiber.join(opening);
+        assert.include(providerStartFailureMessage(failure), "t3-code MCP tools/list timed out");
+        assert.isTrue(makeProviderFailure({ cause: failure }).retryable);
       }).pipe(Effect.provide(layerSession)),
   );
 

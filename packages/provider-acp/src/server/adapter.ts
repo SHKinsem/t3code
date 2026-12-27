@@ -331,6 +331,9 @@ const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
 ]);
 
 export interface AcpAdapterRuntimeInput {
+  readonly watchDirectMcpTools?: (
+    activation: string,
+  ) => Effect.Effect<Deferred.Deferred<ReadonlyArray<string>>, never, Scope.Scope>;
   readonly cwd: string;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly extraRoots?: ReadonlyArray<string>;
@@ -629,12 +632,16 @@ export interface AcpAdapterFlavor {
   readonly modelOptionArrivesLate?: boolean;
   /** Reopen a session with `session/resume` when the agent offers both it and `session/load`. */
   readonly preferResumeSession?: boolean;
+  readonly freshRuntimeForMcp?: boolean;
   /** How long an idle session stays open before T3 releases the agent process. */
   readonly idleTimeoutMs?: number;
   /**
    * Clear auto-resumed work that started before client MCP servers attached, unless
    * a detached subagent is still working.
    */
+  readonly cancelNewSessionBeforePrompt?: (
+    turn: ProviderAdapter.ProviderAdapterTurnInput,
+  ) => boolean;
   readonly cancelResumedSessionBeforePrompt?: (
     turn: ProviderAdapter.ProviderAdapterTurnInput,
   ) => boolean;
@@ -944,16 +951,6 @@ export interface AcpAdapterFlavor {
     initializeResult: EffectAcpSchema.InitializeResponse,
     runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
   ) => boolean;
-  /**
-   * True when this ACP session is expected to load T3 MCP tools eagerly on the initial turn (e.g.
-   * `eagerMcpServers`), allowing the initial turn to omit the terminal `acp-mcp-call` fallback
-   * instructions. Later turns always verify against live `tools/list` / `mcp/connect` observation
-   * so stripped or failed MCP connections automatically fall back.
-   */
-  readonly sessionHasDirectMcp?: (
-    initializeResult: EffectAcpSchema.InitializeResponse,
-    sessionId?: string,
-  ) => boolean;
 }
 
 /**
@@ -1220,6 +1217,10 @@ function negotiatedCapabilities(
 }
 
 interface AcpMcpContext {
+  readonly session?: Pick<
+    McpProviderSession.McpProviderSessionConfig,
+    "threadId" | "providerSessionId"
+  >;
   readonly servers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -1367,6 +1368,7 @@ export function acpMcpContext(
   ];
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
+    session: { threadId: session.threadId, providerSessionId: session.providerSessionId },
     servers: [
       {
         name: "t3-code",
@@ -3162,8 +3164,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             : flavor.extractSubagentUpdate?.(tool);
         let turnAttached = yield* Deferred.make<boolean>();
         const activeSessionId = yield* Ref.make<string | null>(null);
-        // Tracks a session reopened via `session/resume` until its first non-continuation prompt.
-        const resumedSessionAwaitingFirstPrompt = yield* Ref.make<string | null>(null);
+        // Only the first non-continuation prompt may clear work started during activation.
+        const sessionAwaitingFirstPrompt = yield* Ref.make<{ id: string; resumed: boolean } | null>(
+          null,
+        );
         // Reported through hasPendingBackgroundWorkForThread so the run keeps ingesting their replies.
         const trailingTranscriptDrains = new Set<ActiveAcpSubagent>();
         // Outliving subagents (e.g. swarm workers) that parked at idle and may wake in a later turn.
@@ -4162,11 +4166,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           runtimeGeneration: number,
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
+          bridge: AcpMcpOverAcpBridge | undefined,
           resumeSessionId?: string,
           onTermination: AcpAdapterRuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
         ): AcpAdapterRuntimeInput => {
+          const session = mcpContext.session;
           return {
+            ...(session === undefined
+              ? {}
+              : {
+                  watchDirectMcpTools: (activation: string) => {
+                    bridge?.setActivation(activation);
+                    return mcpSessions.watchDirectMcpTools(
+                      session.threadId,
+                      session.providerSessionId,
+                      activation,
+                    );
+                  },
+                }),
             cwd: latestRuntimePolicy.cwd ?? process.cwd(),
             runtimePolicy: latestRuntimePolicy,
             ...(latestRuntimePolicy.workspace === undefined
@@ -9555,25 +9573,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }),
           );
           yield* targetRuntime.handleMcpConnect((request) =>
-            mcpBridge.connect(request).pipe(
-              Effect.tap(() => {
-                if (runtimeThreadId === null || request.serverId !== "t3-code") return Effect.void;
-                const threadId = runtimeThreadId;
-                return mcpSessions
-                  .read(threadId)
-                  .pipe(
-                    Effect.flatMap((session) =>
-                      session === undefined
-                        ? Effect.void
-                        : mcpSessions.recordDirectMcpToolsListed(
-                            threadId,
-                            session.providerSessionId,
-                          ),
-                    ),
-                  );
-              }),
-              mapMcpBridgeError,
-            ),
+            mcpBridge.connect(request).pipe(mapMcpBridgeError),
           );
           yield* targetRuntime.handleMcpMessage((request) =>
             mcpBridge.message(request).pipe(mapMcpBridgeError),
@@ -10159,7 +10159,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const nextCoordinatorReadOnly = latestRuntimePolicy.coordinatorReadOnly === true;
           runtime = yield* flavor
             .makeRuntime(
-              makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
+              makeRuntimeInput(
+                runtimeGeneration,
+                openAgentRequests,
+                mcpContext,
+                runtimeMcpBridge,
+                resumeSessionId,
+              ),
             )
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
@@ -10190,7 +10196,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
         });
 
-        const startReplacementAcpRuntime = Effect.fnUntraced(function* (threadId: ThreadId | null) {
+        const startReplacementAcpRuntime = Effect.fnUntraced(function* (
+          threadId: ThreadId | null,
+          resumeSessionId?: string,
+        ) {
           const previousScope = runtimeScope;
           const previousGeneration = yield* Ref.get(runtimeCallbackGeneration);
           yield* runtimeCallbackPermit.withPermit(awaitAdmittedNativeResponses);
@@ -10238,7 +10247,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   replacementGeneration,
                   replacementAgentRequests,
                   mcpContext,
-                  undefined,
+                  replacementMcpBridge,
+                  resumeSessionId,
                   handleCandidateTermination,
                 ),
               )
@@ -10366,7 +10376,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(runtimeRestartRequired, false);
             yield* reportStartupPhase(undefined);
             yield* Ref.set(activeSessionId, candidate.sessionId);
-            yield* Ref.set(resumedSessionAwaitingFirstPrompt, null);
+            yield* Ref.set(sessionAwaitingFirstPrompt, { id: candidate.sessionId, resumed: false });
             yield* setActiveSessionSetup(candidate);
             yield* Ref.set(activeSelection, null);
             yield* Ref.set(activeInteractionMode, null);
@@ -10401,10 +10411,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           },
         );
 
-        // A new process is only needed when this one is gone or belongs to another thread:
-        // replacing it ends the agent's terminals, and with them any dev server it started.
+        // Prefer reuse when possible: replacing the process ends the agent's terminals.
+        const needsFreshMcpRuntime = () =>
+          flavor.freshRuntimeForMcp && runtimeMcpBridge !== undefined;
         const startFreshSession = Effect.fnUntraced(function* (threadId: ThreadId | null) {
-          if (threadId !== runtimeThreadId || (yield* Ref.get(runtimeRestartRequired))) {
+          if (
+            needsFreshMcpRuntime() ||
+            threadId !== runtimeThreadId ||
+            (yield* Ref.get(runtimeRestartRequired))
+          ) {
             return yield* startReplacementAcpRuntime(threadId);
           }
           const started = yield* runtime.newSession(
@@ -10444,17 +10459,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           started = yield* startAcpRuntime(input.threadId);
         }
         yield* Ref.set(activeSessionId, started.sessionId);
-        yield* Ref.set(
-          resumedSessionAwaitingFirstPrompt,
-          Result.isSuccess(initialStart) &&
+        yield* Ref.set(sessionAwaitingFirstPrompt, {
+          id: started.sessionId,
+          resumed:
+            Result.isSuccess(initialStart) &&
             input.initialNativeThreadId !== undefined &&
             started.sessionId === input.initialNativeThreadId &&
             started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null &&
             (flavor.preferResumeSession === true ||
-              started.initializeResult.agentCapabilities?.loadSession !== true)
-            ? started.sessionId
-            : null,
-        );
+              started.initializeResult.agentCapabilities?.loadSession !== true),
+        });
         yield* Ref.set(loadingSessionId, null);
         yield* setActiveSessionSetup(started);
         rememberTerminalEnvironment(
@@ -10503,13 +10517,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* reportStartupPhase("resume");
             const usedResume =
               canResumeSession && (flavor.preferResumeSession === true || !canLoadSession);
-            const activatedSession = usedResume
-              ? yield* runtime.resumeSession(sessionId, activationOptions)
-              : yield* runtime.loadSession(sessionId, activationOptions);
-            yield* Ref.set(
-              resumedSessionAwaitingFirstPrompt,
-              usedResume ? activatedSession.sessionId : null,
-            );
+            const activatedSession =
+              needsFreshMcpRuntime() && (yield* Ref.get(activeSessionId)) !== null
+                ? yield* startReplacementAcpRuntime(threadId, sessionId)
+                : usedResume
+                  ? yield* runtime.resumeSession(sessionId, activationOptions)
+                  : yield* runtime.loadSession(sessionId, activationOptions);
+            yield* Ref.set(sessionAwaitingFirstPrompt, {
+              id: activatedSession.sessionId,
+              resumed: usedResume,
+            });
             return activatedSession;
           }).pipe(
             Effect.onError(() => Ref.set(loadingSessionId, null)),
@@ -12072,21 +12089,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
           const compactionEpoch = (yield* Ref.get(compactionEpochBySessionId)).get(sessionId) ?? 0;
-          const directMcpObserved =
+          const directMcpConnected =
             mcpSession !== undefined &&
             (yield* mcpSessions.hasDirectMcpToolsListed(
               turnInput.threadId,
               mcpSession.providerSessionId,
             ));
-          // Optimistically skip ACP fallback only on the initial instruction delivery. Later turns
-          // require live direct MCP observation so Enterprise policy stripping or startup failures
-          // automatically fall back to `acp-mcp-call` on Turn 2.
-          const directMcpConnected =
-            mcpSession !== undefined &&
-            (directMcpObserved ||
-              (previousInstructionState === undefined &&
-                sessionSetup !== null &&
-                flavor.sessionHasDirectMcp?.(sessionSetup.initializeResult, sessionId) === true));
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
@@ -12207,7 +12215,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           );
           yield* Ref.set(runtimeRestartRequired, false);
           yield* Ref.set(activeSessionId, null);
-          yield* Ref.set(resumedSessionAwaitingFirstPrompt, null);
+          yield* Ref.set(sessionAwaitingFirstPrompt, null);
           yield* Ref.set(activeSessionSetup, null);
           yield* resetPublishedCatalogKey;
           yield* Ref.set(activeSelection, null);
@@ -12763,12 +12771,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? null
               : yield* resolvePromptParts(turnInput, requestedSessionId);
             if (!isContinuationTurn) {
-              const freshlyResumed = yield* Ref.modify(
-                resumedSessionAwaitingFirstPrompt,
-                (sessionId) =>
-                  sessionId === requestedSessionId ? [true, null] : [false, sessionId],
+              const activation = yield* Ref.modify(sessionAwaitingFirstPrompt, (pending) =>
+                pending?.id === requestedSessionId ? [pending, null] : [null, pending],
               );
-              if (freshlyResumed && flavor.cancelResumedSessionBeforePrompt?.(turnInput) === true) {
+              if (
+                activation &&
+                (activation.resumed
+                  ? flavor.cancelResumedSessionBeforePrompt
+                  : flavor.cancelNewSessionBeforePrompt)?.(turnInput) === true
+              ) {
                 const detachedSubagents =
                   flavor.outlivingSubagentsAtWork === undefined
                     ? []

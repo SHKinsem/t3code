@@ -612,9 +612,9 @@ export const verifyManagedDirectoryPath = Effect.fn("verifyManagedDirectoryPath"
 );
 
 /**
- * Validates a leaf file inside an already-verified managed directory. Rejects shared hard links
- * (`nlink > 1`), directories, non-regular files, and escaping realPaths; optionally unlinks a
- * confirmed leaf file symlink when migrating legacy managed links.
+ * Only regular files within the verified parent are accepted. Shared links are rejected
+ * unless the caller will replace a user configuration mirror. Legacy symlink migration
+ * must explicitly opt in to unlinking a confirmed file symlink.
  */
 export const verifyManagedLeafFile = Effect.fnUntraced(function* (input: {
   readonly fs: FileSystem.FileSystem;
@@ -623,8 +623,12 @@ export const verifyManagedLeafFile = Effect.fnUntraced(function* (input: {
   readonly filePath: string;
   readonly parentRealPath: string;
   readonly unlinkConfirmedFileSymlink: boolean;
+  readonly replaceSharedMirror?: boolean;
   readonly label?: string;
-}): Effect.fn.Return<"missing" | "file" | "unlinked-symlink", AcpErrors.AcpTransportError> {
+}): Effect.fn.Return<
+  "missing" | "file" | "shared-mirror" | "unlinked-symlink",
+  AcpErrors.AcpTransportError
+> {
   const { fs, path, platform, filePath, parentRealPath } = input;
   const label = input.label ?? "Antigravity profile";
   const fileName = path.basename(filePath);
@@ -650,11 +654,6 @@ export const verifyManagedLeafFile = Effect.fnUntraced(function* (input: {
     return yield* authSupportError(`${label} managed file '${fileName}' is not a regular file.`);
   }
   if (entry._tag === "File") {
-    if (entry.nlink !== undefined && entry.nlink > 1n) {
-      return yield* authSupportError(
-        `${label} managed file '${fileName}' must not be a shared hard link.`,
-      );
-    }
     const realFile = yield* fs
       .realPath(filePath)
       .pipe(
@@ -669,6 +668,12 @@ export const verifyManagedLeafFile = Effect.fnUntraced(function* (input: {
     ) {
       return yield* authSupportError(
         `${label} file '${fileName}' resolves outside the managed profile.`,
+      );
+    }
+    if (entry.nlink !== undefined && entry.nlink > 1n) {
+      if (input.replaceSharedMirror) return "shared-mirror" as const;
+      return yield* authSupportError(
+        `${label} managed file '${fileName}' must not be a shared hard link.`,
       );
     }
     return "file" as const;
@@ -717,19 +722,21 @@ export const writeManagedFileAtomically = Effect.fn("writeManagedFileAtomically"
     readonly parentRealPath: string;
     readonly contents: string;
     readonly mode?: number;
+    readonly replaceSharedMirror?: boolean;
     readonly label?: string;
   }): Effect.fn.Return<void, PlatformError.PlatformError | AcpErrors.AcpTransportError> {
     const { fs, path, platform, filePath, parentRealPath } = input;
     const label = input.label ?? "Antigravity profile";
     const targetDirectory = path.dirname(filePath);
 
-    yield* verifyManagedLeafFile({
+    const initial = yield* verifyManagedLeafFile({
       fs,
       path,
       platform,
       filePath,
       parentRealPath,
       unlinkConfirmedFileSymlink: false,
+      replaceSharedMirror: input.replaceSharedMirror === true,
       label,
     });
 
@@ -758,7 +765,7 @@ export const writeManagedFileAtomically = Effect.fn("writeManagedFileAtomically"
         const tempPath = path.join(tempDirectory, "contents.tmp");
         yield* Effect.scoped(
           Effect.gen(function* () {
-            const file = yield* fs.open(tempPath, { flag: "w" });
+            const file = yield* fs.open(tempPath, { flag: "wx" });
             yield* file.writeAll(new TextEncoder().encode(input.contents));
             if (targetMode !== undefined) {
               yield* fs.chmod(tempPath, targetMode);
@@ -768,15 +775,22 @@ export const writeManagedFileAtomically = Effect.fn("writeManagedFileAtomically"
         );
 
         // Re-verify immediately before rename so symlinks, hard links, or parent swaps fail closed.
-        yield* verifyManagedLeafFile({
+        const current = yield* verifyManagedLeafFile({
           fs,
           path,
           platform,
           filePath,
           parentRealPath,
           unlinkConfirmedFileSymlink: false,
+          replaceSharedMirror: initial === "shared-mirror",
           label,
         });
+        if (initial === "shared-mirror") {
+          if (current !== "shared-mirror") {
+            return yield* authSupportError(`${label} mirror changed during replacement.`);
+          }
+          yield* fs.remove(filePath);
+        }
 
         if (platform !== "win32") {
           yield* fs.rename(tempPath, filePath);
@@ -816,6 +830,14 @@ export const writeManagedFileAtomically = Effect.fn("writeManagedFileAtomically"
         return yield* lockError;
       }),
     );
+    if (initial === "shared-mirror") {
+      yield* Effect.logInfo(
+        "Detached shared Antigravity profile hard link and installed an independent copy.",
+        {
+          fileName: path.basename(filePath),
+        },
+      );
+    }
   },
 );
 
@@ -1051,6 +1073,35 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
   },
 );
 
+// A missing global rule can leave the managed hard link as the only local copy.
+// Preserve it as a profile edit, without recording it in the global copy manifest.
+const detachSharedMirror = Effect.fnUntraced(
+  function* (input: {
+    readonly fs: FileSystem.FileSystem;
+    readonly path: Path.Path;
+    readonly platform: NodeJS.Platform;
+    readonly filePath: string;
+    readonly parentRealPath: string;
+    readonly sourcePath: string;
+  }) {
+    const { fs, filePath, sourcePath } = input;
+    const mirror = { ...input, replaceSharedMirror: true };
+    const kind = yield* verifyManagedLeafFile({ ...mirror, unlinkConfirmedFileSymlink: false });
+    if (kind !== "shared-mirror")
+      return yield* authSupportError("Antigravity mirror changed during replacement.");
+    const source = yield* fs
+      .readFileString(sourcePath)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+    const contents = source ?? (yield* fs.readFileString(filePath));
+    yield* writeManagedFileAtomically({ ...mirror, contents, mode: 0o600 });
+    return source;
+  },
+  Effect.catchTags({
+    PlatformError: (cause) =>
+      authSupportError("Could not replace shared Antigravity profile mirror.", cause),
+  }),
+);
+
 /** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
@@ -1130,6 +1181,23 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
       const retireMcpLink =
         input.excludeUserMcpConfig === true &&
         link === path.join(input.profileDirectory, "config", "mcp_config.json");
+      if (type === "file" && !retireMcpLink) {
+        const entry = yield* inspectManagedPathEntry(fs, link);
+        if (entry._tag === "File" && (entry.nlink ?? 1n) > 1n) {
+          yield* detachSharedMirror({
+            fs,
+            path,
+            platform: input.platform,
+            filePath: link,
+            sourcePath: target,
+            parentRealPath: path.join(
+              input.profileRealPath,
+              path.relative(input.profileDirectory, parentDir),
+            ),
+          });
+          return;
+        }
+      }
       if (retireSkillLink || retireMcpLink || !(yield* fs.exists(target))) {
         // We create absolute links. Normalizing a custom link can collapse ".." across a symlink.
         const previous = yield* fs.readLink(link).pipe(Effect.option);
@@ -1267,6 +1335,19 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
           return;
         }
         if (linkEntry._tag === "File" && verifiedParent !== undefined) {
+          if ((linkEntry.nlink ?? 1n) > 1n) {
+            const source = yield* detachSharedMirror({
+              fs,
+              path,
+              platform: input.platform,
+              filePath: link,
+              sourcePath: target,
+              parentRealPath: verifiedParent.realPath,
+            });
+            if (source === undefined) delete copies[key];
+            else copies[key] = source;
+            return;
+          }
           yield* verifyManagedLeafFile({
             fs,
             path,

@@ -786,8 +786,28 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     }),
   );
 
+  it.effect.each(["win32", "linux"] as const)(
+    "detaches a shared rule without a global source on %s",
+    (platform) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const profileDirectory = path.join(root, "profile");
+        const external = path.join(root, "external-rule");
+        const mirror = path.join(profileDirectory, "GEMINI.md");
+        yield* fs.makeDirectory(profileDirectory);
+        yield* fs.writeFileString(external, "local rules");
+        yield* fs.link(external, mirror);
+        yield* prepareAntigravityProfile({ profileDirectory, userHome: root, platform });
+        expect((yield* fs.lstat(mirror)).nlink.valueOrUndefined).toBe(1n);
+        expect(yield* fs.readFileString(mirror)).toBe("local rules");
+        expect(yield* fs.readFileString(external)).toBe("local rules");
+      }),
+  );
+
   it.effect(
-    "fails closed when settings.json, .t3-rule-copies.json, or Windows copied rule files are shared hard links (nlink > 1) or symlinked/redirected without modifying host files",
+    "detaches Windows rule mirrors but rejects shared settings, manifests and redirected paths",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -829,17 +849,27 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
 
         // Case 3: Windows copied AGENTS.md is a shared hard link (nlink > 1) to a host file
         const hostAgents = path.join(root, "host-agents.md");
-        yield* fs.writeFileString(hostAgents, "");
+        yield* fs.writeFileString(hostAgents, "untouched");
         const profile3 = path.join(root, "profile-agents-hardlink");
         yield* fs.makeDirectory(profile3, { recursive: true });
         yield* fs.link(hostAgents, path.join(profile3, "AGENTS.md"));
-        const err3 = yield* prepareAntigravityProfile({
+        const source = path.join(userHome, ".gemini", "GEMINI.md");
+        const mirror = path.join(profile3, "GEMINI.md");
+        yield* fs.writeFileString(source, "global rules");
+        yield* fs.link(source, path.join(root, "external-rules"));
+        yield* fs.link(source, mirror);
+        yield* prepareAntigravityProfile({
           profileDirectory: profile3,
           userHome,
           platform: "win32",
-        }).pipe(Effect.flip);
-        expect(err3._tag).toBe("AcpTransportError");
-        expect(yield* fs.readFileString(hostAgents)).toBe("");
+        });
+        expect(yield* fs.readFileString(hostAgents)).toBe("untouched");
+        expect(yield* fs.readFileString(path.join(profile3, "AGENTS.md"))).toBe("global agents");
+        expect(yield* fs.readFileString(mirror)).toBe("global rules");
+        expect((yield* fs.lstat(mirror)).nlink.valueOrUndefined).toBe(1n);
+        expect((yield* fs.lstat(source)).nlink.valueOrUndefined).toBe(2n);
+        yield* fs.writeFileString(mirror, "local edit");
+        expect(yield* fs.readFileString(source)).toBe("global rules");
 
         // Case 4: Redirected antigravity-acp directory fails closed without writing settings.json
         const hostAcpDir = path.join(root, "host-acp");

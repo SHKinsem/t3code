@@ -42,12 +42,12 @@ import {
   antigravityPermissionMode,
   antigravityRuntimeModeForSessionMode,
   antigravitySteersWithPrompt,
-  antigravitySupportsEagerMcp,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
   legacyAntigravityFamily,
   type AntigravityAcpRuntimeInput,
   waitForAntigravityProfileMcpServers,
+  waitForAntigravityT3Tools,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
 import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
@@ -173,7 +173,7 @@ export interface AntigravityAdapterOptions {
   readonly profileDirectory?: string;
   /** Sign-in method: Gemini Enterprise (`oauth-business`) can strip native MCP servers. */
   readonly authMethod?: AntigravityAuthMethod;
-  /** Optional pre-resolved profile MCP server names; `"t3-code"` disables optimistic eager MCP. */
+  /** Optional pre-resolved profile MCP server names; `"t3-code"` excludes the injected server. */
   readonly profileMcpNames?: ReadonlyArray<string>;
 }
 
@@ -227,7 +227,6 @@ export function makeAntigravityAcpAdapterFlavor(
     string,
     { readonly logPath: string; readonly runId: string }
   >();
-  const sessionExcludesT3CodeMcp = new Set<string>();
   const profileDirectoryForSession = (sessionId: string): string =>
     sessionProfileDirectories.get(sessionId) ?? profileDirectory!;
   const antigravityClientFileRoots = (
@@ -288,11 +287,6 @@ export function makeAntigravityAcpAdapterFlavor(
         } else {
           sessionDenialLogTargets.delete(sessionId);
         }
-        if (excludesT3CodeMcp) {
-          sessionExcludesT3CodeMcp.add(sessionId);
-        } else {
-          sessionExcludesT3CodeMcp.delete(sessionId);
-        }
       };
       if (input.resumeSessionId !== undefined) {
         recordSessionProfileDirectory(input.resumeSessionId);
@@ -311,11 +305,70 @@ export function makeAntigravityAcpAdapterFlavor(
         : PULL_REQUEST_LINKING_INSTRUCTIONS;
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
+      const prepareActivation = Effect.fnUntraced(function* <
+        T extends AcpSessionRuntime.AcpSessionActivationOptions,
+      >(servers: T) {
+        const http = servers.httpMcpServers?.find((server) => server.name === "t3-code");
+        const watch = input.watchDirectMcpTools;
+        if (
+          watch === undefined ||
+          http === undefined ||
+          !("url" in http) ||
+          typeof http.url !== "string"
+        ) {
+          return { servers, observe: undefined };
+        }
+        const activation = yield* options.random.uuidV4();
+        const url = new URL(http.url);
+        url.searchParams.set("t3Activation", activation);
+        const endpoint = url.toString();
+        return {
+          servers: {
+            ...servers,
+            httpMcpServers: (servers.httpMcpServers ?? []).map((server) =>
+              server === http ? { ...http, url: endpoint } : server,
+            ),
+            mcpServers: (servers.mcpServers ?? []).map((server) =>
+              server.name === "t3-code" && !("type" in server)
+                ? {
+                    ...server,
+                    env: (server.env ?? []).map((entry) =>
+                      entry.name === "T3_ACP_MCP_ENDPOINT" ? { ...entry, value: endpoint } : entry,
+                    ),
+                  }
+                : server,
+            ),
+          },
+          observe: () => watch(activation),
+        };
+      });
+      const initial = yield* prepareActivation(input);
+      const activate = Effect.fnUntraced(function* (
+        activation: Pick<typeof initial, "observe">,
+        start: ReturnType<AcpSessionRuntime.AcpSessionRuntime["Service"]["start"]>,
+      ) {
+        const listed = excludesT3CodeMcp
+          ? undefined
+          : yield* activation.observe?.() ?? Effect.undefined;
+        const started = yield* start;
+        if (listed !== undefined) yield* waitForAntigravityT3Tools(listed, worker);
+        recordSessionProfileDirectory(started.sessionId);
+        return started;
+      }, Effect.scoped);
+      const reactivate = Effect.fnUntraced(function* (
+        servers: AcpSessionRuntime.AcpSessionActivationOptions | undefined,
+        start: (
+          servers: AcpSessionRuntime.AcpSessionActivationOptions,
+        ) => ReturnType<AcpSessionRuntime.AcpSessionRuntime["Service"]["start"]>,
+      ) {
+        const activation = yield* prepareActivation(servers ?? input);
+        return yield* activate(activation, start(activation.servers));
+      });
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
-            ...input,
+            ...initial.servers,
             ...(runtimeProcessEnvironment === undefined
               ? {}
               : { processEnvironment: runtimeProcessEnvironment }),
@@ -493,10 +546,9 @@ export function makeAntigravityAcpAdapterFlavor(
                 errorMessage: "The Antigravity session belongs to another workspace.",
               });
             }
-            return yield* runtime.start();
+            return yield* activate(initial, runtime.start());
           },
           Effect.tap((started) => {
-            recordSessionProfileDirectory(started.sessionId);
             return (
               options.onSessionStarted?.(started, input.cwd, {
                 resumed:
@@ -506,38 +558,12 @@ export function makeAntigravityAcpAdapterFlavor(
             );
           }),
         ),
-        newSession: (...args) =>
-          runtime
-            .newSession(...args)
-            .pipe(
-              Effect.tap((started) =>
-                Effect.sync(() => recordSessionProfileDirectory(started.sessionId)),
-              ),
-            ),
-        loadSession: (...args) =>
-          runtime
-            .loadSession(...args)
-            .pipe(
-              Effect.tap((started) =>
-                Effect.sync(() => recordSessionProfileDirectory(started.sessionId)),
-              ),
-            ),
-        resumeSession: (...args) =>
-          runtime
-            .resumeSession(...args)
-            .pipe(
-              Effect.tap((started) =>
-                Effect.sync(() => recordSessionProfileDirectory(started.sessionId)),
-              ),
-            ),
-        forkSession: (...args) =>
-          runtime
-            .forkSession(...args)
-            .pipe(
-              Effect.tap((started) =>
-                Effect.sync(() => recordSessionProfileDirectory(started.sessionId)),
-              ),
-            ),
+        newSession: (servers) => reactivate(servers, runtime.newSession),
+        loadSession: (id, servers) => reactivate(servers, (next) => runtime.loadSession(id, next)),
+        resumeSession: (id, servers) =>
+          reactivate(servers, (next) => runtime.resumeSession(id, next)),
+        forkSession: (id, servers, meta) =>
+          reactivate(servers, (next) => runtime.forkSession(id, next, meta)),
       } satisfies typeof runtime;
     },
     Effect.mapError((cause): EffectAcpErrors.AcpError =>
@@ -559,13 +585,6 @@ export function makeAntigravityAcpAdapterFlavor(
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     sessionCarriesCoordinatorPrompt: (initializeResult, policy) =>
       policy.coordinatorReadOnly === true && antigravityAppendsSystemPrompt(initializeResult),
-    // Turn-1 optimistic gate only; Turn 2+ relies on live MCP observation.
-    // Disabled when `oauth-business` or profile-defined `"t3-code"` filters T3 MCP.
-    sessionHasDirectMcp: (initializeResult, sessionId) =>
-      options.authMethod !== "oauth-business" &&
-      options.profileMcpNames?.includes("t3-code") !== true &&
-      (sessionId === undefined || !sessionExcludesT3CodeMcp.has(sessionId)) &&
-      antigravitySupportsEagerMcp(initializeResult),
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
       buildAntigravityPrompt({
@@ -580,9 +599,13 @@ export function makeAntigravityAcpAdapterFlavor(
       ),
     // Loading history replays tool calls; resume avoids replay.
     preferResumeSession: true,
+    // agy reuses an unchanged server without listing it again and renames a changed one
+    // to t3-code_<hash>, which no longer matches the Coordinator permission boundary.
+    freshRuntimeForMcp: true,
     idleTimeoutMs: ANTIGRAVITY_SESSION_IDLE_TIMEOUT_MS,
     // agy can start work before session/resume attaches MCP. A Coordinator prompt sent
     // into that work becomes a steer with the old frozen toolbox, even on a normal wake.
+    cancelNewSessionBeforePrompt: (turn) => turn.runtimePolicy.coordinatorReadOnly === true,
     cancelResumedSessionBeforePrompt: (turn) =>
       turn.restartContinuationOfRunId !== undefined ||
       turn.runtimePolicy.coordinatorReadOnly === true,

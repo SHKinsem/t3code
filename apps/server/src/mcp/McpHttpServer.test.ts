@@ -1278,6 +1278,7 @@ it.effect("gives outside clients an upload URL on the origin their request reach
             Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
         ),
+        Layer.provide(makeLayerMcpSupport("t3-mcp-upload-")),
       );
       yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
         Layer.build,
@@ -2282,9 +2283,9 @@ it.effect("records direct MCP tool listing only on tools/list, not on tools/call
           });
           const sessionId = init.headers["mcp-session-id"] ?? "";
           yield* init.text;
-          return (method: string, params: object) =>
+          return (method: string, params: object, path = "/mcp") =>
             httpClient
-              .post("/mcp", {
+              .post(path, {
                 headers: { ...headers, "mcp-session-id": sessionId },
                 body: HttpBody.text(
                   JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
@@ -2313,7 +2314,12 @@ it.effect("records direct MCP tool listing only on tools/list, not on tools/call
           directCred.config.providerSessionId,
         ),
       ).toBe(false);
-      yield* directRpc("tools/list", {});
+      const { threadId, providerSessionId } = directCred.config;
+      const listed = yield* mcpSessions.watchDirectMcpTools(threadId, providerSessionId, "current");
+      yield* directRpc("tools/list", {}, "/mcp?t3Activation=previous");
+      expect(yield* Deferred.isDone(listed)).toBe(false);
+      yield* directRpc("tools/list", {}, "/mcp?t3Activation=current");
+      expect(yield* Deferred.await(listed)).toEqual(["delegate_task"]);
       expect(
         yield* mcpSessions.hasDirectMcpToolsListed(
           directCred.config.threadId,

@@ -117,18 +117,23 @@ export const PROVIDER_PROCESS_EXIT_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Walks a cause chain for curated text without reading arbitrary provider
- * defect text. `known` is the message of a domain error T3 raised itself;
+ * Walks a cause chain for curated text. Only startup failures fall back to
+ * the innermost redacted diagnostic. `known` takes precedence over wrapper text;
  * `category` is the generic message of the innermost provider wrapper seen.
  */
-function curatedCauseMessages(cause: unknown): {
+function curatedCauseMessages(
+  cause: unknown,
+  starting = false,
+): {
   readonly known: string | undefined;
   readonly category: string | undefined;
   readonly processExited?: true;
+  readonly retryable?: true;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
   let reason: string | undefined;
+  let detail: string | undefined;
   const categoryMessage = () => {
     if (category === undefined) return undefined;
     return reason
@@ -142,8 +147,28 @@ function curatedCauseMessages(cause: unknown): {
         cause = Cause.squash(cause);
         continue;
       }
-      if (typeof cause !== "object") break;
+      if (typeof cause !== "object") {
+        if (starting && typeof cause === "string" && cause.trim()) detail = cause;
+        break;
+      }
       const tag = (cause as Record<string, unknown>)._tag;
+      if (tag === "ProviderSessionOpenError" || tag === "ProviderAdapterOpenSessionError") {
+        starting = true;
+      } else if (starting) {
+        // Agent RPC errors and command output have dedicated safe translations below.
+        if (
+          tag === "AcpRequestError" ||
+          tag === "CodexAppServerRequestError" ||
+          tag === "CommandExecutionError"
+        ) {
+          starting = false;
+        } else {
+          const text =
+            (tag === "AcpTransportError" ? stringField(cause, "detail") : undefined) ??
+            stringField(cause, "message");
+          if (text?.trim()) detail = text;
+        }
+      }
       switch (tag) {
         case "ContextHandoffBudgetError":
           return { known: new ContextHandoffBudgetError().message, category: categoryMessage() };
@@ -151,6 +176,12 @@ function curatedCauseMessages(cause: unknown): {
           return {
             known: new ContextHandoffBackgroundWorkError().message,
             category: categoryMessage(),
+          };
+        case "AntigravityMcpStartupError":
+          return {
+            known: stringField(cause, "message"),
+            category: categoryMessage(),
+            retryable: true,
           };
         case "AcpModelSelectionError":
         case "ClaudeBackgroundWorkBlocksQueryReplacementError":
@@ -261,7 +292,11 @@ function curatedCauseMessages(cause: unknown): {
       break;
     }
   }
-  return { known: undefined, category: categoryMessage() };
+  return {
+    known:
+      detail === undefined ? undefined : boundedText(detail, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH),
+    category: categoryMessage(),
+  };
 }
 
 // Only the structured status; stderr and the spawner cause can carry provider output.
@@ -282,7 +317,15 @@ export function knownProviderFailureMessage(cause: unknown): string | undefined 
   return curatedCauseMessages(cause).known;
 }
 
-function stringField(value: unknown, key: "message" | "code"): string | undefined {
+export function providerStartFailureMessage(error: Error): string {
+  const messages = curatedCauseMessages(error, true);
+  return boundedText(
+    messages.known ?? messages.category ?? error.message,
+    MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
+  );
+}
+
+function stringField(value: unknown, key: "message" | "code" | "detail"): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   try {
     const candidate = (value as Record<string, unknown>)[key];
@@ -376,7 +419,7 @@ export function makeProviderFailure(input: {
     class: input.class ?? "unknown",
     message: message || DEFAULT_PROVIDER_FAILURE_MESSAGE,
     code,
-    retryable: requestTooLarge ? false : (input.retryable ?? null),
+    retryable: requestTooLarge ? false : (input.retryable ?? curated.retryable ?? null),
     ...(input.class === "usage_limit" &&
     input.resetAt != null &&
     Number.isFinite(Date.parse(input.resetAt))
