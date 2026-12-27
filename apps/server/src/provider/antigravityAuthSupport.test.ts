@@ -9,6 +9,9 @@ import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as Fiber from "effect/Fiber";
+import * as Deferred from "effect/Deferred";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -26,6 +29,7 @@ import {
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
+  writeManagedFileAtomically,
 } from "./antigravityAuthSupport.ts";
 
 const authorizationUrl =
@@ -784,6 +788,85 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         auth: { type: "oauth-personal" },
       });
     }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "restores live global rules after detaching POSIX hard links",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const userHome = yield* fs.makeTempDirectoryScoped();
+        const profileDirectory = path.join(userHome, "profile");
+        const source = path.join(userHome, ".gemini", "GEMINI.md");
+        const mirror = path.join(profileDirectory, "GEMINI.md");
+        yield* fs.makeDirectory(profileDirectory);
+        yield* fs.makeDirectory(path.dirname(source));
+        yield* fs.writeFileString(source, "first");
+        yield* fs.link(source, mirror);
+        yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "linux" });
+        expect(yield* fs.readLink(mirror)).toBe(source);
+        expect((yield* fs.lstat(source)).nlink.valueOrUndefined).toBe(1n);
+        yield* fs.writeFileString(source, "second");
+        expect(yield* fs.readFileString(mirror)).toBe("second");
+      }),
+  );
+
+  it.effect(
+    "retries a locked Windows mirror atomically and preserves read-only external attributes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const parentRealPath = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+        const filePath = path.join(parentRealPath, "GEMINI.md");
+        const source = path.join(parentRealPath, "external.md");
+        yield* fs.writeFileString(source, "original");
+        yield* fs.link(source, filePath);
+        const locked = yield* Deferred.make<void>();
+        let attempts = 0;
+        const write = writeManagedFileAtomically({
+          path,
+          platform: "win32",
+          filePath,
+          parentRealPath,
+          contents: "updated",
+          replaceSharedMirror: true,
+          fs: {
+            ...fs,
+            rename: (from, to) =>
+              Effect.gen(function* () {
+                if (++attempts === 1) {
+                  yield* Deferred.succeed(locked, undefined);
+                  return yield* PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "rename",
+                    cause: { code: "EBUSY" },
+                  });
+                }
+                yield* fs.rename(from, to);
+              }),
+          },
+        });
+        const pending = yield* Effect.forkChild(write);
+        yield* Deferred.await(locked);
+        expect(yield* fs.readFileString(filePath)).toBe("original");
+        expect((yield* fs.lstat(source)).nlink.valueOrUndefined).toBe(2n);
+        yield* TestClock.adjust("150 millis");
+        yield* Fiber.join(pending);
+        expect(attempts).toBe(2);
+        expect(yield* fs.readFileString(filePath)).toBe("updated");
+        expect(yield* fs.readFileString(source)).toBe("original");
+        yield* fs.remove(filePath);
+        yield* fs.link(source, filePath);
+        yield* fs.chmod(source, 0o400);
+        const failure = yield* Effect.flip(write);
+        expect(failure.message).toContain("read-only Windows hard link");
+        expect((yield* fs.lstat(source)).mode & 0o200).toBe(0);
+        expect((yield* fs.lstat(source)).nlink.valueOrUndefined).toBe(2n);
+        yield* fs.chmod(source, 0o600);
+      }),
   );
 
   it.effect.each(["win32", "linux"] as const)(

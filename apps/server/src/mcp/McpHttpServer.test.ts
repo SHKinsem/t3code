@@ -30,7 +30,14 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { TestClock } from "effect/testing";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpBody, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/http";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServer,
+  HttpServerResponse,
+} from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -2211,6 +2218,42 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "observes successful lists across SSE chunks, UTF-8 boundaries and final JSON without a newline",
+  () =>
+    Effect.gen(function* () {
+      const names: Array<string> = [];
+      const record = (tools: ReadonlyArray<string>) =>
+        Effect.sync(() => {
+          names.push(...tools);
+        });
+      const json = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { tools: [{ name: "工具_search" }] },
+      });
+      const bytes = new TextEncoder().encode("event: message\r\ndata: " + json + "\r\n\r\n");
+      const stream = Stream.fromIterable(Array.from(bytes, (byte) => Uint8Array.of(byte)));
+      const observed = yield* McpHttpServer.observeMcpListResponse(
+        HttpServerResponse.stream(stream),
+        1,
+        record,
+      );
+      if (observed.body._tag !== "Stream") return expect.fail("Missing SSE response");
+      yield* observed.body.stream.pipe(Stream.orDie, Stream.runDrain);
+      expect(names).toEqual(["工具_search"]);
+      yield* McpHttpServer.observeMcpListResponse(
+        HttpServerResponse.text(json, { status: 503 }),
+        1,
+        record,
+      );
+      yield* McpHttpServer.observeMcpListResponse(HttpServerResponse.text(json), 2, record);
+      expect(names).toHaveLength(1);
+      yield* McpHttpServer.observeMcpListResponse(HttpServerResponse.text(json), 1, record);
+      expect(names).toHaveLength(2);
+    }),
+);
+
 it.effect("records direct MCP tool listing only on tools/list, not on tools/call alone", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2316,7 +2359,16 @@ it.effect("records direct MCP tool listing only on tools/list, not on tools/call
       ).toBe(false);
       const { threadId, providerSessionId } = directCred.config;
       const listed = yield* mcpSessions.watchDirectMcpTools(threadId, providerSessionId, "current");
+      yield* mcpSessions.recordDirectMcpToolsListed(threadId, providerSessionId, {
+        activation: "current",
+        names: [],
+      });
+      expect(yield* Deferred.isDone(listed)).toBe(false);
+      yield* Effect.scoped(
+        mcpSessions.watchDirectMcpTools(threadId, providerSessionId, "previous"),
+      );
       yield* directRpc("tools/list", {}, "/mcp?t3Activation=previous");
+      expect(yield* mcpSessions.hasDirectMcpToolsListed(threadId, providerSessionId)).toBe(true);
       expect(yield* Deferred.isDone(listed)).toBe(false);
       yield* directRpc("tools/list", {}, "/mcp?t3Activation=current");
       expect(yield* Deferred.await(listed)).toEqual(["delegate_task"]);

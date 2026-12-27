@@ -340,7 +340,56 @@ const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
 const decodeMcpResponse = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
-// Effect emits whole JSON-RPC messages per chunk (one data line per SSE frame).
+// SSE frames (including UTF-8 characters) may span arbitrary transport chunks.
+// Preserve the original response bytes and flush an unterminated JSON body at EOF.
+export const observeMcpListResponse = Effect.fn("observeMcpListResponse")(function* (
+  response: HttpServerResponse.HttpServerResponse,
+  id: string | number,
+  record: (names: ReadonlyArray<string>) => Effect.Effect<void>,
+) {
+  if (response.status !== 200) return response;
+  const decoder = new TextDecoder();
+  let pending = "";
+  const observe = (chunk?: Uint8Array) => {
+    const lines = (pending + decoder.decode(chunk, { stream: chunk !== undefined })).split("\n");
+    pending = chunk === undefined ? "" : (lines.pop() ?? "");
+    for (const line of lines) {
+      const frame = Option.getOrUndefined(decodeMcpResponse(line.replace(/^data: */, "")));
+      if (
+        !Predicate.isReadonlyObject(frame) ||
+        frame.id !== id ||
+        "error" in frame ||
+        !Predicate.isReadonlyObject(frame.result) ||
+        !Array.isArray(frame.result.tools)
+      )
+        continue;
+      const names = frame.result.tools.flatMap((tool: unknown) =>
+        Predicate.isReadonlyObject(tool) && typeof tool.name === "string" ? [tool.name] : [],
+      );
+      if (names.length > 0) return record(names);
+    }
+    return Effect.void;
+  };
+  const body = response.body;
+  if (body._tag === "Uint8Array") {
+    yield* observe(body.body);
+    yield* observe();
+  } else if (body._tag === "Stream") {
+    return HttpServerResponse.setBody(
+      response,
+      HttpBody.stream(
+        body.stream.pipe(
+          Stream.tap((chunk) => observe(chunk)),
+          Stream.onEnd(Effect.suspend(() => observe())),
+        ),
+        body.contentType,
+        body.contentLength,
+      ),
+    );
+  }
+  return response;
+});
+
 // Observe the actual result, after every visibility check and tool source has succeeded.
 const observeToolListing = Effect.fnUntraced(function* (
   response: HttpServerResponse.HttpServerResponse,
@@ -357,43 +406,13 @@ const observeToolListing = Effect.fnUntraced(function* (
   )
     return response;
   const activation = Option.getOrUndefined(requestUrl(request))?.searchParams.get("t3Activation");
-  const record = (names: ReadonlyArray<string>) =>
-    activation
-      ? sessions.recordDirectMcpToolsListed(thread.threadId, thread.providerSessionId, {
-          activation,
-          names,
-        })
-      : names.length > 0
-        ? sessions.recordDirectMcpToolsListed(thread.threadId, thread.providerSessionId)
-        : Effect.void;
-  const observe = (chunk: Uint8Array) => {
-    for (const line of new TextDecoder().decode(chunk).split("\n")) {
-      const frame = Option.getOrUndefined(decodeMcpResponse(line.replace(/^data: */, "")));
-      if (!Predicate.isReadonlyObject(frame) || frame.id !== message.id) continue;
-      if (
-        "error" in frame ||
-        !Predicate.isReadonlyObject(frame.result) ||
-        !Array.isArray(frame.result.tools)
-      )
-        return record([]);
-      return record(
-        frame.result.tools.flatMap((tool: unknown) =>
-          Predicate.isReadonlyObject(tool) && typeof tool.name === "string" ? [tool.name] : [],
-        ),
-      );
-    }
-    return Effect.void;
-  };
-  const body = response.body;
-  if (response.status !== 200) yield* record([]);
-  else if (body._tag === "Uint8Array") yield* observe(body.body);
-  else if (body._tag === "Stream") {
-    return HttpServerResponse.setBody(
-      response,
-      HttpBody.stream(body.stream.pipe(Stream.tap(observe)), body.contentType, body.contentLength),
-    );
-  }
-  return response;
+  return yield* observeMcpListResponse(response, message.id, (names) =>
+    sessions.recordDirectMcpToolsListed(
+      thread.threadId,
+      thread.providerSessionId,
+      activation ? { activation, names } : undefined,
+    ),
+  );
 });
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {

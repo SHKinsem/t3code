@@ -506,15 +506,17 @@ const make = Effect.gen(function* () {
     recordDirectMcpToolsListed: Effect.fn("McpProviderSessions.recordDirectMcpToolsListed")(
       function* (threadId, providerSessionId, listing) {
         if (listing !== undefined) {
-          const pending = listings.get(listing.activation);
+          // An empty response may be transient. Only a successful non-empty list can
+          // release this activation, but later lists still update the live session.
           if (
-            pending?.threadId !== threadId ||
-            pending.providerSessionId !== providerSessionId ||
+            listing.names.length === 0 ||
             (yield* Ref.get(store)).sessions.get(threadId)?.providerSessionId !== providerSessionId
           )
             return;
-          yield* Deferred.succeed(pending.listed, listing.names);
-          if (listing.names.length === 0) return;
+          const pending = listings.get(listing.activation);
+          if (pending?.threadId === threadId && pending.providerSessionId === providerSessionId) {
+            yield* Deferred.succeed(pending.listed, listing.names);
+          }
         }
         yield* Ref.update(store, (current) => {
           if (current.directMcpToolsListed.get(threadId) === providerSessionId) {

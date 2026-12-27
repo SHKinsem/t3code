@@ -1052,10 +1052,9 @@ class AntigravityMcpStartupError extends Schema.TaggedError<AntigravityMcpStartu
 
 export const waitForAntigravityT3Tools = Effect.fn("waitForAntigravityT3Tools")(function* (
   listed: Deferred.Deferred<ReadonlyArray<string>>,
-  worker: boolean,
 ) {
   const names = yield* Deferred.await(listed).pipe(Effect.timeoutOption("15 seconds"));
-  const required = worker ? [TOOL_SEARCH, TOOL_CALL] : [...PROXY_DIRECT_TOOLS];
+  const required = [...PROXY_DIRECT_TOOLS];
   const missing = required.filter((name) => !names.valueOrUndefined?.includes(name));
   if (missing.length === 0) return;
   const reason = Option.isNone(names) ? "timed out" : `did not return ${missing.join(", ")}`;

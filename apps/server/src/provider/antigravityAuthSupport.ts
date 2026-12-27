@@ -785,11 +785,9 @@ export const writeManagedFileAtomically = Effect.fn("writeManagedFileAtomically"
           replaceSharedMirror: initial === "shared-mirror",
           label,
         });
-        if (initial === "shared-mirror") {
-          if (current !== "shared-mirror") {
-            return yield* authSupportError(`${label} mirror changed during replacement.`);
-          }
-          yield* fs.remove(filePath);
+        // Rename replaces just this directory entry. Never unlink first or chmod a shared inode.
+        if (initial === "shared-mirror" && current !== "shared-mirror") {
+          return yield* authSupportError(`${label} mirror changed during replacement.`);
         }
 
         if (platform !== "win32") {
@@ -813,6 +811,11 @@ export const writeManagedFileAtomically = Effect.fn("writeManagedFileAtomically"
           Effect.option,
         );
         const before = yield* targetVersion;
+        if (initial === "shared-mirror" && before.valueOrUndefined?.readOnly) {
+          return yield* authSupportError(
+            `${label} mirror '${path.basename(filePath)}' is a read-only Windows hard link. Remove only the profile link and retry. The shared file was left unchanged.`,
+          );
+        }
         const firstAttempt = yield* Effect.result(fs.rename(tempPath, filePath));
         if (Result.isSuccess(firstAttempt)) return;
         const lockError = firstAttempt.failure;
@@ -1089,6 +1092,31 @@ const detachSharedMirror = Effect.fnUntraced(
     const kind = yield* verifyManagedLeafFile({ ...mirror, unlinkConfirmedFileSymlink: false });
     if (kind !== "shared-mirror")
       return yield* authSupportError("Antigravity mirror changed during replacement.");
+    if (input.platform !== "win32" && (yield* fs.exists(sourcePath))) {
+      // Restore the same live rule link as a fresh POSIX profile, without an unlink window.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const dir = yield* fs.makeTempDirectoryScoped({
+            directory: input.path.dirname(filePath),
+            prefix: ATOMIC_WRITE_TEMP_PREFIX,
+          });
+          const temporary = input.path.join(dir, "rule");
+          yield* fs.symlink(sourcePath, temporary);
+          const current = yield* verifyManagedLeafFile({
+            ...mirror,
+            unlinkConfirmedFileSymlink: false,
+          });
+          if (current !== "shared-mirror")
+            return yield* authSupportError("Antigravity mirror changed during replacement.");
+          yield* fs.rename(temporary, filePath);
+          yield* Effect.logInfo(
+            "Replaced shared Antigravity profile hard link with a live user configuration link.",
+            { fileName: input.path.basename(filePath) },
+          );
+        }),
+      );
+      return;
+    }
     const source = yield* fs
       .readFileString(sourcePath)
       .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));

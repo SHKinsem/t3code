@@ -155,6 +155,41 @@ it("reports the innermost sanitized startup reason through session wrappers and 
   );
 });
 
+it("keeps the friendly startup category when an untrusted request follows wrappers", () => {
+  for (const _tag of ["AcpRequestError", "CodexAppServerRequestError", "CommandExecutionError"]) {
+    const error = new ProviderAdapter.ProviderAdapterTurnStartError({
+      driver: ProviderDriverKind.make("antigravity"),
+      threadId: ThreadId.make("thread:private"),
+      providerThreadId: ProviderThreadId.make("pt:private"),
+      runId: RunId.make("run:private"),
+      cause: new Error("private wrapper", {
+        cause: { _tag, code: -32603, message: "private response" },
+      }),
+    });
+    const message = providerStartFailureMessage(error);
+    assert.include(message, "The provider could not start this turn");
+    assert.notInclude(message, "private");
+  }
+});
+
+it("reveals only the actionable startup reason and hides home directory names", () => {
+  for (const _tag of ["ProviderAdapterEnsureThreadError", "ProviderAdapterResumeThreadError"]) {
+    const cause = {
+      _tag,
+      message: "private wrapper",
+      cause: Cause.fail(
+        new Error(
+          "EACCES /Users/alice/GEMINI.md /home/bob/config.json C:\\Users\\Local User\\profile\\AGENTS.md",
+        ),
+      ),
+    };
+    assert.equal(
+      makeProviderFailure({ cause }).message,
+      "EACCES ~/GEMINI.md ~/config.json ~/profile\\AGENTS.md",
+    );
+  }
+});
+
 it("tells the user to sign in only when an ACP agent answers auth_required", () => {
   const providerSessionId = ProviderSessionId.make("provider-session:private-id");
   const sessionOpenFailure = (code: number) => ({

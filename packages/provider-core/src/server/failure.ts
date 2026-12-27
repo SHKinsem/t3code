@@ -66,6 +66,10 @@ const PROVIDER_FAILURE_CATEGORIES: Partial<
     summary: "The provider session could not be opened",
     guidance: "Check that the provider is installed and signed in, then retry the turn.",
   },
+  ProviderAdapterEnsureThreadError: {
+    summary: "The provider conversation could not be opened",
+    guidance: "Check that the provider is installed and signed in, then retry the turn.",
+  },
   ProviderAdapterResumeThreadError: {
     summary: "The provider conversation could not be resumed",
     guidance: "Retry the turn; if it keeps failing, check the provider and server logs.",
@@ -152,22 +156,29 @@ function curatedCauseMessages(
         break;
       }
       const tag = (cause as Record<string, unknown>)._tag;
-      if (tag === "ProviderSessionOpenError" || tag === "ProviderAdapterOpenSessionError") {
+      if (
+        tag === "ProviderSessionOpenError" ||
+        tag === "ProviderAdapterOpenSessionError" ||
+        tag === "ProviderAdapterEnsureThreadError" ||
+        tag === "ProviderAdapterResumeThreadError"
+      ) {
         starting = true;
-      } else if (starting) {
-        // Agent RPC errors and command output have dedicated safe translations below.
-        if (
-          tag === "AcpRequestError" ||
-          tag === "CodexAppServerRequestError" ||
-          tag === "CommandExecutionError"
-        ) {
-          starting = false;
-        } else {
-          const text =
-            (tag === "AcpTransportError" ? stringField(cause, "detail") : undefined) ??
-            stringField(cause, "message");
-          if (text?.trim()) detail = text;
-        }
+        detail = undefined;
+      } else if (
+        tag === "AcpRequestError" ||
+        tag === "CodexAppServerRequestError" ||
+        tag === "CommandExecutionError"
+      ) {
+        // Neither raw RPC/command text nor a generic wrapper should mask safe translations.
+        starting = false;
+        detail = undefined;
+      } else if (typeof tag === "string" && Object.hasOwn(PROVIDER_FAILURE_CATEGORIES, tag)) {
+        detail = undefined;
+      } else if (starting && !(typeof tag === "string" && tag.startsWith("ProviderAdapter"))) {
+        const text =
+          (tag === "AcpTransportError" ? stringField(cause, "detail") : undefined) ??
+          stringField(cause, "message");
+        if (text?.trim()) detail = text;
       }
       switch (tag) {
         case "ContextHandoffBudgetError":
@@ -369,6 +380,7 @@ function replaceUnsafeControlCharacters(value: string): string {
 function redactProviderFailureText(value: string): string {
   return replaceUnsafeControlCharacters(value)
     .replace(/\bhttps?:\/\/[^\s<>"']+/giu, redactUrl)
+    .replace(/(?:[A-Z]:[\\/]Users[\\/]|\/(?:Users|home)\/)[^\\/\r\n]+[\\/]/giu, "~/")
     .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")
     .replace(
       /(["'][\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)["']\s*:\s*["'])[^"']*(["'])/giu,

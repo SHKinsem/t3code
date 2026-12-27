@@ -770,14 +770,6 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             { name: "T3_ACP_MCP_ENTRYPOINT", value: "/ambient/entrypoint.mjs" },
           ],
         });
-        // A profile-defined server excludes native injection, so the shell fallback is required.
-        const configDir = h.path.join(h.profileDirectory, "config");
-        yield* h.fs.makeDirectory(configDir, { recursive: true });
-        yield* h.fs.writeFileString(
-          h.path.join(configDir, "mcp_config.json"),
-          '{"mcpServers":{"t3-code":{"command":"fixture"}}}',
-          { flag: "wx" },
-        );
         yield* h.refresh();
         const endpoint = "http://127.0.0.1:43126/mcp";
         const threadId = ThreadId.make("thread-antigravity-process-environment");
