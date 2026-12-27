@@ -42,7 +42,7 @@ import {
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { hasThreadLinks, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { enrichedThreadLinkCustomization } from "../../native/useEnrichedLinkVariants";
 import { useOpenThreadLink } from "./useOpenThreadLink";
 import { resolveThreadLink, useLiveThreadLinkLabels } from "../../state/entities";
@@ -92,7 +92,7 @@ function proseDirectionStyle(text: string, setDirection: TextDirection | undefin
   } as const;
 }
 
-function QuestionText(props: {
+export function QuestionText(props: {
   readonly markdown: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -179,6 +179,12 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     ]),
   );
 
+  const questionContext = {
+    environmentId: props.environmentId,
+    threadId: props.threadId,
+    workspaceRoot: props.workspaceRoot,
+    setDirection,
+  };
   const { cardCoverage, cardProgress, maxHeight } = props;
   const barHeightRef = useRef(0);
   const cardHeightRef = useRef(0);
@@ -299,10 +305,17 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             <View key={question.id} className="gap-2 pt-1">
               {recommendation ? (
                 <View className="gap-1">
-                  <Text className="font-sans text-sm">
-                    {gt`CO recommends ${{ option: recommendation.label }}`} ·{" "}
-                    {recommendation.reason}
-                  </Text>
+                  {hasThreadLinks(recommendation.label) || hasThreadLinks(recommendation.reason) ? (
+                    <QuestionText
+                      {...questionContext}
+                      markdown={`${gt`CO recommends ${{ option: recommendation.label }}`} · ${recommendation.reason}`}
+                    />
+                  ) : (
+                    <Text className="font-sans text-sm">
+                      {gt`CO recommends ${{ option: recommendation.label }}`} ·{" "}
+                      {recommendation.reason}
+                    </Text>
+                  )}
                   <Pressable
                     accessibilityRole="button"
                     disabled={
@@ -321,22 +334,19 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                   </Pressable>
                 </View>
               ) : null}
-              <QuestionText
-                markdown={question.question}
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                workspaceRoot={props.workspaceRoot}
-                setDirection={setDirection}
-                preserveSoftBreaks
-              />
+              <QuestionText markdown={question.question} {...questionContext} preserveSoftBreaks />
               {question.header.trim() && question.header.trim() !== question.question.trim() ? (
-                <Text
-                  textRole="footnote"
-                  className="font-t3-medium text-foreground-secondary"
-                  style={proseDirectionStyle(question.header, setDirection)}
-                >
-                  {question.header}
-                </Text>
+                hasThreadLinks(question.header) ? (
+                  <QuestionText {...questionContext} markdown={question.header} />
+                ) : (
+                  <Text
+                    textRole="footnote"
+                    className="font-t3-medium text-foreground-secondary"
+                    style={proseDirectionStyle(question.header, setDirection)}
+                  >
+                    {question.header}
+                  </Text>
+                )
               ) : null}
               {question.multiSelect ? (
                 <Text textRole="footnote" className="text-foreground-secondary">
@@ -371,20 +381,28 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                         }
                       >
                         <View className="min-w-0 flex-1 gap-0.5">
-                          <Text
-                            textRole="body"
-                            style={proseDirectionStyle(option.label, setDirection)}
-                          >
-                            {option.label}
-                          </Text>
-                          {description ? (
+                          {hasThreadLinks(option.label) ? (
+                            <QuestionText {...questionContext} markdown={option.label} />
+                          ) : (
                             <Text
-                              textRole="footnote"
-                              className="text-foreground-secondary"
-                              style={proseDirectionStyle(description, setDirection)}
+                              textRole="body"
+                              style={proseDirectionStyle(option.label, setDirection)}
                             >
-                              {description}
+                              {option.label}
                             </Text>
+                          )}
+                          {description ? (
+                            hasThreadLinks(description) ? (
+                              <QuestionText {...questionContext} markdown={description} />
+                            ) : (
+                              <Text
+                                textRole="footnote"
+                                className="text-foreground-secondary"
+                                style={proseDirectionStyle(description, setDirection)}
+                              >
+                                {description}
+                              </Text>
+                            )
                           ) : null}
                         </View>
                         <View
@@ -407,10 +425,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                         <View className="px-4 pb-3">
                           <QuestionText
                             markdown={option.preview}
-                            environmentId={props.environmentId}
-                            threadId={props.threadId}
-                            workspaceRoot={props.workspaceRoot}
-                            setDirection={setDirection}
+                            {...questionContext}
                             preserveSoftBreaks
                           />
                         </View>

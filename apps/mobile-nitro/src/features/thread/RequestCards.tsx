@@ -1,3 +1,4 @@
+import { hasThreadLinks } from "./threadLinkChips.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { isPendingUserInputOptionSelected } from "@t3tools/client-runtime/state/pending-user-input";
 import {
@@ -448,10 +449,18 @@ export function PendingUserInputCard(props: {
               <View key={question.id} layout={{ gap: 8, paddingTop: 4 }}>
                 {recommendation ? (
                   <View layout={{ gap: 4 }}>
-                    <Text fontSize={14} color={theme.secondary}>
-                      {m(msg`CO recommends ${{ option: recommendation.label }}`)} ·{" "}
-                      {recommendation.reason}
-                    </Text>
+                    {hasThreadLinks(recommendation.label) ||
+                    hasThreadLinks(recommendation.reason) ? (
+                      <MessageMarkdown
+                        threadRef={props.threadRef}
+                        text={`${m(msg`CO recommends ${{ option: recommendation.label }}`)} · ${recommendation.reason}`}
+                      />
+                    ) : (
+                      <Text fontSize={14} color={theme.secondary}>
+                        {m(msg`CO recommends ${{ option: recommendation.label }}`)} ·{" "}
+                        {recommendation.reason}
+                      </Text>
+                    )}
                     <View layout={{ minHeight: 40, justifyContent: "center" }}>
                       <Text fontSize={14} color={theme.primaryText}>
                         {m(msg("Use recommendation"))}
@@ -481,9 +490,13 @@ export function PendingUserInputCard(props: {
                 ) : null}
                 <MessageMarkdown threadRef={props.threadRef} text={question.question} />
                 {question.header.trim() && question.header.trim() !== question.question.trim() ? (
-                  <Text fontSize={14} fontWeight="medium" color={theme.secondary}>
-                    {question.header}
-                  </Text>
+                  hasThreadLinks(question.header) ? (
+                    <MessageMarkdown threadRef={props.threadRef} text={question.header} />
+                  ) : (
+                    <Text fontSize={14} fontWeight="medium" color={theme.secondary}>
+                      {question.header}
+                    </Text>
+                  )
                 ) : null}
                 {hint ? (
                   <Text fontSize={14} color={theme.secondary}>
@@ -497,9 +510,22 @@ export function PendingUserInputCard(props: {
                     const description =
                       option.description !== option.label ? option.description : undefined;
                     const title = [option.label, description].filter(Boolean).join(", ");
+                    const linked =
+                      hasThreadLinks(option.label) || hasThreadLinks(description ?? "");
+                    const select = () =>
+                      selectUserInputOption(props.threadRef, request, question, value);
+
                     const selection = selected
                       ? m(msg`${{ title }} (selected)`)
                       : m(msg`${{ title }} (not selected)`);
+                    const selectionOverlay = disabled ? null : (
+                      <MenuOverlay
+                        items={[]}
+                        onSelect={NOOP_SELECT}
+                        accessibilityTitle={hint ? [selection, hint].join(". ") : selection}
+                        onPress={select}
+                      />
+                    );
                     return (
                       <View key={value}>
                         <View
@@ -516,35 +542,44 @@ export function PendingUserInputCard(props: {
                           style={{ opacity: disabled ? 0.45 : 1 }}
                         >
                           <View layout={{ flex: 1, gap: 2 }}>
-                            <Text fontSize={16} color={theme.foreground} numberOfLines={0}>
-                              {option.label}
-                            </Text>
-                            {description ? (
-                              <Text
-                                fontSize={14}
-                                lineHeight={20}
-                                color={theme.secondary}
-                                numberOfLines={0}
-                              >
-                                {description}
+                            {hasThreadLinks(option.label) ? (
+                              <MessageMarkdown threadRef={props.threadRef} text={option.label} />
+                            ) : (
+                              <Text fontSize={16} color={theme.foreground} numberOfLines={0}>
+                                {option.label}
                               </Text>
+                            )}
+                            {description ? (
+                              hasThreadLinks(description) ? (
+                                <MessageMarkdown threadRef={props.threadRef} text={description} />
+                              ) : (
+                                <Text
+                                  fontSize={14}
+                                  lineHeight={20}
+                                  color={theme.secondary}
+                                  numberOfLines={0}
+                                >
+                                  {description}
+                                </Text>
+                              )
                             ) : null}
                           </View>
-                          <View layout={{ width: 24, alignItems: "center" }}>
+                          <View
+                            layout={{
+                              width: linked ? 44 : 24,
+                              minHeight: linked ? 44 : 0,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
                             {selected ? (
                               <Icon name="checkmark" size={18} color={theme.primaryText} />
+                            ) : linked ? (
+                              <Icon name="circle" size={18} color={theme.secondary} />
                             ) : null}
+                            {linked ? selectionOverlay : null}
                           </View>
-                          {disabled ? null : (
-                            <MenuOverlay
-                              items={[]}
-                              onSelect={NOOP_SELECT}
-                              accessibilityTitle={hint ? [selection, hint].join(". ") : selection}
-                              onPress={() =>
-                                selectUserInputOption(props.threadRef, request, question, value)
-                              }
-                            />
-                          )}
+                          {linked ? null : selectionOverlay}
                         </View>
                         {option.preview ? (
                           <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 12 }}>

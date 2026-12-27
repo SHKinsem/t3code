@@ -1,3 +1,6 @@
+import { Atom } from "effect/reactivity";
+import { shortThreadLinks } from "../../state/orchestration";
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
@@ -33,10 +36,13 @@ const prompt: PendingUserInput = {
   ],
 };
 
-function panel(onToggleOption: (questionId: string, optionValue: string) => boolean) {
+function panel(
+  onToggleOption: (questionId: string, optionValue: string) => boolean,
+  request = prompt,
+) {
   return (
     <ComposerPendingUserInputPanel
-      pendingUserInputs={[prompt]}
+      pendingUserInputs={[request]}
       cwd={undefined}
       threadRef={threadRef}
       respondingRequestIds={[]}
@@ -311,4 +317,30 @@ it("routes a focused worker shortcut to its reviewing card only", async () => {
   await userEvent.keyboard("{Alt>}1{/Alt}");
   expect(worker).toHaveBeenCalledExactlyOnceWith("question", "Incremental");
   expect(main).not.toHaveBeenCalled();
+});
+
+it("opens an option’s thread without choosing the answer", async () => {
+  const openWorker = vi.fn();
+  const select = vi.fn(() => true);
+  const worker = { ...threadRef, threadId: ThreadId.make("worker") };
+  using lookup = vi
+    .spyOn(shortThreadLinks, "target")
+    .mockReturnValue(
+      Atom.make({ status: "resolved" as const, ...worker, title: "Build", runStatus: null }),
+    );
+  const label = "等 t3://je7chq 把第 16 条合完";
+  await using screen = await render(
+    <CoordinatorHubContext value={{ coordinatorRef: threadRef, openWorker }}>
+      {panel(select, {
+        ...prompt,
+        questions: [{ ...prompt.questions[0]!, options: [{ label, description: "继续打包" }] }],
+      })}
+    </CoordinatorHubContext>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Open Build" }));
+  expect(lookup.mock.calls[0]?.[2]?.code).toBe("je7chq");
+  expect(openWorker).toHaveBeenCalledWith(worker);
+  expect(select).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByText("继续打包"));
+  expect(select.mock.calls).toEqual([["question", label]]);
 });

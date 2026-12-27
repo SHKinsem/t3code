@@ -1,3 +1,6 @@
+import { Button as BaseButton } from "@base-ui/react/button";
+import { hasThreadLinks } from "@t3tools/shared/threadLinks";
+import { QuestionText } from "./QuestionText";
 import { Input } from "../ui/input";
 import { type RuntimeRequestId, type ScopedThreadRef } from "@t3tools/contracts";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
@@ -269,7 +272,8 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
     >
       {prompt.triageState === "awaiting_coordinator" ? <ReviewHint prompt={prompt} /> : null}
       <CollapsibleTrigger
-        render={<ComposerBanner.Row render={<button type="button" />} />}
+        nativeButton={false}
+        render={<ComposerBanner.Row render={<div />} />}
         title={
           isCollapsed
             ? gt`Show the question and its options`
@@ -286,7 +290,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
             )}
             dir={textDirection(activeQuestion.header)}
           >
-            {activeQuestion.header}
+            <QuestionText threadRef={threadRef} text={activeQuestion.header} />
           </span>
           {isCollapsed ? (
             <>
@@ -295,7 +299,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                 className={cn("min-w-0 flex-1 truncate text-secondary-label", questionTextAlign)}
                 dir={markdownProseDirection(activeQuestion.question)}
               >
-                {activeQuestion.question}
+                <QuestionText threadRef={threadRef} text={activeQuestion.question} />
               </span>
             </>
           ) : null}
@@ -335,9 +339,14 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
             {recommended ? (
               <div className="mb-1 flex items-center gap-2 text-xs">
-                <span className="max-w-[45%] truncate text-primary">{gt`CO recommends ${{ option: recommended.label }}`}</span>
+                <span className="max-w-[45%] truncate text-primary">
+                  <QuestionText
+                    threadRef={threadRef}
+                    text={gt`CO recommends ${{ option: recommended.label }}`}
+                  />
+                </span>
                 <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                  {recommended.reason}
+                  <QuestionText threadRef={threadRef} text={recommended.reason} />
                 </span>
                 <Button
                   size="micro"
@@ -373,6 +382,8 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                   !disabled && !isResponding && "cursor-pointer",
                 );
                 // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
+                const linked =
+                  hasThreadLinks(option.label) || hasThreadLinks(option.description ?? "");
                 const content = (
                   <>
                     <span className="pointer-events-none flex h-5 shrink-0 items-center">
@@ -384,14 +395,14 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                     </span>
                     <div className="min-w-0 flex-1 flex flex-col gap-0.5">
                       <span className="text-sm font-medium" dir={textDirection(option.label)}>
-                        {option.label}
+                        <QuestionText threadRef={threadRef} text={option.label} />
                       </span>
                       {option.description && option.description !== option.label ? (
                         <span
                           className="text-secondary-label text-2xs"
                           dir={textDirection(option.description)}
                         >
-                          {option.description}
+                          <QuestionText threadRef={threadRef} text={option.description} />
                         </span>
                       ) : null}
                     </div>
@@ -404,8 +415,9 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                 );
                 return (
                   <div key={`${activeQuestion.id}:${optionValue}`}>
-                    <button
-                      type="button"
+                    <BaseButton
+                      nativeButton={!linked}
+                      render={linked ? <div /> : <button type="button" />}
                       aria-pressed={isSelected}
                       disabled={responseDisabled}
                       onClick={() => {
@@ -414,7 +426,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                       className={className}
                     >
                       {content}
-                    </button>
+                    </BaseButton>
                     {option.preview ? (
                       <ChatMarkdown
                         text={option.preview}

@@ -1,3 +1,4 @@
+import { QuestionText } from "./QuestionText";
 import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import { shortThreadLinks } from "../../state/orchestration";
 import { CoordinatorProfileHelp } from "./ThreadErrorBanner";
@@ -917,6 +918,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   </span>
                   <span className="shrink-0">{commandNotice.suffix}</span>
                 </>
+              ) : questionHeading ? (
+                <QuestionText text={questionHeading} threadRef={threadRef} />
               ) : threadLabel ? (
                 <ThreadReadLabel label={threadLabel} linked={canReadThread} />
               ) : (
@@ -933,7 +936,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   expanded ? "text-muted-foreground" : "text-foreground",
                 )}
               >
-                {answerPreview}
+                <QuestionText text={answerPreview} threadRef={threadRef} />
               </span>
             ) : null}
             {mcpSignIn}
@@ -1113,7 +1116,7 @@ function QuestionAnswerHistory({
   hidden: boolean;
   revealRef: ReturnType<typeof findRevealRef>;
 }) {
-  const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const { activeThreadEnvironmentId, threadRef } = use(TimelineRowCtx);
   const { entries } = getQuestionAnswerHistory(answer, questions, useMessages());
   const attachments = Object.values(answer.attachmentsByQuestionId).flat();
   const resources = attachments.map((attachment) => ({
@@ -1133,13 +1136,15 @@ function QuestionAnswerHistory({
       {entries.map((entry) => {
         return (
           <div key={entry.id} className="space-y-1">
-            {answer.questionTextById?.[entry.id] ? (
+            {entry.question ? (
               <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-                {answer.questionTextById[entry.id]}
+                <QuestionText text={entry.question} threadRef={threadRef} />
               </p>
             ) : null}
             {entry.text ? (
-              <p className="ms-3 whitespace-pre-wrap text-sm text-muted-foreground">{entry.text}</p>
+              <p className="ms-3 whitespace-pre-wrap text-sm text-muted-foreground">
+                <QuestionText text={entry.text} threadRef={threadRef} />
+              </p>
             ) : null}
             <div className="flex flex-wrap gap-2">
               {entry.attachments.map((attachment) => {

@@ -1,3 +1,4 @@
+import { hasThreadLinks } from "./threadLinkChips.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -1395,14 +1396,22 @@ function WorkRowDetail(props: {
         {entries.map(({ id, question, text, attachments }) => (
           <View key={id} layout={{ gap: 4 }}>
             {question ? (
-              <Text fontSize={14} color={theme.muted}>
-                {question}
-              </Text>
+              hasThreadLinks(question) ? (
+                <MessageMarkdown threadRef={threadRef} text={question} />
+              ) : (
+                <Text fontSize={14} color={theme.muted}>
+                  {question}
+                </Text>
+              )
             ) : null}
             {text ? (
-              <Text fontSize={14} color={theme.foreground} layout={{ marginLeft: 12 }}>
-                {text}
-              </Text>
+              hasThreadLinks(text) ? (
+                <MessageMarkdown threadRef={threadRef} text={text} />
+              ) : (
+                <Text fontSize={14} color={theme.foreground} layout={{ marginLeft: 12 }}>
+                  {text}
+                </Text>
+              )
             ) : null}
             {attachments.map((attachment) => (
               <Text key={attachment.id} fontSize={14} color={theme.foreground}>
@@ -1744,6 +1753,13 @@ const WorkRow = memo(function WorkRow(props: {
               <Text fontSize={14} color={tone ?? theme.muted} numberOfLines={1}>
                 {commandNotice.suffix}
               </Text>
+            </View>
+          ) : answer && (hasThreadLinks(label) || hasThreadLinks(answerPreview ?? "")) ? (
+            <View layout={{ flex: 1 }}>
+              <MessageMarkdown
+                threadRef={threadRef}
+                text={[label, answerPreview].filter(Boolean).join(" · ")}
+              />
             </View>
           ) : answerPreview ? (
             <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>

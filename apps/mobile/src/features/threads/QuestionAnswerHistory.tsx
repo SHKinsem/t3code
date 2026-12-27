@@ -1,4 +1,6 @@
-import type { EnvironmentId, UserInputAttachments } from "@t3tools/contracts";
+import { hasThreadLinks } from "@t3tools/shared/threadLinks";
+import { QuestionText } from "./PendingUserInputCard";
+import type { EnvironmentId, ThreadId, UserInputAttachments } from "@t3tools/contracts";
 import { Image } from "expo-image";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
@@ -38,14 +40,39 @@ function AnswerFile(props: {
 
 export function QuestionAnswerHistory(props: {
   environmentId: EnvironmentId;
+  threadId: ThreadId;
   entries: ReturnType<typeof getQuestionAnswerHistory>["entries"];
 }) {
   return (
     <View className="ms-8 gap-2 pt-1.5">
       {props.entries.map(({ id, question, text, attachments }) => (
         <View key={id} className="gap-1">
-          {question ? <Text className="text-sm text-foreground-muted">{question}</Text> : null}
-          {text ? <Text className="ms-3 text-sm text-foreground">{text}</Text> : null}
+          {question ? (
+            hasThreadLinks(question) ? (
+              <QuestionText
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                workspaceRoot={null}
+                setDirection={undefined}
+                markdown={question}
+              />
+            ) : (
+              <Text className="text-sm text-foreground-muted">{question}</Text>
+            )
+          ) : null}
+          {text ? (
+            hasThreadLinks(text) ? (
+              <QuestionText
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                workspaceRoot={null}
+                setDirection={undefined}
+                markdown={text}
+              />
+            ) : (
+              <Text className="ms-3 text-sm text-foreground">{text}</Text>
+            )
+          ) : null}
           {attachments.map((attachment) => (
             <AnswerFile
               key={attachment.id}

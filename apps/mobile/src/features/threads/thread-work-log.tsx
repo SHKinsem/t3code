@@ -1,3 +1,5 @@
+import { hasThreadLinks } from "@t3tools/shared/threadLinks";
+import { QuestionText } from "./PendingUserInputCard";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -1476,6 +1478,16 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                   {commandNotice.suffix}
                 </Text>
               </View>
+            ) : answer && (hasThreadLinks(displayText) || hasThreadLinks(answerPreview ?? "")) ? (
+              <View className="min-w-0 flex-1">
+                <QuestionText
+                  environmentId={props.environmentId}
+                  threadId={row.projectedItem.sourceThreadId}
+                  workspaceRoot={props.workspaceRoot ?? null}
+                  setDirection={undefined}
+                  markdown={[displayText, answerPreview].filter(Boolean).join(" · ")}
+                />
+              </View>
             ) : answerPreview ? (
               <View className="min-w-0 flex-1 flex-row items-baseline gap-1.5">
                 <Text numberOfLines={1} className="shrink text-sm text-foreground-muted">
@@ -1570,7 +1582,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           className={reasoning ? "ml-7 py-1" : "pb-1 pt-0.5"}
         >
           {history ? (
-            <QuestionAnswerHistory environmentId={props.environmentId} entries={history.entries} />
+            <QuestionAnswerHistory
+              threadId={row.projectedItem.sourceThreadId}
+              environmentId={props.environmentId}
+              entries={history.entries}
+            />
           ) : null}
           {viewedImagePath ? (
             <View className="pb-1.5">
