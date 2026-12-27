@@ -15,10 +15,12 @@ import * as Stream from "effect/Stream";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Check the fixture incrementally without buffering 51 MiB.
 import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
+import { Pax } from "tar";
 
 import { assetFileResponse } from "../../http.ts";
 import { openMediaFile } from "../MediaFile.ts";
 import * as FileTransfer from "./FileTransfer.ts";
+import * as TransferArchive from "./TransferArchive.ts";
 
 const testLayer = FileTransfer.layer.pipe(
   Layer.provideMerge(
@@ -106,6 +108,33 @@ it.layer(testLayer)("FileTransfer", (it) => {
       expect(requests.length).toBeGreaterThan(2);
       const copy = yield* transfer.prepare(location("copy.bin"));
       expect(copy).toMatchObject({ bytes: source.bytes, sha256: source.sha256 });
+    }),
+  );
+
+  it.effect("recognizes mixed-case range headers without skipping length or encoding checks", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, transfer, location } = yield* setup;
+      const bytes = Buffer.from("new");
+      const headers = {
+        "Content-Range": "bytes 0-2/3",
+        "CONTENT-LENGTH": "3",
+        "Content-Encoding": "identity",
+      };
+      const receive = (values: typeof headers) =>
+        transfer.receive({
+          ...location("copy"),
+          source: manifest(bytes),
+          readRange: () => Effect.succeed({ ...response(bytes), headers: values }),
+        });
+      for (const invalid of [
+        { ...headers, "CONTENT-LENGTH": "4" },
+        { ...headers, "Content-Encoding": "gzip" },
+        { "content-length": "4", ...headers },
+      ]) {
+        expect((yield* receive(invalid).pipe(Effect.flip)).reason).toBe("range");
+      }
+      yield* receive(headers);
+      expect(yield* fs.readFileString(path.join(root, "copy"))).toBe("new");
     }),
   );
 
@@ -222,6 +251,10 @@ it.layer(testLayer)("FileTransfer", (it) => {
         "f:stream",
         "a./x",
         "NUL.txt",
+        "CONIN$",
+        "folder/ConOut$.txt",
+        "git~2/config",
+        "folder/GIT~123/hooks",
         ".git/config",
       ]) {
         expect((yield* transfer.receive({ ...input, relativePath }).pipe(Effect.flip)).reason).toBe(
@@ -328,6 +361,39 @@ it.layer(testLayer)("FileTransfer", (it) => {
           .pipe(Effect.flip);
         expect(conflict.reason).toBe("path");
         expect((yield* fs.readDirectory(root)).toSorted()).toEqual(["新建", "源 文件"]);
+      }),
+  );
+
+  it.effect.each(["post-EOF padding", "global PAX headers"] as const)(
+    "counts %s against the entire inflated TAR budget and rolls back on overflow",
+    (kind) =>
+      Effect.gen(function* () {
+        const { fs, path, root, transfer, location } = yield* setup;
+        const tar = yield* Stream.make(Tar.file("file", "ok")).pipe(
+          Stream.pipeThroughChannel(Tar.encode()),
+          Stream.mkUint8Array,
+        );
+        const globalHeader = new Pax({ comment: "fixture" }, true).encode();
+        const inflated =
+          kind === "post-EOF padding"
+            ? Buffer.concat([tar, Buffer.alloc(256 * 1024)])
+            : Buffer.concat([...Array.from({ length: 256 }, () => globalHeader), tar]);
+        const bytes = NodeZlib.gzipSync(inflated);
+        const receive = transfer.receive({
+          ...location("tree"),
+          source: { ...manifest(bytes), archive: "tar.gz" },
+          readRange: () => Effect.succeed(response(bytes)),
+        });
+        const error = yield* receive.pipe(
+          Effect.provideService(TransferArchive.MaxTarBytes, 128 * 1024),
+          Effect.flip,
+        );
+        expect(error.reason).toBe("limit");
+        expect(yield* fs.readDirectory(root)).toEqual([]);
+        yield* receive.pipe(
+          Effect.provideService(TransferArchive.MaxTarBytes, inflated.byteLength),
+        );
+        expect(yield* fs.readFileString(path.join(root, "tree", "file"))).toBe("ok");
       }),
   );
 

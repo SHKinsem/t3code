@@ -1,6 +1,7 @@
 import * as NodeZlib from "node:zlib";
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Tar from "effect/encoding/Tar";
 import * as Zip from "effect/encoding/Zip";
@@ -15,6 +16,12 @@ export type Format = "tar.gz" | "zip";
 
 const MAX_ENTRIES = 100_000;
 const MAX_EXPANDED_BYTES = 64 * 1024 ** 3;
+export const MaxTarBytes = Context.Reference<number>(
+  "t3/assets/transfer/TransferArchive/MaxTarBytes",
+  {
+    defaultValue: () => MAX_EXPANDED_BYTES + MAX_ENTRIES * 4096,
+  },
+);
 
 export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -119,8 +126,16 @@ export const make = Effect.gen(function* () {
       });
 
       if (format === "tar.gz") {
+        // Tar.decode consumes global PAX headers and trailing bytes without emitting entries.
+        let remaining = yield* MaxTarBytes;
         yield* fs.stream(file).pipe(
-          NodeStream.pipeThroughSimple(() => NodeZlib.createGunzip()),
+          NodeStream.pipeThroughDuplex({ evaluate: () => NodeZlib.createGunzip(), chunkSize: 1 }),
+          Stream.tap((chunk) => {
+            remaining -= chunk.byteLength;
+            return remaining < 0
+              ? Effect.fail(new FileTransferError({ reason: "limit" }))
+              : Effect.void;
+          }),
           Stream.pipeThroughChannel(Tar.decode()),
           Stream.runForEach(({ header, body }) => {
             if (header.type !== "File" && header.type !== "Directory") {

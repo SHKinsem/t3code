@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Headers from "effect/http/Headers";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
@@ -103,12 +104,18 @@ const make = Effect.gen(function* () {
           const response = yield* input
             .readRange(`bytes=${start}-${end}`)
             .pipe(Effect.mapError(FileTransferError.at("transport")));
-          const length = response.headers["content-length"];
+          // Iterable input combines duplicate names so conflicting casing cannot mask a bad value.
+          const headers = Headers.fromInput(
+            Object.entries(response.headers).filter(
+              (pair): pair is [string, string] => pair[1] !== undefined,
+            ),
+          );
+          const length = headers["content-length"];
           if (
             response.status !== 206 ||
-            response.headers["content-range"] !== `bytes ${start}-${end}/${bytes}` ||
+            headers["content-range"] !== `bytes ${start}-${end}/${bytes}` ||
             (length !== undefined && length !== String(end - start + 1)) ||
-            (response.headers["content-encoding"] ?? "identity") !== "identity"
+            (headers["content-encoding"] ?? "identity").toLowerCase() !== "identity"
           ) {
             return yield* new FileTransferError({ reason: "range" });
           }

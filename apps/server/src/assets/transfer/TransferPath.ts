@@ -58,7 +58,9 @@ export const safeRelativePath = (name: string) =>
       (part) =>
         part.length > 0 &&
         !/[. ]$|[\\:*?"<>|\x00-\x1f]/.test(part) &&
-        !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)|^(?:\.git|git~1)$/i.test(part),
+        !/^(?:con|conin\$|conout\$|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)|^(?:\.git|git~[0-9]+)$/i.test(
+          part,
+        ),
     );
 
 export const makeResolver = Effect.gen(function* () {
