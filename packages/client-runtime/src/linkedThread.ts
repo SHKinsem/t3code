@@ -255,6 +255,7 @@ function includesHistoryAnchor(rows: ReadonlyArray<HistoryAnchor>, anchor: Histo
 /** A linked thread as its view holds it: the thread's own stream, reduced as any thread's is. */
 export interface LinkedThreadView {
   readonly thread: ThreadStreamState;
+  readonly reviewHead?: string | null | undefined;
   /** Original window, before the view added any history pages. */
   readonly snapshot: Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "snapshot" }> | null;
   /** Why the stream stopped, while the view waits to ask again; the next item clears it. */
@@ -346,7 +347,15 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         ) {
           return null;
         }
-        if (item.kind !== "snapshot") return show({ thread, snapshot: null, error: null });
+        if (item.kind !== "snapshot")
+          return show({
+            thread,
+            snapshot: null,
+            error: null,
+            ...(item.kind === "event" && item.reviewHead !== undefined
+              ? { reviewHead: item.reviewHead }
+              : {}),
+          });
 
         const kept = view.thread.projection === null ? previous : view;
         previous = null;
@@ -395,6 +404,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         return show({
           thread,
           snapshot: item.snapshotHash ? item : null,
+          reviewHead: item.reviewHead,
           loadedHistory,
           history: { loading: requested, failed: false },
           error: null,

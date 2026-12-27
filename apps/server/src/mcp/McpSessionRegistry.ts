@@ -23,6 +23,8 @@ export interface McpCredentialRequest {
   readonly subagent?: boolean;
   readonly coordinator?: boolean;
   readonly coordinatorWorker?: boolean;
+  readonly topicCoordinator?: boolean;
+  readonly independentReview?: boolean;
 }
 
 export interface McpIssuedCredential {
@@ -141,6 +143,8 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: request.subagent === true,
+          ...(request.topicCoordinator ? { topicCoordinator: true } : {}),
+          ...(request.independentReview ? { independentReview: true } : {}),
           ...(request.coordinator === true
             ? { coordinator: true }
             : request.coordinatorWorker

@@ -2943,6 +2943,7 @@ export function makeClaudeQueryOptions(input: {
    */
   readonly claudeInChrome?: boolean;
   readonly coordinatorReadOnly?: boolean;
+  readonly independentReview?: boolean;
   readonly managedMcpConfig?: boolean;
   readonly isDelegatedWorker?: boolean;
   readonly coordinatorWorker?: boolean;
@@ -3121,30 +3122,32 @@ export function makeClaudeQueryOptions(input: {
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
-      append: [
-        buildRuntimeInstructions({
-          harness: "Claude Code",
-          agentFeedback,
-          runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
-        }) +
-          CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
-          (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
-            ? ""
-            : input.coordinatorWorker && !input.coordinatorReadOnly
-              ? t3CodeOrchestrationInstructions({ coordinatorWorker: true })
-              : t3CodeOrchestrationInstructions({
-                  widgetRouting: input.homeWidgetsAvailable === true,
-                  isDelegatedWorker,
-                }) +
-                CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-                CLAUDE_SEND_TO_USER_INSTRUCTIONS +
-                (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
-                (deviceInstructions
-                  ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
-                  : "")),
-        ...(input.coordinatorReadOnly === true ? [COORDINATOR_SESSION_PROMPT] : []),
-        ...launchAppendSystemPrompt,
-      ].join("\n\n"),
+      append: input.independentReview
+        ? ""
+        : [
+            buildRuntimeInstructions({
+              harness: "Claude Code",
+              agentFeedback,
+              runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+            }) +
+              CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
+              (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
+                ? ""
+                : input.coordinatorWorker && !input.coordinatorReadOnly
+                  ? t3CodeOrchestrationInstructions({ coordinatorWorker: true })
+                  : t3CodeOrchestrationInstructions({
+                      widgetRouting: input.homeWidgetsAvailable === true,
+                      isDelegatedWorker,
+                    }) +
+                    CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+                    CLAUDE_SEND_TO_USER_INSTRUCTIONS +
+                    (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
+                    (deviceInstructions
+                      ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+                      : "")),
+            ...(input.coordinatorReadOnly === true ? [COORDINATOR_SESSION_PROMPT] : []),
+            ...launchAppendSystemPrompt,
+          ].join("\n\n"),
     },
     ...(deviceInstructions || browserInstructions || input.onStop !== undefined
       ? {
@@ -4392,6 +4395,9 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
       coordinatorReadOnly: true,
     };
   }
+  const nativeAgents = runtimePolicy.coordinatorWorker
+    ? { disallowedTools: ["Agent", "Task", "TeamCreate", "TeamDelete", "Workflow"] }
+    : {};
   const requestedMode = permissionModeForClaudeRuntimePolicy(runtimePolicy);
   const downgraded = requestedMode === "bypassPermissions" && availability.bypassDisabled;
   const permissionMode = downgraded
@@ -4420,6 +4426,7 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   if (permissionMode === "plan") {
     return {
       permissionMode,
+      ...nativeAgents,
       ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
       ...(allowedTools === undefined ? {} : { allowedTools }),
       // Claude routes Plan-mode writes to the callback even in Auto or Full access.
@@ -4429,6 +4436,7 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
 
   return {
     permissionMode,
+    ...nativeAgents,
     ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
     ...(allowedTools === undefined ? {} : { allowedTools }),
     ...(permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
@@ -16527,6 +16535,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { disallowedTools: queryPolicy.disallowedTools }),
             ...(queryPolicy.coordinatorReadOnly === true ? { coordinatorReadOnly: true } : {}),
+            ...(turnInput.runtimePolicy.independentReview ? { independentReview: true } : {}),
             ...(mcpSession?.coordinatorWorker && !queryPolicy.coordinatorReadOnly
               ? { coordinatorWorker: true }
               : {}),
@@ -17021,7 +17030,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                         );
                         appContextSent = withContext !== message;
                         const bridgeAnchor =
-                          turnInput.runtimePolicy.coordinatorReadOnly === true
+                          turnInput.runtimePolicy.coordinatorReadOnly === true &&
+                          !turnInput.runtimePolicy.independentReview
                             ? buildCoordinatorBridgeAnchorNote(turnInput.message.text)
                             : undefined;
                         return appendClaudeCoordinatorBridgeAnchor(withContext, bridgeAnchor);

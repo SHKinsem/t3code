@@ -808,7 +808,7 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
-  it("hides paged batch notifications only on the coordinator, retaining native agents in a nested worker", async () => {
+  it("hides paged batch notifications on the coordinator and open topic, retaining native agents in a nested worker", async () => {
     setup();
     using _threadAtom = vi
       .spyOn(environmentThreadDetails, "threadAtom")
@@ -830,6 +830,7 @@ describe("MessagesTimeline work rows", () => {
         value={{
           openWorker,
           coordinatorRef: { environmentId: ENVIRONMENT_ID, threadId: ThreadId.make("root") },
+          activeTopic: { key: ENVIRONMENT_ID + ":topic", children: new Map() },
         }}
       >
         <MessagesTimeline
@@ -846,8 +847,12 @@ describe("MessagesTimeline work rows", () => {
     );
     await expect.element(screen.getByText("Visible")).toBeVisible();
     expect(screen.text()).not.toContain("Batch finished");
+    const topic = ThreadId.make("topic");
+    await screen.rerender(timeline(ENVIRONMENT_ID, topic, [notification, message("Topic header")]));
+    await expect.element(screen.getByText("Topic header")).toBeVisible();
+    expect(screen.text()).not.toContain("Batch finished");
     const peer = EnvironmentId.make("peer");
-    await screen.rerender(timeline(peer, root, [notification]));
+    await screen.rerender(timeline(peer, topic, [notification]));
     await expect.element(screen.getByText("Batch finished")).toBeVisible();
     const childThreadId = ThreadId.make("native-child");
     await screen.rerender(

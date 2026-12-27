@@ -13,6 +13,11 @@ import {
   derivePendingThreadRequests,
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  linkedTopicTasks,
+  topicTasks,
+  type TopicTask,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import { useCreateCoordinator, useCreatingCoordinator } from "./useCreateCoordinator";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -28,6 +33,8 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   type OrchestrationV2DelegatedFrom,
+  type OrchestrationV2Subagent,
+  isTopicCoordinator,
   type ProjectLibraryItem,
   type ScopedThreadRef,
   type ThreadId,
@@ -81,7 +88,7 @@ import { useProjectContextSnapshot } from "~/state/projectContext";
 import { usePanelAnimationSettings } from "~/panelAnimations";
 import { useDiffPanelStore, type ToolCallDiffTarget } from "~/diffPanelStore";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
-import { threadEnvironment } from "~/state/threads";
+import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { textDirection } from "~/textDirection";
 import ChatView from "../ChatView";
@@ -158,6 +165,32 @@ import {
 import { HubCloudEnvironment } from "../settings/ProjectCloudEnvSettings";
 import { CoordinatorRolloverControls } from "./CoordinatorRolloverControls";
 import { useCoordinatorTerminal } from "./useCoordinatorTerminal";
+
+const topicTasksAtom = Atom.family(
+  (
+    sources: readonly {
+      readonly ref: ScopedThreadRef;
+      readonly via: EnvironmentId | null;
+    }[],
+  ) =>
+    Atom.make((get) => {
+      const result = new Map<string, readonly TopicTask[]>();
+      for (const { ref, via } of sources) {
+        const key = scopedThreadKey(ref);
+        if (via === null) {
+          result.set(key, topicTasks(ref, get(environmentThreadDetails.subagentsSourceAtom(ref))));
+        } else {
+          const target = { environmentId: via, input: ref };
+          const live = get(peerLinkEnvironment.threadView(target));
+          const view = AsyncResult.isSuccess(live)
+            ? live.value
+            : get(peerLinkEnvironment.lastThreadView(target));
+          result.set(key, linkedTopicTasks(ref, view, !AsyncResult.isSuccess(live)));
+        }
+      }
+      return result;
+    }).pipe(Atom.withEquality(Equal.equals)),
+);
 
 function ProviderBadgeIcon(props: {
   readonly entry: ProviderInstanceEntry | undefined;
@@ -458,7 +491,56 @@ export function ProjectCoordinatorHubPage(props: {
 
   // A callback only identifies the child. Read the live requests to discard resolved or replayed notices.
   const canReadLinked = useEnvironmentScope(targetEnvironmentId, AuthOrchestrationReadScope);
+  const topicRefs = new Map<string, ScopedThreadRef>();
+  if (coordinatorRef && canReadLinked) {
+    for (const task of coordinatorProjection?.subagents ?? []) {
+      if (!task.assignment?.topic || task.assignment.depth !== 1) continue;
+      const ref = task.remoteChild
+        ? scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId)
+        : task.childThreadId && scopeThreadRef(coordinatorRef.environmentId, task.childThreadId);
+      if (ref) topicRefs.set(scopedThreadKey(ref), ref);
+    }
+    for (const thread of projectThreads) {
+      if (thread.deletedAt || thread.archivedAt || !isTopicCoordinator(thread)) continue;
+      const ref = scopeThreadRef(thread.environmentId, thread.id);
+      topicRefs.set(scopedThreadKey(ref), ref);
+    }
+  }
+  const topicSources = [...topicRefs.keys()].sort().flatMap((key) => {
+    const ref = topicRefs.get(key)!;
+    if (!targetEnvironmentId) return [];
+    const mode = resolveLinkedThreadOpen({
+      environmentId: ref.environmentId,
+      viaEnvironmentId: targetEnvironmentId,
+      own: ownEnvironmentsById.get(ref.environmentId),
+      linked: linkedEnvironmentLabels.has(ref.environmentId),
+    });
+    return mode === "unavailable"
+      ? []
+      : [{ ref, via: mode === "direct" ? null : targetEnvironmentId }];
+  });
+  const topics = useAtomValue(topicTasksAtom(topicSources));
   const linkedTargets = new Map<string, ScopedThreadRef>();
+  const nestedTargets = new Map<string, OrchestrationV2Subagent>();
+  for (const tasks of topics.values()) {
+    for (const task of tasks) {
+      const parent = task.assignment?.parent;
+      if (!parent) continue;
+      const ref = task.remoteChild
+        ? scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId)
+        : task.childThreadId && scopeThreadRef(parent.environmentId, task.childThreadId);
+      if (
+        !ref ||
+        task.result !== null ||
+        ownEnvironmentsById.has(ref.environmentId) ||
+        !linkedEnvironmentLabels.has(ref.environmentId)
+      )
+        continue;
+      const key = scopedThreadKey(ref);
+      nestedTargets.set(key, task);
+      linkedTargets.set(key, ref);
+    }
+  }
   if (canReadLinked && coordinatorProjection && linkedEnvironmentLabels.size) {
     const notified = new Set(
       coordinatorProjection.messages.flatMap(({ id, notification }) =>
@@ -487,12 +569,14 @@ export function ProjectCoordinatorHubPage(props: {
       const requests = new Map<string, PendingThreadRequests>();
       if (!targetEnvironmentId) return requests;
       for (const [key, input] of linkedTargets) {
-        const synced = coordinatorProjection?.subagents.find(
-          (task) =>
-            task.remoteChild?.environmentId === input.environmentId &&
-            task.remoteChild.threadId === input.threadId &&
-            task.result === null,
-        )?.pendingQuestions;
+        const synced =
+          nestedTargets.get(key)?.pendingQuestions ??
+          coordinatorProjection?.subagents.find(
+            (task) =>
+              task.remoteChild?.environmentId === input.environmentId &&
+              task.remoteChild.threadId === input.threadId &&
+              task.result === null,
+          )?.pendingQuestions;
         const result = get(
           peerLinkEnvironment.threadView({ environmentId: targetEnvironmentId, input }),
         );
@@ -515,6 +599,7 @@ export function ProjectCoordinatorHubPage(props: {
     coordinatorThread,
     coordinatorProjection,
     descendantSubagents,
+    topics,
     projectThreads,
     allThreadShellByKey,
     hostEnvironmentId: targetEnvironmentId,
@@ -538,6 +623,7 @@ export function ProjectCoordinatorHubPage(props: {
     coordinatorThread,
     coordinatorProjection,
     descendantSubagents,
+    topics,
     projectThreads,
     allThreadShellByKey,
     hostEnvironmentId: targetEnvironmentId,
@@ -740,6 +826,22 @@ export function ProjectCoordinatorHubPage(props: {
       });
     };
     for (const thread of projectThreads) consider(thread);
+    for (const [key, task] of nestedTargets) {
+      const pending = linkedPending.get(key);
+      const thread = linkedTargets.get(key);
+      if (!pending || !thread || !targetEnvironmentId) continue;
+      byKey.set(key, {
+        thread,
+        title: task.title ?? task.prompt,
+        hasPendingApprovals: pending.approvals.length > 0,
+        hasPendingUserInput: pending.userInputs.length > 0,
+        linked: {
+          via: targetEnvironmentId,
+          label: linkedEnvironmentLabels.get(thread.environmentId) ?? thread.environmentId,
+          pending,
+        },
+      });
+    }
     for (const card of dispatchedCards) {
       if (card.childShell !== null) consider(card.childShell);
       if (!card.threadRef || !targetEnvironmentId) continue;
@@ -997,6 +1099,7 @@ export function ProjectCoordinatorHubPage(props: {
       openFile={openFile}
       background={background}
       coordinatorRef={coordinatorRef}
+      activeTopic={workerKey ? visibleCards.find((card) => card.id === workerKey) : undefined}
       readOnly={activeCoordinatorIsHardReadOnly}
       workers={{ cards: allProjectCards, operable: operableEnvironmentIds, stop: stopWorker }}
     >

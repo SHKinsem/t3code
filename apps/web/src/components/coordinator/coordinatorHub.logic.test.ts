@@ -757,6 +757,46 @@ describe("coordinatorHub.logic", () => {
     expect(grouped.completed).toHaveLength(1);
   });
 
+  it("keeps L2 under its topic in both board scopes, even before its report loads", () => {
+    const coord = makeShell({ id: "coord", title: "[Coordinator] Project" });
+    const topic = makeShell({
+      id: "topic",
+      title: "Feature",
+      lineage: {
+        rootThreadId: coord.id,
+        parentThreadId: coord.id,
+        relationshipToParent: "subagent",
+        assignment: { topic: true, depth: 1, parent: { environmentId: ENV, threadId: coord.id } },
+      },
+    });
+    const leaf = makeShell({
+      id: "review",
+      title: "Review",
+      lineage: {
+        rootThreadId: coord.id,
+        parentThreadId: topic.id,
+        relationshipToParent: "subagent",
+        assignment: { depth: 2, parent: { environmentId: ENV, threadId: topic.id } },
+      },
+    });
+    const projectThreads = [coord, topic, leaf];
+    const key = ENV + ":" + topic.id;
+    for (const scope of ["coordinator", "project"] as const) {
+      const cards = deriveProjectWorkerCards({
+        scope,
+        coordinatorThread: coord,
+        coordinatorProjection: null,
+        descendantSubagents: [],
+        projectThreads,
+        allThreadShellByKey: new Map(
+          projectThreads.map((thread) => [ENV + ":" + thread.id, thread]),
+        ),
+        topics: new Map([[key, []]]),
+      });
+      expect(cards.map((card) => [card.title, card.topicTasks])).toEqual([["Feature", []]]);
+    }
+  });
+
   it("attributes cross-project remote workers to their Coordinator across connected, linked, and offline states", () => {
     const remoteEnv = EnvironmentId.make("env-gcp-devbox");
     const remoteProj = ProjectId.make("proj-remote-other");

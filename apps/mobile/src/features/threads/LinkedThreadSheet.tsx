@@ -20,6 +20,7 @@ import {
   transitionThreadHistoryAutoLoad,
   type ThreadHistoryAutoLoadState,
 } from "@t3tools/client-runtime/state/threads";
+import { linkedTopicReview } from "@t3tools/client-runtime/state/thread-subagents";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { T, useGT, useLocale, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
@@ -277,6 +278,7 @@ export function LinkedThreadView(props: {
   const appActive = useSyncExternalStore(subscribeAppState, appIsActive);
   const { view, error, retry } = useLinkedThreadView(target, focused && appActive);
   const projection = view?.thread.projection ?? null;
+  const review = linkedTopicReview(target, view, m, error !== null);
   const label = target.label;
   const failure = error === null ? null : linkedThreadFailure(error, { via, label }, m);
   const [feedCache] = useState(() => createThreadFeedCache());
@@ -592,6 +594,11 @@ export function LinkedThreadView(props: {
           className="gap-2 px-3 pt-1.5"
           style={{ paddingBottom: Math.max(insets.bottom, 10) + 6 }}
         >
+          {review ? (
+            <Text selectable className="text-xs text-foreground-secondary">
+              {review.summary} · {review.model}
+            </Text>
+          ) : null}
           <LinkedThreadComposer
             label={label}
             via={via}

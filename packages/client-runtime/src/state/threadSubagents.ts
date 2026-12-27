@@ -1,7 +1,9 @@
 import * as DateTime from "effect/DateTime";
 import {
+  independentReviewState,
   isOrchestrationV2WorkActive,
   type EnvironmentId,
+  type ScopedThreadRef,
   type NodeId,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
@@ -11,7 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { copySorted } from "@t3tools/shared/Array";
 
-import { resolveLinkedThreadOpen } from "../linkedThread.ts";
+import { resolveLinkedThreadOpen, type LinkedThreadView } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
 import {
   deriveWorkflowGroups,
@@ -65,6 +67,89 @@ function deduplicateSubagentsByThread(subagents: ReadonlyArray<Subagent>): Reado
     threadless.push(subagent);
   }
   return [...latestByChildThread.values(), ...latestByRemoteKey.values(), ...threadless];
+}
+
+export function topicTasks(
+  topic: ScopedThreadRef,
+  source: Pick<Projection, "runs" | "subagents"> | null,
+) {
+  if (!source) return [];
+  const rolledBack = new Set(
+    source.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
+  );
+  const tasks = source.subagents.filter((task) => {
+    const stamp = task.assignment;
+    return (
+      stamp?.depth === 2 &&
+      stamp.parent.environmentId === topic.environmentId &&
+      stamp.parent.threadId === topic.threadId &&
+      task.threadId === topic.threadId &&
+      (task.runId === null || !rolledBack.has(task.runId))
+    );
+  });
+  return [...deduplicateSubagentsByThread(tasks)].sort(
+    (a, b) =>
+      DateTime.toEpochMillis(b.startedAt ?? b.updatedAt) -
+      DateTime.toEpochMillis(a.startedAt ?? a.updatedAt),
+  );
+}
+
+export type TopicTask = Subagent & { readonly reviewHead?: string | null | undefined };
+
+export function linkedTopicTasks(
+  topic: ScopedThreadRef,
+  view: LinkedThreadView | null | undefined,
+  offline = false,
+): TopicTask[] {
+  const head = offline || view?.error ? undefined : view?.reviewHead;
+  return topicTasks(topic, view?.thread.projection ?? null).map((task) =>
+    task.assignment?.review ? { ...task, reviewHead: head } : task,
+  );
+}
+
+export function linkedTopicReview(
+  topic: ScopedThreadRef,
+  view: LinkedThreadView | null | undefined,
+  resolve: M,
+  offline = false,
+) {
+  const task = linkedTopicTasks(topic, view, offline).find((task) => task.assignment?.review);
+  return task ? topicReview(task, undefined, resolve) : null;
+}
+
+export function topicReview(
+  task: Pick<
+    TopicTask,
+    "assignment" | "status" | "executedModel" | "report" | "result" | "reviewHead"
+  >,
+  head: string | null | undefined,
+  resolve: M,
+) {
+  const binding = task.assignment?.review;
+  if (!binding) return null;
+  const report = task.report;
+  const state = independentReviewState(task, head === undefined ? task.reviewHead : head);
+  const label =
+    state === "stale"
+      ? resolve(msg("Review outdated"))
+      : state === "running"
+        ? resolve(msg("Reviewing"))
+        : state === "blocked"
+          ? resolve(msg("Changes requested"))
+          : state === "passed"
+            ? resolve(msg("Review passed"))
+            : resolve(msg("Review unverified"));
+  const model = task.executedModel ?? resolve(msg("Not reported"));
+  const summary = `${label} · ${binding.commitSha.slice(0, 8)}`;
+  return {
+    state,
+    label,
+    model,
+    summary,
+    sha: binding.commitSha,
+    detail: `${model} · ${binding.commitSha}`,
+    original: report === undefined ? task.result : JSON.stringify(report, null, 2),
+  };
 }
 
 /** A settled child missing from a settled family read was archived or deleted. */

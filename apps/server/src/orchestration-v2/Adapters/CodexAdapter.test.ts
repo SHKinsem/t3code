@@ -598,6 +598,9 @@ describe("CodexAdapter runtime policy", () => {
       const start = harness.controller.requests().find((r) => r.method === "thread/start")
         ?.params as { config: Record<string, unknown> };
       assert.isUndefined(start.config["mcp_servers.t3-code-direct"]);
+      assert.equal(start.config["features.multi_agent"], false);
+      assert.equal(start.config["features.multi_agent_v2"], false);
+      assert.equal(start.config["agents.enabled"], false);
       assert.equal(start.config["mcp_servers.t3-code-direct.enabled"], false);
       assert.equal(start.config["mcp_servers.context7.enabled"], false);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
@@ -1480,6 +1483,27 @@ describe("CodexAdapter session lifecycle & initialize", () => {
 });
 
 describe("CodexAdapter model, approvals, MCP & steering", () => {
+  it.effect("records the actual model on a first review turn without a settings notification", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openCodexHarness({
+        runtimePolicy: { coordinatorReadOnly: true, independentReview: true },
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "thread/start"
+              ? fallback().pipe(
+                  Effect.map((response) => ({ ...Object(response), model: "actual-model" })),
+                )
+              : fallback(),
+        },
+      });
+      yield* thread.turn("Review the commit.");
+      assert.equal(
+        harness.providerTurns().findLast((turn) => turn.status === "completed")?.model,
+        "actual-model",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #53556 a resume that moves a thread to another model sends no thread/settings/updated
   it.effect("records the model Codex resumed the thread on over an older settings update", () =>
     Effect.gen(function* () {
@@ -2797,6 +2821,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           usageStatus: "complete",
           usageScope: "main_agent",
           hasSubagents: false,
+          models: [CODEX_TEST_MODEL_SELECTION.model],
           inputTokens: 10,
           cachedInputTokens: 2,
           outputTokens: 5,

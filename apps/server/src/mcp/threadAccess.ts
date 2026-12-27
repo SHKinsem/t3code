@@ -4,9 +4,12 @@ import type {
 } from "../orchestration-v2/ProjectionStore.ts";
 import {
   CommandId,
+  delegationAssignment,
   EnvironmentId,
   isProviderNativeSubagentThread,
   isRuntimeModeAbove,
+  isTopicCoordinator,
+  type OrchestrationV2AppThread,
   OrchestratorMcpFailure,
   orchestratorMcpReadOnlySubagentSend,
   type ProjectId,
@@ -33,6 +36,7 @@ import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
+import { delegationDepth, depthDenied, validAssignment } from "./delegationPolicy.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
@@ -281,23 +285,42 @@ export const assertTargetWithinLimits = (
     ),
   );
 
-/** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
 export const assertSendableThread = (
-  target: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "creationSource">,
-  callerId: ThreadId | undefined,
-) =>
-  isProviderNativeSubagentThread(target)
-    ? Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "thread_not_sendable",
-          message: orchestratorMcpReadOnlySubagentSend({
-            threadId: target.id,
-            parentThreadId: target.lineage.parentThreadId,
-            callerIsParent: callerId === target.lineage.parentThreadId,
-          }),
+  target: OrchestrationV2AppThread,
+  caller: OrchestrationV2AppThread | OrchestrationV2ThreadShell | undefined,
+  scope: McpInvocationContext.McpInvocationScope,
+) => {
+  const assignment = delegationAssignment(target);
+  if (
+    caller &&
+    (scope.thread?.subagent || delegationDepth(caller) !== 0) &&
+    (!isTopicCoordinator(caller) ||
+      target.lineage.relationshipToParent !== "subagent" ||
+      target.lineage.parentThreadId !== caller.id ||
+      !validAssignment(caller, scope.environmentId, assignment, undefined))
+  )
+    return Effect.fail(depthDenied);
+  if (isProviderNativeSubagentThread(target))
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "thread_not_sendable",
+        message: orchestratorMcpReadOnlySubagentSend({
+          threadId: target.id,
+          parentThreadId: target.lineage.parentThreadId,
+          callerIsParent: caller?.id === target.lineage.parentThreadId,
         }),
-      )
-    : Effect.void;
+      }),
+    );
+  if (assignment?.review)
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "Independent review threads cannot receive agent follow-ups. Start a fresh review for the next commit.",
+      }),
+    );
+  return Effect.void;
+};
 
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
 export const isLiveCallerShell = (

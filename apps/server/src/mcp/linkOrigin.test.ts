@@ -52,6 +52,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadForkService from "../orchestration-v2/ThreadForkService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { delegationDepth } from "./delegationPolicy.ts";
 import * as ThreadShortRefs from "./ThreadShortRefs.ts";
 import { threadCode } from "@t3tools/shared/threadShortId";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -395,10 +396,17 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         threadId: "thread:laptop-parent",
         title: "Laptop parent",
       };
-      const task = yield* launch(laptop, "Delegated from the laptop", { delegatedFrom });
-      assert.deepEqual((yield* projections.getThreadShell(task))?.delegatedFrom, delegatedFrom);
-      const claimed = yield* launch(claudeCode, "Claims a parent", { delegatedFrom });
-      assert.equal((yield* projections.getThreadShell(claimed))?.delegatedFrom, undefined);
+      const task = yield* launch(laptop, "Legacy peer without sender metadata", { delegatedFrom });
+      const leaf = yield* projections.getThreadShell(task);
+      assert.deepEqual(leaf?.delegatedFrom, delegatedFrom);
+      assert.equal(delegationDepth(leaf!), 2);
+      const claimed = yield* call(claudeCode, "t3_thread_launch", {
+        projectId,
+        title: "Claims a parent",
+        modelSelection: { instanceId, model: "gpt-5" },
+        delegatedFrom,
+      });
+      assert.equal(failureCode(claimed), "capability_denied");
     }),
   );
 
@@ -410,11 +418,37 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         title: "Laptop parent",
       };
       const delegating = { ...laptop, client: { ...laptop.client!, senderThread: sender } };
+      const legacy = yield* launch(delegating, "Legacy peer", { delegatedFrom: sender });
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const leaf = (yield* threads.getThreadProjection(legacy)).thread;
+      assert.equal(delegationDepth(leaf), 2);
+      assert.isUndefined(leaf.delegatedFrom?.assignment);
+      for (const params of [
+        { delegatedFrom: sender, parentDepth: 1 },
+        { delegatedFrom: { ...sender, threadId: "another-parent" } },
+      ]) {
+        assert.equal(
+          failureCode(
+            yield* call(delegating, "t3_thread_launch", {
+              projectId,
+              title: "Invalid parent",
+              modelSelection: { instanceId, model: "gpt-5" },
+              ...params,
+            }),
+          ),
+          "capability_denied",
+        );
+      }
+      const { environmentId, threadId } = sender;
       const task = yield* launch(delegating, "Delegated with a brief", {
-        delegatedFrom: sender,
+        delegatedFrom: {
+          ...sender,
+          projectId,
+          assignment: { parent: { environmentId, threadId }, depth: 1 },
+        },
+        parentDepth: 0,
         message: "Do the work.",
       });
-      const threads = yield* ThreadManagement.ThreadManagementService;
       const delegated = yield* threads.getThreadProjection(task);
       assert.isUndefined(delegated.thread.launchedFrom);
       const read = yield* call(delegating, "t3_thread_read", {
@@ -438,7 +472,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         ),
         "capability_denied",
       );
-      const launched = yield* launch(delegating, "Launched on its own");
+      const launched = yield* launch(delegating, "Launched on its own", { parentDepth: 0 });
       assert.deepEqual((yield* threads.getThreadProjection(launched)).thread.launchedFrom, sender);
       const [first] = delegated.messages;
       assert.isDefined(first);

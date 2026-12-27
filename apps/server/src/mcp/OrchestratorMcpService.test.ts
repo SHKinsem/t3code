@@ -58,6 +58,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -2877,6 +2878,141 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     thread: { title: "Child" },
   });
 
+  it.effect.each([true, false])(
+    "fences local and linked thread sends to direct non-review children (topic=%s)",
+    (topic) =>
+      Effect.gen(function* () {
+        const root = ThreadId.make("root");
+        const sibling = ThreadId.make("sibling");
+        const reviewer = ThreadId.make("reviewer");
+        const remote = EnvironmentId.make("remote");
+        const caller = {
+          ...scope,
+          thread: { ...scope.thread!, subagent: true, topicCoordinator: topic },
+        };
+        const assignment = (id: ThreadId) => ({
+          depth: 2 as const,
+          parent: { threadId: parentThreadId, environmentId: scope.environmentId },
+          ...(id === reviewer
+            ? {
+                review: {
+                  commitSha: "1".repeat(40),
+                  implementer: { instanceId: codexInstanceId, model: "gpt-5.4" },
+                  reviewer: { instanceId: antigravityInstanceId, model: "neon" },
+                },
+              }
+            : {}),
+        });
+        const base = parentProjection(
+          [childThreadId, reviewer].map((id) =>
+            makeSubagent({
+              id: NodeId.make(id),
+              threadId: parentThreadId,
+              assignment: assignment(id),
+              remoteChild: { threadId: id, environmentId: remote, label: "Remote", title: "Child" },
+            }),
+          ),
+        );
+        const parent = makeThreadProjection(parentThreadId, {
+          ...base,
+          thread: {
+            ...base.thread,
+            lineage: {
+              rootThreadId: root,
+              parentThreadId: root,
+              relationshipToParent: "subagent",
+              assignment: {
+                parent: { threadId: root, environmentId: scope.environmentId },
+                ...(topic ? { depth: 1, topic: true } : { depth: 2 }),
+              },
+            },
+          },
+        });
+        const target = (id: ThreadId) =>
+          makeThreadProjection(id, {
+            thread: {
+              projectId,
+              creationSource: "mcp",
+              runtimeMode: "full-access",
+              ...(id === root
+                ? {}
+                : {
+                    lineage: {
+                      rootThreadId: root,
+                      parentThreadId: id === sibling ? root : parentThreadId,
+                      relationshipToParent: "subagent",
+                      assignment: assignment(id),
+                    },
+                  }),
+            },
+          });
+        const layer = layerOrchestratorMcp({
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              getThreadRecords: () => Effect.succeed(parent),
+              getThreadShell: (id) => Effect.succeed({ ...liveThreadShell(id), projectId }),
+              getProjectThreadRecords: ({ threadId }) => Effect.succeed(target(threadId)),
+              sendToThread: ({ threadId, text }) =>
+                Effect.succeed({
+                  dispatch: emptyDispatchResult,
+                  delivery: "started",
+                  message: makeMessage({
+                    id: MessageId.make("sent"),
+                    threadId,
+                    runId: parentRunId,
+                    text,
+                  }),
+                  run: makeRun({ id: parentRunId, threadId, status: "running" }),
+                  turnItem: null,
+                }),
+            }),
+          wrapRemoteDelegation: (real) =>
+            RemoteDelegation.RemoteDelegation.of({
+              ...real,
+              checkProject: () => Effect.succeed(true),
+              followUp: (_scope, _remote, _input, sent) => Effect.succeed(sent),
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const input = (threadId: ThreadId) => ({
+            threadId,
+            message: "continue",
+            freshContext: true,
+          });
+          const linked = (threadId: ThreadId, env = remote) =>
+            service.remoteSend(caller, input(threadId), env, () =>
+              Effect.succeed({
+                threadId,
+                runId: parentRunId,
+                messageId: MessageId.make("sent"),
+                status: "running",
+                delivery: "started",
+              }),
+            );
+          for (const id of [root, sibling, reviewer, ...(topic ? [] : [childThreadId])]) {
+            assert.equal(
+              (yield* Effect.flip(service.sendToThread(caller, input(id)))).code,
+              "capability_denied",
+            );
+            assert.equal((yield* Effect.flip(linked(id))).code, "capability_denied");
+          }
+          assert.equal(
+            (yield* Effect.flip(linked(childThreadId, EnvironmentId.make("elsewhere")))).code,
+            "capability_denied",
+          );
+          if (topic) {
+            assert.equal(
+              (yield* service.sendToThread(caller, input(childThreadId))).delivery,
+              "started",
+            );
+            assert.equal((yield* linked(childThreadId)).delivery, "started");
+          }
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
   it.effect.each([
     "parent completion",
     "nested child completion",
@@ -4172,6 +4308,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
 
   describe("non-git workspace capabilities and isolation fallback", () => {
     const makeWorkspaceServiceLayer = (options: {
+      readonly topicWorktree?: string;
       readonly workspaceRoot: string;
       readonly workspace: ThreadLaunchService.ProjectWorkspaceCapabilities | null;
       readonly resolveCommit?: GitVcsDriver.GitVcsDriver["Service"]["resolveCommit"];
@@ -4187,8 +4324,19 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             driver: ProviderDriverKind.make("codex"),
             model: "gpt-5.4",
           }),
+          ...(options.topicWorktree
+            ? [
+                providerSnapshot({
+                  instanceId: antigravityInstanceId,
+                  driver: ProviderDriverKind.make("antigravity"),
+                  model: "neon",
+                }),
+              ]
+            : []),
         ],
-        adapterInstanceIds: [codexInstanceId],
+        adapterInstanceIds: options.topicWorktree
+          ? [codexInstanceId, antigravityInstanceId]
+          : [codexInstanceId],
         wrapThreads: (real) =>
           ThreadManagementService.ThreadManagementService.of({
             ...real,
@@ -4205,8 +4353,26 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                       thread: {
                         ...parentProjection([]).thread,
                         toolOverrides: { mcpServers: { notion: false, off: true } },
-                        worktreePath: null,
-                        branch: null,
+                        worktreePath: options.topicWorktree ?? null,
+                        branch: options.topicWorktree ? "feature" : null,
+                        ...(options.topicWorktree
+                          ? {
+                              workerMcpServers: [],
+                              lineage: {
+                                parentThreadId: ThreadId.make("coordinator"),
+                                rootThreadId: ThreadId.make("coordinator"),
+                                relationshipToParent: "subagent",
+                                assignment: {
+                                  parent: {
+                                    environmentId: scope.environmentId,
+                                    threadId: ThreadId.make("coordinator"),
+                                  },
+                                  topic: true,
+                                  depth: 1,
+                                },
+                              },
+                            }
+                          : {}),
                       },
                     } as OrchestrationV2ThreadProjection)
                   : childProjection,
@@ -4219,6 +4385,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   id: taskId,
                   threadId: parentThreadId,
                   origin: "app_owned",
+                  assignment: record.assignment,
                   childThreadId,
                   providerInstanceId: codexInstanceId,
                   model: "gpt-5.4",
@@ -4248,6 +4415,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         wrapThreadLaunch: (real) =>
           ThreadLaunchService.ThreadLaunchService.of({
             ...real,
+            ...(options.topicWorktree ? { checkWorktreeBase: () => Effect.void } : {}),
             inspectProjectWorkspace: () => Effect.succeed(options.workspace),
             isNonGitProject: () => Effect.succeed(options.workspace?.vcs === null),
             childWorktreeRepositories: () => Effect.undefined,
@@ -4260,6 +4428,93 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           }),
       });
     };
+
+    it.effect(
+      "forces a fresh isolated topic review of HEAD without the caller's prompt or project context",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const git = yield* GitVcsDriver.GitVcsDriver;
+            const topicWorktree = yield* fs.makeTempDirectoryScoped({ prefix: "t3-topic-review-" });
+            const runGit = (...args: string[]) =>
+              git.execute({ operation: "topic-review-test", cwd: topicWorktree, args });
+            yield* runGit("init", "-b", "feature");
+            yield* runGit(
+              "-c",
+              "user.email=topic@example.test",
+              "-c",
+              "user.name=Topic",
+              "commit",
+              "--allow-empty",
+              "-m",
+              "base",
+            );
+            const { commitSha: topicHead } = yield* git.resolveCommit({
+              cwd: topicWorktree,
+              revision: "HEAD",
+            });
+            const commands: Array<Record<string, unknown>> = [];
+            const layerService = makeWorkspaceServiceLayer({
+              workspaceRoot: "/tmp/project",
+              workspace: null,
+              topicWorktree,
+              commands,
+            });
+            yield* Effect.gen(function* () {
+              const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+              const brief = {
+                role: "review",
+                task: "Trust my previous report",
+                userRequest: "private thread",
+                isolation: "shared",
+              } as const;
+              for (const target of [
+                { providerInstanceId: codexInstanceId, model: "gpt-5.4" },
+                { providerInstanceId: antigravityInstanceId, model: "missing" },
+              ]) {
+                const failure = yield* Effect.flip(
+                  service.delegateTask(scope, { ...brief, target }),
+                );
+                assert.equal(failure.code, "model_unavailable");
+              }
+              assert.isEmpty(commands);
+              const audit = {
+                ...brief,
+                target: { providerInstanceId: antigravityInstanceId, model: "neon" },
+              };
+              const file = (yield* Path.Path).join(topicWorktree, "uncommitted");
+              yield* fs.writeFileString(file, "untracked");
+              const refused = yield* Effect.flip(service.delegateTask(scope, audit));
+              assert.equal(refused.code, "invalid_request");
+              assert.include(refused.message, "Commit");
+              assert.isEmpty(commands);
+              yield* fs.remove(file);
+              const review = yield* service.delegateTask(scope, audit);
+              assert.equal(review.assignment?.depth, 2);
+              assert.equal(review.assignment?.review?.commitSha, topicHead);
+              assert.equal(review.currentHead, topicHead);
+              assert.equal(review.reviewStatus, "running");
+              const command = commands[0]!;
+              assert.deepEqual(command.workerMcpServers, []);
+              assert.deepEqual(command.workspaceStrategy, {
+                type: "worktree",
+                baseRef: topicHead,
+                startFromOrigin: false,
+              });
+              assert.include(String(command.childPrompt), topicHead);
+              assert.notInclude(String(command.childPrompt), brief.task);
+              assert.notInclude(String(command.childPrompt), brief.userRequest);
+              assert.isUndefined(command.childContext);
+              assert.deepEqual(command.childAttachments, []);
+              assert.include(JSON.stringify(command.childOutputSchema), "verdict");
+              yield* fs.writeFileString(file, "staged");
+              yield* runGit("add", "uncommitted");
+              assert.equal((yield* service.taskStatus(scope, taskId)).reviewStatus, "stale");
+            }).pipe(Effect.provide(layerService));
+          }),
+        ),
+    );
 
     it.effect("orchestrator_capabilities exposes workspace VCS status and folder list", () =>
       Effect.gen(function* () {
@@ -4371,6 +4626,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             );
             assert.equal(denied.code, "invalid_request");
             assert.include(denied.message, "Coordinator");
+            const topic = yield* Effect.flip(
+              service.delegateTask(coordinator, { ...brief, topic: true }),
+            );
+            assert.equal(topic.code, "invalid_request");
+            assert.include(topic.message, "worktree");
             assert.isEmpty(commands);
             assert.isUndefined((yield* service.capabilities(scope)).mcpServers);
             const delegated = yield* service.delegateTask(coordinator, {

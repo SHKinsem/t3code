@@ -915,6 +915,21 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.deepEqual(queryPolicy, expected as ClaudeAdapter.ClaudeRuntimeQueryPolicy);
   });
 
+  it("disables native agents for delegated workers even with full access", () => {
+    const policy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/workspace",
+        coordinatorWorker: true,
+      }),
+    );
+    assert.includeMembers(
+      [...(policy.disallowedTools ?? [])],
+      ["Agent", "Task", "TeamCreate", "Workflow"],
+    );
+  });
+
   it("enforces hard read-only Coordinator policy, disallowed tools, system prompt, and canUseTool lock on Claude", () => {
     const queryPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy(
       ProviderAdapter.ProviderAdapterRuntimePolicy.make({
