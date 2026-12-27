@@ -185,7 +185,10 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
     activeQuestion && !responseDisabled && !isCollapsed && (!backgroundThread || focusedWorker)
       ? Math.min(activeQuestion.options.length, 9)
       : 0;
-  const answerBoxFocused = isComposerEditorElement(focus);
+  const answerBoxFocused =
+    isComposerEditorElement(focus) &&
+    (workerPane ? focusedWorker && backgroundThread : !backgroundThread) &&
+    Boolean(customAnswer) === Boolean(focus?.closest("[data-question-card]"));
   const shortcutBadgePrefix =
     shortcutOptionCount > 0 && answerBoxFocused
       ? isMacPlatform(navigator.platform)
@@ -204,8 +207,11 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
       if (pane ? !pane.contains(questionElement) : isInSideChatPane(target) || backgroundThread)
         return;
       const focused = target instanceof Element ? target.closest("[data-question-card]") : null;
+      const root = pane ?? ownerDocument;
       const owner =
-        focused ?? (pane ?? ownerDocument).querySelector("[data-pending-user-input-options]");
+        focused ??
+        (isComposerEditorElement(target) ? root.querySelector("[data-question-primary]") : null) ??
+        root.querySelector("[data-pending-user-input-options]");
       if (owner && !owner.contains(questionElement)) return;
       // Focus starts in the answer box, where a bare digit types, so a modifier selects there.
       let digit: number;
@@ -255,6 +261,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
     <Collapsible
       dir={promptDirection}
       open={!isCollapsed}
+      data-question-primary={!customAnswer && shortcutOptionCount > 0 ? "" : undefined}
       data-pending-user-input-options={shortcutOptionCount > 0 ? shortcutOptionCount : undefined}
       onOpenChange={(open) => {
         setCollapsedQuestionId(open ? null : activeQuestion.id);

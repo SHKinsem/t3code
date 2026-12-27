@@ -1215,7 +1215,6 @@ export const layer: Layer.Layer<
                     ? threadCommands.withLock(input.event.threadId, effect)
                     : input.event.type === "runtime_request.updated" &&
                         input.event.runtimeRequest.kind === "user_input" &&
-                        input.event.runtimeRequest.providerTurnId !== null &&
                         input.event.runtimeRequest.status === "pending"
                       ? // An agent's steer checks for this question under the same lock.
                         threadCommands.withLock(input.event.threadId ?? input.threadId, effect)

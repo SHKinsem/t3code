@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  EventId,
   RuntimeRequestId,
   MessageId,
   NodeId,
@@ -23,6 +24,8 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -151,7 +154,7 @@ it.effect("starts only a delegated user question in review and leaves approvals 
     const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const now = yield* DateTime.now;
     for (const kind of ["user_input", "command"] as const) {
-      const [event] = yield* ingestor.normalize({
+      const input = {
         threadId,
         runId: originRunId,
         providerInstanceId: instanceId,
@@ -174,13 +177,46 @@ it.effect("starts only a delegated user question in review and leaves approvals 
             },
           },
         },
-      });
+      } as const;
+      const [event] = yield* ingestor.normalize(input);
       assert(event?.type === "runtime-request.updated");
       assert.equal(
         event.payload.triageState,
         kind === "user_input" ? "awaiting_coordinator" : undefined,
       );
       if (kind === "user_input") {
+        const sink = yield* EventSink.EventSinkV2;
+        const locks = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        yield* sink.write({ events: [event] });
+        const recommendation = { optionIndex: 0, reason: "Known target" };
+        const replay = yield* locks.withLock(
+          threadId,
+          Effect.gen(function* () {
+            const pending = yield* Effect.forkChild(ingestor.ingestNormalized(input));
+            yield* TestClock.adjust("1 millis");
+            assert.isUndefined(pending.pollUnsafe());
+            yield* sink.write({
+              events: [
+                {
+                  ...event,
+                  id: EventId.make("release"),
+                  payload: {
+                    ...event.payload,
+                    triageState: "escalated_to_user",
+                    coordinatorRecommendation: recommendation,
+                  },
+                },
+              ],
+            });
+            return pending;
+          }),
+        );
+        yield* Fiber.join(replay);
+        yield* sink.write({ events: [{ ...event, id: EventId.make("stale-replay") }] });
+        const stored = yield* store.getRuntimeRequest(threadId, event.payload.id);
+        assert.equal(stored?.triageState, "escalated_to_user");
+        assert.deepEqual(stored?.coordinatorRecommendation, recommendation);
         assert.equal(event.payload.triageCoordinator?.environmentId, "peer");
         assert.equal(
           event.payload.triageDeadlineAt,

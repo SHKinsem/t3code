@@ -8,7 +8,10 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
 import type { ChatComposerHandle } from "./ChatComposer";
-import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
+import {
+  ComposerPendingUserInputPanel,
+  ComposerPendingUserInputCard,
+} from "./ComposerPendingUserInputPanel";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { useChatShortcuts } from "./useChatShortcuts";
 
@@ -75,6 +78,37 @@ it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
     expect(onToggleOption.mock.calls).toEqual(toggles ? [["question", "Incremental"]] : []);
   },
 );
+
+it("routes the main editor shortcut and modifier badge to its own question", async () => {
+  const child = vi.fn(() => true);
+  const main = vi.fn(() => true);
+  await using screen = await render(
+    <>
+      <section data-question-card="" data-testid="reported">
+        <ComposerPendingUserInputCard
+          prompt={prompt}
+          threadRef={threadRef}
+          cwd={undefined}
+          disabled={false}
+          isResponding={false}
+          answers={{}}
+          questionIndex={0}
+          onToggleOption={child}
+          onDismiss={vi.fn()}
+          customAnswer={{ onChange: vi.fn(), onSubmit: vi.fn() }}
+        />
+      </section>
+      <section data-testid="own">{panel(main)}</section>
+      <div contentEditable data-testid="composer-editor" role="textbox" aria-label="Answer" />
+    </>,
+  );
+  screen.getByLabelText("Answer").element().focus();
+  await expect.element(screen.getByTestId("own").getByText(/^(?:⌥|Alt\+)1$/)).toBeVisible();
+  await expect.element(screen.getByTestId("reported").getByText(/^1$/)).toBeVisible();
+  await userEvent.keyboard("{Alt>}1{/Alt}");
+  expect(main).toHaveBeenCalledOnce();
+  expect(child).not.toHaveBeenCalled();
+});
 
 it("picks an option with Alt+1 from the answer box while keeping bare digits typing", async () => {
   const onToggleOption = vi.fn(() => true);

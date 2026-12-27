@@ -13753,8 +13753,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    const { thread, subagents } = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
+    const { thread, subagents, runs } = yield* projectionStore
+      .getThreadRecords(
+        command.parentThreadId,
+        command.questions.some((q) => q.answers) ? ["subagents", "runs"] : ["subagents"],
+        {
+          subagentIds: [command.taskId],
+          runStatuses: ["running", "starting", "preparing"],
+          includeLatestExecutedRun: true,
+        },
+      )
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
@@ -13766,6 +13774,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const threadId = task?.remoteChild?.threadId ?? task?.childThreadId;
     if (!task || !threadId) return;
     const now = yield* DateTime.now;
+    const answerRunId =
+      latestExecutedRun((runs ?? []).filter((run) => run.status !== "rolled_back"))?.id ??
+      task.runId;
     const base = {
       threadId: thread.id,
       ...(task.runId ? { runId: task.runId } : {}),
@@ -13785,12 +13796,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ordinal ??= yield* nextTurnItemOrdinal({ thread });
       yield* write({
         ...base,
+        ...(answerRunId ? { runId: answerRunId } : {}),
         type: "turn-item.updated",
         payload: {
           type: "user_input_request",
           id: TurnItemId.make(`co-answer:${task.id}:${q.requestId}`),
           threadId: thread.id,
-          runId: task.runId,
+          runId: answerRunId,
           nodeId: task.id,
           providerThreadId: null,
           providerTurnId: null,

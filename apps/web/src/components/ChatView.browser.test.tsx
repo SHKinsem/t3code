@@ -13,6 +13,9 @@ import {
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
   MessageId,
+  NodeId,
+  RuntimeRequestId,
+  TurnItemId,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
@@ -1669,6 +1672,96 @@ it("runs Coordinator shell code blocks in the embedded terminal drawer and toggl
       useTerminalUiStateStore.getState().terminalUiStateByThreadKey[coordKey]?.terminalOpen,
     ).toBe(false);
   });
+});
+
+it("answers a reviewing question with digit shortcuts in the local worker pane", async () => {
+  using _mode = coordinatorWorkspace();
+  const coordinator = { ...threadWithHistory("shortcut-co", 1), title: "[Coordinator] render" };
+  const history = threadWithHistory("shortcut-worker", 1);
+  const requestId = RuntimeRequestId.make("worker-question");
+  const nodeId = NodeId.make("node-worker-question");
+  const now = DateTime.makeUnsafe("2026-03-17T19:12:28Z");
+  const worker = {
+    ...history,
+    workerOf: coordinator.id,
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        providerTurnId: null,
+        nativeRequestRef: null,
+        createdAt: now,
+        resolvedAt: null,
+        triageState: "awaiting_coordinator",
+        triageDeadlineAt: "2099-03-17T19:12:58Z",
+      },
+    ],
+    items: [
+      ...history.items,
+      {
+        threadId: history.id,
+        runId: history.runs[0]!.id,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        status: "waiting",
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        id: TurnItemId.make("worker-input"),
+        nodeId,
+        ordinal: 2,
+        type: "user_input_request",
+        requestId,
+        questions: [
+          {
+            id: "target",
+            header: "Target",
+            question: "Choose build",
+            options: [{ label: "Incremental", description: "Fast" }],
+            multiSelect: true,
+          },
+        ],
+      },
+    ],
+  } as const;
+  useCoordinatorHubStore.setState({
+    coordinatorByProjectKey: {
+      [`${ENVIRONMENT_ID}:/workspace/render`]: {
+        environmentId: ENVIRONMENT_ID,
+        threadId: coordinator.id,
+      },
+    },
+    boardOpenByProjectKey: { [`${ENVIRONMENT_ID}:/workspace/render`]: true },
+  });
+  using _environment = installFakeEnvironment([coordinator, worker]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const projectKey = encodeURIComponent(`${ENVIRONMENT_ID}:/workspace/render`);
+  const route = `/coordinator/${projectKey}?pane=thread&workerEnv=${encodeURIComponent(ENVIRONMENT_ID)}&workerId=${encodeURIComponent(worker.id)}`;
+  const router = getRouter(createMemoryHistory({ initialEntries: [route] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  const workerPane = page.getByTestId("side-thread-pane");
+  await expect.element(workerPane).toBeVisible();
+
+  const option = workerPane.getByRole("button", { name: /Incremental/ });
+  await expect.element(option).toBeVisible();
+  option.element().focus();
+  await userEvent.keyboard("1");
+  await expect.element(option).toHaveAttribute("aria-pressed", "true");
+  workerPane.getByTestId("composer-editor").element().focus();
+  await userEvent.keyboard("{Alt>}1{/Alt}");
+  await expect.element(option).toHaveAttribute("aria-pressed", "false");
 });
 
 it("routes worktree worker shell code blocks to the worker terminal and switches back to Coordinator", async () => {

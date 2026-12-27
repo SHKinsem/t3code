@@ -514,11 +514,17 @@ const layerBase: Layer.Layer<
           SELECT payload_json AS payload
           FROM orchestration_v2_projection_runtime_requests
           WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
-            AND json_type(payload_json, '$.answers') IS NOT NULL
+            AND (json_type(payload_json, '$.answers') IS NOT NULL OR
+              (${event.payload.status} = 'pending' AND json_extract(payload_json, '$.triageState') = 'escalated_to_user'))
         `;
         const stored = rows[0]?.payload;
         if (stored != null) {
           const request = yield* decodeAnsweredRequest(stored);
+          if (request.triageState === "escalated_to_user" && event.payload.status === "pending")
+            return {
+              ...event,
+              payload: { ...request, responseCapability: event.payload.responseCapability },
+            };
           if (request.status === "resolved" && event.payload.status === "pending")
             return { ...event, payload: request };
           return {

@@ -1693,6 +1693,18 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       (yield* projections.getRuntimeRequest(orphan.threadId, orphan.payload.id))?.triageState,
       "escalated_to_user",
     );
+    const currentRun = {
+      ...parentRun,
+      id: RunId.make("current-review"),
+      ordinal: 999,
+      status: "running" as const,
+    };
+    yield* projections.apply({
+      ...parentCompleted,
+      id: EventId.make("review-started"),
+      type: "run.created",
+      payload: currentRun,
+    });
     const history = {
       type: "delegated_task.questions.sync",
       commandId: CommandId.make("record-co-answer"),
@@ -1721,6 +1733,7 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
     assert.lengthOf(records, 1);
     const record = records[0]!;
     assert(record.type === "user_input_request");
+    assert.equal(record.runId, currentRun.id);
     assert.equal(record.coordinatorReason, "Use existing policy");
     assert.deepEqual(record.questionAnswer?.answers, { mode: "Stable" });
     assert.deepEqual(followupWake.notification?.source, {

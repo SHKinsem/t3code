@@ -299,6 +299,28 @@ export function matchOpenRemoteTask(
   return latestOf(openRemoteTasks);
 }
 
+/** Snapshot and live run updates overlap. Release each original question once per wait. */
+export function questionReleaseHandler<E>(
+  ids: Map<MessageId, RuntimeRequestId>,
+  escalate: (id: RuntimeRequestId) => Effect.Effect<unknown, E>,
+) {
+  return Effect.fnUntraced(function* (run: { userMessageId: MessageId; status: string }) {
+    const id = ids.get(run.userMessageId);
+    if (
+      !id ||
+      !["completed", "failed", "cancelled", "interrupted", "waiting", "rolled_back"].includes(
+        run.status,
+      )
+    )
+      return;
+    ids.delete(run.userMessageId);
+    yield* escalate(id).pipe(
+      Effect.retry({ times: 1, schedule: Schedule.spaced("250 millis") }),
+      Effect.ignore({ log: true }),
+    );
+  });
+}
+
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const followReconcile = yield* FollowReconcileSchedule;
@@ -1655,36 +1677,27 @@ const make = Effect.gen(function* () {
           q.requestId,
         ]),
       );
-      const finished = (run: { userMessageId: MessageId; status: string }) =>
-        ids.has(run.userMessageId) &&
-        ["completed", "failed", "cancelled", "interrupted", "waiting", "rolled_back"].includes(
-          run.status,
-        );
       const { runs } = yield* threads.getThreadRecords(parentThreadId, ["runs"]);
-      let ended = runs.find(finished);
-      if (!ended) {
-        const update = yield* threads
+      const release = questionReleaseHandler(ids, (requestId) =>
+        forwarding.call(scope, PendingRequestTool, remote.environmentId, {
+          threadId: remote.threadId,
+          requestId,
+          action: "escalate",
+        }),
+      );
+      yield* Effect.forEach(runs, release, { discard: true });
+      if (ids.size)
+        yield* threads
           .streamStoredEventsFrom({
             threadId: parentThreadId,
             afterSequence: sequence,
             eventType: "run.updated",
           })
           .pipe(
-            Stream.filter(
-              (stored) => stored.event.type === "run.updated" && finished(stored.event.payload),
+            Stream.runForEach(({ event }) =>
+              event.type === "run.updated" ? release(event.payload) : Effect.void,
             ),
-            Stream.runHead,
           );
-        if (Option.isNone(update) || update.value.event.type !== "run.updated")
-          return yield* Effect.never;
-        ended = update.value.event.payload;
-      }
-      const requestId = ids.get(ended.userMessageId)!;
-      yield* forwarding.call(scope, PendingRequestTool, remote.environmentId, {
-        threadId: remote.threadId,
-        requestId,
-        action: "escalate",
-      });
       return yield* Effect.never;
     }).pipe(Effect.catch(() => Effect.never));
     const pending = task.status === "pending";

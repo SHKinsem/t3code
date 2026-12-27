@@ -3951,6 +3951,35 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
   return { thread, a, b, started, queued, remoteThreadId, send };
 });
 
+it.effect(
+  "releases every linked question once across overlapping runs and retries transient failures",
+  () =>
+    Effect.gen(function* () {
+      const first = MessageId.make("first"),
+        second = MessageId.make("second");
+      const calls: string[] = [];
+      const release = RemoteDelegation.questionReleaseHandler(
+        new Map([
+          [first, RuntimeRequestId.make("one")],
+          [second, RuntimeRequestId.make("two")],
+        ]),
+        (id) =>
+          Effect.suspend(() => {
+            calls.push(id);
+            return calls.length === 1 ? Effect.fail("offline" as const) : Effect.void;
+          }),
+      );
+      const work = yield* Effect.forkChild(
+        Effect.forEach([first, first, second], (userMessageId) =>
+          release({ userMessageId, status: "completed" }),
+        ),
+      );
+      yield* TestClock.adjust("250 millis");
+      yield* Fiber.join(work);
+      expect(calls).toEqual(["one", "one", "two"]);
+    }),
+);
+
 it("keeps legacy question cursors and signals same-id releases", () => {
   const requestId = RuntimeRequestId.make("q");
   expect(questionCursor([requestId])).toEqual(runtimeRequestCursor([requestId]));
