@@ -237,6 +237,7 @@ type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 interface ComposerSendInput {
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
+  readonly coordinatorTimeline?: boolean;
   readonly routeThreadKey: string;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly draftId: DraftId | null;
@@ -344,6 +345,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const m = useStableCallback(useMessages());
   const {
     environmentId,
+    coordinatorTimeline,
     routeThreadKey,
     currentRouteThreadKeyRef,
     draftId,
@@ -1252,8 +1254,8 @@ export function useComposerSend(input: ComposerSendInput) {
     // Records bind attachments by the id each side knows: the local id for the optimistic
     // row, the upload id (or local id on the data-URL path) on the wire; the server
     // rebinds them to the persisted id.
-    const buildOutgoingMessageContext = (attachmentIds: ReadonlyArray<string>) =>
-      buildMessageContext({
+    const buildOutgoingMessageContext = (attachmentIds: ReadonlyArray<string>) => {
+      const context = buildMessageContext({
         terminalContexts: composerTerminalContextsSnapshot,
         reviewComments: composerReviewCommentsSnapshot,
         previewAnnotations: composerPreviewAnnotationsSnapshot,
@@ -1265,6 +1267,10 @@ export function useComposerSend(input: ComposerSendInput) {
           attachmentId: attachmentIds[index] ?? attachment.id,
         })),
       });
+      return coordinatorTimeline && multipleModelSelections === null
+        ? { version: 1 as const, records: [], ...context, coordinatorThreadId: threadIdForSend }
+        : context;
+    };
     const outgoingMessageContext = buildOutgoingMessageContext(
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );

@@ -1,4 +1,9 @@
 import { use } from "react";
+import {
+  CoordinatorProfileMenu,
+  ProfileIcon,
+  useCoordinatorPicker,
+} from "../coordinator/CoordinatorProfilePicker";
 import { CoordinatorHubContext, isHubCoordinator } from "../coordinator/CoordinatorHubContext";
 import type { ChatComposerProps } from "./ChatComposer";
 import type { PromptUltrathink } from "./TraitsPicker";
@@ -137,7 +142,10 @@ export function ComposerControlsBar(props: {
     getModelDisabledReason,
   } = props;
   const hub = use(CoordinatorHubContext);
-  const readOnly = hub?.readOnly && isHubCoordinator(hub, routeThreadRef);
+  const coordinator = isHubCoordinator(hub, routeThreadRef);
+  const readOnly = hub?.readOnly && coordinator;
+  const picker = useCoordinatorPicker(coordinator ? routeThreadRef : null);
+  const hint = picker && picker.active.id !== "balanced" ? picker : null;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
   const {
     accessDisplay,
@@ -226,14 +234,24 @@ export function ComposerControlsBar(props: {
         MODEL_TRIGGER_STATES,
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
-      triggerSuffix={effort.suffix}
-      triggerDetail={effort.detail}
+      triggerSuffix={
+        hint ? (
+          <>
+            {effort.suffix}
+            <ProfileIcon profile={hint.active} small />
+          </>
+        ) : (
+          effort.suffix
+        )
+      }
+      triggerDetail={hint ? [effort.detail, hint.label].filter(Boolean).join(" · ") : effort.detail}
       triggerShortcuts={
         !readOnly && pickerOwnsModeShortcut ? "composer.effort composer.mode" : "composer.effort"
       }
       effortColumn={<ComposerEffortColumn traits={traitsInput} />}
       footer={
         <ComposerPickerFooter
+          profile={picker ? <CoordinatorProfileMenu picker={picker} /> : null}
           traits={traitsInput}
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={readOnly ? [] : compatibleRuntimeModeOptions}

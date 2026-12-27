@@ -1,7 +1,20 @@
 import type { ModelSelection, ServerConfig } from "@t3tools/contracts";
+import { AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildModelOptions, groupByProvider } from "./modelOptions.ts";
+import { managingProfilesAtom, queryAtom, resetModelSheet } from "./modelSheetState.ts";
+
+it("reopens the reused sheet on the model list after dismissing profile management", () => {
+  const registry = AtomRegistry.make();
+  resetModelSheet(registry);
+  registry.set(queryAtom, "codex");
+  registry.set(managingProfilesAtom, true);
+
+  resetModelSheet(registry);
+  expect(registry.get(managingProfilesAtom)).toBe(false);
+  expect(registry.get(queryAtom)).toBe("");
+});
 
 const makeConfig = (hiddenModels: ReadonlyArray<string>) =>
   ({

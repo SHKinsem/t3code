@@ -12,6 +12,7 @@ import {
   coordinatorWorkerServers,
   DEFAULT_COORDINATOR_ROLLOVER_RECENT_TURNS,
   resolveCoordinatorRolloverSettings,
+  resolveCoordinatorProfile,
   extractPreExpandedProjectContextIds,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
@@ -3829,9 +3830,21 @@ export const layer: Layer.Layer<
               }
             }
             const compactionOrdinal = compactionEventKeys.size;
+            const classicView =
+              providerMessage.createdBy === "user" &&
+              providerMessage.context?.coordinatorThreadId !== projection.thread.id;
             const coordinator =
               coordinatorReadOnly && !isDelegatedAppThread(projection.thread)
                 ? {
+                    classicView,
+                    strategy:
+                      !classicView &&
+                      !providerMessage.context?.guest &&
+                      providerMessage.scheduledTaskId === undefined &&
+                      settingsForPolicy
+                        ? resolveCoordinatorProfile(settingsForPolicy, projection.thread.projectId)
+                            .prompt
+                        : undefined,
                     guide: yield* fileSystem.readFileString(guidePath).pipe(
                       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("")),
                       Effect.orElseSucceed(() => null),

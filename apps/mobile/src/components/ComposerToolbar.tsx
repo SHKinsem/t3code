@@ -37,6 +37,7 @@ export function ComposerInlineControl(props: {
   readonly label: string;
   readonly labelEllipsizeMode?: ComponentProps<typeof Text>["ellipsizeMode"];
   readonly suffix?: ReactNode;
+  readonly indicator?: ReactNode;
   readonly suffixWidth?: number;
   /** Show only the icon and chevron; the label still names the control for accessibility. */
   readonly iconOnly?: boolean;
@@ -122,6 +123,7 @@ export function ComposerInlineControl(props: {
             {props.suffix}
           </View>
         ) : null}
+        {props.indicator}
         {props.showChevron === false ? null : (
           <SymbolView
             name={props.chevronDirection === "right" ? "chevron.right" : "chevron.down"}

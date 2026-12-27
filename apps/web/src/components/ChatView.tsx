@@ -721,7 +721,7 @@ export default function ChatView(props: ChatViewProps) {
     return () => {
       currentRouteThreadKeyRef.current = null;
     };
-  }, [routeThreadKey]);
+  }, [routeThreadKey, currentRouteThreadKeyRef]);
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -3737,6 +3737,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
+    coordinatorTimeline,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,

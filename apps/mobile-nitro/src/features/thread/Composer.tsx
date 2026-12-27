@@ -523,6 +523,19 @@ function ModelChip(props: { readonly threadRef: ScopedThreadRef; readonly compac
           {summary.effortLabel ? `${summary.label} · ${summary.effortLabel}` : summary.label}
         </Text>
       )}
+      {summary.profile ? (
+        <Icon
+          name={summary.profile.icon}
+          size={13}
+          color={
+            summary.profile.icon === "leaf"
+              ? "#10b981"
+              : summary.profile.icon === "flame"
+                ? "#f97316"
+                : theme.primaryText
+          }
+        />
+      ) : null}
       <Icon name="chevron.down" size={10} color={theme.secondary} />
     </Pressable>
   );
@@ -1423,7 +1436,15 @@ export const Composer = memo(function Composer(props: {
       ...props.threadRef,
       text: reviewComments.text,
       attachments: references,
-      ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
+      ...(mergedRecords.length > 0 || picks.coordinator
+        ? {
+            context: {
+              version: 1,
+              records: mergedRecords,
+              ...(picks.coordinator ? { coordinatorThreadId: props.threadRef.threadId } : {}),
+            },
+          }
+        : {}),
       ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),

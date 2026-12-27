@@ -49,7 +49,7 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
-import { AutoSettleSettingsRows } from "./ThreadSettingsSections";
+import { AutoSettleSettingsRows, CoordinatorProfileSettings } from "./ThreadSettingsSections";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -440,6 +440,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onValueChange={(value) => write({ enableAgentBrowserAccess: value })}
                   />
                 </SettingsSection>
+                <CoordinatorProfileSettings />
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
                 {rememberedApprovals.length > 0 ? (
                   <SettingsSection>

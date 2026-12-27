@@ -451,10 +451,10 @@ export function layerWithRegistry<Error>(
             ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         layerMcpProviderSessions,
         McpSessionRegistryTestkit.layer,
-        layerServerSettings,
         layerServerConfig,
       ),
     ),
+    Layer.provideMerge(layerServerSettings),
     Layer.provide(options.databaseLayer ?? SqlitePersistence.layerMemory),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );

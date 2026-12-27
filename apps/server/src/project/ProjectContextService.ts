@@ -489,6 +489,8 @@ export class ProjectContextService extends Context.Service<
       readonly coordinator?:
         | {
             readonly guide: string | null;
+            readonly strategy?: string | undefined;
+            readonly classicView?: boolean | undefined;
             readonly recentTurnsToKeep: number;
             readonly priorDeliveryKeys: ReadonlyArray<string>;
           }

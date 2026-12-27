@@ -1,3 +1,4 @@
+import { profileCopy } from "@t3tools/client-runtime/state/coordinator-profiles";
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
@@ -868,6 +869,19 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/providers",
     scope: "environment-defaults",
     searchTerms: [msg("claude context compaction idle cache tokens usage summary resume")],
+  },
+  {
+    id: "coordinator-profiles",
+    scope: "environment-defaults",
+    title: profileCopy.title,
+    to: "/settings/threads",
+    searchTerms: [
+      msg("Coordinator"),
+      profileCopy.economy,
+      profileCopy.balanced,
+      profileCopy.turbo,
+      profileCopy.prompt,
+    ],
   },
   {
     id: "coordinator-rollover",

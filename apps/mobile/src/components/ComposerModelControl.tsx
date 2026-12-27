@@ -1,3 +1,5 @@
+import { SymbolView } from "./ui/AppSymbol";
+import type { mobileProfileHint } from "@t3tools/client-runtime/state/coordinator-profiles";
 import type { ModelSelection, ProviderDriverKind } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import {
@@ -11,6 +13,7 @@ import { ComposerInlineControl } from "./ComposerToolbar";
 import { ProviderIcon, ProviderInstanceIcon, providerInstanceNameLabel } from "./ProviderIcon";
 
 export function ComposerModelControl(props: {
+  readonly profile?: ReturnType<typeof mobileProfileHint>;
   readonly modelOption: ModelOption | null;
   readonly selection: ModelSelection | null;
   readonly provider: ProviderDriverKind | undefined;
@@ -59,9 +62,25 @@ export function ComposerModelControl(props: {
         label,
         badge?.showBadge ? badge.displayName : null,
         summary,
+        props.profile?.label,
       ]
         .filter(Boolean)
         .join(", ")}
+      indicator={
+        props.profile ? (
+          <SymbolView
+            name={props.profile.icon}
+            size={13}
+            tintColorClassName={
+              props.profile.icon === "leaf"
+                ? "accent-emerald-500"
+                : props.profile.icon === "flame"
+                  ? "accent-orange-500"
+                  : "accent-primary-text"
+            }
+          />
+        ) : null
+      }
       size={props.size}
       disabled={props.disabled}
       emphasized

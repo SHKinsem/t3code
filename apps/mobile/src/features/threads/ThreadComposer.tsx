@@ -1,3 +1,8 @@
+import {
+  mobileProfileHint,
+  mobileCoordinatorThread,
+  coordinatorProfileList,
+} from "@t3tools/client-runtime/state/coordinator-profiles";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -944,6 +949,18 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     // Only the expanded label can truncate; shrinking the icon-only control clips the icon.
     <View className={compactEditor.isExpanded ? "min-w-0 shrink" : "shrink-0"}>
       <ComposerModelControl
+        profile={mobileProfileHint(
+          !props.isDraft &&
+            workspaceConfig &&
+            mobileCoordinatorThread(props.selectedThread, workspaceConfig)
+            ? coordinatorProfileList(
+                workspaceConfig.settings,
+                props.selectedThread.projectId,
+                messages,
+              )
+            : null,
+          messages,
+        )}
         size={usesLargeControls ? "large" : "regular"}
         modelOption={currentModelOption}
         selection={currentModelSelection}

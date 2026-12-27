@@ -332,6 +332,7 @@ export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
+  coordinatorThreadId: Schema.optionalKey(ThreadId),
   delegation: Schema.optional(
     Schema.Struct({
       role: Schema.String,

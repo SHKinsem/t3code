@@ -1,4 +1,14 @@
 import {
+  coordinatorProfileList,
+  mobileCoordinatorThread,
+  profileCopy,
+  profilePickerItems,
+  selectProfile,
+  profileSelectionLocked,
+} from "@t3tools/client-runtime/state/coordinator-profiles";
+import { CoordinatorProfilesSection, useProfileWriteAccess } from "../settings/CoordinatorProfiles";
+import { Button } from "../../components/ui/Button";
+import {
   getPromptControlledTraits,
   getTraitSelectChange,
 } from "@t3tools/client-runtime/model-traits";
@@ -292,6 +302,7 @@ function SwitchRow(props: {
 }
 
 type ThreadSettingsSessionProps = {
+  readonly coordinator?: boolean;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
   readonly cwd: string | null;
@@ -317,6 +328,9 @@ export type ExistingThreadSettingsRouteParams = {
 };
 
 type ThreadSettingsSessionValue = {
+  readonly coordinatorProject: ProjectId | null;
+  readonly managing: boolean;
+  readonly setManaging: (value: boolean) => void;
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
@@ -582,7 +596,11 @@ function ThreadSettingsSessionProvider(
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
+  const [managing, setManaging] = useState(false);
   const value = {
+    coordinatorProject: props.coordinator ? props.projectId : null,
+    managing,
+    setManaging,
     environmentId,
     ...(providerInstanceId ? { providerInstanceId } : {}),
     providerGroups,
@@ -817,6 +835,48 @@ function buildThreadSettingsCatalogItems(
   return items;
 }
 
+function CoordinatorOptionMenu({
+  environmentId,
+  projectId,
+  manage,
+}: {
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
+  manage: () => void;
+}) {
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const canWrite = useProfileWriteAccess(environmentId);
+  const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const m = useMessages();
+  const [saving, setSaving] = useState(false);
+  if (!config) return null;
+  const list = coordinatorProfileList(config.settings, projectId, m);
+  const disabled = !canWrite || saving || profileSelectionLocked(config, projectId);
+  return (
+    <OptionMenu
+      label={m(profileCopy.picker)}
+      value={list.current.name}
+      choices={profilePickerItems(list, m).map((item) => ({
+        id: item.id,
+        label: item.title,
+        selected: item.on,
+        disabled: item.id !== "manage" && disabled,
+        onPress: async () => {
+          if (item.id === "manage") return manage();
+          if (item.on || disabled) return;
+          setSaving(true);
+          const result = await update({
+            environmentId,
+            input: { patch: selectProfile(projectId, list.current.id, item.id) },
+          });
+          setSaving(false);
+          if (result._tag === "Failure") Dialog.alert(m(profileCopy.failed));
+        },
+      }))}
+    />
+  );
+}
+
 function ThreadSettingsOptionsItem(props: {
   readonly animationsReady: boolean;
   readonly showModel: boolean;
@@ -914,6 +974,13 @@ function ThreadSettingsOptionsItem(props: {
             </Animated.View>
           );
         })}
+        {session.coordinatorProject && session.environmentId ? (
+          <CoordinatorOptionMenu
+            environmentId={session.environmentId}
+            projectId={session.coordinatorProject}
+            manage={() => session.setManaging(true)}
+          />
+        ) : null}
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <OptionMenu
             isLast
@@ -1092,7 +1159,12 @@ function ThreadSettingsMainContent(props: {
   const [height, setHeight] = useState(0);
   const searching = session.searchQuery.trim().length > 0;
   const pinsOptions =
-    !searching && height >= Math.max(400, 200 + session.displayedDescriptors.length * 50);
+    !searching &&
+    height >=
+      Math.max(
+        400,
+        200 + (session.displayedDescriptors.length + (session.coordinatorProject ? 1 : 0)) * 50,
+      );
   const showModel = !catalogItems.some(
     (item) => item.kind === "model" && session.isApplied(item.option),
   );
@@ -1174,6 +1246,28 @@ function ThreadSettingsMainContent(props: {
     return options;
   };
 
+  if (session.managing && session.environmentId && session.coordinatorProject) {
+    return (
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{
+          paddingTop: props.topInset,
+          paddingBottom: props.bottomInset + 16,
+          paddingHorizontal: 16,
+        }}
+      >
+        <Button
+          label={m(profileCopy.back)}
+          tone="text"
+          onPress={() => session.setManaging(false)}
+        />
+        <CoordinatorProfilesSection
+          environmentId={session.environmentId}
+          projectId={session.coordinatorProject}
+        />
+      </ScrollView>
+    );
+  }
   return (
     <View
       className="flex-1 flex-row bg-screen"
@@ -1329,6 +1423,7 @@ export function ExistingThreadSettingsRouteScreen({
     <ThreadSettingsPickerScreen
       key={draftKey}
       environmentId={selectedThread.environmentId}
+      coordinator={mobileCoordinatorThread(selectedThread, serverConfig)}
       projectId={selectedThread.projectId}
       cwd={selectedThreadCwd}
       {...(lockedProviderInstanceId ? { lockedProviderInstanceId } : {})}

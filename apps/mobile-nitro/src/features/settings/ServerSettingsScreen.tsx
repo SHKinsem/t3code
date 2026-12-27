@@ -1,3 +1,5 @@
+import { CoordinatorProfilesSection } from "./CoordinatorProfiles.tsx";
+import { profileCopy } from "@t3tools/client-runtime/state/coordinator-profiles";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -723,6 +725,16 @@ export function ServerSettingsScreen() {
 
         {page === "threads" ? (
           <>
+            {!projectSelected ? (
+              selectedTargets.length === 1 ? (
+                <CoordinatorProfilesSection
+                  key={selectedTargets[0]!.environmentId}
+                  environmentId={selectedTargets[0]!.environmentId}
+                />
+              ) : (
+                <Note>{m(profileCopy.chooseEnvironment)}</Note>
+              )
+            ) : null}
             {choices("defaultThreadEnvMode", m(msg("Default workspace")), WORKSPACE_CHOICES, true)}
             {choices("defaultRuntimeMode", m(msg("Default permissions")), RUNTIME_MODE_CHOICES)}
             {choices("responseStreamingMode", m(msg("Response streaming")), STREAMING_CHOICES)}

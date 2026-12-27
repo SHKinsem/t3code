@@ -76,6 +76,7 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
+import { CoordinatorProfileSettings } from "./CoordinatorProfileSettings";
 import { CoordinatorRolloverSettingsSection } from "./CoordinatorRolloverSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
@@ -2525,6 +2526,7 @@ export function ThreadsSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
 
+      <CoordinatorProfileSettings />
       <CoordinatorRolloverSettingsSection />
     </SettingsPageContainer>
   );

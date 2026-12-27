@@ -69,6 +69,8 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import { isCodexAudio } from "../../provider/CodexAudio.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
+// Initialize thread management before the replay harness loads its worktree restore layer.
+import "../ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./CodexAdapterSupport.ts";
 import * as CodexAdapter from "./CodexAdapter.ts";
@@ -336,20 +338,27 @@ describe("CodexAdapter runtime policy", () => {
     "locks Codex sandbox and approval policy to read-only and splits Coordinator prompt plus bridge anchor into bounded additionalContext entries",
     () =>
       Effect.gen(function* () {
-        const params = yield* CodexAdapter.buildCodexTurnStartParams({
-          nativeThreadId: "native-coordinator-lock",
-          codexInput: [{ type: "text", text: "Delegated task finished in child thread thr_1." }],
-          runtimePolicy: {
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            cwd: "/work/app",
-            coordinatorReadOnly: true,
-          },
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-          hasT3Mcp: true,
-          browserToolsAvailable: true,
-        });
+        const build = (text: string) =>
+          CodexAdapter.buildCodexTurnStartParams({
+            nativeThreadId: "native-coordinator-lock",
+            codexInput: [{ type: "text", text }],
+            runtimePolicy: {
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: "/work/app",
+              coordinatorReadOnly: true,
+            },
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            hasT3Mcp: true,
+            browserToolsAvailable: true,
+          });
 
+        const wake = "Delegated task finished in child thread thr_1.";
+        const first = yield* build(
+          `<system_prompt_update>${"复核🌿".repeat(1200)}</system_prompt_update>\n\nUser message:\n${wake}`,
+        );
+        const params = yield* build(wake);
+        assert.deepEqual(params.additionalContext, first.additionalContext);
         assert.equal(params.approvalPolicy, "untrusted");
         assert.equal(params.approvalsReviewer, "user");
         assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
@@ -2812,6 +2821,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           usageStatus: "complete",
           usageScope: "main_agent",
           hasSubagents: false,
+          models: [CODEX_TEST_MODEL_SELECTION.model],
           inputTokens: 10,
           cachedInputTokens: 2,
           outputTokens: 5,
