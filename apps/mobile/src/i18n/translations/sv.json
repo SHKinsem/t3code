@@ -7348,5 +7348,9 @@
   "35191466396e93e0": ["+", ["percent"], " % nu"],
   "eb1790e015a8b351": ["+", ["percent"], " % Återställs strax"],
   "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]],
-  "69b9a667f6add019": ["Referens i ", ["source"]]
+  "69b9a667f6add019": ["Referens i ", ["source"]],
+  "d9f2529d4bb58078": "Granskning godkänd",
+  "53f52445ad43b433": "Inaktuell granskning",
+  "5643ed337d5a0918": "Obekräftad granskning",
+  "9db30902441e85e6": "Granskning pågår"
 }

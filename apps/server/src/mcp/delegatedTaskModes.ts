@@ -281,7 +281,16 @@ export function assembleEnvelope(
     if (protocol)
       add(
         "protocol",
-        [workerProtocol, `${role}: ${roleInstructions[role]}`, reports[mode]].join("\n"),
+        [
+          workerProtocol,
+          ...(first && input.topic
+            ? [
+                "You are the L1 topic Coordinator. Use delegate_task for L2 research and a fresh role=review with an explicit different model family and provider for the final commit. Fix P0/P1 and repeat review after every change. Only deliver a verified branch. Leave push, merge, release and project memory to the user and project Coordinator. Triage L2 questions with t3_pending_request on the original requestId. Escalate that card for decisions.",
+              ]
+            : []),
+          `${role}: ${roleInstructions[role]}`,
+          reports[mode],
+        ].join("\n"),
       );
     add("context", context);
     const request = input.userRequest;

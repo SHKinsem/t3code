@@ -589,6 +589,9 @@ describe("CodexAdapter runtime policy", () => {
       const start = harness.controller.requests().find((r) => r.method === "thread/start")
         ?.params as { config: Record<string, unknown> };
       assert.isUndefined(start.config["mcp_servers.t3-code-direct"]);
+      assert.equal(start.config["features.multi_agent"], false);
+      assert.equal(start.config["features.multi_agent_v2"], false);
+      assert.equal(start.config["agents.enabled"], false);
       assert.equal(start.config["mcp_servers.t3-code-direct.enabled"], false);
       assert.equal(start.config["mcp_servers.context7.enabled"], false);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),

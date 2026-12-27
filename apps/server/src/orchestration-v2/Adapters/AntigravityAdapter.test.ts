@@ -4578,14 +4578,14 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
-  it.effect(
-    "falls back to inline runtime instructions for Coordinator prompt when agy does not advertise systemPrompt.append",
-    () =>
+  it.effect.each([false, true])(
+    "only falls back to the inline Coordinator prompt outside an independent review (review %s)",
+    (independentReview) =>
       Effect.gen(function* () {
         const capturedPrompts: Array<string> = [];
         const agy = yield* openAgyHarness({
           runtimeMode: "full-access",
-          runtimePolicy: { coordinatorReadOnly: true },
+          runtimePolicy: { coordinatorReadOnly: true, independentReview },
           runtime: {
             onPrompt: (params, _opts, ctrl) =>
               Effect.gen(function* () {
@@ -4601,8 +4601,15 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
           },
         });
 
-        yield* agy.thread.turn("Coordinate the rollout.");
-        assert.include(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
+        yield* agy.thread.turn(
+          independentReview ? "Review the commit." : "Coordinate the rollout.",
+        );
+        if (independentReview) {
+          assert.include(capturedPrompts[0] ?? "", "Review the commit.");
+          assert.notInclude(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
+        } else {
+          assert.include(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
+        }
       }).pipe(Effect.provide(layerSession)),
   );
 

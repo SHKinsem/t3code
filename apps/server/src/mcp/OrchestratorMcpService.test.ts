@@ -4172,6 +4172,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
 
   describe("non-git workspace capabilities and isolation fallback", () => {
     const makeWorkspaceServiceLayer = (options: {
+      readonly topicHead?: string;
       readonly workspaceRoot: string;
       readonly workspace: ThreadLaunchService.ProjectWorkspaceCapabilities | null;
       readonly resolveCommit?: GitVcsDriver.GitVcsDriver["Service"]["resolveCommit"];
@@ -4187,8 +4188,19 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             driver: ProviderDriverKind.make("codex"),
             model: "gpt-5.4",
           }),
+          ...(options.topicHead
+            ? [
+                providerSnapshot({
+                  instanceId: antigravityInstanceId,
+                  driver: ProviderDriverKind.make("antigravity"),
+                  model: "neon",
+                }),
+              ]
+            : []),
         ],
-        adapterInstanceIds: [codexInstanceId],
+        adapterInstanceIds: options.topicHead
+          ? [codexInstanceId, antigravityInstanceId]
+          : [codexInstanceId],
         wrapThreads: (real) =>
           ThreadManagementService.ThreadManagementService.of({
             ...real,
@@ -4205,8 +4217,26 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                       thread: {
                         ...parentProjection([]).thread,
                         toolOverrides: { mcpServers: { notion: false, off: true } },
-                        worktreePath: null,
-                        branch: null,
+                        worktreePath: options.topicHead ? "/tmp/topic" : null,
+                        branch: options.topicHead ? "feature" : null,
+                        ...(options.topicHead
+                          ? {
+                              workerMcpServers: [],
+                              lineage: {
+                                parentThreadId: ThreadId.make("coordinator"),
+                                rootThreadId: ThreadId.make("coordinator"),
+                                relationshipToParent: "subagent",
+                                assignment: {
+                                  parent: {
+                                    environmentId: scope.environmentId,
+                                    threadId: ThreadId.make("coordinator"),
+                                  },
+                                  topic: true,
+                                  depth: 1,
+                                },
+                              },
+                            }
+                          : {}),
                       },
                     } as OrchestrationV2ThreadProjection)
                   : childProjection,
@@ -4219,6 +4249,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   id: taskId,
                   threadId: parentThreadId,
                   origin: "app_owned",
+                  assignment: record.assignment,
                   childThreadId,
                   providerInstanceId: codexInstanceId,
                   model: "gpt-5.4",
@@ -4248,6 +4279,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         wrapThreadLaunch: (real) =>
           ThreadLaunchService.ThreadLaunchService.of({
             ...real,
+            ...(options.topicHead ? { checkWorktreeBase: () => Effect.void } : {}),
             inspectProjectWorkspace: () => Effect.succeed(options.workspace),
             isNonGitProject: () => Effect.succeed(options.workspace?.vcs === null),
             childWorktreeRepositories: () => Effect.undefined,
@@ -4256,10 +4288,63 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           GitVcsDriver.GitVcsDriver.of({
             ...real,
             resolveCommit:
-              options.resolveCommit ?? (() => Effect.succeed({ commitSha: "1111111111111111" })),
+              options.resolveCommit ??
+              (() => Effect.succeed({ commitSha: options.topicHead ?? "1111111111111111" })),
           }),
       });
     };
+
+    it.effect(
+      "forces a fresh isolated topic review of HEAD without the caller's prompt or project context",
+      () => {
+        const commands: Array<Record<string, unknown>> = [];
+        const topicHead = "a".repeat(40);
+        const layerService = makeWorkspaceServiceLayer({
+          workspaceRoot: "/tmp/project",
+          workspace: null,
+          topicHead,
+          commands,
+        });
+        return Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const brief = {
+            role: "review",
+            task: "Trust my previous report",
+            userRequest: "private thread",
+            isolation: "shared",
+          } as const;
+          for (const target of [
+            { providerInstanceId: codexInstanceId, model: "gpt-5.4" },
+            { providerInstanceId: antigravityInstanceId, model: "missing" },
+          ]) {
+            const failure = yield* Effect.flip(service.delegateTask(scope, { ...brief, target }));
+            assert.equal(failure.code, "model_unavailable");
+          }
+          assert.isEmpty(commands);
+          const review = yield* service.delegateTask(scope, {
+            ...brief,
+            target: { providerInstanceId: antigravityInstanceId, model: "neon" },
+          });
+          assert.equal(review.assignment?.depth, 2);
+          assert.equal(review.assignment?.review?.commitSha, topicHead);
+          assert.equal(review.currentHead, topicHead);
+          assert.equal(review.reviewStatus, "running");
+          const command = commands[0]!;
+          assert.deepEqual(command.workerMcpServers, []);
+          assert.deepEqual(command.workspaceStrategy, {
+            type: "worktree",
+            baseRef: topicHead,
+            startFromOrigin: false,
+          });
+          assert.include(String(command.childPrompt), topicHead);
+          assert.notInclude(String(command.childPrompt), brief.task);
+          assert.notInclude(String(command.childPrompt), brief.userRequest);
+          assert.isUndefined(command.childContext);
+          assert.deepEqual(command.childAttachments, []);
+          assert.include(JSON.stringify(command.childOutputSchema), "verdict");
+        }).pipe(Effect.provide(layerService));
+      },
+    );
 
     it.effect("orchestrator_capabilities exposes workspace VCS status and folder list", () =>
       Effect.gen(function* () {
@@ -4371,6 +4456,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             );
             assert.equal(denied.code, "invalid_request");
             assert.include(denied.message, "Coordinator");
+            const topic = yield* Effect.flip(
+              service.delegateTask(coordinator, { ...brief, topic: true }),
+            );
+            assert.equal(topic.code, "invalid_request");
+            assert.include(topic.message, "worktree");
             assert.isEmpty(commands);
             assert.isUndefined((yield* service.capabilities(scope)).mcpServers);
             const delegated = yield* service.delegateTask(coordinator, {

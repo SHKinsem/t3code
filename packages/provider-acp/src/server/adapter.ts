@@ -12151,6 +12151,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               sessionSetup === null ||
               flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
             coordinatorPrompt:
+              !turnInput.runtimePolicy.independentReview &&
               turnInput.runtimePolicy.coordinatorReadOnly === true &&
               (sessionSetup === null ||
                 flavor.sessionCarriesCoordinatorPrompt?.(

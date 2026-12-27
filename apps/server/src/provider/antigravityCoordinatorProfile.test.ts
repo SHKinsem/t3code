@@ -102,7 +102,7 @@ describe("antigravityCoordinatorProfile", () => {
           worker.geminiHome,
           resolveAntigravityCoordinatorProfileDirectory(mainProfile, path),
         );
-        assert.isFalse(yield* fs.exists(path.join(worker.geminiHome, "config", "hooks.json")));
+        assert.isTrue(yield* fs.exists(path.join(worker.geminiHome, "config", "hooks.json")));
         assert.notInclude(
           yield* fs.readFileString(path.join(worker.geminiHome, "config", "mcp_config.json")),
           "notion",

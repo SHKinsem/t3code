@@ -7588,5 +7588,9 @@
   "35191466396e93e0": ["+", ["percent"], " % ahora"],
   "eb1790e015a8b351": ["+", ["percent"], " % Se restablece en un momento"],
   "8e371011c030c973": ["+", ["percent"], " % en ", ["duration"]],
-  "69b9a667f6add019": ["Referencia en ", ["source"]]
+  "69b9a667f6add019": ["Referencia en ", ["source"]],
+  "d9f2529d4bb58078": "Revisión aprobada",
+  "53f52445ad43b433": "Revisión desactualizada",
+  "5643ed337d5a0918": "Revisión sin verificar",
+  "9db30902441e85e6": "En revisión"
 }

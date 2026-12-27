@@ -20,6 +20,7 @@ import { cn } from "~/lib/utils";
 import type { ProviderInstanceEntry } from "~/providerInstances";
 import { textDirection } from "~/textDirection";
 import { AgentElapsed } from "../chat/AgentElapsed";
+import { TopicSubagents } from "../chat/TopicSubagents";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { RelativeTime } from "../RelativeTime";
@@ -269,6 +270,15 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
             >
               {card.summary}
             </p>
+          ) : null}
+          {card.topicTasks?.length && card.threadRef ? (
+            <div className="mt-2">
+              <TopicSubagents
+                tasks={card.topicTasks}
+                topic={card.threadRef}
+                cwd={card.remoteConnectionState === "linked" ? null : card.worktreePath}
+              />
+            </div>
           ) : null}
         </div>
       </div>

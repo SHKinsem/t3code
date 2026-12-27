@@ -13193,5 +13193,13 @@
   "ffc70aa769cc3de9": "Primero abre un hilo de Coordinator para este proyecto.",
   "ac48da93c510f913": "No se pudo notificar a Coordinator.",
   "c4e504b332223514": "Notificar a Coordinator",
-  "56bd4eea6afd7e28": "Ver en el panel derecho"
+  "56bd4eea6afd7e28": "Ver en el panel derecho",
+  "9671714905c80fd1": "Las respuestas directas se sincronizan en silencio con el coordinador del proyecto.",
+  "5ab13f70584536df": "Revisión original",
+  "d9f2529d4bb58078": "Revisión aprobada",
+  "53f52445ad43b433": "Revisión desactualizada",
+  "5643ed337d5a0918": "Revisión sin verificar",
+  "9db30902441e85e6": "En revisión",
+  "84630fdd614769c7": ["Subtareas (", ["count"], ")"],
+  "1f43815debf2f947": [["running"], " en curso"]
 }

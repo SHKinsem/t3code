@@ -1,3 +1,4 @@
+import { topicReview } from "@t3tools/client-runtime/state/thread-subagents";
 import {
   formatSubagentDisplayTitle,
   resolveSubagentMetadata,
@@ -82,6 +83,9 @@ export function resolveSubagentRowPresentation(
     | "prompt"
     | "status"
     | "parked"
+    | "assignment"
+    | "executedModel"
+    | "report"
     | "progress"
     | "result"
     | "childThreadId"
@@ -89,12 +93,17 @@ export function resolveSubagentRowPresentation(
   >,
   canOpenRemote = false,
   resolve: MessageResolver = mSource,
+  head?: string,
 ): SubagentRowPresentation {
   const live = isActiveSubagentStatus(subagent.status);
+  const review = topicReview(subagent, head, resolve);
   return {
     title: rowTitle(subagent, resolve),
-    detail: subagentCardPreview(subagent),
-    statusLabel: rowStatusLabel(orchestrationV2SubagentDisplayStatus(subagent), resolve),
+    detail: review
+      ? [review.detail, review.original].filter(Boolean).join("\n")
+      : subagentCardPreview(subagent),
+    statusLabel:
+      review?.summary ?? rowStatusLabel(orchestrationV2SubagentDisplayStatus(subagent), resolve),
     tone: rowTone(subagent.status),
     live,
     canOpenThread:

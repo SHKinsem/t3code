@@ -23,7 +23,9 @@ import {
 import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
+  topicReview,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { ReviewReport } from "./TopicSubagents";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   AuthOrchestrationOperateScope,
@@ -354,6 +356,11 @@ function SubagentRowLayout(props: {
   );
 }
 
+function SubagentReview({ task }: { readonly task: OrchestrationV2Subagent }) {
+  const review = topicReview(task, undefined, useMessages());
+  return review ? <ReviewReport review={review} /> : null;
+}
+
 function RemoteSubagentRow(props: {
   readonly row: ThreadSubagentOverviewRow;
   readonly subagent: OrchestrationV2Subagent & {
@@ -443,6 +450,7 @@ function RemoteSubagentRow(props: {
           </TooltipPopup>
         }
       />
+      <SubagentReview task={subagent} />
     </div>
   );
 }
@@ -796,6 +804,7 @@ function SubagentRowItem(props: {
         }
       />
 
+      {subagent?.assignment?.review ? <SubagentReview task={subagent} /> : null}
       {workflowGroup !== null && workflowExpanded && providerInstanceId ? (
         <div className="flex flex-col">
           {phases.map((phase) => {

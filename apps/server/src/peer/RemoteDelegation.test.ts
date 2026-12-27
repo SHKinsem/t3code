@@ -1388,6 +1388,30 @@ const captureThreadReads = (
   return { reads, fetch };
 };
 
+const makeBoxRepo = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const repo = yield* fileSystem.makeTempDirectoryScoped({
+    prefix: "t3-remote-delegation-repo-",
+  });
+  const runGit = (args: ReadonlyArray<string>) =>
+    spawner
+      .exitCode(ChildProcess.make("git", [...args], { cwd: repo }))
+      .pipe(Effect.tap((code) => Effect.sync(() => expect(code).toBe(0))));
+  yield* runGit(["init", "-b", "main"]);
+  yield* runGit([
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "init",
+  ]);
+  return repo;
+});
+
 const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
@@ -1971,6 +1995,62 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "allows only a project Coordinator to launch a scoped topic and rejects worker launch tools before forwarding",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread } = yield* setupDelegation({
+          title: "[Coordinator] Project",
+          box: { workspaceRoot: yield* makeBoxRepo },
+        });
+        const worker = { ...parentScope, thread: { ...parentScope.thread!, subagent: true } };
+        const response = yield* a.call(
+          "delegate_task",
+          { task: "again", target: { environmentId: box.environmentId } },
+          worker,
+        );
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response.content)).toContain("L3");
+        const input = {
+          task: "Own this topic",
+          topic: true,
+          clientRequestId: "topic",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: boxClaude.instanceId,
+            model: boxClaude.models[0]!.slug,
+          },
+        };
+        const noGrant = yield* a.call("delegate_task", input);
+        expect(noGrant.isError).toBe(true);
+        expect(yield* Ref.get(thread.launched)).toBeNull();
+        const coordinator = {
+          ...parentScope,
+          thread: { ...parentScope.thread!, coordinator: true },
+        };
+        const mismatch = yield* a.call(
+          "delegate_task",
+          { ...input, target: { ...input.target, projectId: "wrong-project" } },
+          coordinator,
+        );
+        expect(mismatch.isError).toBe(true);
+        expect(yield* Ref.get(thread.launched)).toBeNull();
+        const accepted = yield* a.call("delegate_task", input, coordinator);
+        expect(accepted.isError, JSON.stringify(accepted.content)).toBe(false);
+        expect(yield* Ref.get(thread.delegatedFrom)).toMatchObject({
+          assignment: {
+            topic: true,
+            depth: 1,
+            parent: { environmentId: laptop.environmentId, threadId: parentThreadId },
+          },
+          workerMcpServers: [],
+        });
+        expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy?.type).toBe("worktree");
+      }),
+    ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
 it.effect("a task delegated to the box wakes the laptop's parent when it ends there", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1998,6 +2078,10 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       expect(delegated.link).toBe(`t3://${delegated.remoteChild.threadId}`);
       // ...naming the parent here, so the thread there links back to it.
       expect(yield* Ref.get(thread.delegatedFrom)).toEqual({
+        assignment: {
+          depth: 1,
+          parent: { environmentId: laptop.environmentId, threadId: parentThreadId },
+        },
         icon: "doc",
         environmentId: laptop.environmentId,
         threadId: parentThreadId,
@@ -5544,26 +5628,7 @@ it.effect(
 it.effect("delegations stay in the peer project root unless worktree isolation is asked for", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const repo = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-remote-delegation-repo-",
-      });
-      const runGit = (args: ReadonlyArray<string>) =>
-        spawner
-          .exitCode(ChildProcess.make("git", [...args], { cwd: repo }))
-          .pipe(Effect.tap((code) => Effect.sync(() => expect(code).toBe(0))));
-      yield* runGit(["init", "-b", "main"]);
-      yield* runGit([
-        "-c",
-        "user.email=test@example.com",
-        "-c",
-        "user.name=Test",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "init",
-      ]);
+      const repo = yield* makeBoxRepo;
       // The peer defaults new threads to worktrees, which a task without worktree isolation must not inherit.
       const { thread, a } = yield* setupDelegation({
         box: { defaultThreadEnvMode: "worktree", workspaceRoot: repo },

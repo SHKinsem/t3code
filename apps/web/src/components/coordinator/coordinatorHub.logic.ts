@@ -22,6 +22,7 @@ import { subagentDetailPreview } from "@t3tools/client-runtime/state/subagent-di
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { mSource, msg } from "gt-react";
 import {
+  delegationAssignment,
   isOrchestrationV2WorkActive,
   ThreadId,
   type EnvironmentId,
@@ -101,6 +102,7 @@ export interface CoordinatorWorkerWatchdogAlert {
 
 export interface CoordinatorWorkerCardModel {
   readonly id: string;
+  readonly topicTasks?: ReadonlyArray<OrchestrationV2Subagent>;
   readonly threadRef: ScopedThreadRef | null;
   readonly title: string;
   readonly column: WorkerKanbanColumn;
@@ -863,6 +865,7 @@ export function deriveProjectWorkerCards(input: {
   readonly coordinatorThread: EnvironmentThreadShell | null;
   readonly coordinatorProjection: ThreadStructure | null;
   readonly descendantSubagents: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly topics?: ReadonlyMap<string, readonly OrchestrationV2Subagent[]>;
   readonly projectThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly allThreadShellByKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly linkedPending?: ReadonlyMap<string, PendingThreadRequests>;
@@ -884,6 +887,7 @@ export function deriveProjectWorkerCards(input: {
     const envId: EnvironmentId = coordinatorThread.environmentId;
     const subagents = coordinatorProjection?.subagents ?? [];
     for (const subagent of subagents) {
+      if (subagent.assignment?.depth === 2) continue;
       const targetEnvId = subagent.remoteChild?.environmentId ?? envId;
       const targetThreadId = subagent.childThreadId ?? subagent.remoteChild?.threadId ?? null;
       const targetRef = targetThreadId ? scopeThreadRef(targetEnvId, targetThreadId) : null;
@@ -1004,6 +1008,7 @@ export function deriveProjectWorkerCards(input: {
     }
 
     for (const rawShell of input.descendantSubagents) {
+      if (delegationAssignment(rawShell)?.depth === 2) continue;
       const ref = scopeThreadRef(envId, rawShell.id);
       const key = scopedThreadKey(ref);
       delegatedThreadKeys.add(key);
@@ -1056,6 +1061,7 @@ export function deriveProjectWorkerCards(input: {
     // Remote workers delegated by this Coordinator may live under a different project on the remote
     // machine. Match already-synced shells by `delegatedFrom` without pushing extra thread lists.
     for (const [key, thread] of input.allThreadShellByKey) {
+      if (delegationAssignment(thread)?.depth === 2) continue;
       if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
       if (key === coordinatorKey || cardsById.has(key)) continue;
       if (
@@ -1114,6 +1120,7 @@ export function deriveProjectWorkerCards(input: {
 
   for (const thread of input.projectThreads) {
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    if (delegationAssignment(thread)?.depth === 2) continue;
     const ref = scopeThreadRef(thread.environmentId, thread.id);
     const key = scopedThreadKey(ref);
     if (key === coordinatorKey || cardsById.has(key)) continue;
@@ -1171,6 +1178,10 @@ export function deriveProjectWorkerCards(input: {
     });
   }
 
+  for (const [id, topicTasks] of input.topics ?? []) {
+    const card = cardsById.get(id);
+    if (card) cardsById.set(id, { ...card, topicTasks });
+  }
   return [...cardsById.values()].toSorted((left, right) => {
     const priorityDiff = COLUMN_SORT_PRIORITY[left.column] - COLUMN_SORT_PRIORITY[right.column];
     if (priorityDiff !== 0) return priorityDiff;

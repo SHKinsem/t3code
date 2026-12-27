@@ -395,10 +395,15 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         threadId: "thread:laptop-parent",
         title: "Laptop parent",
       };
-      const task = yield* launch(laptop, "Delegated from the laptop", { delegatedFrom });
-      assert.deepEqual((yield* projections.getThreadShell(task))?.delegatedFrom, delegatedFrom);
-      const claimed = yield* launch(claudeCode, "Claims a parent", { delegatedFrom });
-      assert.equal((yield* projections.getThreadShell(claimed))?.delegatedFrom, undefined);
+      for (const scope of [laptop, claudeCode]) {
+        const claimed = yield* call(scope, "t3_thread_launch", {
+          projectId,
+          title: "Claims a parent",
+          modelSelection: { instanceId, model: "gpt-5" },
+          delegatedFrom,
+        });
+        assert.equal(failureCode(claimed), "capability_denied");
+      }
     }),
   );
 
@@ -410,8 +415,21 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         title: "Laptop parent",
       };
       const delegating = { ...laptop, client: { ...laptop.client!, senderThread: sender } };
-      const task = yield* launch(delegating, "Delegated with a brief", {
+      const legacy = yield* call(delegating, "t3_thread_launch", {
+        projectId,
+        title: "Legacy peer",
+        modelSelection: { instanceId, model: "gpt-5" },
         delegatedFrom: sender,
+      });
+      assert.equal(failureCode(legacy), "capability_denied");
+      const { environmentId, threadId } = sender;
+      const task = yield* launch(delegating, "Delegated with a brief", {
+        delegatedFrom: {
+          ...sender,
+          projectId,
+          assignment: { parent: { environmentId, threadId }, depth: 1 },
+        },
+        parentDepth: 0,
         message: "Do the work.",
       });
       const threads = yield* ThreadManagement.ThreadManagementService;
@@ -438,7 +456,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         ),
         "capability_denied",
       );
-      const launched = yield* launch(delegating, "Launched on its own");
+      const launched = yield* launch(delegating, "Launched on its own", { parentDepth: 0 });
       assert.deepEqual((yield* threads.getThreadProjection(launched)).thread.launchedFrom, sender);
       const [first] = delegated.messages;
       assert.isDefined(first);

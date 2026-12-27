@@ -301,9 +301,11 @@ export function makeAntigravityAcpAdapterFlavor(
               "log",
               `acp-server-t3-${yield* options.random.uuidV4()}.log`,
             );
-      const sessionSystemPromptAppend = coordinatorReadOnly
-        ? `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${COORDINATOR_SESSION_PROMPT}`
-        : PULL_REQUEST_LINKING_INSTRUCTIONS;
+      const sessionSystemPromptAppend = input.runtimePolicy?.independentReview
+        ? ""
+        : coordinatorReadOnly
+          ? `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${COORDINATOR_SESSION_PROMPT}`
+          : PULL_REQUEST_LINKING_INSTRUCTIONS;
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
       const guarded = coordinatorReadOnly && options.authMethod !== "oauth-business";

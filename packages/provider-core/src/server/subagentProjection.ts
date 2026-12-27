@@ -47,6 +47,7 @@ export function subagentThreadTitle(input: {
 }
 
 export function makeSubagentChildThread(input: {
+  readonly assignment?: OrchestrationV2AppThread["lineage"]["assignment"];
   readonly icon?: OrchestrationV2AppThread["lineage"]["icon"];
   readonly role?: OrchestrationV2AppThread["lineage"]["role"];
   readonly parentThread: OrchestrationV2AppThread;
@@ -85,6 +86,7 @@ export function makeSubagentChildThread(input: {
     modelSelection: input.modelSelection,
     activeProviderThreadId: input.activeProviderThreadId,
     lineage: {
+      ...(input.assignment ? { assignment: input.assignment } : {}),
       ...(input.icon ? { icon: input.icon } : {}),
       ...(input.role ? { role: input.role } : {}),
       parentThreadId: input.parentThread.id,

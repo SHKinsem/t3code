@@ -1,4 +1,12 @@
 import {
+  depthDenied,
+  delegationDepth,
+  supportsDelegationLock,
+  validPeerAssignment,
+  independentReviewPrompt,
+  independentReviewSchema,
+} from "../../delegationPolicy.ts";
+import {
   CommandId,
   type EnvironmentId,
   GitRefName,
@@ -334,6 +342,31 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
+      if (caller && delegationDepth(caller) !== 0) return yield* depthDenied;
+      const stamp = input.delegatedFrom?.assignment;
+      const review = stamp?.review;
+      if (
+        (input.delegatedFrom || input.parentDepth !== undefined || scope.client?.senderThread) &&
+        (!scope.client?.linked ||
+          !validPeerAssignment(input.delegatedFrom, scope.client.senderThread, input.parentDepth) ||
+          (stamp && (!input.projectId || input.scratch || input.workflowRun)) ||
+          (stamp?.topic && input.workspaceStrategy?.type !== "worktree") ||
+          (review &&
+            (input.workspaceStrategy?.type !== "worktree" ||
+              input.workspaceStrategy.baseRef !== review.commitSha ||
+              input.workspaceStrategy.startFromOrigin !== false ||
+              input.modelSelection?.instanceId !== review.reviewer.instanceId ||
+              input.modelSelection.model !== review.reviewer.model ||
+              input.peerEnvelope ||
+              input.attachments?.length)))
+      )
+        return yield* depthDenied;
+      if (review)
+        input = {
+          ...input,
+          message: independentReviewPrompt(review.commitSha),
+          outputSchema: independentReviewSchema(),
+        };
       if (
         input.delegatedFrom?.workerMcpServers?.length &&
         !scope.client?.linked &&
@@ -432,6 +465,17 @@ const launchesThread = McpToolAccess.startsThreads(
       const launchedModel =
         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
       const replaying = launchedModel !== undefined;
+      if (
+        launched &&
+        replaying &&
+        stamp &&
+        (launched.delegatedFrom?.threadId !== stamp.parent.threadId ||
+          launched.delegatedFrom.environmentId !== stamp.parent.environmentId ||
+          launched.delegatedFrom.assignment?.depth !== stamp.depth ||
+          launched.delegatedFrom.assignment.topic !== stamp.topic ||
+          launched.delegatedFrom.assignment.review?.commitSha !== review?.commitSha)
+      )
+        return yield* depthDenied;
       if (launched !== null && replaying && launched.projectId !== projectId)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -652,6 +696,19 @@ const launchesThread = McpToolAccess.startsThreads(
           : runtimeMode;
       if (!replaying) {
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+        if (stamp?.topic || stamp?.depth === 2) {
+          const selected = providers.find((p) => p.instanceId === modelSelection.instanceId);
+          if (
+            !selected ||
+            !supportsDelegationLock(selected.driver) ||
+            (review && !selected.models.some((entry) => entry.slug === modelSelection.model))
+          )
+            return yield* new OrchestratorMcpFailure({
+              code: "model_unavailable",
+              message:
+                "The linked provider cannot enforce the delegation limit or does not offer the requested review model.",
+            });
+        }
         startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
           modelSelection,
           supportedRuntimeModes: providers.find(

@@ -612,6 +612,9 @@ const LinkedProbeToolkit = Toolkit.make(
   Tool.make("writes_with_capability", linkedProbe),
   Tool.make("writes_threads", linkedProbe),
   Tool.make("starts_threads", linkedProbe),
+  Tool.make("t3_thread_launch", linkedProbe),
+  Tool.make("create_threads", linkedProbe),
+  Tool.make("t3_project_memory_upsert", linkedProbe),
   Tool.make("writes_environment", linkedProbe),
 );
 /** Runs here, and tells whether `environmentId` reached the handler. */
@@ -643,6 +646,9 @@ const makeLinkedProbeServer = () => {
       writes_with_capability: McpToolAccess.writesWithCapability(ranHere),
       writes_threads: McpToolAccess.writesThreads((input) => [input.threadId], ranHere),
       starts_threads: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
+      t3_thread_launch: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
+      create_threads: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
+      t3_project_memory_upsert: McpToolAccess.writes(ranHere),
       writes_environment: McpToolAccess.writesEnvironment(ranHere),
     }),
   ).pipe(
@@ -716,6 +722,7 @@ it.effect(
         expect(yield* send([])).toEqual({ ran: "there" });
         expect(sent).toHaveLength(2);
         expect(sent[1]).toEqual({
+          ...(name === "t3_thread_launch" ? { parentDepth: 0 } : {}),
           message: "Assembled request",
           clientRequestId: sent[0]?.clientRequestId,
         });
@@ -727,6 +734,28 @@ it.effect(
 );
 
 it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
+  it.effect(
+    "prevents both L1 and L2 from launching roots or editing memory here or over a link",
+    () =>
+      Effect.gen(function* () {
+        for (const topicCoordinator of [true, false]) {
+          const scope = {
+            ...fullAccess,
+            thread: { ...fullAccess.thread!, subagent: true, topicCoordinator },
+          };
+          for (const name of ["create_threads", "t3_thread_launch", "t3_project_memory_upsert"]) {
+            for (const environmentId of [here, box]) {
+              expect(yield* call(name, scope, { environmentId })).toBe("capability_denied");
+            }
+          }
+        }
+        const reviewer = {
+          ...fullAccess,
+          thread: { ...fullAccess.thread!, subagent: true, independentReview: true },
+        };
+        expect(yield* call("reads", reviewer, { environmentId: box })).toBe("capability_denied");
+      }),
+  );
   it.effect.each([
     ["reads", supervised, { environmentId: box }, "reads in environment-box"],
     ["reads", supervised, { environmentId: here }, "here"],

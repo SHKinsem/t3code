@@ -16,6 +16,7 @@ import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import { depthDenied } from "./delegationPolicy.ts";
 import * as ThreadShortRefs from "./ThreadShortRefs.ts";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
@@ -603,8 +604,50 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const check = remoteCheckOf(declarations[name as keyof typeof declarations]);
     handlers[name] = (params: unknown) =>
       Effect.gen(function* () {
-        if (!refs) return yield* invoke(params);
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        const thread = scope.thread;
+        if (thread?.independentReview && name !== "t3_submit_output")
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Independent reviewers may only submit their own report.",
+          });
+        if (
+          thread &&
+          name === "t3_thread_launch" &&
+          (Predicate.hasProperty(params, "delegatedFrom") ||
+            Predicate.hasProperty(params, "parentDepth"))
+        )
+          return yield* depthDenied;
+        if (
+          thread?.subagent &&
+          ((name === "delegate_task" && !thread.topicCoordinator) ||
+            name === "create_threads" ||
+            name === "t3_thread_launch" ||
+            name === "t3_thread_import" ||
+            (name === "t3_workflow" &&
+              Predicate.hasProperty(params, "action") &&
+              (params.action === "start" || params.action === "resume")) ||
+            (name === "t3_thread_transfer" &&
+              Predicate.hasProperty(params, "action") &&
+              params.action === "fork") ||
+            name === "t3_thread_handoff" ||
+            name === "t3_worktree_handoff" ||
+            name === "schedule_task" ||
+            name === "run_scheduled_task_now")
+        )
+          return yield* depthDenied;
+        if (
+          thread?.subagent &&
+          (name === "t3_project_memory_upsert" ||
+            name === "pull_request_merge" ||
+            name === "pull_request_create")
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Project memory, publishing and merging require the project Coordinator and user.",
+          });
+        if (!refs) return yield* invoke(params);
         let expanded = params;
         if (ThreadShortRefs.hasReference(name, params)) {
           if (check === undefined) yield* requireThreadCaller;

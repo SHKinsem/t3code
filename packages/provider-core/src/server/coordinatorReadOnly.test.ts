@@ -145,8 +145,8 @@ describe("coordinatorReadOnly", () => {
       const scriptPath = NodePath.join(dir, "coordinator-readonly-hook.cjs");
       await NodeFSP.writeFile(scriptPath, renderAntigravityCoordinatorHookScript(), "utf8");
 
-      const runHook = (payload: Record<string, unknown>): GuardResult => {
-        const proc = NodeChildProcess.spawnSync(process.execPath, [scriptPath], {
+      const runHook = (payload: Record<string, unknown>, script = scriptPath): GuardResult => {
+        const proc = NodeChildProcess.spawnSync(process.execPath, [script], {
           input: JSON.stringify(payload),
           encoding: "utf8",
         });
@@ -254,6 +254,19 @@ describe("coordinatorReadOnly", () => {
           lastUserInput: "看看进度",
         }).injectSteps?.[0]?.systemMessage?.systemMessage,
       ).toBe(COORDINATOR_BRIDGE_DIGEST_ANCHOR);
+
+      const workerScript = NodePath.join(dir, "worker.cjs");
+      await NodeFSP.writeFile(workerScript, renderAntigravityCoordinatorHookScript(true), "utf8");
+      for (const name of ["invoke_subagent", "swarm_create", "run_workflow", "spawn_agent"]) {
+        expect(
+          runHook({ hookEventName: "PreToolUse", toolCall: { name } }, workerScript),
+        ).toMatchObject({ decision: "deny" });
+      }
+      for (const name of ["run_command", "write_to_file", "mcp_t3-code_delegate_task"]) {
+        expect(
+          runHook({ hookEventName: "PreToolUse", toolCall: { name } }, workerScript),
+        ).toMatchObject({ decision: "allow" });
+      }
 
       const hooks = JSON.parse(buildAntigravityCoordinatorHooksJson("node hook.cjs")) as Record<
         string,

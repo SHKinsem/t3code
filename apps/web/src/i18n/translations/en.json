@@ -12662,5 +12662,13 @@
   "ffc70aa769cc3de9": "Open a Coordinator thread for this project first.",
   "ac48da93c510f913": "Could not notify Coordinator.",
   "c4e504b332223514": "Notify Coordinator",
-  "56bd4eea6afd7e28": "View in right panel"
+  "56bd4eea6afd7e28": "View in right panel",
+  "9671714905c80fd1": "Direct replies sync quietly with the project Coordinator.",
+  "5ab13f70584536df": "Original review",
+  "d9f2529d4bb58078": "Review passed",
+  "53f52445ad43b433": "Review outdated",
+  "5643ed337d5a0918": "Review unverified",
+  "9db30902441e85e6": "Reviewing",
+  "84630fdd614769c7": ["Subtasks (", ["count"], ")"],
+  "1f43815debf2f947": [["running"], " running"]
 }

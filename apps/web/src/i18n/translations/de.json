@@ -13442,5 +13442,13 @@
   "ffc70aa769cc3de9": "Öffne zuerst einen Coordinator-Thread für dieses Projekt.",
   "ac48da93c510f913": "Coordinator konnte nicht benachrichtigt werden.",
   "c4e504b332223514": "Coordinator benachrichtigen",
-  "56bd4eea6afd7e28": "Im rechten Bereich anzeigen"
+  "56bd4eea6afd7e28": "Im rechten Bereich anzeigen",
+  "9671714905c80fd1": "Direkte Antworten werden still mit dem Projektkoordinator synchronisiert.",
+  "5ab13f70584536df": "Originalbericht",
+  "d9f2529d4bb58078": "Prüfung bestanden",
+  "53f52445ad43b433": "Prüfung veraltet",
+  "5643ed337d5a0918": "Prüfung nicht bestätigt",
+  "9db30902441e85e6": "Prüfung läuft",
+  "84630fdd614769c7": ["Teilaufgaben (", ["count"], ")"],
+  "1f43815debf2f947": [["running"], " aktiv"]
 }

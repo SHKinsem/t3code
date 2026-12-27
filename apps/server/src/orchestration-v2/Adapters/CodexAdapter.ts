@@ -1041,7 +1041,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     const isCoordinatorReadOnly = input.runtimePolicy.coordinatorReadOnly === true;
     const isDelegatedWorker = !isCoordinatorReadOnly && input.isDelegatedWorker === true;
     const t3Context =
-      input.hasT3Mcp === true
+      !input.runtimePolicy.independentReview && input.hasT3Mcp === true
         ? buildCodexAdditionalContext(
             {
               model: input.modelSelection.model,
@@ -1062,14 +1062,15 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
             },
           )
         : undefined;
-    const coordinatorPromptContext = isCoordinatorReadOnly
-      ? Object.fromEntries(
-          splitCoordinatorPromptSections().map((section, index) => [
-            `t3_code_coordinator_${String(index + 1).padStart(2, "0")}`,
-            { kind: "application" as const, value: section },
-          ]),
-        )
-      : undefined;
+    const coordinatorPromptContext =
+      isCoordinatorReadOnly && !input.runtimePolicy.independentReview
+        ? Object.fromEntries(
+            splitCoordinatorPromptSections().map((section, index) => [
+              `t3_code_coordinator_${String(index + 1).padStart(2, "0")}`,
+              { kind: "application" as const, value: section },
+            ]),
+          )
+        : undefined;
     const turnText = input.codexInput
       .flatMap((entry) => (entry.type === "text" ? [entry.text] : []))
       .join("\n");
@@ -2062,6 +2063,13 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(coordinatorReadOnly || worker
+        ? {
+            "features.multi_agent": false,
+            "features.multi_agent_v2": false,
+            "agents.enabled": false,
+          }
+        : {}),
       // Built-in web_search bypasses Codex approval callbacks, so Coordinator threads disable it in thread config.
       ...(coordinatorReadOnly ? { web_search: "disabled" } : {}),
       ...(!input.backgroundCompaction

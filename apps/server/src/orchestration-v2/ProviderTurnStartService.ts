@@ -29,6 +29,7 @@ import {
   idleCompactionOf,
   isCompactionCommandMessage,
   isDelegatedAppThread,
+  delegationAssignment,
   isDeliveredProviderTurn,
   parseGoalCommand,
   RunId,
@@ -61,6 +62,8 @@ import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectContextService from "../project/ProjectContextService.ts";
+import { supportsDelegationLock } from "../mcp/delegationPolicy.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isCoordinatorThread } from "./CoordinatorRollover.ts";
 import * as CoordinatorRolloverService from "./CoordinatorRolloverService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -566,6 +569,7 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const git = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1573,19 +1577,80 @@ export const layer: Layer.Layer<
       const settingsForPolicy = yield* serverSettings.getSettings.pipe(
         Effect.orElseSucceed(() => undefined),
       );
+      const assignment = delegationAssignment(projection.thread);
+      const review = assignment?.review;
+      const worker = coordinatorWorkerServers(projection.thread) !== undefined;
+      let reviewFiles = "";
+      if (assignment?.topic || assignment?.depth === 2) {
+        const cwd = projection.thread.worktreePath;
+        const head =
+          review && cwd && Option.isSome(git)
+            ? yield* git.value.resolveCommit({ cwd, revision: "HEAD" }).pipe(
+                Effect.map((commit) => commit.commitSha),
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined;
+        if (
+          !worker ||
+          !supportsDelegationLock(providerThread.driver) ||
+          (assignment.topic && !cwd) ||
+          (review &&
+            (head !== review.commitSha ||
+              run.modelSelection.model !== review.reviewer.model ||
+              run.modelSelection.instanceId !== review.reviewer.instanceId))
+        ) {
+          const message =
+            "Cannot start delegated work. Check the provider lock, isolated checkout, review commit and selected model.";
+          yield* settleStartFailure({
+            signal: "delegation-policy",
+            title: "Delegation policy",
+            message,
+            error: new ProviderTurnStartError({ runId: run.id }),
+          });
+          return;
+        }
+        // Reviewers cannot run Git commands. List the changed paths from the
+        // bound commit, without copying the implementer's prompt or messages.
+        if (review && cwd && Option.isSome(git)) {
+          reviewFiles = yield* git.value
+            .execute({
+              operation: "review.changedPaths",
+              cwd,
+              args: [
+                "show",
+                "--format=",
+                "--name-status",
+                "--no-ext-diff",
+                "--no-textconv",
+                review.commitSha,
+                "--",
+              ],
+              timeoutMs: 5000,
+              maxOutputBytes: 16 * 1024,
+              appendTruncationMarker: true,
+              stopAtOutputLimit: true,
+            })
+            .pipe(
+              Effect.map(({ stdout }) => stdout.trim()),
+              Effect.orElseSucceed(() => ""),
+            );
+        }
+      }
       const coordinatorReadOnly =
+        review !== undefined ||
         resolvedPolicy.success.coordinatorReadOnly === true ||
         isCoordinatorThread(
           { ...projection.thread, modelSelection: run.modelSelection },
           settingsForPolicy?.providerInstances[run.modelSelection.instanceId]?.displayName,
         );
       const resolvedRuntimePolicy =
-        coordinatorReadOnly && resolvedPolicy.success.coordinatorReadOnly !== true
+        coordinatorReadOnly && (review || resolvedPolicy.success.coordinatorReadOnly !== true)
           ? ProviderAdapter.ProviderAdapterRuntimePolicy.make({
               ...resolvedPolicy.success,
               coordinatorReadOnly: true,
+              ...(review ? { independentReview: true } : {}),
             })
-          : !coordinatorReadOnly && coordinatorWorkerServers(projection.thread) !== undefined
+          : !coordinatorReadOnly && worker
             ? ProviderAdapter.ProviderAdapterRuntimePolicy.make({
                 ...resolvedPolicy.success,
                 coordinatorWorker: true,
@@ -3078,6 +3143,7 @@ export const layer: Layer.Layer<
         /coordinator/i.test(thread.modelSelection.instanceId) ||
         /coordinator/i.test(providerDisplayName ?? "");
       const mayInjectProjectContext =
+        !review &&
         !slashCommand &&
         Option.isSome(projectContextService) &&
         !userText.includes("<project_context>")
@@ -3844,18 +3910,22 @@ export const layer: Layer.Layer<
                   projection.thread.id,
                 ).pipe(Effect.orElseSucceed(() => undefined))
               : undefined;
-          const context = [
-            projectContextBlock,
-            sideMessages?.text ?? "",
-            manualActions,
-            coordinatorRolloverBlock,
-            delivery.context,
-            sideChatContext,
-            turnContext,
-            systemPromptUpdate,
-          ]
-            .filter((part) => part !== "")
-            .join("\n\n");
+          const context = review
+            ? reviewFiles
+              ? "Changed paths from the bound commit (Git output):\n" + reviewFiles
+              : ""
+            : [
+                projectContextBlock,
+                sideMessages?.text ?? "",
+                manualActions,
+                coordinatorRolloverBlock,
+                delivery.context,
+                sideChatContext,
+                turnContext,
+                systemPromptUpdate,
+              ]
+                .filter((part) => part !== "")
+                .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;

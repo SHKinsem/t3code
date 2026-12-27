@@ -752,8 +752,6 @@ const prepareIsolatedProfile = Effect.fn("prepareIsolatedProfile")(function* (
     platform,
   });
 
-  // Workers have separate storage so they neither inherit nor change the Coordinator's hooks.
-  if (worker) return profile;
   const verifiedConfigDir = yield* verifyCoordinatorDirectoryPath({
     fs,
     path,
@@ -771,7 +769,7 @@ const prepareIsolatedProfile = Effect.fn("prepareIsolatedProfile")(function* (
   const configDirectory = verifiedConfigDir.path;
   const scriptPath = path.join(configDirectory, ANTIGRAVITY_COORDINATOR_HOOK_FILENAME);
   const hooksPath = path.join(configDirectory, "hooks.json");
-  const scriptContents = renderAntigravityCoordinatorHookScript();
+  const scriptContents = renderAntigravityCoordinatorHookScript(worker);
   const hookCommand = formatAntigravityCoordinatorHookCommand({
     nodeExecutable,
     scriptPath,

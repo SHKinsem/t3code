@@ -1,4 +1,12 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import {
+  EnvironmentId,
+  ThreadId,
+  ProviderInstanceId,
+  ProviderDriverKind,
+  NodeId,
+  type OrchestrationV2Subagent,
+} from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -91,6 +99,87 @@ it("keeps closed Hub quotes independent of worker updates and guards a pending b
     await pending.promise;
   });
   await expect.element(button).toBeEnabled();
+});
+
+it("folds a topic review into the card with one scoped link and its original report", async () => {
+  const parent = makeCard().threadRef!;
+  const openWorker = vi.fn();
+  const onInspectThread = vi.fn();
+  const remoteChild = {
+    environmentId: EnvironmentId.make("peer"),
+    threadId: ThreadId.make("check"),
+    label: "Box",
+    title: "Audit",
+  };
+  const commitSha = "1".repeat(40);
+  const reviewer = { instanceId: ProviderInstanceId.make("antigravity"), model: "neon" };
+  const now = DateTime.makeUnsafe("2026-12-21T12:00:00.000Z");
+  const task: OrchestrationV2Subagent = {
+    assignment: {
+      parent,
+      depth: 2,
+      review: {
+        commitSha,
+        reviewer,
+        implementer: { instanceId: ProviderInstanceId.make("codex"), model: "astra" },
+      },
+    },
+    id: NodeId.make("review"),
+    threadId: parent.threadId,
+    runId: null,
+    parentNodeId: NodeId.make("origin"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("antigravity"),
+    providerInstanceId: reviewer.instanceId,
+    providerThreadId: null,
+    childThreadId: null,
+    remoteChild,
+    nativeTaskRef: null,
+    prompt: "Review",
+    title: "Audit",
+    model: "neon",
+    executedModel: "neon",
+    status: "completed",
+    result: null,
+    report: { verdict: "pass", p0: 0, p1: 0, notes: "Exact report" },
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+  };
+  await using screen = await render(
+    <CoordinatorHubContext value={{ coordinatorRef: null, openWorker }}>
+      <CoordinatorWorkerCard
+        card={makeCard({ watchdogAlert: null, topicTasks: [task] })}
+        providerEntry={undefined}
+        selected={false}
+        stopping={false}
+        waking={false}
+        canOperate
+        canWakeCheck
+        onInspectDiff={vi.fn()}
+        onInspectThread={onInspectThread}
+        onStop={vi.fn()}
+        onWakeCheck={vi.fn()}
+      />
+    </CoordinatorHubContext>,
+  );
+  const toggle = screen.getByRole("button", { name: "Subtasks (1)" });
+  const link = screen.getByRole("button", { name: "Audit" });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(link).not.toBeInTheDocument();
+  await toggle.click();
+  await screen.getByText(/Original review/).click();
+  await expect.element(screen.getByText(commitSha)).toBeVisible();
+  await expect.element(screen.getByText(/Exact report/)).toBeVisible();
+  await link.click();
+  expect(openWorker).toHaveBeenCalledExactlyOnceWith({
+    environmentId: remoteChild.environmentId,
+    threadId: remoteChild.threadId,
+  });
+  expect(onInspectThread).not.toHaveBeenCalled();
+  await toggle.click();
+  await expect.element(link).not.toBeInTheDocument();
 });
 
 describe("CoordinatorWorkerCard watchdog alert", () => {
