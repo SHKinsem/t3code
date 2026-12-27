@@ -1,0 +1,308 @@
+import {
+  isProviderAvailable,
+  type ModelSelection,
+  type OrchestratorMcpTaskRole,
+  type ProviderInstanceId,
+  type ServerProviderModel,
+} from "@t3tools/contracts";
+
+import { modelTierUsage, type ModelTierSignals } from "./ModelTierUsage.ts";
+
+const tierIds = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"] as const;
+type TierId = (typeof tierIds)[number];
+type Complexity = "simple" | "standard" | "complex";
+type Mode = "economy" | "balanced" | "performance";
+
+interface Candidate {
+  readonly id: string;
+  readonly selection: ModelSelection;
+  readonly cost: "low" | "medium" | "high";
+  readonly enabled?: boolean;
+}
+
+interface Tier {
+  readonly candidates: readonly Candidate[];
+  readonly minRemainingPercent: number;
+  readonly onExhausted: "ask" | "downgrade";
+  /** Ordered by default. Only peers without a user preference can be scored. */
+  readonly ranking?: "ordered" | "weighted";
+}
+
+interface ProjectTierOverride {
+  readonly order?: readonly string[];
+  readonly disabled?: readonly string[];
+  readonly additions?: readonly Candidate[];
+}
+
+export interface ModelTierRoutingInput extends ModelTierSignals {
+  readonly tiers: Partial<Record<TierId, Tier>>;
+  /** Only the target project's patch. Omitting a tier restores inheritance. */
+  readonly projectOverrides?: Partial<Record<TierId, ProjectTierOverride>>;
+  readonly mode?: Mode;
+  readonly providerInstanceId?: ProviderInstanceId;
+  /** The current DelegateLaunches.quotaBlocks snapshot, scoped by instance and optional model. */
+  readonly quotaBlocks?: readonly (readonly [ProviderInstanceId, string | null])[];
+  readonly cooldowns?: readonly {
+    readonly instanceId: ProviderInstanceId;
+    readonly model?: string;
+    readonly until: number;
+  }[];
+  readonly explicitSelection?: ModelSelection;
+  readonly tier?: TierId;
+  readonly task?: { readonly role: OrchestratorMcpTaskRole; readonly complexity: Complexity };
+  readonly taskTiers?: Partial<
+    Record<OrchestratorMcpTaskRole | "default", Partial<Record<Complexity, TierId>>>
+  >;
+  readonly resume?: {
+    readonly selection: ModelSelection;
+    readonly tier: TierId;
+    readonly hardLimit?: "model" | "account";
+  };
+}
+
+type SkipReason =
+  | "disabled"
+  | "instance_mismatch"
+  | "provider_unavailable"
+  | "model_unavailable"
+  | "invalid_options"
+  | "cooldown"
+  | "quota_exhausted"
+  | "low_quota";
+
+interface Assessment {
+  readonly id: string;
+  readonly reason: SkipReason | "eligible";
+  readonly remainingPercent: number | null;
+  readonly retryAt: number | null;
+  readonly score: number | null;
+}
+
+interface Attempt {
+  readonly tier: TierId;
+  readonly source: "global" | "project";
+  readonly minRemainingPercent: number;
+  readonly candidates: readonly Assessment[];
+}
+
+interface Trace {
+  readonly requestedTier: TierId;
+  readonly requestedBy: "tier" | "role" | "complexity" | "hard_limit";
+  readonly mode: Mode;
+  readonly attempts: readonly Attempt[];
+}
+
+type SelectionReason = "project_order" | "tier_order" | "weighted" | "unknown_quota";
+
+type Decision =
+  | { readonly type: "default" }
+  | { readonly type: "explicit" | "reuse"; readonly selection: ModelSelection }
+  | { readonly type: "invalid_tier"; readonly available: readonly TierId[] }
+  | (Trace & {
+      readonly type: "selected";
+      readonly tier: TierId;
+      readonly candidateId: string;
+      readonly selection: ModelSelection;
+      readonly downgraded: boolean;
+      readonly selectedBy: SelectionReason;
+    })
+  | (Trace & {
+      readonly type: "blocked";
+      readonly reason: "ask" | "exhausted";
+      readonly retryAt: number | null;
+    });
+
+function validOptions(model: ServerProviderModel, selection: ModelSelection) {
+  const descriptors = model.capabilities?.optionDescriptors;
+  const seen = new Set<string>();
+  return (selection.options ?? []).every(({ id, value }) => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    const descriptor = descriptors?.find((entry) => entry.id === id);
+    return descriptor?.type === "boolean"
+      ? typeof value === "boolean"
+      : descriptor?.options.some((option) => option.id === value) === true;
+  });
+}
+
+function assess(
+  candidate: Candidate,
+  input: ModelTierRoutingInput,
+  quota: ReturnType<typeof modelTierUsage>,
+  tier: Tier,
+  override: ProjectTierOverride | undefined,
+): Assessment {
+  const { id, selection } = candidate;
+  const { instanceId, model } = selection;
+  const skip = (reason: SkipReason): Assessment => ({
+    id,
+    reason,
+    remainingPercent: null,
+    retryAt: null,
+    score: null,
+  });
+  if (candidate.enabled === false || override?.disabled?.includes(id)) return skip("disabled");
+  if (input.providerInstanceId !== undefined && input.providerInstanceId !== instanceId) {
+    return skip("instance_mismatch");
+  }
+  const provider = input.providers.find((entry) => entry.instanceId === instanceId);
+  if (provider && !provider.enabled) return skip("disabled");
+  if (
+    !provider?.installed ||
+    !isProviderAvailable(provider) ||
+    provider.status === "error" ||
+    provider.status === "disabled" ||
+    provider.auth.status === "unauthenticated"
+  )
+    return skip("provider_unavailable");
+  const advertised =
+    provider.models.find((entry) => entry.slug === model) ??
+    provider.models.find((entry) =>
+      entry.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+    );
+  if (!advertised) return skip("model_unavailable");
+  if (!validOptions(advertised, selection)) return skip("invalid_options");
+
+  const matchesModel = (scope?: string | null) =>
+    scope == null ||
+    scope === advertised.slug ||
+    scope === model ||
+    advertised.aliases?.some((alias) => alias.toLowerCase() === scope.toLowerCase());
+  const { resume } = input;
+  const hardLimit =
+    (resume?.hardLimit &&
+      quota.sameAccount(resume.selection.instanceId, instanceId) &&
+      (resume.hardLimit === "account" || matchesModel(resume.selection.model))) ||
+    input.quotaBlocks?.some(([target, scope]) => target === instanceId && matchesModel(scope));
+
+  let until = input.now;
+  for (const hold of input.cooldowns ?? []) {
+    if (hold.until > until && hold.instanceId === instanceId && matchesModel(hold.model)) {
+      until = hold.until;
+    }
+  }
+  const { remainingPercent, retryAt } = quota.read(
+    provider,
+    advertised.slug,
+    tier.minRemainingPercent,
+  );
+  if (
+    hardLimit ||
+    (remainingPercent !== null &&
+      (remainingPercent === 0 || remainingPercent < tier.minRemainingPercent))
+  ) {
+    return {
+      id,
+      remainingPercent,
+      score: null,
+      reason: hardLimit || remainingPercent === 0 ? "quota_exhausted" : "low_quota",
+      retryAt: retryAt === null ? null : Math.max(until, retryAt),
+    };
+  }
+  if (until > input.now) return { ...skip("cooldown"), retryAt: until, remainingPercent };
+  return { id, reason: "eligible", remainingPercent, score: null, retryAt: null };
+}
+
+const quotaWeight = { economy: 0.25, balanced: 0.5, performance: 1 };
+const affordability = { low: 100, medium: 50, high: 0 };
+
+function rankTier(
+  tier: Tier,
+  override: ProjectTierOverride | undefined,
+  mode: Mode,
+  input: ModelTierRoutingInput,
+  quota: ReturnType<typeof modelTierUsage>,
+) {
+  const pool = new Map<string, Candidate>();
+  for (const candidate of [...tier.candidates, ...(override?.additions ?? [])]) {
+    if (!pool.has(candidate.id)) pool.set(candidate.id, candidate);
+  }
+  const preferred = new Set(override?.order);
+  const assessCandidate = (candidate: Candidate) => assess(candidate, input, quota, tier, override);
+  const pinned = [...preferred].flatMap((id) => {
+    const candidate = pool.get(id);
+    return candidate ? [assessCandidate(candidate)] : [];
+  });
+  const peers = [...pool.values()].filter(({ id }) => !preferred.has(id)).map(assessCandidate);
+  // Unknown quota neither demotes a candidate nor lets it jump the queue.
+  const weighted =
+    tier.ranking === "weighted" &&
+    peers.every((entry) => entry.reason !== "eligible" || entry.remainingPercent !== null);
+  const weight = quotaWeight[mode];
+  const ranked = weighted
+    ? peers
+        .map((entry) => {
+          const candidate = pool.get(entry.id);
+          if (!candidate || entry.reason !== "eligible" || entry.remainingPercent === null)
+            return entry;
+          const score =
+            entry.remainingPercent * weight + affordability[candidate.cost] * (1 - weight);
+          return { ...entry, score };
+        })
+        .sort((a, b) => (b.score ?? -1) - (a.score ?? -1))
+    : peers;
+  const candidates = [...pinned, ...ranked];
+  const winner = candidates.find((candidate) => candidate.reason === "eligible");
+  let selectedBy: SelectionReason = "tier_order";
+  if (winner && preferred.has(winner.id)) selectedBy = "project_order";
+  else if (tier.ranking === "weighted") selectedBy = weighted ? "weighted" : "unknown_quota";
+  return { candidates, selected: winner && pool.get(winner.id), selectedBy };
+}
+
+export function decideModelTierRoute(input: ModelTierRoutingInput): Decision {
+  if (input.explicitSelection) return { type: "explicit", selection: input.explicitSelection };
+  if (input.resume && !input.resume.hardLimit) {
+    return { type: "reuse", selection: input.resume.selection };
+  }
+  const { task, taskTiers, tiers, mode = "balanced" } = input;
+  const byRole = task && taskTiers?.[task.role]?.[task.complexity];
+  const requestedTier =
+    input.resume?.tier ?? input.tier ?? byRole ?? (task && taskTiers?.default?.[task.complexity]);
+  if (!requestedTier) return { type: "default" };
+  const first = tiers[requestedTier];
+  if (!first) return { type: "invalid_tier", available: tierIds.filter((id) => tiers[id]) };
+
+  const attempts: Attempt[] = [];
+  const trace: Trace = {
+    requestedTier,
+    requestedBy: input.resume ? "hard_limit" : input.tier ? "tier" : byRole ? "role" : "complexity",
+    mode,
+    attempts,
+  };
+  const quota = modelTierUsage(input);
+  const next = tierIds[tierIds.indexOf(requestedTier) + 1];
+  const allowed =
+    first.onExhausted === "downgrade" && next ? [requestedTier, next] : [requestedTier];
+  for (const id of allowed) {
+    const tier = tiers[id];
+    if (!tier) break;
+    const override = input.projectOverrides?.[id];
+    const { candidates, selected, selectedBy } = rankTier(tier, override, mode, input, quota);
+    attempts.push({
+      tier: id,
+      source: override ? "project" : "global",
+      minRemainingPercent: tier.minRemainingPercent,
+      candidates,
+    });
+    if (selected) {
+      return {
+        ...trace,
+        type: "selected",
+        tier: id,
+        candidateId: selected.id,
+        selection: selected.selection,
+        downgraded: id !== requestedTier,
+        selectedBy,
+      };
+    }
+  }
+  const retries = attempts.flatMap(({ candidates }) =>
+    candidates.flatMap(({ retryAt }) => (retryAt === null ? [] : [retryAt])),
+  );
+  return {
+    ...trace,
+    type: "blocked",
+    reason: first.onExhausted === "ask" ? "ask" : "exhausted",
+    retryAt: retries.length ? Math.min(...retries) : null,
+  };
+}
