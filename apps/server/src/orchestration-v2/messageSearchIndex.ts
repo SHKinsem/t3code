@@ -262,7 +262,7 @@ export const readableSearchText = (text: string) => decodeSearchText(text).store
 export const plainSearchText = (text: string) => decodeSearchText(text).plain;
 
 /** What the index stores for a message, so a scan matches the folded query as the index does. */
-const foldedMessageSearchText = (sql: SqlClient.SqlClient, row = "messages") =>
+export const foldedMessageSearchText = (sql: SqlClient.SqlClient, row = "messages") =>
   sql.literal(foldApostrophes(readableText(row)));
 
 /**
@@ -538,6 +538,34 @@ export const recreateMessageSearchTriggers = Effect.fn("MessageSearchIndex.recre
   },
 );
 
+export const historyThreadCondition = (
+  sql: SqlClient.SqlClient,
+  alias: "threads" | "old" | "new",
+) =>
+  sql.literal(`(
+    ${alias}.deleted_at IS NULL
+    AND (CASE WHEN json_valid(${alias}.payload_json) THEN ${alias}.payload_json->>'$.handoff.state' END) IS NOT 'departed'
+  )`);
+
+// Only the messages outside ordinary thread search need a second posting list.
+export const historySearchIndexes = [
+  { table: "project_history_search", primary: "orchestration_v2_message_search", column: "folded" },
+  {
+    table: "project_history_cjk_search",
+    primary: "orchestration_v2_message_cjk_search",
+    column: "cjk_bigrams",
+  },
+] as const;
+
+export const historyIndexInsert = (
+  sql: SqlClient.SqlClient,
+  { table, column }: (typeof historySearchIndexes)[number],
+) => sql`
+  INSERT INTO ${sql(table)} (rowid, text)
+  SELECT message_rowid, ${sql(column)} FROM project_history_messages
+  WHERE supplemental AND ${sql(column)} IS NOT NULL
+`;
+
 /**
  * Refills the search indexes from the messages table. They are keyed by
  * message rowid, so anything that may renumber or copy rows (VACUUM, a dev
@@ -580,6 +608,12 @@ export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(func
           WHERE messages.cjk_bigrams IS NOT NULL
             AND ${indexedMessageCondition(sql)}
         `;
+      }
+      for (const index of historySearchIndexes) {
+        if (yield* hasTable(sql, index.table)) {
+          yield* sql`INSERT INTO ${sql(index.table)} (${sql(index.table)}) VALUES ('delete-all')`;
+          yield* historyIndexInsert(sql, index);
+        }
       }
     }),
   );

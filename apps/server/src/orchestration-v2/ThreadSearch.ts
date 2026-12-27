@@ -188,12 +188,13 @@ const MESSAGE_HOLDS_ACCENTED_LATIN = [
   .join(" OR ");
 
 /** A GLOB pattern for `token` anywhere, in any case and with or without Latin accents. */
-function accentInsensitiveGlob(token: string): string {
+export function accentInsensitiveGlob(token: string): string {
   const pattern = Array.from(token, (char) => {
     const letter = foldSearchQuery(char);
     if (/^[a-z]$/.test(letter)) {
       return `[${letter}${letter.toUpperCase()}${accentedForms.get(letter)?.join("") ?? ""}]`;
     }
+    if (char === "'") return "['‘’]";
     if (char === "σ" || char === "ς") return "[σςΣ]";
     const upper = char.toUpperCase();
     if (upper !== char && upper.length === char.length) return `[${char}${upper}]`;
@@ -427,6 +428,38 @@ export const olderSettledTitleCandidatesQuery = (
     ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
 `;
 
+export const reachableMessageCondition = (sql: SqlClient.SqlClient) => sql`
+  -- Answers to an agent's question show inside its question card, where
+  -- neither find nor a jump can reach them.
+  messages.message_id NOT LIKE 'async-answer:%'
+  -- Nor can they reach a rolled-back turn, or a message of a stopped turn
+  -- that no shown item carries, such as a queued prompt that never ran.
+  AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_runs AS runs
+    WHERE runs.run_id = messages.run_id
+      AND (
+        runs.status = 'rolled_back'
+        OR (
+          runs.status = 'cancelled'
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items AS items
+            -- Seeks migration 94's message index rather than reading every item of
+            -- the run; + drops the column's affinity, which would stop the seek.
+            WHERE items.thread_id = messages.thread_id
+              AND items.type IN ('user_message', 'assistant_message')
+              AND json_valid(items.payload_json)
+              AND json_extract(items.payload_json, '$.messageId') = +messages.message_id
+              AND items.run_id = runs.run_id
+              AND (
+                json_extract(items.payload_json, '$.inputIntent') IS NOT 'queued_turn'
+                OR json_extract(runs.payload_json, '$.startedAt') IS NOT NULL
+              )
+          )
+        )
+      )
+  )
+`;
+
 // Filter hidden subagents and side chats before the hit limit; JS checks word starts and ranking.
 // Both paths narrow Latin tokens with Latin-1 and Extended-A/B/Additional accent variants.
 // Without an index that serves the query, scan the same eligible messages;
@@ -559,35 +592,7 @@ export const messageHitsQuery = (
             ${nonPlaceholderMessageCondition(sql)}
         `
     }
-      -- Answers to an agent's question show inside its question card, where
-      -- neither find nor a jump can reach them.
-      AND messages.message_id NOT LIKE 'async-answer:%'
-      -- Nor can they reach a rolled-back turn, or a message of a stopped turn
-      -- that no shown item carries, such as a queued prompt that never ran.
-      AND NOT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs AS runs
-        WHERE runs.run_id = messages.run_id
-          AND (
-            runs.status = 'rolled_back'
-            OR (
-              runs.status = 'cancelled'
-              AND NOT EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_turn_items AS items
-                -- Seeks migration 94's message index rather than reading every item of
-                -- the run; + drops the column's affinity, which would stop the seek.
-                WHERE items.thread_id = messages.thread_id
-                  AND items.type IN ('user_message', 'assistant_message')
-                  AND json_valid(items.payload_json)
-                  AND json_extract(items.payload_json, '$.messageId') = +messages.message_id
-                  AND items.run_id = runs.run_id
-                  AND (
-                    json_extract(items.payload_json, '$.inputIntent') IS NOT 'queued_turn'
-                    OR json_extract(runs.payload_json, '$.startedAt') IS NOT NULL
-                  )
-              )
-            )
-          )
-      )
+      AND ${reachableMessageCondition(sql)}
       -- SQLite normalizes each message once per filter, even when json_each has no rows.
       ${
         substrings === "[]"
