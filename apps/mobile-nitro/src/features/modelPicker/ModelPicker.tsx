@@ -1,3 +1,20 @@
+import {
+  mobileCoordinatorThread,
+  coordinatorProfileList,
+  mobileProfileHint,
+  profileCopy,
+  profileLabel,
+  profilePickerItems,
+  selectProfile,
+  profileSelectionLocked,
+} from "@t3tools/client-runtime/state/coordinator-profiles";
+import {
+  CoordinatorProfilesSection,
+  useProfileWriteAccess,
+} from "../settings/CoordinatorProfiles.tsx";
+import { Button } from "../../ui/Button.tsx";
+import { ScrollPage } from "../../ui/ScrollPage.tsx";
+import { alert } from "../../ui/uikit.ts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { rankModelPickerSearch } from "@t3tools/client-runtime/model-search";
 import { isReasoningSelect } from "@t3tools/client-runtime/model-traits";
@@ -142,6 +159,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
   const options = buildModelOptions(config, selection, projectId);
   const current = findModelOption(config, options, selection);
   return {
+    coordinator: mobileCoordinatorThread(shell, config),
     config,
     projectId,
     options,
@@ -160,9 +178,13 @@ const NO_SETTINGS = Atom.make<ComposerSettings>({});
 /** What the composer chip shows: the model's short name and its reasoning effort. */
 export function useModelSummary(ref: ThreadRef) {
   const m = useMessages();
-  const { current, selection } = useThreadPicks(ref);
+  const { current, selection, coordinator, projectId, config } = useThreadPicks(ref);
   const effort = optionDescriptors(current, selection).find(isReasoningSelect);
   return {
+    profile: mobileProfileHint(
+      coordinator && config ? coordinatorProfileList(config.settings, projectId, m) : null,
+      m,
+    ),
     driver: current?.driver ?? null,
     iconUrl: current?.providerIconUrl ?? null,
     label: current?.shortName ?? selection?.model ?? m(msg("Model")),
@@ -214,6 +236,7 @@ type PickerActions = {
 };
 
 type OptionsState = {
+  readonly profileMenu: ReactNode;
   readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly selection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
@@ -416,6 +439,7 @@ function LegacyToggleView(props: MainRowMap["legacyToggle"]) {
 }
 
 function OptionMenuRow(props: {
+  readonly accessibilityTitle?: string;
   readonly label: string;
   readonly value: string;
   readonly items: ReadonlyArray<{
@@ -455,7 +479,7 @@ function OptionMenuRow(props: {
       </Text>
       <Icon name="chevron.up.chevron.down" size={12} color={theme.tertiary} />
       <MenuOverlay
-        accessibilityTitle={props.label}
+        accessibilityTitle={props.accessibilityTitle ?? props.label}
         items={props.items.map((item) => ({ ...item, group: "" }))}
         onSelect={props.onSelect}
       />
@@ -495,6 +519,47 @@ function OptionToggleRow(props: {
       <View layout={{ flexGrow: 1 }} />
       <SwitchGlyph classic on={props.value} disabled={false} />
     </Pressable>
+  );
+}
+
+function CoordinatorOptionMenu({
+  environmentId,
+  projectId,
+  manage,
+}: {
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
+  manage: () => void;
+}) {
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const canWrite = useProfileWriteAccess(environmentId);
+  const m = useMessages();
+  const [saving, setSaving] = useState(false);
+  if (!config) return null;
+  const list = coordinatorProfileList(config.settings, projectId, m);
+  const disabled = !canWrite || saving || profileSelectionLocked(config, projectId);
+  return (
+    <OptionMenuRow
+      label={m(profileCopy.picker)}
+      accessibilityTitle={m(profileLabel(list.current.name))}
+      value={list.current.name}
+      items={profilePickerItems(list, m).filter(
+        (item) => !disabled || item.id === "manage" || item.on,
+      )}
+      onSelect={async (id) => {
+        if (id === "manage") return manage();
+        if (id === list.current.id || disabled) return;
+        setSaving(true);
+        const result = await runAtomCommand(
+          appAtomRegistry,
+          serverEnvironment.updateSettings,
+          { environmentId, input: { patch: selectProfile(projectId, list.current.id, id) } },
+          { reportFailure: false },
+        );
+        setSaving(false);
+        if (result._tag === "Failure") alert(m(profileCopy.picker), m(profileCopy.failed));
+      }}
+    />
   );
 }
 
@@ -547,6 +612,7 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
       });
     }
   }
+  if (state.profileMenu) rows.push({ key: "coordinator", node: state.profileMenu });
   rows.push({
     key: "runtime",
     node: (
@@ -648,6 +714,7 @@ function ModelPickerContent() {
   const threadTarget = isDraftTarget(target) ? null : target;
   const draftTarget = isDraftTarget(target) ? target : null;
   const threadPicks = useThreadPicks(threadTarget);
+  const [managing, setManaging] = useState(false);
   const draftConfig = useAtomValue(
     serverEnvironment.configValueAtom(draftTarget?.environmentId ?? null),
   );
@@ -839,9 +906,19 @@ function ModelPickerContent() {
       .join("|"),
   ].join("\0");
   const pinsOptions =
-    !searching && sheetSize.height - insets.top - bottomInset >= PINNED_OPTIONS_MIN_HEIGHT;
+    !searching &&
+    sheetSize.height - insets.top - bottomInset >=
+      PINNED_OPTIONS_MIN_HEIGHT + (threadPicks.coordinator ? 48 : 0);
 
   const optionsState: OptionsState = {
+    profileMenu:
+      threadTarget && threadPicks.coordinator && threadPicks.projectId ? (
+        <CoordinatorOptionMenu
+          environmentId={threadTarget.environmentId}
+          projectId={threadPicks.projectId}
+          manage={() => setManaging(true)}
+        />
+      ) : null,
     descriptors,
     selection,
     runtimeMode,
@@ -958,6 +1035,23 @@ function ModelPickerContent() {
   }, [mainDataSource, mainItems]);
 
   if (target === null) return null;
+  if (managing && threadTarget && threadPicks.coordinator && threadPicks.projectId) {
+    return (
+      <ScrollPage
+        lazy
+        paddingTop={insets.top + 8}
+        paddingBottom={bottomInset + 16}
+        paddingHorizontal={16}
+        gap={10}
+      >
+        <Button label={m(profileCopy.back)} tone="text" onPress={() => setManaging(false)} />
+        <CoordinatorProfilesSection
+          environmentId={threadTarget.environmentId}
+          projectId={threadPicks.projectId}
+        />
+      </ScrollPage>
+    );
+  }
 
   const dividerColor = themeColorWithAlpha(
     theme.foreground,

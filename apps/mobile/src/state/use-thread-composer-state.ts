@@ -1,3 +1,4 @@
+import { mobileCoordinatorThread } from "@t3tools/client-runtime/state/coordinator-profiles";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -938,7 +939,9 @@ export function useThreadComposerState(input: {
       commandId: CommandId.make(metadata.commandId),
       text,
       attachments,
-      context: draft.context,
+      context: mobileCoordinatorThread(thread, serverConfig)
+        ? { version: 1, records: [], ...draft.context, coordinatorThreadId: thread.id }
+        : draft.context,
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,

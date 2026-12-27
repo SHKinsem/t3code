@@ -26,6 +26,8 @@ const TABLER_GLYPHS: Record<string, string> = {
   "git.commit": "IconGitCommit",
   "git.issue": "IconCircleDot",
   robot: "IconRobot",
+  leaf: "IconLeaf",
+  flame: "IconFlame",
   "user.exclamation": "IconUserExclamation",
 };
 
@@ -112,8 +114,11 @@ const pierreScript = NodeFS.readFileSync(
 );
 const colors = scriptObject(pierreScript, "colors");
 const customIcons = scriptObject(pierreScript, "customIcons");
-const webIcons = NodeFS.readFileSync(NodePath.join(mobile, "../web/src/pierre-icons.ts"), "utf8");
-const customSprite = webIcons.match(/const T3_FILE_ICON_SPRITE = `([\s\S]*?)`;/)?.[1];
+const sharedIcons = NodeFS.readFileSync(
+  NodePath.join(mobile, "../../packages/shared/src/fileTreeIcons.ts"),
+  "utf8",
+);
+const customSprite = sharedIcons.match(/const T3_FILE_ICON_SPRITE = `([\s\S]*?)`;/)?.[1];
 if (customSprite === undefined) throw new Error("Could not read T3_FILE_ICON_SPRITE");
 const trees: { getBuiltInSpriteSheet: (set: string) => string } = await import(
   NodeURL.pathToFileURL(NodePath.join(mobile, "node_modules/@pierre/trees/dist/index.js")).href
@@ -121,7 +126,8 @@ const trees: { getBuiltInSpriteSheet: (set: string) => string } = await import(
 const builtInSprite = trees.getBuiltInSpriteSheet("complete");
 
 const directory = NodePath.join(import.meta.dirname, "../src/ui/icons");
-NodeFS.rmSync(directory, { recursive: true, force: true });
+// The root also contains Pierre symbols and their source artwork.
+NodeFS.rmSync(NodePath.join(directory, "files"), { recursive: true, force: true });
 NodeFS.mkdirSync(NodePath.join(directory, "files"), { recursive: true });
 
 const glyphImports: string[] = [];
