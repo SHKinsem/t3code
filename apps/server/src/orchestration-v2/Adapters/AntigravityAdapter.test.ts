@@ -1259,6 +1259,7 @@ describe("AntigravityAdapter client file system", () => {
       yield* fileSystem.writeFileString(insidePath, "\uFEFFfirst\né中🙂\nlast");
       assert.equal((yield* read(insidePath, { line: 2, limit: 1 })).content, "é中🙂");
       yield* fileSystem.writeFileString(insidePath, "inside");
+      assert.equal((yield* read(`${insidePath}#byteOffset=2`)).content, "side");
 
       for (const [name, bytes] of [
         ["image.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
@@ -1585,6 +1586,18 @@ describe("AntigravityAdapter workspace changes", () => {
           reassembled += response.content.slice(0, match.index);
           currentPath = match[1]!;
           currentLine = Number.parseInt(match[2]!, 10);
+          if (chunks === 1) {
+            // A literal sibling can appear even after the continuation was issued.
+            const sibling = `${singleLineFile}#byteOffset=${Buffer.byteLength(reassembled)}`;
+            yield* fileSystem.writeFileString(sibling, "literal sibling");
+            const literal = yield* agy.controller().readTextFile({
+              sessionId: SESSION_ID,
+              path: sibling,
+              line: 1,
+              limit: 1,
+            });
+            assert.equal(literal.content, "literal sibling");
+          }
         }
 
         assert.isAbove(chunks, 1);
