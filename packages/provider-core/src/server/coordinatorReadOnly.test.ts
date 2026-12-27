@@ -41,6 +41,13 @@ describe("coordinatorReadOnly", () => {
   it("keeps the Coordinator protocol provider-agnostic and supports single-instance shared providers", () => {
     expect(COORDINATOR_SESSION_PROMPT).toContain("[Project Coordinator Mode - Hard Read-Only]");
     expect(COORDINATOR_SESSION_PROMPT).toContain('delegate_task(role="research")');
+    expect(COORDINATOR_SESSION_PROMPT).toMatch(
+      /16\..*`delegate_task`.*`t3_thread_send`.*only when/,
+    );
+    expect(COORDINATOR_SESSION_PROMPT).toMatch(
+      /Prefer `forwardUserRequest`.*`userRequest` if needed/,
+    );
+    expect(COORDINATOR_SESSION_PROMPT).toMatch(/Omit both for routine.*Never forward secrets\./);
     expect(COORDINATOR_SESSION_PROMPT).toContain("orchestrator_capabilities");
     expect(COORDINATOR_SESSION_PROMPT).toContain("defaultDelegateTarget");
     expect(COORDINATOR_SESSION_PROMPT).toContain("delegated child threads on a regular shared");

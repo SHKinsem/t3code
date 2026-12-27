@@ -67,9 +67,9 @@ describe("antigravity-readonly-guard", () => {
       expect(prompt).toContain("cache TTL varies by provider");
       expect(prompt).toContain("T3 injects the worker protocol by role");
       expect(prompt).not.toMatch(/Worker return contract|技术附录|request_user_input/);
-      expect(prompt).toMatch(/15\..*`delegate_task`.*verbatim.*`userRequest`/);
-      expect(prompt).toMatch(/short confirmation.*original request.*attachment paths/);
-      expect(prompt).toMatch(/substantive `t3_thread_send`.*quote.*before your brief/);
+      expect(prompt).toMatch(/15\..*`delegate_task`.*`t3_thread_send`.*only when/);
+      expect(prompt).toMatch(/Prefer `forwardUserRequest`.*`userRequest` if needed/);
+      expect(prompt).toMatch(/Omit both for routine.*Never forward secrets\./);
       expect(prompt).toContain("Bridge reporting");
       expect(prompt).toContain("Acceptance sanity-check");
       expect(prompt).toContain("Option cards:");
