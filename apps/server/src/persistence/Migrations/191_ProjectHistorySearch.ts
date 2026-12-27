@@ -5,6 +5,7 @@ import {
   foldedMessageSearchText,
   historyIndexInsert,
   historySearchIndexes,
+  historyThreadCondition,
   nonPlaceholderMessageCondition,
   searchableThreadCondition,
 } from "../../orchestration-v2/messageSearchIndex.ts";
@@ -23,7 +24,7 @@ export default Effect.gen(function* () {
         THEN 'agent' ELSE messages.role END AS source,
       EXISTS (
         SELECT 1 FROM orchestration_v2_projection_threads AS threads
-        WHERE threads.thread_id = messages.thread_id AND threads.deleted_at IS NULL
+        WHERE threads.thread_id = messages.thread_id AND ${historyThreadCondition(sql, "threads")}
           AND (NOT ${searchableThreadCondition(sql)}
             OR (messages.role = 'user' AND messages.payload_json->>'$.createdBy' IS 'agent'))
       ) AS supplemental
@@ -85,12 +86,11 @@ export default Effect.gen(function* () {
         DELETE FROM ${table} WHERE rowid = old.rowid;
       END
     `;
-    // Archiving moves the posting between indexes. A soft deletion can also
-    // remove a thread that was already outside ordinary search.
+    // A thread can depart or be deleted while already outside ordinary search.
     yield* sql`
       CREATE TRIGGER ${sql(index.table + "_thread")}
       AFTER UPDATE ON orchestration_v2_projection_threads
-      WHEN (old.deleted_at IS NULL) <> (new.deleted_at IS NULL)
+      WHEN ${historyThreadCondition(sql, "old")} <> ${historyThreadCondition(sql, "new")}
         OR ${searchableThreadCondition(sql, "old")} <> ${searchableThreadCondition(sql, "new")}
       BEGIN
         DELETE FROM ${table} WHERE rowid IN (

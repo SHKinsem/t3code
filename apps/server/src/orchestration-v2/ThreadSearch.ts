@@ -188,12 +188,13 @@ const MESSAGE_HOLDS_ACCENTED_LATIN = [
   .join(" OR ");
 
 /** A GLOB pattern for `token` anywhere, in any case and with or without Latin accents. */
-function accentInsensitiveGlob(token: string): string {
+export function accentInsensitiveGlob(token: string): string {
   const pattern = Array.from(token, (char) => {
     const letter = foldSearchQuery(char);
     if (/^[a-z]$/.test(letter)) {
       return `[${letter}${letter.toUpperCase()}${accentedForms.get(letter)?.join("") ?? ""}]`;
     }
+    if (char === "'") return "['‘’]";
     if (char === "σ" || char === "ς") return "[σςΣ]";
     const upper = char.toUpperCase();
     if (upper !== char && upper.length === char.length) return `[${char}${upper}]`;

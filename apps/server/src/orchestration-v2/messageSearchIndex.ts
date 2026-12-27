@@ -538,6 +538,15 @@ export const recreateMessageSearchTriggers = Effect.fn("MessageSearchIndex.recre
   },
 );
 
+export const historyThreadCondition = (
+  sql: SqlClient.SqlClient,
+  alias: "threads" | "old" | "new",
+) =>
+  sql.literal(`(
+    ${alias}.deleted_at IS NULL
+    AND (CASE WHEN json_valid(${alias}.payload_json) THEN ${alias}.payload_json->>'$.handoff.state' END) IS NOT 'departed'
+  )`);
+
 // Only the messages outside ordinary thread search need a second posting list.
 export const historySearchIndexes = [
   { table: "project_history_search", primary: "orchestration_v2_message_search", column: "folded" },

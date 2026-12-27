@@ -53,6 +53,10 @@ it.effect(
       yield* thread(sql, projectId, "worker", {
         payload: { lineage: { relationshipToParent: "subagent", parentThreadId: "root" } },
       });
+      yield* thread(sql, projectId, "moved", {
+        archived: true,
+        payload: { handoff: { state: "departed" } },
+      });
       yield* thread(sql, projectId, "remote", {
         title: "[Coordinator] worker",
         archived: true,
@@ -65,7 +69,8 @@ it.effect(
           ('reply', 'root', 'assistant', 0, ${at}, ${at}, '{"text":"继续部署 SQLite"}'),
           ('delegation', 'worker', 'user', 0, ${at}, ${at},
             '{"text":"检查 SQLite 部署","createdBy":"agent","creationSource":"mcp"}'),
-          ('result', 'remote', 'assistant', 0, ${at}, ${at}, '{"text":"已部署 SQLite"}'),
+          ('result', 'remote', 'assistant', 0, ${at}, ${at}, '{"text":"已部署 SQLite don’t Über CAFÉ Привет"}'),
+          ('gone', 'moved', 'assistant', 0, ${at}, ${at}, '{"text":"migrated 移交"}'),
           ('bad', 'worker', 'assistant', 0, ${at}, ${at}, 'not-json')
       `;
       yield* runMigrations();
@@ -80,6 +85,16 @@ it.effect(
                 .sort(),
             ),
           );
+      const movedPostings = sql`
+        SELECT rowid FROM project_history_search WHERE project_history_search MATCH 'migrated'
+        UNION ALL
+        SELECT rowid FROM project_history_cjk_search WHERE project_history_cjk_search MATCH '移交'
+      `;
+      assert.lengthOf(yield* movedPostings, 0);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{}' WHERE thread_id = 'moved'`;
+      assert.lengthOf(yield* movedPostings, 2);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{"handoff":{"state":"departed"}}' WHERE thread_id = 'moved'`;
+      assert.lengthOf(yield* movedPostings, 0);
       const all = ["delegation", "original", "reply", "result"];
       assert.deepEqual(yield* origins("部署"), all);
       assert.deepEqual(yield* origins("sqlite部署", "coordinator"), ["original", "reply"]);
@@ -98,6 +113,7 @@ it.effect(
       yield* sql`DROP TABLE project_history_cjk_search`;
       yield* sql`PRAGMA query_only = ON`;
       assert.deepEqual(yield* origins("部署"), all);
+      assert.deepEqual(yield* origins("don't über café привет"), ["result"]);
       const [delegated] = yield* search.search({ projectId, query: "检查SQLite" });
       assert.deepEqual(delegated?.origin, {
         source: "agent",
@@ -203,8 +219,8 @@ it.layer(live)("ProjectHistorySearch", (it) => {
       const foreign = ProjectId.make("outside");
       yield* project(sql, projectId);
       yield* project(sql, foreign);
-      yield* thread(sql, projectId, "local", { title: "Orchid 计划", archived: true });
-      yield* thread(sql, foreign, "other", { title: "Orchid" });
+      yield* thread(sql, projectId, "local", { title: "Orchid 计划 don’t Über", archived: true });
+      yield* thread(sql, foreign, "other", { title: "Orchid don’t Über" });
       yield* sql`
         INSERT INTO orchestration_v2_projection_messages
           (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
@@ -218,13 +234,26 @@ it.layer(live)("ProjectHistorySearch", (it) => {
       `;
       yield* sql`
         INSERT INTO project_memories (id, project_id, category, title, content, source_json, updated_by_json, created_at, updated_at)
-        VALUES ('remembered', ${projectId}, 'decision', '约定', 'Orchid 流程', '{}', '{}', ${at}, ${at}),
+        VALUES ('remembered', ${projectId}, 'decision', '约定', 'Orchid 流程 don‘t CAFÉ', '{}', '{}', ${at}, ${at}),
           ('hidden', ${foreign}, 'context', 'Orchid', 'private', '{}', '{}', ${at}, ${at})
       `;
       yield* sql`
         INSERT INTO project_library_items (id, project_id, kind, origin, title, summary, created_at, updated_at)
-        VALUES ('guide', ${projectId}, 'file', 'user_pinned', '指南', 'Orchid 流程', ${at}, ${at})
+        VALUES ('guide', ${projectId}, 'file', 'user_pinned', '指南', 'Orchid 流程 Привет', ${at}, ${at})
       `;
+      for (const [query, source] of [
+        ["don't über", "title"],
+        ["don’t café", "memory"],
+        ["cafe", "memory"],
+        ["привет", "library"],
+      ] as const) {
+        const matches = yield* search.search({ projectId, query });
+        assert.deepEqual(
+          matches.map((hit) => hit.origin.source),
+          [source],
+          query,
+        );
+      }
       const input = { projectId, query: "orchid" };
       const hits = yield* search.search(input);
       assert.deepEqual(hits.map((hit) => hit.origin.source).sort(), [

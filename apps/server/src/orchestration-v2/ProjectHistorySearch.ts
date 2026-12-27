@@ -8,6 +8,7 @@ import {
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   findSearchTokenRanges,
+  foldWords,
   messageMatcher,
   messageSearchTokens,
   type SearchRange,
@@ -19,8 +20,17 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
-import { historySearchIndexes, isCjkWord, plainSearchText } from "./messageSearchIndex.ts";
-import { buildSearchSnippet, reachableMessageCondition } from "./ThreadSearch.ts";
+import {
+  historySearchIndexes,
+  historyThreadCondition,
+  isCjkWord,
+  plainSearchText,
+} from "./messageSearchIndex.ts";
+import {
+  accentInsensitiveGlob,
+  buildSearchSnippet,
+  reachableMessageCondition,
+} from "./ThreadSearch.ts";
 
 export class ProjectHistorySearchError extends Schema.TaggedError<ProjectHistorySearchError>()(
   "ProjectHistorySearchError",
@@ -132,13 +142,20 @@ const make = Effect.gen(function* () {
       const includesEvery = (
         field: "messages.folded" | "t.title" | "text",
         terms: ReadonlyArray<string>,
-      ) =>
-        terms.length === 0
-          ? sql`1`
-          : sql`NOT EXISTS (
-              SELECT 1 FROM json_each(${JSON.stringify(terms)})
-              WHERE instr(lower(${sql.literal(field)}), value) = 0
-            )`;
+      ) => {
+        if (terms.length === 0) return sql`1`;
+        const text = sql.literal(field);
+        if (terms.every(isCjkWord)) {
+          return sql.and(terms.map((term) => sql`instr(${text}, ${term}) > 0`));
+        }
+        // SQLite lower() only handles ASCII. Keep that fast path for ASCII rows.
+        // Split long patterns so expanded Latin classes stay below SQLite's 50 KB GLOB limit.
+        const patterns = terms.flatMap((term) => term.match(/.{1,240}/gu) ?? []);
+        return sql`CASE WHEN length(${text}) = length(CAST(${text} AS BLOB))
+          THEN ${sql.and(terms.map((term) => sql`instr(lower(${text}), ${foldWords(term)}) > 0`))}
+          ELSE ${sql.and(patterns.map((part) => sql`${text} GLOB ${accentInsensitiveGlob(part)}`))}
+        END`;
+      };
       if (scope !== "memories") {
         const coordinator = sql`
           AND CASE WHEN json_valid(payload_json) THEN
@@ -153,9 +170,8 @@ const make = Effect.gen(function* () {
         `;
         const threads = sql`
           SELECT thread_id, title, archived_at, updated_at
-          FROM orchestration_v2_projection_threads
-          WHERE project_id = ${projectId} AND deleted_at IS NULL
-            AND (CASE WHEN json_valid(payload_json) THEN payload_json->>'$.handoff.state' END) IS NOT 'departed'
+          FROM orchestration_v2_projection_threads AS threads
+          WHERE project_id = ${projectId} AND ${historyThreadCondition(sql, "threads")}
             ${scope === "coordinator" ? coordinator : sql``}
         `;
         const tables = yield* sql`
