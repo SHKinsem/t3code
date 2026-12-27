@@ -3,6 +3,7 @@ import {
   ChatImageAttachment,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
+  type DelegationAssignment,
   EnvironmentId,
   GitRefName,
   MessageId,
@@ -57,6 +58,7 @@ import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import { childAssignment } from "../delegationPolicy.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../McpToolAccess.testkit.ts";
@@ -1128,6 +1130,103 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
   );
 });
 
+const layerAttachmentServer = (
+  seedThreads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [],
+) =>
+  McpHttpServer.layerAttachmentToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(AssetSigner.layer),
+    Layer.provideMerge(
+      layerCoreSupport({
+        seedThreads,
+        adapterRegistry: ProviderAdapterRegistry.layerSingle(
+          McpToolkitSupport.makeScriptedProviderAdapter({
+            instanceId: ProviderInstanceId.make("codex"),
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5",
+            cwd: process.cwd(),
+            capabilities: CodexProviderCapabilities,
+            turns,
+          }),
+        ),
+      }),
+    ),
+  );
+
+it.effect("allows a topic to send attachments only to its assigned non-review children", () => {
+  const root = McpToolAccessTestkit.liveThreadShell(ThreadId.make("root"), {
+    activeRunId: RunId.make("root-run"),
+  });
+  const topic: OrchestrationV2ThreadShell = {
+    ...McpToolAccessTestkit.liveThreadShell(threadId),
+    lineage: {
+      rootThreadId: root.id,
+      parentThreadId: root.id,
+      relationshipToParent: "subagent",
+      assignment: childAssignment(root, environmentId, true),
+    },
+  };
+  const child = (id: string, assignment: DelegationAssignment): OrchestrationV2ThreadShell => ({
+    ...McpToolAccessTestkit.liveThreadShell(ThreadId.make(id), { activeRunId: null }),
+    creationSource: "mcp",
+    lineage: {
+      rootThreadId: root.id,
+      parentThreadId: topic.id,
+      relationshipToParent: "subagent",
+      assignment,
+    },
+  });
+  const worker = child("worker", childAssignment(topic, environmentId, false));
+  const foreign = child("foreign", childAssignment(topic, EnvironmentId.make("other"), false));
+  const reviewer = child(
+    "reviewer",
+    childAssignment(topic, environmentId, false, {
+      commitSha: "1".repeat(40),
+      implementer: topic.modelSelection,
+      reviewer: { instanceId: ProviderInstanceId.make("antigravity"), model: "neon" },
+    }),
+  );
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const caller: McpInvocationContext.McpInvocationScope = {
+      ...scope,
+      thread: { ...scope.thread!, subagent: true, topicCoordinator: true },
+    };
+    const call = (name: string, args: Record<string, unknown>, invocation = caller) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const upload = { type: "image", name: "shot.png", mimeType: "image/png", sizeBytes: 4 };
+    const prepared = yield* call("t3_attachment_prepare_upload", { upload });
+    const { attachmentId } = prepared.structuredContent as { readonly attachmentId: string };
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    yield* fs.writeFile(path.join(config.attachmentsDir, `${attachmentId}.png`), new Uint8Array(4));
+    const send = (target: ThreadId, invocation = caller) =>
+      call(
+        "t3_thread_send_attachments",
+        { threadId: target, attachments: [{ ...upload, id: attachmentId }] },
+        invocation,
+      );
+    for (const target of [root, foreign, reviewer]) {
+      expect(declaredFailure(yield* send(target.id))).toMatchObject({ code: "capability_denied" });
+    }
+    expect(
+      declaredFailure(
+        yield* send(reviewer.id, { ...scope, thread: { ...scope.thread!, threadId: root.id } }),
+      ),
+    ).toMatchObject({ code: "capability_denied" });
+    const sent = yield* send(worker.id);
+    expect(declaredFailure(sent)).toBeUndefined();
+    expect(sent.structuredContent).toMatchObject({ threadId: worker.id });
+  }).pipe(Effect.provide(layerAttachmentServer([root, topic, worker, foreign, reviewer])));
+});
+
 it.effect("replays an attachment send after the client loses the reply", () => {
   const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
   return Effect.gen(function* () {
@@ -1250,24 +1349,9 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     expect(declaredFailure(yield* send(tooLong))).toEqual(rejected);
   }).pipe(
     Effect.provide(
-      McpHttpServer.layerAttachmentToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(AssetSigner.layer),
-        Layer.provideMerge(
-          layerCoreSupport({
-            seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null })],
-            adapterRegistry: ProviderAdapterRegistry.layerSingle(
-              McpToolkitSupport.makeScriptedProviderAdapter({
-                instanceId: ProviderInstanceId.make("codex"),
-                driver: ProviderDriverKind.make("codex"),
-                model: "gpt-5",
-                cwd: process.cwd(),
-                capabilities: CodexProviderCapabilities,
-                turns,
-              }),
-            ),
-          }),
-        ),
+      layerAttachmentServer(
+        [McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null })],
+        turns,
       ),
     ),
   );

@@ -620,7 +620,10 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           return yield* depthDenied;
         if (
           thread?.subagent &&
-          (((name === "delegate_task" || name === "t3_thread_send") && !thread.topicCoordinator) ||
+          (((name === "delegate_task" ||
+            name === "t3_thread_send" ||
+            name === "t3_thread_send_attachments") &&
+            !thread.topicCoordinator) ||
             name === "create_threads" ||
             name === "t3_thread_launch" ||
             name === "t3_thread_import" ||

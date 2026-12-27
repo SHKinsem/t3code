@@ -126,7 +126,7 @@ export const layer = McpToolAccess.toLayer(
                 ? { messageIds: [] }
                 : undefined,
             );
-            yield* assertSendableThread(projection.thread, caller?.id);
+            yield* assertSendableThread(projection.thread, caller, scope);
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",

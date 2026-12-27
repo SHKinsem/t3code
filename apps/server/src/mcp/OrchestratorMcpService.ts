@@ -16,7 +16,6 @@ import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
   CommandId,
-  delegationAssignment,
   independentReviewState,
   isTopicCoordinator,
   type EnvironmentId,
@@ -5404,26 +5403,7 @@ const make = Effect.gen(function* () {
       if (parent && parent.thread.projectId !== target.thread.projectId)
         return yield* peerProjectDenied;
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
-      if (
-        parent &&
-        (scope.thread?.subagent || delegationDepth(parent.thread) !== 0) &&
-        (!isTopicCoordinator(parent.thread) ||
-          target.thread.lineage.relationshipToParent !== "subagent" ||
-          target.thread.lineage.parentThreadId !== parent.thread.id ||
-          !validAssignment(
-            parent.thread,
-            scope.environmentId,
-            delegationAssignment(target.thread),
-            undefined,
-          ))
-      )
-        return yield* depthDenied;
-      yield* assertSendableThread(target.thread, parent?.thread.id);
-      if (delegationAssignment(target.thread)?.review)
-        return yield* failure(
-          "capability_denied",
-          "Independent review threads cannot receive agent follow-ups. Start a fresh review for the next commit.",
-        );
+      yield* assertSendableThread(target.thread, parent?.thread, scope);
 
       const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });

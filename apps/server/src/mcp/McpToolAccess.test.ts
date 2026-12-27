@@ -625,6 +625,7 @@ const LinkedProbeToolkit = Toolkit.make(
   Tool.make("ci_rerun", linkedProbe),
   Tool.make("write_pull_request_guides", linkedProbe),
   Tool.make("t3_thread_send", linkedProbe),
+  Tool.make("t3_thread_send_attachments", linkedProbe),
 
   Tool.make("writes_environment", linkedProbe),
 );
@@ -670,6 +671,7 @@ const makeLinkedProbeServer = () => {
       ci_rerun: McpToolAccess.writes(ranHere),
       write_pull_request_guides: McpToolAccess.writes(ranHere),
       t3_thread_send: McpToolAccess.writes(ranHere),
+      t3_thread_send_attachments: McpToolAccess.writes(ranHere),
 
       writes_environment: McpToolAccess.writesEnvironment(ranHere),
     }),
@@ -778,7 +780,7 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
             "pull_request_review",
             "ci_rerun",
             "write_pull_request_guides",
-            ...(topicCoordinator ? [] : ["t3_thread_send"]),
+            ...(topicCoordinator ? [] : ["t3_thread_send", "t3_thread_send_attachments"]),
           ]) {
             for (const environmentId of [here, box]) {
               expect(yield* call(name, scope, { environmentId })).toBe("capability_denied");
