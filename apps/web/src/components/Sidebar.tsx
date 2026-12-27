@@ -2,7 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { useCreateCoordinator } from "./coordinator/useCreateCoordinator";
-import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
+import { useCoordinatorMode, useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
 import {
   decodeProjectKeyParam,
   resolveCoordinatorBindingForEntry,
@@ -1172,6 +1172,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
+  const coordinatorMode = useCoordinatorMode();
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const manualProjectOrder = useClientSettings(
     (settings) => settings.sidebarProjectSortOrder === "manual",
@@ -1212,7 +1213,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const clearSearchHistoryRef = useRef<HTMLButtonElement>(null);
   const [searchFocused, setSearchFocused] = useState(false);
-  const [threadSearchQuery, setThreadSearchQuery] = useState("");
+  const classicQueryState = useState("");
+  const hubQueryState = useState("");
+  const [threadSearchQuery, setThreadSearchQuery] = coordinatorMode
+    ? hubQueryState
+    : classicQueryState;
   const recentSearches = useSearchQueryHistoryStore((state) => state.queries);
   const [searchHighlight] = useState(createSearchHighlight);
   const isSearchHighlightMoved = useStore(searchHighlight, ({ key }) => key !== null);
@@ -1293,7 +1298,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // A scope whose project is gone reads as all projects once every snapshot has
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
-  const scopeGroups = pickableProjectGroups(projectGroups);
+  const scopeGroups = pickableProjectGroups(projectGroups).filter(
+    (group) => !coordinatorMode || !group.isScratch,
+  );
   const {
     projectScopeKeys: chosenProjectScopeKeys,
     projectGroups: chosenProjectGroups,
@@ -1304,8 +1311,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     settings: projectGroupingSettings,
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   });
-  const isSearchingThreads = threadSearchQuery.trim().length > 0;
-  const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
+  const isSearchingThreads = !coordinatorMode && threadSearchQuery.trim().length > 0;
+  const showRecentSearches =
+    !coordinatorMode && searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
   const environmentThreads =
@@ -1319,7 +1327,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     bindings,
     providerEntriesByEnvironment,
   );
-  const threads = coordinators.listed;
+  const threads = coordinatorMode ? EMPTY_THREADS : environmentThreads;
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1364,7 +1372,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? threads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
-  const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
+  const projectScopeKeys = coordinatorMode || revealWidensScope ? [] : chosenProjectScopeKeys;
   const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds]);
   const changeEnvironmentFilter = useStableCallback((next: ReadonlySet<EnvironmentId>) => {
     const keys = filterSidebarProjectScopeKeysByEnvironment({
@@ -1416,9 +1424,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
-  const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
+  const scopedProjectGroups = coordinatorMode || revealWidensScope ? [] : chosenProjectGroups;
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
-  const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
+  const scopedProjectKeys = coordinatorMode || revealWidensScope ? null : chosenScopeProjectKeys;
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
       ? Object.fromEntries(
@@ -1428,14 +1436,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }),
         )
       : undefined;
-  const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
-    ...(scopedProjectGroups.length === 0
-      ? {}
-      : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
-    ...(searchEnvironmentLabels === undefined
-      ? {}
-      : { environmentLabels: searchEnvironmentLabels }),
-  });
+  const threadSearch = useThreadSearch(
+    connectedEnvironmentIds,
+    coordinatorMode ? "" : threadSearchQuery,
+    {
+      ...(scopedProjectGroups.length === 0
+        ? {}
+        : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
+      ...(searchEnvironmentLabels === undefined
+        ? {}
+        : { environmentLabels: searchEnvironmentLabels }),
+    },
+  );
   const routeDraftIdForRows = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
   const draftTerminalLabels = useDraftTerminalLabels();
 
@@ -1524,6 +1536,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     openProjectCoordinatorHub(group);
   });
+  const openCoordinatorByKey = (key: string | undefined) => {
+    const group = scopeGroups.find((candidate) => candidate.projectKey === key);
+    if (group) enterCoordinator(group);
+  };
   const openProjectSettings = useStableCallback(
     (projectGroup: SidebarProjectSnapshot, projectRef?: ScopedProjectRef) => {
       if (isMobile) {
@@ -1833,8 +1849,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
-              { id: "coordinator-hub", label: gt`Open Coordinator Hub` },
-              { id: "new-thread", label: gt`New thread` },
+              ...(coordinatorMode ? [] : [{ id: "new-thread", label: gt`New thread` }]),
               { id: "copy-path", label: gt`Copy path` },
               buildMoveProjectToSectionMenuItem(projectSectionsConfig, currentSectionId, messages),
               ...(canPinProject(group)
@@ -1868,10 +1883,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         switch (clicked.value) {
-          case "coordinator-hub":
-            onBeforeOpenDialog?.();
-            openProjectCoordinatorHub(group);
-            return;
           case "new-thread":
             onBeforeOpenDialog?.();
             startThreadInProjectFolder(group);
@@ -1936,17 +1947,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds,
     optimisticDrop,
     threads: listedThreads,
-    hiddenCoordinators: coordinators.hidden,
+    hiddenCoordinators: coordinatorMode ? coordinators.hidden : EMPTY_THREADS,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
-    folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
-        ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-        : scopedProjectGroups
-      : null,
+    folderGroups: coordinatorMode
+      ? scopeGroups
+      : boringSidebarEnabled
+        ? scopedProjectGroups.length === 0
+          ? // An archived project keeps a folder for its active threads, below the rest.
+            [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          : scopedProjectGroups
+        : null,
     keepEmptyFolders: (group) =>
+      coordinatorMode ||
       scopedProjectGroups.length > 0 ||
       (group.pinned && !group.archived) ||
       coordinators.byProject.has(group.projectKey) ||
@@ -2906,7 +2920,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readonly hiddenThreads: readonly EnvironmentThreadShell[];
     readonly canShowLess: boolean;
   }[] =
-    projectFolders ??
+    (coordinatorMode
+      ? projectFolders?.filter((folder) =>
+          foldSearchQuery(folder.group.displayName).includes(foldSearchQuery(threadSearchQuery)),
+        )
+      : projectFolders) ??
     (scopedProjectGroups.length ? scopedProjectGroups : scopeGroups)
       .filter(
         (group) =>
@@ -2930,6 +2948,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       })
     : null;
   const flatProjectRows = projectSectionTree ? flattenSidebarSectionTree(projectSectionTree) : null;
+  const jumpProjects = coordinatorMode
+    ? flatProjectRows
+      ? flatProjectRows.flatMap((row) => (row.kind === "section" ? [] : [row.project.group]))
+      : visibleFolders.map((folder) => folder.group)
+    : [];
   const hasVisibleProjectSections =
     projectSectionTree !== null && projectSectionTree.rootSections.length > 0;
   const hasProjectFolders = visibleFolders.length > 0 || hasVisibleProjectSections;
@@ -2960,6 +2983,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ),
   );
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
+    if (coordinatorMode) return [{ kind: "marker", marker: "active-placeholder" }];
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
       section: SidebarSection,
@@ -4139,6 +4163,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
       if (traversalDirection === null && jumpIndex === null) return;
       if (blockConfirmationShortcut(event)) return;
+      if (coordinatorMode) {
+        const project = jumpIndex === null ? undefined : jumpProjects[jumpIndex];
+        if (project) {
+          event.preventDefault();
+          event.stopPropagation();
+          enterCoordinator(project);
+        }
+        return;
+      }
       if (traversalDirection !== null) {
         navigateToRowKey(
           resolveAdjacentThreadId({
@@ -4161,6 +4194,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       window.removeEventListener("keydown", onBubbleKeyDown);
     };
   }, [
+    coordinatorMode,
+    enterCoordinator,
+    jumpProjects,
     draftIdByRowKey,
     keybindings,
     navigateToDraft,
@@ -4269,10 +4305,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   primaryEnvironmentId={primaryEnvironmentId}
                   environmentMachineById={environmentMachineById}
                   keybindings={keybindings}
-                  onSetProjectScopeKeys={setProjectScopeKeys}
-                  onToggleProjectScopeKey={toggleProjectScopeKey}
+                  onSetProjectScopeKeys={
+                    coordinatorMode ? (keys) => openCoordinatorByKey(keys[0]) : setProjectScopeKeys
+                  }
+                  onToggleProjectScopeKey={
+                    coordinatorMode ? openCoordinatorByKey : toggleProjectScopeKey
+                  }
                   onOpenProjectSettings={openProjectSettings}
-                  onOpenProjectCoordinatorHub={enterCoordinator}
                   onOpenAddProject={openAddProjectCommandPalette}
                   projectSectionsConfig={projectSectionsConfig}
                   getProjectSectionLookupKeys={projectSectionLookupKeysStable}
@@ -4282,6 +4321,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onProjectContextMenu={handleProjectFolderContextMenu}
                 />
               }
+              coordinatorMode={coordinatorMode}
               onNewThread={handleNewThreadClick}
               newThreadDisabled={projects.length === 0}
               newThreadShortcutLabel={newThreadShortcutLabel}
@@ -4291,8 +4331,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchQuery={threadSearchQuery}
               onSearchQueryChange={changeThreadSearch}
               onSearchFocus={() => setSearchFocused(true)}
-              onSearchKeyDown={handleThreadSearchKeyDown}
-              isSearching={isSearchingThreads}
+              onSearchKeyDown={
+                coordinatorMode
+                  ? (event) => {
+                      if (event.nativeEvent.isComposing) return;
+                      if (event.key === "Escape") clearThreadSearch();
+                      if (event.key === "Enter" && jumpProjects[0])
+                        enterCoordinator(jumpProjects[0]);
+                    }
+                  : handleThreadSearchKeyDown
+              }
+              isSearching={coordinatorMode ? threadSearchQuery.length > 0 : isSearchingThreads}
               searchResultKeys={searchResultKeys}
               searchHighlight={searchHighlight}
               onClearSearch={clearThreadSearch}
@@ -4400,7 +4449,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState ? (
+          {showEmptyState && (!coordinatorMode || projects.length === 0) ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -4622,23 +4671,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     };
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
-                    const items: ReactNode[] = [
-                      <SidebarDraftBlock
-                        key="draft-sessions"
-                        draftIds={draftIds}
-                        routeDraftComposer={routeDraftComposer}
-                        terminalLabels={draftTerminalLabels}
-                        jumpLabelByDraftId={draftJumpLabelById}
-                        projectByKey={projectByKey}
-                        projectIconFallbacksByKey={projectIconFallbacksByKey}
-                        projectDisplayNameByKey={projectDisplayNameByKey}
-                        routeDraftId={routeDraftIdForRows}
-                        layout={rowLayout}
-                        onNavigateToDraft={navigateToDraft}
-                        onDraftContextMenu={handleDraftContextMenu}
-                        onFileDropDraft={handleFileDrop}
-                      />,
-                    ];
+                    const items: ReactNode[] = coordinatorMode
+                      ? []
+                      : [
+                          <SidebarDraftBlock
+                            key="draft-sessions"
+                            draftIds={draftIds}
+                            routeDraftComposer={routeDraftComposer}
+                            terminalLabels={draftTerminalLabels}
+                            jumpLabelByDraftId={draftJumpLabelById}
+                            projectByKey={projectByKey}
+                            projectIconFallbacksByKey={projectIconFallbacksByKey}
+                            projectDisplayNameByKey={projectDisplayNameByKey}
+                            routeDraftId={routeDraftIdForRows}
+                            layout={rowLayout}
+                            onNavigateToDraft={navigateToDraft}
+                            onDraftContextMenu={handleDraftContextMenu}
+                            onFileDropDraft={handleFileDrop}
+                          />,
+                        ];
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
@@ -4740,9 +4791,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
                           const canDragProject = manualProjectOrder || hasProjectSections;
-                          const hasCoordinator = coordinators.byProject.has(
-                            folder.group.projectKey,
-                          );
                           items.push(
                             <SidebarProjectFolderHeader
                               key={`project-folder:${folder.group.projectKey}`}
@@ -4762,26 +4810,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                               isSelected={
                                 projectFolders === null &&
-                                !hasCoordinator &&
                                 projectScopeKeys.includes(folder.group.projectKey)
                               }
                               onDragProject={canDragProject ? setDraggedProjectKey : undefined}
                               draggedProject={draggedProject}
                               onDropProject={dropProject}
-                              {...(projectFolders
-                                ? { onToggle: toggleProjectFolder }
-                                : hasCoordinator
-                                  ? {}
+                              {...(coordinatorMode
+                                ? { onOpenCoordinatorHub: enterCoordinator }
+                                : projectFolders
+                                  ? { onToggle: toggleProjectFolder }
                                   : { onSelect: selectFlatProjectFolder })}
                               coordinatorThreads={
                                 coordinators.byProject.get(folder.group.projectKey)?.threads ??
                                 EMPTY_THREADS
                               }
                               activeCoordinatorThreadKey={activeCoordinatorThreadKey}
-                              {...(hasCoordinator
-                                ? { onOpenCoordinatorHub: enterCoordinator }
+                              {...(!coordinatorMode
+                                ? { onNewThread: startThreadInProjectFolder }
                                 : {})}
-                              onNewThread={startThreadInProjectFolder}
                               onContextMenu={handleProjectFolderContextMenu}
                             />,
                           );
@@ -5056,7 +5102,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                     return items;
                   })()}
-                  {settledShelfExpanded && hiddenSettledCount > 0 ? (
+                  {!coordinatorMode && settledShelfExpanded && hiddenSettledCount > 0 ? (
                     <li className="list-none">
                       <button
                         type="button"

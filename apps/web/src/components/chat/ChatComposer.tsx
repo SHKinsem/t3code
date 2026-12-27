@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -1308,6 +1309,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     composerProviderState,
   } = useComposerProviderModel({
+    automaticDraft: routeKind === "draft",
     providerStatuses,
     settings,
     activeProjectId,
@@ -1504,6 +1506,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const backgroundThread = use(BackgroundThreadContext);
+  const hub = use(CoordinatorHubContext);
   const hiddenThread = use(HiddenThreadContext);
   // The window that shows this composer: a thread pop-out's keys and focus are its own.
   const view = useOwnerWindow();
@@ -3630,6 +3633,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               className="cursor-pointer hover:text-foreground"
               onClick={() => {
                 const { citation } = replyTo;
+                if (hub)
+                  return hub.openWorker(scopeThreadRef(citation.environmentId, citation.threadId));
                 const source = readThreadShell(
                   scopeThreadRef(citation.environmentId, citation.threadId),
                 );

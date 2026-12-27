@@ -60,6 +60,7 @@ export function useComposerProviderModel(
   );
   const selection = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
+    automaticDraft: input.automaticDraft === true && !draftModelState.modelSelectionExplicit,
     candidateInstanceIds: [
       draftModelSelectionApplies(draftModelState, threadStarted)
         ? draftModelState.activeProvider

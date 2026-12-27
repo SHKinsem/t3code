@@ -516,7 +516,7 @@ function DelegatedFromRow(props: {
   // The parent may have been deleted there since delegation, and the shell can't
   // tell a deleted parent from one this client never loaded, so ask its environment.
   const openParent = async () => {
-    if (hub) return hub.openWorker(parentRef);
+    if (hub) return hub.openWorker(parentRef, delegatedFrom);
     if (opening) return;
     if (canOpenLinked) {
       void navigate({
@@ -554,13 +554,6 @@ function DelegatedFromRow(props: {
     });
     if (coordinatorHubRoute !== null) {
       bindAndOpenCoordinatorHub(navigate, coordinatorHubRoute);
-      return;
-    }
-    if (isCoordinator && destination?.hubProjectKey != null) {
-      bindAndOpenCoordinatorHub(navigate, {
-        projectKey: destination.hubProjectKey,
-        threadRef: parentRef,
-      });
       return;
     }
     void navigate({

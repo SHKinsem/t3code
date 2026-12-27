@@ -1,3 +1,10 @@
+import {
+  deriveLogicalProjectKeyFromSettings,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
+import { getClientSettings } from "../hooks/useSettings";
+import { useWorkspaceSwitch } from "../hooks/useWorkspaceSwitch";
+import { PanelsTopLeftIcon } from "lucide-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -497,6 +504,7 @@ function OpenCommandPaletteDialog(props: {
   const router = useRouter();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const workspace = useWorkspaceSwitch();
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
   const setEnvironmentPinned = useSetEnvironmentPinned();
@@ -759,6 +767,18 @@ function OpenCommandPaletteDialog(props: {
     projectOpen: ReturnType<typeof captureProjectOpen>,
   ): Promise<void> => {
     if (!projectOpen.isCurrent()) return;
+    if (workspace.coordinator && project) {
+      await navigate({
+        to: "/coordinator/$projectKey",
+        params: {
+          projectKey: deriveLogicalProjectKeyFromSettings(
+            project,
+            selectProjectGroupingSettings(getClientSettings()),
+          ),
+        },
+      });
+      return;
+    }
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
       await openProjectNewThread(projectRef);
@@ -771,7 +791,7 @@ function OpenCommandPaletteDialog(props: {
   ): Promise<void> => {
     // Project defaults read the synced record, but a lagging shell must not strand the draft.
     const project =
-      addProjectDraftId === null
+      addProjectDraftId === null && !workspace.coordinator
         ? null
         : ((await waitForProject(projectRef, 3_000).catch(() => null)) ?? {
             ...created,
@@ -810,10 +830,12 @@ function OpenCommandPaletteDialog(props: {
       );
     },
   });
-  const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
-    ...targetProject,
-    displayName: group.displayName,
-  }));
+  const pickerProjects = projectPickerEntries
+    .filter(({ group }) => !workspace.coordinator || (!group.archived && !group.isScratch))
+    .map(({ group, targetProject }) => ({
+      ...targetProject,
+      displayName: group.displayName,
+    }));
   const projectGroupByTargetKey = new Map(
     projectPickerEntries.map(({ group, targetProject }) => [
       `${targetProject.environmentId}:${targetProject.id}`,
@@ -1105,6 +1127,10 @@ function OpenCommandPaletteDialog(props: {
 
   const openProjectFromSearch = async (project: (typeof projects)[number]) => {
     const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
+    if (workspace.coordinator && group) {
+      await navigate({ to: "/coordinator/$projectKey", params: { projectKey: group.projectKey } });
+      return;
+    }
     const groupedProjectKeys = group
       ? new Set(
           group.memberProjectRefs.map(
@@ -2251,7 +2277,30 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
+  const visibleActions = workspace.coordinator
+    ? actionItems.filter((item) =>
+        [
+          addProjectAction.value,
+          "action:new-project",
+          "action:add-project:wsl-folder",
+          "action:usage",
+          "action:settings",
+          "action:project-settings",
+          changeThemeItem.value,
+          changeAppearanceItem.value,
+        ].includes(item.value),
+      )
+    : actionItems;
+  visibleActions.push({
+    kind: "action",
+    value: "action:switch-workspace",
+    title: workspace.label,
+    description: workspace.mode,
+    searchTerms: ["workspace", "coordinator", "classic", workspace.mode],
+    icon: <PanelsTopLeftIcon className={ITEM_ICON_CLASS} />,
+    run: workspace.toggle,
+  });
+  const rootGroups = buildRootGroups({ actionItems: visibleActions, recentThreadItems }, messages);
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
   const activeGroups =
@@ -2272,7 +2321,11 @@ function OpenCommandPaletteDialog(props: {
                   value: NEW_THREAD_IN_GROUP,
                   label: gt`Projects`,
                   // Every project archived and no "No project" home leaves only adding one.
-                  items: projectThreadItems.length > 0 ? projectThreadItems : [addProjectAction],
+                  items: workspace.coordinator
+                    ? projectSearchItems
+                    : projectThreadItems.length > 0
+                      ? projectThreadItems
+                      : [addProjectAction],
                 },
               ]
             : currentView?.groups[0]?.value.startsWith(PORT_FORWARD_GROUP_PREFIX) && portForwardItem
@@ -2294,7 +2347,7 @@ function OpenCommandPaletteDialog(props: {
         ? {
             allOptions: {
               rootGroups,
-              nestedItems: buildNestedSearchItems(actionItems, deferredQuery),
+              nestedItems: buildNestedSearchItems(visibleActions, deferredQuery),
             },
           }
         : {}),
@@ -2488,6 +2541,19 @@ function OpenCommandPaletteDialog(props: {
         }).then((result) =>
           reportProjectFailure(gt`Failed to unarchive project`, result, messages),
         );
+      }
+      if (workspace.coordinator) {
+        await navigate({
+          to: "/coordinator/$projectKey",
+          params: {
+            projectKey: deriveLogicalProjectKeyFromSettings(
+              existing,
+              selectProjectGroupingSettings(getClientSettings()),
+            ),
+          },
+        });
+        closeProjectView();
+        return;
       }
       if (await moveDraftToAddedProject(existing, router.latestLocation.pathname)) {
         closeProjectView();
@@ -3445,7 +3511,7 @@ function OpenCommandPaletteDialog(props: {
             .flatMap((group) => (group.value === "settings-search" ? [] : group.items))
             .find((item) => item.shortcutCommand === command)
         : undefined;
-    if (isJump || matchingItem) {
+    if (isJump || matchingItem || (workspace.coordinator && isNewThread)) {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       event.preventDefault();
       event.stopPropagation();

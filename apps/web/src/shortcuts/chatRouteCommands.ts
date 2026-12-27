@@ -1,3 +1,4 @@
+import { inCoordinatorMode } from "../components/coordinator/coordinatorHubStore";
 import {
   AuthPreviewOperateScope,
   type EnvironmentId,
@@ -131,6 +132,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
   };
 
   const startNewLocal: CommandHandler = (event) => {
+    if (inCoordinatorMode()) return claim(event);
     claim(event);
     // With no current or open project, such as when every project is archived, pick one.
     void startNewThreadFromContext(readThreadContext()).then((started) => {
@@ -151,6 +153,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     {
       "chat.newLocal": startNewLocal,
       "chat.newWithoutProject": (event) => {
+        if (inCoordinatorMode()) return claim(event);
         const { activeThread, activeDraftThread } = readThreadContext();
         const environmentId = scratch.scratchEnvironmentId(
           activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
@@ -160,6 +163,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
+        if (inCoordinatorMode()) return claim(event);
         const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } =
           useUiStateStore.getState();
         const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);

@@ -1,5 +1,11 @@
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -58,7 +64,6 @@ vi.mock("./composerAttachments.ts", () => ({
   readDraftAttachments: () => [],
   restoreDraftAttachments,
 }));
-vi.mock("../features/modelPicker/modelOptions.ts", () => ({}));
 vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: () => {},
 }));
@@ -93,6 +98,7 @@ vi.mock("./threads.ts", () => ({
 import * as drafts from "./composerDrafts.ts";
 import {
   beginNewChatFromPullRequest,
+  defaultNewThreadModel,
   newChatDraftAtom,
   newChatSent,
   pendingTasksAtom,
@@ -236,4 +242,26 @@ it("holds an incoming share until the sent draft is reset, and releases it when 
   const failing = sendNewChat(sent.threadId, () => Promise.reject(new Error("disk full")));
   await newChatSent(sent.threadId);
   await expect(failing).rejects.toThrow("disk full");
+});
+
+it("never auto-selects a dedicated instance, including when it is the only option", () => {
+  const provider = {
+    driver: "codex",
+    enabled: true,
+    installed: true,
+    auth: { status: "authenticated" },
+    models: [{ slug: "gpt-5", name: "GPT-5", isCustom: false }],
+  };
+  const lead = { ...provider, instanceId: "lead", displayName: "Antigravity Coordinator" };
+  const config = {
+    providers: [lead, { ...provider, instanceId: "codex", displayName: "Codex" }],
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: { instanceId: "lead", model: "gpt-5" },
+    },
+  } as unknown as ServerConfig;
+  expect(defaultNewThreadModel(config, null)).toMatchObject({ instanceId: "codex" });
+  expect(
+    defaultNewThreadModel({ ...config, providers: config.providers.slice(0, 1) }, null),
+  ).toBeNull();
 });

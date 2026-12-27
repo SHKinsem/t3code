@@ -1,7 +1,10 @@
 import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { resolveUnstartedThreadModelSelection } from "./unstartedThreadModel.ts";
+import {
+  classicThreadModels,
+  resolveUnstartedThreadModelSelection,
+} from "./unstartedThreadModel.ts";
 
 const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-4-6" };
@@ -50,4 +53,16 @@ describe("resolveUnstartedThreadModelSelection", () => {
     expect(resolveDefault).toHaveBeenCalledTimes(1);
     expect(resolveUnstartedThreadModelSelection(seeded, loaded, () => null)).toBe(custom);
   });
+});
+
+it("excludes dedicated instances from defaults, sticky picks and quota fallback candidates", () => {
+  const dedicated = codexProvider({ displayName: "Antigravity COORDINATOR" });
+  const ordinary = codexProvider({ instanceId: claude.instanceId });
+  const byId = codexProvider({ instanceId: ProviderInstanceId.make("local-Coordinator-1") });
+  const models = classicThreadModels([dedicated, byId, ordinary]);
+  expect(models.providers).toEqual([ordinary]);
+  expect(models.selection(codex)).toBeNull();
+  expect(models.selection(claude)).toBe(claude);
+  expect(classicThreadModels([]).allows(byId.instanceId)).toBe(false);
+  expect(classicThreadModels([dedicated, byId]).providers).toEqual([]);
 });

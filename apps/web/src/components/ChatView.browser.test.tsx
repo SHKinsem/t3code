@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
@@ -1060,6 +1061,80 @@ it("pastes oversized local files as path chips in full access and keeps the limi
     .not.toBeInTheDocument();
 });
 
+function coordinatorWorkspace() {
+  const previous = useCoordinatorHubStore.getState();
+  previous.setWorkspaceMode("coordinator");
+  return { [Symbol.dispose]: () => useCoordinatorHubStore.setState(previous) };
+}
+
+it("launches an ordinary draft on a writing instance when defaults and sticky selection name a Coordinator", async () => {
+  const dedicated = {
+    ...CODEX_PROVIDER,
+    instanceId: "lead",
+    displayName: "Antigravity Coordinator",
+  };
+  const selection = { instanceId: ProviderInstanceId.make("lead"), model: "gpt-5.4" };
+  using _environment = installFakeEnvironment([], {
+    providers: [dedicated, CLAUDE_PROVIDER],
+    settings: {
+      defaultThreadEnvMode: "local",
+      defaultModelSelection: selection,
+      fallbackModelSelection: selection,
+    },
+  });
+  const previous = useComposerDraftStore.getState();
+  using _restore = { [Symbol.dispose]: () => useComposerDraftStore.setState(previous) };
+  previous.setStickyModelSelection(selection);
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  await using _app = await openApp("/");
+  await expect.element(page.getByRole("button", { name: /Opus 4\.6/ })).toBeVisible();
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await insertText("hello");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+  expect(launch.calls[0]?.modelSelection.instanceId).toBe(CLAUDE_PROVIDER.instanceId);
+  launch.release();
+});
+
+it("keeps a worker deep link and a t3 link back to its Coordinator inside the Hub", async () => {
+  using _mode = coordinatorWorkspace();
+  const lead = { ...threadWithHistory("lead-deep-link", 1), title: "[Coordinator] render" };
+  const history = threadWithHistory("worker-deep-link", 1);
+  const worker = {
+    ...history,
+    title: "Review code",
+    items: history.items.map((item) =>
+      item.type === "assistant_message"
+        ? {
+            ...item,
+            text: formatThreadLink(scopeThreadRef(ENVIRONMENT_ID, lead.id), "Project lead"),
+          }
+        : item,
+    ),
+  };
+  using _environment = installFakeEnvironment([lead, worker]);
+  await page.viewport(1400, 900);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${worker.id}`);
+  await expect.element(page.getByTestId("project-coordinator-hub")).toBeVisible();
+  await vi.waitFor(() =>
+    expect(app.router.state.location.search).toMatchObject({
+      pane: "thread",
+      workerEnv: ENVIRONMENT_ID,
+      workerId: worker.id,
+    }),
+  );
+  const wall = page.getByTestId("coordinator-kanban-wall");
+  await wall.getByRole("button", { name: /Open .*render/ }).click();
+  await vi.waitFor(() => expect(app.router.state.location.search).toEqual({}));
+  await expect.element(page.getByTestId("project-coordinator-hub")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /Open .*in main view/ }))
+    .not.toBeInTheDocument();
+});
+
 it("toggles a regular project without creating a Coordinator", async () => {
   const worker = threadWithHistory("regular-project", 1);
   using _environment = installFakeEnvironment([worker], {
@@ -1091,6 +1166,7 @@ it("toggles a regular project without creating a Coordinator", async () => {
 it.each([true, false])(
   "enters the Coordinator from the project row (existing %s)",
   async (existing) => {
+    using _mode = coordinatorWorkspace();
     const worker = threadWithHistory("normal-worker", 1);
     const lead = { ...threadWithHistory("project-lead", 1), title: "[Coordinator] render" };
     const key = `${ENVIRONMENT_ID}:/workspace/render`;
@@ -1114,21 +1190,14 @@ it.each([true, false])(
       onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
     });
     await page.viewport(1400, 900);
-    const router = getRouter(
-      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${worker.id}`] }),
-    );
+    const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
     await router.load();
     await using _app = await render(<AppRoot router={router} />, { router: false });
     const folder = page.getByTestId("sidebar-project-folder");
     await expect.element(folder).toBeVisible();
     expect(document.querySelector(`[data-sidebar-row="${ENVIRONMENT_ID}:${lead.id}"]`)).toBeNull();
-    const toggle = folder.getByRole("button", { name: /^(Expand|Collapse) render/ });
-    const expanded = toggle.element().getAttribute("aria-expanded");
-    await toggle.click();
-    await expect
-      .element(toggle)
-      .toHaveAttribute("aria-expanded", expanded === "true" ? "false" : "true");
-    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${worker.id}`);
+    expect(folder.element().querySelector("[aria-expanded]")).toBeNull();
+    expect(folder.element().querySelector('[aria-label^="New thread"]')).toBeNull();
     await folder.getByText("render").click();
     await expect.element(page.getByTestId("project-coordinator-hub")).toBeVisible();
     if (existing) {
@@ -1146,7 +1215,8 @@ it.each([true, false])(
   },
 );
 
-it("opens and dismisses host files in the Coordinator Hub without leaving the board", async () => {
+it("previews host files inside the Coordinator board without a classic panel", async () => {
+  using _mode = coordinatorWorkspace();
   const history = threadWithHistory("host-file", 1);
   const path = "C:/Users/test/AppData/Local/Temp/coordinator-smoke.md";
   const thread = {
@@ -1179,30 +1249,24 @@ it("opens and dismisses host files in the Coordinator Hub without leaving the bo
   await expect
     .element(page.getByRole("dialog", { name: "Workspace panel" }))
     .not.toBeInTheDocument();
-  await expect.element(page.getByTestId("coordinator-auxiliary-panel-slot")).toBeVisible();
   await expect
-    .element(page.getByTestId("coordinator-board-layer"))
-    .toHaveAttribute("aria-hidden", "true");
-  await userEvent.click(page.getByRole("button", { name: "Close right panel" }));
-  await expect.element(page.getByTestId("coordinator-auxiliary-panel-slot")).not.toBeVisible();
-  await expect
-    .element(page.getByTestId("coordinator-board-layer"))
-    .not.toHaveAttribute("aria-hidden");
+    .element(page.getByTestId("coordinator-auxiliary-panel-slot"))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByTestId("coordinator-board-layer")).toBeVisible();
+  expect(router.state.location.search).toMatchObject({ pane: "file", filePath: path });
   await page.getByText("Line seven").click();
-  await expect.element(page.getByText("Smoke passed")).toBeVisible();
-  const panel = selectThreadRightPanelState(
-    useRightPanelStore.getState().byThreadKey,
-    scopeThreadRef(ENVIRONMENT_ID, thread.id),
+  await vi.waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      pane: "file",
+      filePath: path,
+      fileLine: 7,
+    }),
   );
-  expect(panel.surfaces.find((surface) => surface.id === panel.activeSurfaceId)).toMatchObject({
-    kind: "file",
-    relativePath: path,
-    revealLine: 7,
-  });
   await expect.element(page.getByTestId("project-coordinator-hub")).toBeInTheDocument();
 });
 
-it("renders compact single-row Coordinator right tabs and mutually excludes the board when opening an Issue drawer", async () => {
+it("keeps compact Coordinator tabs and the worker board visible when following an issue link", async () => {
+  using _mode = coordinatorWorkspace();
   const issueProjectId = ProjectId.make("project-coord-issue-layout");
   const history = threadWithHistory("coord-issue-layout", 1);
   const coordinator = {
@@ -1406,69 +1470,19 @@ it("renders compact single-row Coordinator right tabs and mutually excludes the 
   await expect.element(completedHeader).toHaveAttribute("aria-expanded", "false");
   await expect.element(wall.getByText("Worker task 1")).not.toBeInTheDocument();
 
-  // Click Issue #28 in Coordinator chat: right column mutually excludes Desks without a modal Sheet.
   await userEvent.click(page.getByText("Issue #28"));
-  const auxSlot = page.getByTestId("coordinator-auxiliary-panel-slot");
-  await expect.element(auxSlot).toBeVisible();
-  await expect.element(auxSlot.getByText("Coordinator issue takeover")).toBeVisible();
   await expect
-    .element(page.getByRole("dialog", { name: "Workspace panel" }))
+    .element(page.getByTestId("coordinator-auxiliary-panel-slot"))
     .not.toBeInTheDocument();
-
-  const boardLayer = page.getByTestId("coordinator-board-layer");
-  await expect.element(boardLayer).toHaveAttribute("aria-hidden", "true");
-  expect(boardLayer.element().hasAttribute("inert")).toBe(true);
-  expect(getComputedStyle(boardLayer.element()).visibility).toBe("hidden");
-
-  const columnRect = page.getByTestId("coordinator-right-column").element().getBoundingClientRect();
-  const auxRect = auxSlot.element().getBoundingClientRect();
-  expect(Math.abs(auxRect.left - columnRect.left)).toBeLessThanOrEqual(1);
-  expect(Math.abs(auxRect.width - columnRect.width)).toBeLessThanOrEqual(1);
-  expect(Math.abs(auxRect.height - columnRect.height)).toBeLessThanOrEqual(1);
-
-  // Closing via the panel close button restores Desks with local collapsed state intact.
-  await userEvent.click(auxSlot.getByRole("button", { name: "Close right panel" }));
-  await expect.element(auxSlot).not.toBeVisible();
-  await expect.element(boardLayer).not.toHaveAttribute("aria-hidden");
-  expect(getComputedStyle(boardLayer.element()).visibility).toBe("visible");
+  await expect.element(page.getByTestId("coordinator-board-layer")).toBeVisible();
   await expect.element(completedHeader).toHaveAttribute("aria-expanded", "false");
-
-  // Expand cards, scroll down, open Issue #28, close via tab close button, and verify scroll retention.
-  await userEvent.click(completedHeader);
-  await expect.element(wall.getByText("Worker task 16")).toBeInTheDocument();
-  const scrollViewport = wallEl.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
-  scrollViewport.scrollTop = 64;
-  const savedScrollTop = scrollViewport.scrollTop;
-  expect(savedScrollTop).toBeGreaterThan(0);
-
-  await userEvent.click(page.getByText("Issue #28"));
-  await expect.element(auxSlot).toBeVisible();
-  await userEvent.click(auxSlot.getByRole("button", { name: "Close #28" }));
-  await expect.element(auxSlot).not.toBeVisible();
-  expect(scrollViewport.scrollTop).toBe(savedScrollTop);
-
-  // Collapsed board + Issue link opens the right column for Issue, and closing collapses it again.
-  await userEvent.click(wall.getByRole("button", { name: "Hide worker board" }));
-  await expect.element(page.getByTestId("coordinator-right-column")).not.toBeInTheDocument();
-  await userEvent.click(page.getByText("Issue #28"));
-  await expect.element(page.getByTestId("coordinator-right-column")).toBeVisible();
-  await expect.element(page.getByTestId("coordinator-board-layer")).not.toBeInTheDocument();
-  await expect.element(auxSlot.getByText("Coordinator issue takeover")).toBeVisible();
-  await userEvent.click(auxSlot.getByRole("button", { name: "Close right panel" }));
-  await expect.element(page.getByTestId("coordinator-right-column")).not.toBeInTheDocument();
-
-  // Narrow viewport falls back to Sheet mode without regressing Escape dismissal.
-  await page.viewport(640, 900);
-  await userEvent.click(page.getByText("Issue #28"));
-  await expect.element(page.getByRole("dialog", { name: "Workspace panel" })).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect
-    .element(page.getByRole("dialog", { name: "Workspace panel" }))
-    .not.toBeInTheDocument();
-  await page.viewport(1400, 900);
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, coordRef).isOpen,
+  ).toBe(false);
 });
 
 it("runs Coordinator shell code blocks in the embedded terminal drawer and toggles via button and shortcut", async () => {
+  using _mode = coordinatorWorkspace();
   const history = threadWithHistory("coord-terminal", 1);
   const coordinator = {
     ...history,
@@ -1583,6 +1597,7 @@ it("runs Coordinator shell code blocks in the embedded terminal drawer and toggl
 });
 
 it("routes worktree worker shell code blocks to the worker terminal and switches back to Coordinator", async () => {
+  using _mode = coordinatorWorkspace();
   const coordHistory = threadWithHistory("coord-wt-host", 1);
   const coordinator = {
     ...coordHistory,
@@ -1766,6 +1781,7 @@ it("routes worktree worker shell code blocks to the worker terminal and switches
 });
 
 it("shows explicit permission feedback in Coordinator Hub when terminal scopes are missing", async () => {
+  using _mode = coordinatorWorkspace();
   const history = threadWithHistory("coord-perm", 1);
   const coordinator = {
     ...history,
@@ -2190,9 +2206,7 @@ it("shows Coordinator unread dot on the project row, clears it on open, and re-l
     expect(folderDot()?.getAttribute("data-status-dot")).toBe("unread");
   });
 
-  // 2. Clicking the project row enters Coordinator Hub, persists thread.visit, and clears the unread dot.
-  const folder = page.getByTestId("sidebar-project-folder");
-  await folder.getByText("render").click();
+  await page.getByRole("button", { name: /Switch to Coordinator mode/ }).click();
   await expect.element(page.getByTestId("project-coordinator-hub")).toBeVisible();
   await vi.waitFor(() => {
     expect(folderDot()).toBeNull();
@@ -2232,7 +2246,8 @@ it("shows Coordinator unread dot on the project row, clears it on open, and re-l
   expect(folderDot()).toBeNull();
 
   // 4. Leaving Coordinator Hub back to the worker thread keeps the dot cleared (no bounce back).
-  await router.navigate({ to: workerPath });
+  await page.getByRole("button", { name: /Switch to classic mode/ }).click();
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe(workerPath));
   await expect.element(page.getByTestId("project-coordinator-hub")).not.toBeInTheDocument();
   expect(folderDot()).toBeNull();
 
@@ -2255,6 +2270,7 @@ it("shows Coordinator unread dot on the project row, clears it on open, and re-l
 });
 
 it("lights Coordinator unread dot while the Hub window is unfocused and clears it once focus returns", async () => {
+  using _mode = coordinatorWorkspace();
   const visitedBefore = DateTime.makeUnsafe("2026-03-17T19:00:00.000Z");
   const completedAt1 = DateTime.makeUnsafe("2026-03-17T19:15:00.000Z");
   const completedAt2 = DateTime.makeUnsafe("2026-03-17T19:20:00.000Z");
@@ -2416,6 +2432,7 @@ it("suppresses Coordinator unread dot during 1-RTT in full thread view only whil
 });
 
 it("merges same-account Antigravity instances in the Coordinator usage popover while keeping distinct accounts separate", async () => {
+  using _mode = coordinatorWorkspace();
   const coordinatorInstanceId = ProviderInstanceId.make("antigravity_anticoordinator");
   const coordinatorModelSelection = { instanceId: coordinatorInstanceId, model: "gemini-3-pro" };
   const baseLead = threadWithHistory("coord-usage-dedup-lead", 1, coordinatorModelSelection);

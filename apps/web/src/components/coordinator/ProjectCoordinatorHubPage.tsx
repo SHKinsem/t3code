@@ -1,3 +1,8 @@
+import {
+  bindAndOpenCoordinatorHub,
+  workspaceDestinationFromState,
+  openWorkspaceWorker,
+} from "./coordinatorNavigation";
 import { CoordinatorHubScope } from "./CoordinatorHubContext";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useAtomValue } from "@effect/atom-react";
@@ -26,11 +31,9 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Link, useMatches, useNavigate, useRouter } from "@tanstack/react-router";
+import { Link, useLocation, useMatches, useNavigate, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
-  ArrowRightIcon,
-  ArrowUpRightIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -57,7 +60,6 @@ import { observeResize } from "~/lib/observeResize";
 import type { SideChatParentPanel } from "~/lib/sideChatPane";
 import { cn } from "~/lib/utils";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
-import { linkedThreadRouteParams } from "~/linkedThreadSurface";
 import {
   deriveProviderEntriesByEnvironment,
   type ProviderInstanceEntry,
@@ -77,13 +79,10 @@ import { orchestrationEnvironment, useWakeCheckPermittedEnvironments } from "~/s
 import { useProjectContextSnapshot } from "~/state/projectContext";
 import { usePanelAnimationSettings } from "~/panelAnimations";
 import { useDiffPanelStore, type ToolCallDiffTarget } from "~/diffPanelStore";
-import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { textDirection } from "~/textDirection";
-import { buildThreadRouteParams } from "~/threadRoutes";
 import ChatView from "../ChatView";
 import { preloadThreadTerminalDrawer } from "../PersistentThreadTerminals";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -120,7 +119,6 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Toggle } from "../ui/toggle";
 import {
-  coordinatorAttachTitleUpdate,
   decodeProjectKeyParam,
   deriveProjectWorkerCards,
   groupWorkerCardsByColumn,
@@ -244,7 +242,6 @@ export function ProjectCoordinatorHubPage(props: {
     setSheetOpen(false);
   }
   const boardDocked = boardOpen && boardFits;
-  const [dockedPanelSlotElement, setDockedPanelSlotElement] = useState<HTMLDivElement | null>(null);
   const storedBoardScope = useCoordinatorHubStore((state) =>
     projectGroup ? (state.boardScopeByProjectKey[projectGroup.projectKey] ?? null) : null,
   );
@@ -272,6 +269,22 @@ export function ProjectCoordinatorHubPage(props: {
   const rightPaneMode =
     background || routeRightPaneMode === null ? retainedRightPaneMode : routeRightPaneMode;
 
+  const workerKey =
+    rightPaneMode.kind === "thread" ? scopedThreadKey(rightPaneMode.workerRef) : null;
+  const locationKey = useLocation({ select: (location) => location.state.__TSR_key });
+  const sheetEntry = workerKey && !boardFits && !background ? locationKey : null;
+  const [shownEntry, setShownEntry] = useState<string | null | undefined>(null);
+  if (sheetEntry !== shownEntry) {
+    setShownEntry(sheetEntry);
+    if (sheetEntry) setSheetOpen(true);
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reveal a worker deep link even if this project's board was collapsed on the previous visit
+  useEffect(() => {
+    if (!workerKey || !currentProjectKey || background || !boardFits) return;
+    const store = useCoordinatorHubStore.getState();
+    if (store.boardOpenByProjectKey[currentProjectKey] === false)
+      store.setBoardOpen(currentProjectKey, true);
+  }, [workerKey, currentProjectKey, boardFits, background]);
   const setRightPaneMode = (nextMode: CoordinatorRightPaneMode) => {
     if (background) return;
     setRetainedRightPaneMode(nextMode);
@@ -314,7 +327,6 @@ export function ProjectCoordinatorHubPage(props: {
     });
   };
   const creatingCoordinator = useCreatingCoordinator(projectGroup?.projectKey);
-  const [attachingThreadKey, setAttachingThreadKey] = useState<string | null>(null);
   const [stoppingCardId, setStoppingCardId] = useState<string | null>(null);
   const [wakingCardIds, setWakingCardIds] = useState<ReadonlySet<string>>(() => new Set());
   const [setupChoice, setSetupChoice] = useState<{ projectKey: string; instanceId: string } | null>(
@@ -352,14 +364,19 @@ export function ProjectCoordinatorHubPage(props: {
   const coordinatorRef = coordinatorThread
     ? scopeThreadRef(coordinatorThread.environmentId, coordinatorThread.id)
     : null;
-  const auxiliaryPanelOpen = useRightPanelStore((state) =>
-    coordinatorRef ? selectThreadRightPanelState(state.byThreadKey, coordinatorRef).isOpen : false,
-  );
-  const rightColumnDocked = boardFits && (boardOpen || auxiliaryPanelOpen);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize the visible project and automatically resolved lead with home and notification routing
+  useEffect(() => {
+    if (background || !currentProjectKey) return;
+    const store = useCoordinatorHubStore.getState();
+    if (store.lastHubProjectKey !== currentProjectKey) store.rememberProject(currentProjectKey);
+    if (
+      coordinatorRef &&
+      (storedBinding?.environmentId !== coordinatorRef.environmentId ||
+        storedBinding.threadId !== coordinatorRef.threadId)
+    )
+      store.setProjectCoordinator(currentProjectKey, coordinatorRef);
+  }, [background, currentProjectKey, coordinatorRef, storedBinding]);
   const openRightBoard = () => {
-    if (coordinatorRef) {
-      useRightPanelStore.getState().close(coordinatorRef);
-    }
     if (boardFits) {
       if (projectGroup) {
         useCoordinatorHubStore.getState().setBoardOpen(projectGroup.projectKey, true);
@@ -525,9 +542,6 @@ export function ProjectCoordinatorHubPage(props: {
   const visibleGroups = groupWorkerCardsByColumn(visibleCards);
 
   const createCoordinator = useCreateCoordinator();
-  const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
-    reportFailure: false,
-  });
   const interruptTurnCommand = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
@@ -538,36 +552,7 @@ export function ProjectCoordinatorHubPage(props: {
   const selectableProjectRootThreads = selectAttachableCoordinatorRootThreads({
     projectThreads,
     providerEntriesByEnvironment,
-    operableEnvironmentIds,
   });
-
-  const openThreadInMainView = (threadRef: ScopedThreadRef) => {
-    const viaEnvironmentId = coordinatorRef?.environmentId ?? targetEnvironmentId;
-    if (viaEnvironmentId !== null && threadRef.environmentId !== viaEnvironmentId) {
-      const own = ownEnvironmentsById.get(threadRef.environmentId);
-      const openMode = resolveLinkedThreadOpen({
-        environmentId: threadRef.environmentId,
-        viaEnvironmentId,
-        own,
-        linked: linkedEnvironmentLabels.has(threadRef.environmentId),
-      });
-      if (openMode === "linked") {
-        void navigate({
-          to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
-          params: linkedThreadRouteParams({
-            viaEnvironmentId,
-            environmentId: threadRef.environmentId,
-            threadId: threadRef.threadId,
-          }),
-        });
-        return;
-      }
-    }
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(threadRef),
-    });
-  };
 
   const resolveRemoteCoordinator = (input: {
     readonly workerRef: ScopedThreadRef;
@@ -604,30 +589,15 @@ export function ProjectCoordinatorHubPage(props: {
       linked: linkedEnvironmentLabels.has(destination.environmentId),
     });
     const destRef = scopeThreadRef(destination.environmentId, destination.threadId);
-    if (openMode === "direct") {
-      if (destination.hubProjectKey !== null && destination.isCoordinator) {
-        useCoordinatorHubStore.getState().setProjectCoordinator(destination.hubProjectKey, destRef);
-        void navigate({
-          to: "/coordinator/$projectKey",
-          params: { projectKey: destination.hubProjectKey },
-        });
-        return;
-      }
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(destRef),
+    if (destination.hubProjectKey !== null && destination.isCoordinator) {
+      bindAndOpenCoordinatorHub(navigate, {
+        projectKey: destination.hubProjectKey,
+        threadRef: destRef,
       });
       return;
     }
-    if (openMode === "linked") {
-      void navigate({
-        to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
-        params: linkedThreadRouteParams({
-          viaEnvironmentId,
-          environmentId: destination.environmentId,
-          threadId: destination.threadId,
-        }),
-      });
+    if (openMode === "direct" || openMode === "linked") {
+      handleInspectBubbledThread(destRef);
       return;
     }
     toastManager.add({
@@ -636,12 +606,41 @@ export function ProjectCoordinatorHubPage(props: {
     });
   };
 
-  const handleInspectBubbledThread = (threadRef: ScopedThreadRef) => {
+  const handleInspectBubbledThread = (
+    threadRef: ScopedThreadRef,
+    delegatedFrom?: OrchestrationV2DelegatedFrom | null,
+  ) => {
+    const threadShell =
+      allThreadShellByKey.get(scopedThreadKey(threadRef)) ?? readThreadShell(threadRef);
+    const destination = workspaceDestinationFromState({ threadRef, threadShell, delegatedFrom });
+    if (destination.kind === "coordinator") {
+      bindAndOpenCoordinatorHub(navigate, destination);
+      if (!boardFits) setSheetOpen(false);
+      return;
+    }
+    if (destination.kind === "worker" && destination.projectKey !== currentProjectKey) {
+      openWorkspaceWorker(navigate, destination);
+      return;
+    }
     openRightBoard();
     setRightPaneMode({ kind: "thread", workerRef: threadRef });
   };
 
   const openWorker = useStableCallback(handleInspectBubbledThread);
+  const openFile = useStableCallback(
+    (ref: ScopedThreadRef, filePath: string, line?: number | null) => {
+      openRightBoard();
+      setRightPaneMode({
+        kind: "file",
+        environmentId: ref.environmentId,
+        threadId: ref.threadId,
+        filePath,
+        fileLine: line ?? undefined,
+        title: coordinatorFileBaseName(filePath),
+        returnPane: "board",
+      });
+    },
+  );
 
   const libraryEnvironments = environments.map((env) => ({
     id: env.environmentId,
@@ -669,19 +668,7 @@ export function ProjectCoordinatorHubPage(props: {
     const envId = item.environmentId ?? targetEnvironmentId;
     if (envId === null || item.threadId === null) return;
     const ref = scopeThreadRef(envId, item.threadId);
-    if (
-      ownEnvironmentsById.get(envId)?.connected === true ||
-      (coordinatorRef !== null && linkedEnvironmentLabels.has(envId))
-    ) {
-      openRightBoard();
-      setRightPaneMode({
-        kind: "thread",
-        workerRef: ref,
-        returnPane: rightPaneMode.kind === "library" ? "library" : "board",
-      });
-      return;
-    }
-    openThreadInMainView(ref);
+    handleInspectBubbledThread(ref);
   };
 
   const handleOpenLibraryFile = (item: ProjectLibraryItem) => {
@@ -714,42 +701,6 @@ export function ProjectCoordinatorHubPage(props: {
         returnPane: rightPaneMode.kind === "library" ? "library" : "board",
       });
       return;
-    }
-    const ownEnv = itemEnvId !== null ? ownEnvironmentsById.get(itemEnvId) : undefined;
-    const viaEnvironmentId = coordinatorRef?.environmentId ?? targetEnvironmentId;
-    const openMode =
-      itemEnvId === null
-        ? "unavailable"
-        : viaEnvironmentId !== null
-          ? resolveLinkedThreadOpen({
-              environmentId: itemEnvId,
-              viaEnvironmentId,
-              own: ownEnv,
-              linked: linkedEnvironmentLabels.has(itemEnvId),
-            })
-          : ownEnv?.connected === true
-            ? "direct"
-            : "unavailable";
-    const canOpenDirectFile = openMode === "direct" && ownEnv?.connected === true;
-    if (itemEnvId !== null && canOpenDirectFile) {
-      if (item.threadId !== null) {
-        const ref = scopeThreadRef(itemEnvId, item.threadId);
-        useRightPanelStore.getState().openFile(ref, item.filePath);
-        openThreadInMainView(ref);
-        return;
-      }
-      const envThread = projectThreads.find(
-        (thread) =>
-          thread.environmentId === itemEnvId &&
-          thread.deletedAt === null &&
-          thread.archivedAt === null,
-      );
-      if (envThread !== undefined) {
-        const ref = scopeThreadRef(envThread.environmentId, envThread.id);
-        useRightPanelStore.getState().openFile(ref, item.filePath);
-        openThreadInMainView(ref);
-        return;
-      }
     }
     void navigator.clipboard?.writeText(item.filePath);
     toastManager.add({
@@ -891,41 +842,15 @@ export function ProjectCoordinatorHubPage(props: {
     });
   };
 
-  const handleBindExistingThread = async (threadKeyValue: string | null) => {
-    if (!projectGroup || !threadKeyValue || attachingThreadKey !== null) return;
-    const matched = selectableProjectRootThreads.find(
-      (thread) =>
-        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === threadKeyValue,
-    );
-    if (!matched) return;
-    const entry = providerEntriesByEnvironment
-      .get(matched.environmentId)
-      ?.get(matched.modelSelection.instanceId);
-    const nextTitle = coordinatorAttachTitleUpdate(matched, entry);
-    const targetProjectKey = projectGroup.projectKey;
-    const matchedRef = scopeThreadRef(matched.environmentId, matched.id);
-    if (nextTitle !== null) {
-      if (!operableEnvironmentIds.has(matched.environmentId)) return;
-      setAttachingThreadKey(threadKeyValue);
-      const result = await updateThreadMetadata({
-        environmentId: matched.environmentId,
-        input: { threadId: matched.id, title: nextTitle },
-      });
-      setAttachingThreadKey(null);
-      if (result._tag === "Failure") {
-        if (!isAtomCommandInterrupted(result)) {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add({
-            type: "error",
-            title: gt`Failed to rename thread`,
-            ...(error instanceof Error ? { description: error.message } : {}),
-          });
-        }
-        return;
-      }
-    }
+  const handleBindExistingThread = (matched: EnvironmentThreadShell) => {
+    if (!projectGroup) return;
     setSetupChoice(null);
-    useCoordinatorHubStore.getState().setProjectCoordinator(targetProjectKey, matchedRef);
+    useCoordinatorHubStore
+      .getState()
+      .setProjectCoordinator(
+        projectGroup.projectKey,
+        scopeThreadRef(matched.environmentId, matched.id),
+      );
     setRightPaneMode({ kind: "board" });
   };
 
@@ -1050,15 +975,16 @@ export function ProjectCoordinatorHubPage(props: {
     !activeCoordinatorIsHardReadOnly &&
     softBannerDismissedKey !== coordinatorKey;
 
-  const recentAttachThreads = selectableProjectRootThreads.slice(0, 4);
   const hasCoordinatorBreadcrumb =
     coordinatorThread !== null || selectableProjectRootThreads.length > 0;
 
   return (
     <CoordinatorHubScope
       openWorker={openWorker}
+      openFile={openFile}
       background={background}
       coordinatorRef={coordinatorRef}
+      readOnly={activeCoordinatorIsHardReadOnly}
       workers={{ cards: allProjectCards, operable: operableEnvironmentIds, stop: stopWorker }}
     >
       <SidebarInset
@@ -1077,7 +1003,7 @@ export function ProjectCoordinatorHubPage(props: {
           <WorkspacePageHeader
             data-chat-header
             electron={isElectron}
-            reserveNativeControls={isElectron && !rightColumnDocked}
+            reserveNativeControls={isElectron && !boardDocked}
             className="gap-2 bg-background"
           >
             <div className="flex min-w-0 flex-1 items-center gap-2 [-webkit-app-region:no-drag]">
@@ -1148,7 +1074,7 @@ export function ProjectCoordinatorHubPage(props: {
                               <MenuGroupLabel>
                                 <T>Coordinator threads</T>
                               </MenuGroupLabel>
-                              {selectableProjectRootThreads.slice(0, 10).map((thread) => {
+                              {selectableProjectRootThreads.map((thread) => {
                                 const key = scopedThreadKey(
                                   scopeThreadRef(thread.environmentId, thread.id),
                                 );
@@ -1159,8 +1085,7 @@ export function ProjectCoordinatorHubPage(props: {
                                 return (
                                   <MenuItem
                                     key={key}
-                                    disabled={attachingThreadKey !== null}
-                                    onClick={() => void handleBindExistingThread(key)}
+                                    onClick={() => handleBindExistingThread(thread)}
                                   >
                                     <ProviderBadgeIcon entry={entry} />
                                     <span
@@ -1191,12 +1116,6 @@ export function ProjectCoordinatorHubPage(props: {
                             <PlusIcon aria-hidden />
                             <T>New Coordinator</T>
                           </MenuItem>
-                          {coordinatorRef !== null ? (
-                            <MenuItem onClick={() => openThreadInMainView(coordinatorRef)}>
-                              <ArrowUpRightIcon aria-hidden />
-                              <T>Open Coordinator in full thread view</T>
-                            </MenuItem>
-                          ) : null}
                         </MenuPopup>
                       </Menu>
                     </WorkspaceBreadcrumbItem>
@@ -1374,10 +1293,6 @@ export function ProjectCoordinatorHubPage(props: {
                     threadId={coordinatorRef.threadId}
                     routeKind="server"
                     embedded={hubParentPanel}
-                    embeddedPanelHost={{
-                      docked: boardFits,
-                      container: dockedPanelSlotElement,
-                    }}
                     extraBubbledThreads={extraBubbledThreads}
                     embeddedUsage={{ handle: usageHandle, workers: workerModels }}
                   />
@@ -1524,75 +1439,6 @@ export function ProjectCoordinatorHubPage(props: {
                     </Button>
                   </div>
                 </div>
-
-                {recentAttachThreads.length > 0 ? (
-                  <section className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2 px-1">
-                      <h2 className="text-2xs font-medium tracking-wider text-muted-foreground uppercase">
-                        <T>Recent project threads</T>
-                      </h2>
-                      {selectableProjectRootThreads.length > recentAttachThreads.length ? (
-                        <Select
-                          value={null}
-                          disabled={attachingThreadKey !== null}
-                          onValueChange={(value) => void handleBindExistingThread(value)}
-                        >
-                          <SelectTrigger size="xs" variant="ghost" className="w-auto">
-                            <SelectValue>
-                              {gt`Browse all (${{ count: selectableProjectRootThreads.length }})`}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            {selectableProjectRootThreads.map((thread) => {
-                              const key = scopedThreadKey(
-                                scopeThreadRef(thread.environmentId, thread.id),
-                              );
-                              return (
-                                <SelectItem key={key} value={key}>
-                                  {thread.title}
-                                </SelectItem>
-                              );
-                            })}
-                          </SelectPopup>
-                        </Select>
-                      ) : null}
-                    </div>
-                    <div className="flex flex-col divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60 bg-card/50">
-                      {recentAttachThreads.map((thread) => {
-                        const key = scopedThreadKey(
-                          scopeThreadRef(thread.environmentId, thread.id),
-                        );
-                        const entry = providerEntriesByEnvironment
-                          .get(thread.environmentId)
-                          ?.get(thread.modelSelection.instanceId);
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            disabled={attachingThreadKey !== null}
-                            onClick={() => void handleBindExistingThread(key)}
-                            className="group flex w-full cursor-pointer items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-accent/50 disabled:pointer-events-none disabled:opacity-50"
-                          >
-                            <ProviderBadgeIcon entry={entry} />
-                            <span
-                              className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
-                              dir={textDirection(thread.title)}
-                            >
-                              {thread.title}
-                            </span>
-                            <span className="shrink-0 text-2xs tabular-nums text-muted-foreground group-hover:hidden">
-                              <RelativeTime timestamp={thread.updatedAt} />
-                            </span>
-                            <span className="hidden shrink-0 items-center gap-1 text-2xs font-medium text-foreground group-hover:inline-flex">
-                              <T>Attach</T>
-                              <ArrowRightIcon aria-hidden className="size-3" />
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-                ) : null}
               </div>
             </div>
           )}
@@ -1645,7 +1491,7 @@ export function ProjectCoordinatorHubPage(props: {
           />
         </div>
 
-        {rightColumnDocked ? (
+        {boardDocked ? (
           <div
             data-testid="coordinator-right-column"
             className="relative flex h-full min-h-0 shrink-0"
@@ -1672,16 +1518,11 @@ export function ProjectCoordinatorHubPage(props: {
               {boardOpen ? (
                 <div
                   data-testid="coordinator-board-layer"
-                  aria-hidden={auxiliaryPanelOpen || undefined}
-                  inert={auxiliaryPanelOpen || undefined}
-                  className={cn(
-                    "flex h-full min-h-0 w-full flex-col",
-                    auxiliaryPanelOpen && "pointer-events-none invisible",
-                  )}
+                  className="flex h-full min-h-0 w-full flex-col"
                 >
                   <CoordinatorKanbanWall
                     electron={isElectron}
-                    visible={!background && !auxiliaryPanelOpen}
+                    visible={!background}
                     mode={rightPaneMode}
                     scope={effectiveBoardScope}
                     coordinatorRef={coordinatorRef}
@@ -1717,7 +1558,6 @@ export function ProjectCoordinatorHubPage(props: {
                     onCollapse={() =>
                       useCoordinatorHubStore.getState().setBoardOpen(projectGroup.projectKey, false)
                     }
-                    onOpenMainView={openThreadInMainView}
                     onStopWorker={(card) => void handleStopWorker(card)}
                     onWakeCheckWorker={(card) => void handleWakeCheckWorker(card)}
                     resolveFilePreviewTarget={resolveFilePreviewTarget}
@@ -1726,30 +1566,20 @@ export function ProjectCoordinatorHubPage(props: {
                   />
                 </div>
               ) : null}
-              <div
-                ref={setDockedPanelSlotElement}
-                data-testid="coordinator-auxiliary-panel-slot"
-                hidden={!auxiliaryPanelOpen}
-                className={cn(
-                  "flex h-full min-h-0 w-full flex-col border-l border-border/60 bg-background",
-                  boardOpen && "absolute inset-0 z-10",
-                  !auxiliaryPanelOpen && "hidden",
-                )}
-              />
             </div>
           </div>
         ) : null}
 
         {!boardFits ? (
           <RightPanelSheet
-            open={sheetOpen && !auxiliaryPanelOpen && !background}
+            open={sheetOpen && !background}
             animationDurationMs={panelAnimationDurationMs}
             onClose={() => setSheetOpen(false)}
           >
             <CoordinatorKanbanWall
               electron={isElectron}
               inSheet
-              visible={sheetOpen && !auxiliaryPanelOpen && !background}
+              visible={sheetOpen && !background}
               mode={rightPaneMode}
               scope={effectiveBoardScope}
               coordinatorRef={coordinatorRef}
@@ -1781,7 +1611,6 @@ export function ProjectCoordinatorHubPage(props: {
               onModeChange={setRightPaneMode}
               onBackFromDrillIn={handleBackFromDrillIn}
               onCollapse={() => setSheetOpen(false)}
-              onOpenMainView={openThreadInMainView}
               onStopWorker={(card) => void handleStopWorker(card)}
               onWakeCheckWorker={(card) => void handleWakeCheckWorker(card)}
               resolveFilePreviewTarget={resolveFilePreviewTarget}

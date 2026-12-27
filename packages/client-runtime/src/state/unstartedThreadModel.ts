@@ -25,3 +25,24 @@ export function resolveUnstartedThreadModelSelection(
           !(provider.status === "warning" && provider.auth.status === "unknown"));
   return (unusable ? resolveDefault() : null) ?? selection;
 }
+
+export function isCoordinatorInstance(entry: {
+  readonly instanceId: string;
+  readonly displayName?: string | null | undefined;
+}) {
+  return /coordinator/i.test(entry.instanceId) || /coordinator/i.test(entry.displayName ?? "");
+}
+
+/** Automatic picks can turn an ordinary draft into a read-only coordinator on the server. */
+export function classicThreadModels(providers: readonly ServerProvider[]) {
+  const allows = (instanceId: string) =>
+    !isCoordinatorInstance(
+      providers.find((provider) => provider.instanceId === instanceId) ?? { instanceId },
+    );
+  return {
+    providers: providers.filter((provider) => !isCoordinatorInstance(provider)),
+    allows,
+    selection: (selection: ModelSelection | null | undefined) =>
+      selection && allows(selection.instanceId) ? selection : null,
+  };
+}

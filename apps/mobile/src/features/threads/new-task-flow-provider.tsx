@@ -1,3 +1,4 @@
+import { classicThreadModels } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -486,15 +487,20 @@ export function NewTaskFlowProvider(
     selectedProjectDraft.modelSelection ?? null,
     selectedProject?.id ?? null,
   );
-  const projectDefaultModelSelection = resolveDefaultableModelSelection(
-    selectedEnvironmentServerConfig,
-    projectSettings.settings.defaultModelSelection,
-    selectedProject?.id ?? null,
+  const models = classicThreadModels(selectedEnvironmentServerConfig?.providers ?? []);
+  const projectDefaultModelSelection = models.selection(
+    resolveDefaultableModelSelection(
+      selectedEnvironmentServerConfig,
+      projectSettings.settings.defaultModelSelection,
+      selectedProject?.id ?? null,
+    ),
   );
-  const stickyModelSelection = resolveDefaultableModelSelection(
-    selectedEnvironmentServerConfig,
-    storedStickyModelSelection,
-    selectedProject?.id ?? null,
+  const stickyModelSelection = models.selection(
+    resolveDefaultableModelSelection(
+      selectedEnvironmentServerConfig,
+      storedStickyModelSelection,
+      selectedProject?.id ?? null,
+    ),
   );
   const modelOptions = buildModelOptions(
     selectedEnvironmentServerConfig,
@@ -507,14 +513,14 @@ export function NewTaskFlowProvider(
     draftSelection: draftModelSelection,
     projectDefaultSelection: projectDefaultModelSelection,
     stickySelection: stickyModelSelection,
-    modelOptions,
+    modelOptions: modelOptions.filter((option) => models.allows(option.selection.instanceId)),
   });
   const selectedModel = resolveNewThreadModelSelection({
     defaultSelection: selectedDefaultModel,
     explicitSelection:
       draftModelSelection ?? (projectDefaultModelSelection ? null : stickyModelSelection),
     fallbackSelection: selectedEnvironmentServerConfig?.settings.fallbackModelSelection ?? null,
-    providers: selectedEnvironmentServerConfig?.providers ?? [],
+    providers: models.providers,
     ...(selectedEnvironmentServerConfig
       ? { settings: selectedEnvironmentServerConfig.settings }
       : {}),

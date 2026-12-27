@@ -1,11 +1,18 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef, OrchestrationV2DelegatedFrom } from "@t3tools/contracts";
 import { createContext, type ContextType, type ReactNode } from "react";
 import { HiddenThreadContext } from "../chat/backgroundThread";
 import type { CoordinatorWorkerCardModel } from "./coordinatorHub.logic";
 
 export const CoordinatorHubContext = createContext<{
   readonly coordinatorRef: ScopedThreadRef | null;
-  readonly openWorker: (ref: ScopedThreadRef) => void;
+  readonly readOnly?: boolean;
+  readonly openFile?:
+    | ((ref: ScopedThreadRef, path: string, line?: number | null) => void)
+    | undefined;
+  readonly openWorker: (
+    ref: ScopedThreadRef,
+    delegatedFrom?: OrchestrationV2DelegatedFrom | null,
+  ) => void;
 } | null>(null);
 
 // Navigation spans both panes. Only the coordinator's own work is represented on the board.
@@ -32,13 +39,25 @@ export function CoordinatorHubScope(props: {
   readonly children: ReactNode;
   readonly background: boolean;
   readonly coordinatorRef: ScopedThreadRef | null;
-  readonly openWorker: (ref: ScopedThreadRef) => void;
+  readonly readOnly?: boolean;
+  readonly openFile?:
+    | ((ref: ScopedThreadRef, path: string, line?: number | null) => void)
+    | undefined;
+  readonly openWorker: (
+    ref: ScopedThreadRef,
+    delegatedFrom?: OrchestrationV2DelegatedFrom | null,
+  ) => void;
   readonly workers: ContextType<typeof CoordinatorWorkersContext>;
 }) {
   const environmentId = props.coordinatorRef?.environmentId;
   const threadId = props.coordinatorRef?.threadId;
   const coordinatorRef = environmentId && threadId ? { environmentId, threadId } : null;
-  const navigation = { coordinatorRef, openWorker: props.openWorker };
+  const navigation = {
+    coordinatorRef,
+    readOnly: props.readOnly === true,
+    openWorker: props.openWorker,
+    openFile: props.openFile,
+  };
   return (
     <CoordinatorHubContext value={navigation}>
       <CoordinatorWorkersContext value={props.workers}>

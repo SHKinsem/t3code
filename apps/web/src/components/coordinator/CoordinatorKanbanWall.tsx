@@ -146,6 +146,7 @@ function EmbeddedWorkerDiffView(props: {
 function EmbeddedLibraryFileView(props: {
   readonly environmentId: EnvironmentId;
   readonly filePath: string;
+  readonly fileLine?: number | undefined;
   readonly target: CoordinatorFilePreviewTarget;
   readonly onOpenFile: (nextRelativePath: string) => void;
 }) {
@@ -185,8 +186,8 @@ function EmbeddedLibraryFileView(props: {
           availableEditors={availableEditors}
           openInShortcutEnabled={false}
           relativePath={effectiveRelativePath}
-          revealLine={null}
-          revealRequestId={0}
+          revealLine={props.fileLine ?? null}
+          revealRequestId={props.fileLine ?? 0}
           onOpenFile={(nextRelativePath) => {
             setFolderState(null);
             props.onOpenFile(nextRelativePath);
@@ -348,7 +349,6 @@ export interface CoordinatorKanbanWallProps {
   readonly onModeChange: (mode: CoordinatorRightPaneMode) => void;
   readonly onBackFromDrillIn?: () => void;
   readonly onCollapse: () => void;
-  readonly onOpenMainView: (threadRef: ScopedThreadRef) => void;
   readonly onStopWorker: (card: CoordinatorWorkerCardModel) => void;
   readonly onWakeCheckWorker: (card: CoordinatorWorkerCardModel) => void;
   readonly resolveFilePreviewTarget?: (input: {
@@ -829,20 +829,6 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
                   side="bottom"
                 />
               ) : null}
-              <SharedTooltipTrigger
-                render={
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label={gt`Open in main view`}
-                    onClick={() => props.onOpenMainView(mode.workerRef)}
-                  >
-                    <ArrowUpRightIcon aria-hidden />
-                  </Button>
-                }
-                label={gt`Open in main view`}
-                side="bottom"
-              />
             </>
           ) : null}
           <SharedTooltipTrigger
@@ -1060,9 +1046,6 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
                                 remoteOriginLabel={cardRemoteOrigin?.environmentLabel ?? null}
                                 onInspectDiff={handleOpenDiffForCard}
                                 onInspectThread={handleOpenThreadForCard}
-                                onOpenMainView={(target) => {
-                                  if (target.threadRef) props.onOpenMainView(target.threadRef);
-                                }}
                                 onStop={props.onStopWorker}
                                 onWakeCheck={props.onWakeCheckWorker}
                               />
@@ -1129,20 +1112,6 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
               <MessageSquareIcon aria-hidden />
               <T>Chat</T>
             </Button>
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  size="icon-xs"
-                  variant="ghost-muted"
-                  aria-label={gt`Open worker thread in main view`}
-                  onClick={() => props.onOpenMainView(mode.workerRef)}
-                >
-                  <ArrowUpRightIcon aria-hidden />
-                </Button>
-              }
-              label={gt`Open in main view`}
-              side="bottom"
-            />
           </div>
           <div className="min-h-0 flex-1 overflow-hidden">
             <EmbeddedWorkerDiffView threadRef={mode.workerRef} visible={visible} />
@@ -1180,6 +1149,7 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
             <EmbeddedLibraryFileView
               environmentId={mode.environmentId}
               filePath={mode.filePath}
+              fileLine={mode.fileLine}
               target={activeFileTarget}
               onOpenFile={(nextRelativePath) =>
                 props.onModeChange({
@@ -1256,7 +1226,6 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
               hideHeader
               onClose={handleBackFromDrillIn}
               onBackToSubagents={handleBackFromDrillIn}
-              onOpenInMainView={() => props.onOpenMainView(mode.workerRef)}
             />
           ) : activeWorkerConnected ? (
             <ConnectedWorkerThreadPane
@@ -1287,7 +1256,6 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
               visible={visible}
               hideHeader
               onBackToSubagents={handleBackFromDrillIn}
-              onOpenInMainView={() => props.onOpenMainView(mode.workerRef)}
               onClose={handleBackFromDrillIn}
             />
           ) : (
@@ -1325,20 +1293,9 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
                   <ArrowLeftIcon aria-hidden />
                   {drillInReturnPane === "library" ? <T>Back to Library</T> : <T>Back to Desks</T>}
                 </Button>
-                {activeWorkerOwnEnv !== undefined ? (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => props.onOpenMainView(mode.workerRef)}
-                  >
-                    <ArrowUpRightIcon aria-hidden />
-                    <T>Open in main view</T>
-                  </Button>
-                ) : (
-                  <Button render={<Link to="/settings/connections" />} size="xs" variant="outline">
-                    <T>Connections</T>
-                  </Button>
-                )}
+                <Button render={<Link to="/settings/connections" />} size="xs" variant="outline">
+                  <T>Connections</T>
+                </Button>
               </div>
             </div>
           )}

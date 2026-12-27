@@ -1,3 +1,4 @@
+import { classicThreadModels } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -285,8 +286,11 @@ export function defaultNewThreadModel(
   project: EnvironmentProject | null,
 ): ModelSelection | null {
   const settings = projectSettingsOf(config, project);
-  const options = buildModelOptions(config, null, project?.id ?? null);
-  const projectDefault = settings.defaultModelSelection ?? null;
+  const models = classicThreadModels(config?.providers ?? []);
+  const options = buildModelOptions(config, null, project?.id ?? null).filter((option) =>
+    models.allows(option.selection.instanceId),
+  );
+  const projectDefault = models.selection(settings.defaultModelSelection);
   const usableDefault =
     projectDefault !== null && findModelOption(config, options, projectDefault) !== null
       ? projectDefault
@@ -299,7 +303,7 @@ export function defaultNewThreadModel(
   return resolveNewThreadModelSelection({
     defaultSelection,
     fallbackSelection: config?.settings.fallbackModelSelection ?? null,
-    providers: config?.providers ?? [],
+    providers: models.providers,
     now: Date.now(),
     ...(config ? { settings: config.settings } : {}),
     projectId: project?.id ?? null,

@@ -308,6 +308,29 @@ it("keeps the draft on a project the screen picks as it mounts", async () => {
   });
 });
 
+it("skips the dedicated Coordinator when seeding an ordinary task", async () => {
+  using screen = setup();
+  const provider = {
+    driver: "codex",
+    enabled: true,
+    installed: true,
+    auth: { status: "authenticated" },
+    models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+  };
+  mocks.serverConfig.mockReturnValue({
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: { instanceId: "lead", model: "test-model" },
+    },
+    providers: [
+      { ...provider, instanceId: "lead", displayName: "Antigravity Coordinator" },
+      { ...provider, instanceId: "codex", displayName: "Codex" },
+    ],
+  });
+  await screen.render(true, screen.projects[0]!);
+  expect(screen.current.selectedModelKey).toBe("codex:test-model");
+});
+
 it.each(["new", "saved"])("blocks a %s draft after its project is removed", async (source) => {
   using screen = setup();
   mocks.serverConfig.mockReturnValue({

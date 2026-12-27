@@ -23,6 +23,7 @@ import {
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
   projectScope: ReactNode;
+  coordinatorMode?: boolean;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -42,6 +43,7 @@ export interface SidebarThreadHeaderProps {
 export function SidebarThreadHeader({
   hasProjects,
   projectScope,
+  coordinatorMode = false,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -67,6 +69,7 @@ export function SidebarThreadHeader({
       <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
         <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
         <SidebarSearchInput
+          coordinatorMode={coordinatorMode}
           inputRef={searchInputRef}
           query={searchQuery}
           onQueryChange={onSearchQueryChange}
@@ -82,7 +85,7 @@ export function SidebarThreadHeader({
             size="icon-xs"
             variant="ghost-muted"
             className="shrink-0"
-            aria-label={gt`Clear thread search`}
+            aria-label={coordinatorMode ? gt`Clear search` : gt`Clear thread search`}
             onClick={() => {
               onClearSearch();
               searchInputRef.current?.focus();
@@ -94,27 +97,29 @@ export function SidebarThreadHeader({
       </div>
       <div className="flex shrink-0 items-center">
         {hasProjects ? projectScope : null}
-        <SidebarHeaderIconButton
-          label={gt`New thread`}
-          tooltip={
-            showNewThreadInProjectHint ? (
-              <span className="flex flex-col gap-0.5">
-                <span>{newThreadLabel}</span>
-                <span className="text-muted-foreground">
-                  {newThreadInProjectShortcutLabel
-                    ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
-                    : gt`New thread in current project: Shift+click`}
+        {!coordinatorMode ? (
+          <SidebarHeaderIconButton
+            label={gt`New thread`}
+            tooltip={
+              showNewThreadInProjectHint ? (
+                <span className="flex flex-col gap-0.5">
+                  <span>{newThreadLabel}</span>
+                  <span className="text-muted-foreground">
+                    {newThreadInProjectShortcutLabel
+                      ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
+                      : gt`New thread in current project: Shift+click`}
+                  </span>
                 </span>
-              </span>
-            ) : (
-              newThreadLabel
-            )
-          }
-          disabled={newThreadDisabled}
-          onClick={onNewThread}
-        >
-          <SquarePenIcon />
-        </SidebarHeaderIconButton>
+              ) : (
+                newThreadLabel
+              )
+            }
+            disabled={newThreadDisabled}
+            onClick={onNewThread}
+          >
+            <SquarePenIcon />
+          </SidebarHeaderIconButton>
+        ) : null}
       </div>
     </div>
   );
@@ -131,6 +136,7 @@ function SidebarSearchInput({
   onFocus: () => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   isSearching: boolean;
+  coordinatorMode: boolean;
   resultKeys: ReadonlyArray<string>;
   highlight: SearchHighlight;
 }) {
@@ -150,7 +156,7 @@ function SidebarSearchInput({
       onFocus={props.onFocus}
       onKeyDown={props.onKeyDown}
       placeholder={gt({ context: "search field placeholder" })`Search`}
-      aria-label={gt`Search threads`}
+      aria-label={props.coordinatorMode ? gt`Search projects` : gt`Search threads`}
       role="combobox"
       aria-autocomplete="list"
       aria-expanded={resultsVisible}

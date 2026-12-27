@@ -5,7 +5,6 @@ import { T, useGT, Var } from "gt-react";
 import {
   AlertCircleIcon,
   ArrowRightIcon,
-  ArrowUpRightIcon,
   BellIcon,
   CornerLeftUpIcon,
   FileDiffIcon,
@@ -67,7 +66,6 @@ export interface CoordinatorWorkerCardProps {
   readonly remoteOriginLabel?: string | null;
   readonly onInspectDiff: (card: CoordinatorWorkerCardModel) => void;
   readonly onInspectThread: (card: CoordinatorWorkerCardModel) => void;
-  readonly onOpenMainView: (card: CoordinatorWorkerCardModel) => void;
   readonly onStop: (card: CoordinatorWorkerCardModel) => void;
   readonly onWakeCheck?: (card: CoordinatorWorkerCardModel) => void;
 }
@@ -359,25 +357,6 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
                 side="top"
               />
             ) : null}
-            <span className="inline-flex opacity-65 transition-opacity group-hover/worker-card:opacity-100 focus-within:opacity-100">
-              <SharedTooltipTrigger
-                render={
-                  <Button
-                    size="icon-micro"
-                    variant="ghost-muted"
-                    aria-label={gt`Open ${{ title: card.title }} in main view`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      props.onOpenMainView(card);
-                    }}
-                  >
-                    <ArrowUpRightIcon aria-hidden />
-                  </Button>
-                }
-                label={gt`Open in main view`}
-                side="top"
-              />
-            </span>
           </div>
         ) : null}
       </div>

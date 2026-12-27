@@ -1,3 +1,4 @@
+import { resolveWorkspaceDestination } from "@t3tools/client-runtime/state/workspace-mode";
 import {
   buildProjectGroups,
   selectProjectGroupingSettings,
@@ -44,6 +45,7 @@ export interface CoordinatorHubSearch {
   readonly filePath?: string | undefined;
   readonly fileEnv?: string | undefined;
   readonly fileThread?: string | undefined;
+  readonly fileLine?: number | undefined;
   readonly fileTitle?: string | undefined;
   readonly returnPane?: CoordinatorHubReturnPaneParam | undefined;
   readonly threadReturnPane?: CoordinatorHubTopReturnPaneParam | undefined;
@@ -69,6 +71,7 @@ export type CoordinatorRightPaneMode =
       readonly environmentId: EnvironmentId;
       readonly threadId?: ThreadId | undefined;
       readonly filePath: string;
+      readonly fileLine?: number | undefined;
       readonly title: string;
       readonly returnPane: CoordinatorHubTopReturnPaneParam;
     };
@@ -128,6 +131,9 @@ export function validateCoordinatorHubSearch(raw: Record<string, unknown>): Coor
     ...(filePath !== undefined ? { filePath } : {}),
     ...(fileEnv !== undefined ? { fileEnv } : {}),
     ...(fileThread !== undefined ? { fileThread } : {}),
+    ...(typeof raw.fileLine === "number" && Number.isSafeInteger(raw.fileLine) && raw.fileLine > 0
+      ? { fileLine: raw.fileLine }
+      : {}),
     ...(fileTitle !== undefined ? { fileTitle } : {}),
     ...(returnPane !== undefined ? { returnPane } : {}),
     ...(threadReturnPane !== undefined ? { threadReturnPane } : {}),
@@ -176,6 +182,7 @@ export function parseCoordinatorRightPaneMode(
       environmentId: EnvironmentId.make(search.fileEnv),
       ...(search.fileThread !== undefined ? { threadId: ThreadId.make(search.fileThread) } : {}),
       filePath: search.filePath,
+      fileLine: search.fileLine,
       title: search.fileTitle ?? coordinatorFileBaseName(search.filePath),
       returnPane: fileReturnPane,
     };
@@ -220,6 +227,7 @@ export function serializeCoordinatorRightPaneMode(
         fileEnv: mode.environmentId,
         ...(mode.threadId !== undefined ? { fileThread: mode.threadId } : {}),
         filePath: mode.filePath,
+        ...(mode.fileLine ? { fileLine: mode.fileLine } : {}),
         ...(mode.title.length > 0 ? { fileTitle: mode.title } : {}),
         returnPane: mode.returnPane,
       };
@@ -239,7 +247,7 @@ export function coordinatorRightPaneModeKey(mode: CoordinatorRightPaneMode): str
     case "thread":
       return `thread:${scopedThreadKey(mode.workerRef)}:${mode.returnPane ?? "board"}`;
     case "file":
-      return `file:${mode.environmentId}:${mode.threadId ?? ""}:${mode.filePath}:${mode.title}:${mode.returnPane}`;
+      return `file:${mode.environmentId}:${mode.threadId ?? ""}:${mode.filePath}:${mode.fileLine ?? ""}:${mode.title}:${mode.returnPane}`;
   }
 }
 
@@ -372,10 +380,12 @@ export function buildCoordinatorHubProjectGroups(
     }));
 }
 
-export function resolveCoordinatorHubRouteFromState(
+export function workspaceDestinationFromState(
   input: CoordinatorThreadRouteInput,
   registry = appAtomRegistry,
-): CoordinatorHubRouteMatch | null {
+) {
+  if (useCoordinatorHubStore.getState().workspaceMode === "classic")
+    return { kind: "classic", threadRef: input.threadRef } as const;
   const projects = registry.get(environmentProjects.projectsAtom);
   const groupingSettings = selectProjectGroupingSettings(getClientSettings());
   const primaryEnvironmentId = registry.get(primaryEnvironmentIdAtom);
@@ -395,17 +405,33 @@ export function resolveCoordinatorHubRouteFromState(
     }),
   );
   const bindings = useCoordinatorHubStore.getState().coordinatorByProjectKey;
-  return resolveCoordinatorHubRouteForThread({
+  const coordinator = resolveCoordinatorHubRouteForThread({
     ...input,
     providerEntriesByEnvironment,
     projectGroups,
     bindings,
   });
+  return resolveWorkspaceDestination({
+    mode: useCoordinatorHubStore.getState().workspaceMode,
+    threadRef: input.threadRef,
+    projectId: input.threadShell?.projectId ?? input.delegatedFrom?.projectId,
+    coordinatorProjectKey: coordinator?.projectKey,
+    projectGroups,
+  });
+}
+
+export function resolveCoordinatorHubRouteFromState(
+  input: CoordinatorThreadRouteInput,
+  registry = appAtomRegistry,
+) {
+  const destination = workspaceDestinationFromState(input, registry);
+  return destination.kind === "coordinator" ? destination : null;
 }
 
 export function bindAndOpenCoordinatorHub(
   navigate: ReturnType<typeof useNavigate>,
   match: CoordinatorHubRouteMatch,
+  replace = false,
 ) {
   const store = useCoordinatorHubStore.getState();
   const existing = store.coordinatorByProjectKey[match.projectKey];
@@ -418,6 +444,8 @@ export function bindAndOpenCoordinatorHub(
   void navigate({
     to: "/coordinator/$projectKey",
     params: { projectKey: match.projectKey },
+    search: {},
+    replace,
   });
 }
 
@@ -427,11 +455,28 @@ export function openThreadFromNotification(
   threadShell = readThreadShell(threadRef),
   registry = appAtomRegistry,
 ) {
-  const match =
-    threadShell && resolveCoordinatorHubRouteFromState({ threadRef, threadShell }, registry);
-  if (match) {
-    bindAndOpenCoordinatorHub(navigate, match);
+  const destination = workspaceDestinationFromState({ threadRef, threadShell }, registry);
+  if (destination.kind === "coordinator") {
+    bindAndOpenCoordinatorHub(navigate, destination);
+    return;
+  }
+  if (destination.kind === "worker") {
+    openWorkspaceWorker(navigate, destination);
     return;
   }
   void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+}
+
+export function openWorkspaceWorker(
+  navigate: ReturnType<typeof useNavigate>,
+  match: CoordinatorHubRouteMatch,
+  replace = false,
+) {
+  useCoordinatorHubStore.getState().setBoardOpen(match.projectKey, true);
+  void navigate({
+    to: "/coordinator/$projectKey",
+    params: { projectKey: match.projectKey },
+    search: serializeCoordinatorRightPaneMode({ kind: "thread", workerRef: match.threadRef }),
+    replace,
+  });
 }

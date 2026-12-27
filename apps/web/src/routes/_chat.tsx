@@ -1,3 +1,5 @@
+import { Navigate, useLocation, useRouterState } from "@tanstack/react-router";
+import { useCoordinatorMode } from "../components/coordinator/coordinatorHubStore";
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 
 import { ThreadRouteView } from "../components/ThreadRouteView";
@@ -13,14 +15,25 @@ import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 function ChatRouteLayout() {
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, shownCoordinatorProjectKey, modalOpen } = useShownThreadRouteTarget();
+  const coordinator = useCoordinatorMode();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const loading = useRouterState({ select: (state) => state.isLoading });
+  if (
+    !modalOpen &&
+    (coordinator
+      ? !shownCoordinatorProjectKey && !shownTarget && pathname !== "/"
+      : shownCoordinatorProjectKey !== null)
+  ) {
+    return loading ? null : <Navigate to="/" replace />;
+  }
   return (
     <>
-      {shownTarget?.kind === "server" && !modalOpen ? (
+      {!coordinator && shownTarget?.kind === "server" && !modalOpen ? (
         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
       ) : null}
       {shownTarget ? (
         <ThreadRouteView target={shownTarget} background={modalOpen} />
-      ) : shownCoordinatorProjectKey !== null ? (
+      ) : coordinator && shownCoordinatorProjectKey !== null ? (
         <ProjectCoordinatorHubPage
           key={shownCoordinatorProjectKey}
           projectKey={shownCoordinatorProjectKey}

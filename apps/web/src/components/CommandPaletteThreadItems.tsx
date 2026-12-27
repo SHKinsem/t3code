@@ -1,3 +1,5 @@
+import { openThreadFromNotification } from "./coordinator/coordinatorNavigation";
+import { inCoordinatorMode } from "./coordinator/coordinatorHubStore";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
@@ -259,6 +261,10 @@ export function useCommandPaletteThreadItems(input: {
           searchQuery: pickedQuery(threadSearchQuery),
         },
       });
+    }
+    if (inCoordinatorMode()) {
+      openThreadFromNotification(navigate, scopeThreadRef(thread.environmentId, thread.id));
+      return;
     }
     await navigate({
       to: "/$environmentId/$threadId",

@@ -1,3 +1,4 @@
+import { isCoordinatorInstance as isCoordinatorProviderEntry } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   hasUnseenCompletion,
@@ -126,11 +127,7 @@ export interface CoordinatorWorkerCardModel {
   readonly subagent: OrchestrationV2Subagent | null;
 }
 
-export function isCoordinatorProviderEntry(
-  entry: Pick<ProviderInstanceEntry, "instanceId" | "displayName">,
-): boolean {
-  return /coordinator/i.test(entry.instanceId) || /coordinator/i.test(entry.displayName);
-}
+export { isCoordinatorProviderEntry };
 
 function isNativeReadOnlyCoordinatorDriver(
   driverKind: ProviderInstanceEntry["driverKind"] | undefined,
@@ -353,17 +350,6 @@ export function isServerEligibleCoordinatorThread(
   );
 }
 
-export function coordinatorAttachTitleUpdate(
-  thread: Pick<
-    EnvironmentThreadShell,
-    "title" | "modelSelection" | "lineage" | "delegatedFrom" | "deletedAt" | "archivedAt"
-  >,
-  providerEntry: Pick<ProviderInstanceEntry, "instanceId" | "displayName"> | undefined,
-): string | null {
-  if (isServerEligibleCoordinatorThread(thread, providerEntry)) return null;
-  return buildCoordinatorThreadTitle(thread.title);
-}
-
 export function selectAttachableCoordinatorRootThreads<
   T extends Pick<
     EnvironmentThreadShell,
@@ -379,30 +365,17 @@ export function selectAttachableCoordinatorRootThreads<
 >(input: {
   readonly projectThreads: ReadonlyArray<T>;
   readonly providerEntriesByEnvironment: CoordinatorProviderLookup;
-  readonly operableEnvironmentIds: ReadonlySet<EnvironmentId>;
 }): ReadonlyArray<T> {
-  const isEligible = (thread: T) =>
-    isServerEligibleCoordinatorThread(
-      thread,
-      input.providerEntriesByEnvironment
-        .get(thread.environmentId)
-        ?.get(thread.modelSelection.instanceId),
-    );
   return input.projectThreads
-    .filter(
-      (thread) =>
-        thread.deletedAt === null &&
-        thread.archivedAt === null &&
-        thread.lineage.parentThreadId === null &&
-        thread.delegatedFrom == null &&
-        (isEligible(thread) || input.operableEnvironmentIds.has(thread.environmentId)),
+    .filter((thread) =>
+      isServerEligibleCoordinatorThread(
+        thread,
+        input.providerEntriesByEnvironment
+          .get(thread.environmentId)
+          ?.get(thread.modelSelection.instanceId),
+      ),
     )
-    .toSorted((left, right) => {
-      const leftCoord = isEligible(left) ? 0 : 1;
-      const rightCoord = isEligible(right) ? 0 : 1;
-      if (leftCoord !== rightCoord) return leftCoord - rightCoord;
-      return right.updatedAt.localeCompare(left.updatedAt);
-    });
+    .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
 
 type CoordinatorThreadShell = Pick<

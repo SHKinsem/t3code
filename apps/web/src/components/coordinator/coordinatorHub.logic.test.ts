@@ -21,7 +21,6 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import {
   backgroundTasksForBanner,
   delegatedThreads,
-  coordinatorAttachTitleUpdate,
   coordinatorRowRuntime,
   coordinatorTerminalWorktreeLabel,
   buildCoordinatorThreadTitle,
@@ -1631,7 +1630,7 @@ describe("resolveCoordinatorLibraryFilePreviewTarget", () => {
 });
 
 describe("Coordinator attachment server eligibility", () => {
-  it("requires a persisted [Coordinator] title when attaching an ordinary root thread, and skips renaming already-eligible threads", () => {
+  it("recognizes Coordinator roots without renaming ordinary threads", () => {
     const ordinary = makeShell({ id: "t-ordinary", title: "Refactor auth" });
     const titled = makeShell({ id: "t-titled", title: "[Coordinator] Demo" });
     const providerNamed = makeShell({
@@ -1664,21 +1663,17 @@ describe("Coordinator attachment server eligibility", () => {
     };
 
     expect(isServerEligibleCoordinatorThread(ordinary, undefined)).toBe(false);
-    expect(coordinatorAttachTitleUpdate(ordinary, undefined)).toBe("[Coordinator] Refactor auth");
 
     expect(isServerEligibleCoordinatorThread(titled, undefined)).toBe(true);
-    expect(coordinatorAttachTitleUpdate(titled, undefined)).toBeNull();
 
     expect(isServerEligibleCoordinatorThread(providerNamed, leadEntry)).toBe(true);
-    expect(coordinatorAttachTitleUpdate(providerNamed, leadEntry)).toBeNull();
 
     expect(isServerEligibleCoordinatorThread(instanceNamed, undefined)).toBe(true);
-    expect(coordinatorAttachTitleUpdate(instanceNamed, undefined)).toBeNull();
 
     expect(isServerEligibleCoordinatorThread(remoteDelegated, undefined)).toBe(false);
   });
 
-  it("hides non-eligible threads on read-only environments and sorts server-eligible Coordinators first", () => {
+  it("lists only Coordinator sessions, including on writable environments", () => {
     const READONLY_ENV = EnvironmentId.make("env-readonly");
     const ordinaryOperable = makeShell({
       id: "t-ordinary-operable",
@@ -1735,14 +1730,9 @@ describe("Coordinator attachment server eligibility", () => {
         delegatedWorker,
       ],
       providerEntriesByEnvironment,
-      operableEnvironmentIds: new Set([ENV]),
     });
 
-    expect(result.map((thread) => thread.id)).toEqual([
-      eligibleProvider.id,
-      eligibleReadonly.id,
-      ordinaryOperable.id,
-    ]);
+    expect(result.map((thread) => thread.id)).toEqual([eligibleProvider.id, eligibleReadonly.id]);
   });
 });
 

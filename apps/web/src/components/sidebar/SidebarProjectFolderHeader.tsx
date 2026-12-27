@@ -72,7 +72,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   onToggle?: (group: SidebarProjectSnapshot) => void;
   onSelect?: (group: SidebarProjectSnapshot) => void;
   onOpenCoordinatorHub?: (group: SidebarProjectSnapshot) => void;
-  onNewThread: (group: SidebarProjectSnapshot) => void;
+  onNewThread?: (group: SidebarProjectSnapshot) => void;
   onContextMenu: (
     group: SidebarProjectSnapshot,
     position: { x: number; y: number },
@@ -290,34 +290,35 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           </Button>
         </span>
       ) : null}
-      {/* Sits over the count, which hides on hover or focus, and left of the chevron. */}
-      <span
-        className={cn(
-          "absolute inset-y-0 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100",
-          props.onToggle ? "right-6" : "right-1",
-        )}
-      >
-        <SharedTooltipTrigger
-          render={
-            <Button
-              data-sidebar-action-for={rowId}
-              size="icon-xs"
-              variant="ghost-muted"
-              aria-label={gt`New thread in ${{ project: group.displayName }}`}
-              onClick={() => props.onNewThread(group)}
-            />
-          }
-          label={
-            <>
-              <T>
-                New thread in <Var>{group.displayName}</Var>
-              </T>
-            </>
-          }
+      {props.onNewThread ? (
+        <span
+          className={cn(
+            "absolute inset-y-0 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100",
+            props.onToggle ? "right-6" : "right-1",
+          )}
         >
-          <PlusIcon aria-hidden />
-        </SharedTooltipTrigger>
-      </span>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                data-sidebar-action-for={rowId}
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt`New thread in ${{ project: group.displayName }}`}
+                onClick={() => props.onNewThread?.(group)}
+              />
+            }
+            label={
+              <>
+                <T>
+                  New thread in <Var>{group.displayName}</Var>
+                </T>
+              </>
+            }
+          >
+            <PlusIcon aria-hidden />
+          </SharedTooltipTrigger>
+        </span>
+      ) : null}
     </li>
   );
 });

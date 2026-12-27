@@ -1,3 +1,4 @@
+import { CoordinatorHubContext } from "./coordinator/CoordinatorHubContext";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -834,6 +835,13 @@ function useChatMarkdownState(
   const canUseShellActions =
     canOperateHost &&
     canUseMarkdownFileShellActions(environmentId, remoteOpen.state.mode, remoteOpen.isResolved);
+  const hub = use(CoordinatorHubContext);
+  const openPanelPath = (path: string, line?: number) => {
+    if (!threadRef) return;
+    const resolved = resolvePanelFilePath(threadRef, path, cwd);
+    if (hub?.openFile) hub.openFile(threadRef, resolved, line);
+    else useRightPanelStore.getState().openFile(threadRef, resolved, line);
+  };
   const openMarkdownMedia = (
     source: string,
     resolveFilePath?: () => Promise<string>,
@@ -851,12 +859,7 @@ function useChatMarkdownState(
         httpBaseUrl:
           environmentId === null ? undefined : readPreparedConnection(environmentId)?.httpBaseUrl,
         createAssetUrl,
-        onOpenFile: threadRef
-          ? (path) =>
-              useRightPanelStore
-                .getState()
-                .openFile(threadRef, resolvePanelFilePath(threadRef, path, cwd))
-          : undefined,
+        onOpenFile: threadRef ? openPanelPath : undefined,
       });
     void resolvePreview().then(
       (preview) => {
@@ -1179,10 +1182,7 @@ function useChatMarkdownState(
   };
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
     if (!threadRef) return;
-    const openAt = (path: string) =>
-      useRightPanelStore
-        .getState()
-        .openFile(threadRef, resolvePanelFilePath(threadRef, path, cwd), fileLinkMeta.line);
+    const openAt = (path: string) => openPanelPath(path, fileLinkMeta.line);
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||
@@ -1208,6 +1208,7 @@ function useChatMarkdownState(
   // The diff panel shows the route thread, so a guest thread (side chat) or another folder's link
   // offers no diff.
   const resolveOpenInDiff = (fileLinkMeta: MarkdownFileLinkMeta) => {
+    if (hub) return null;
     const linkPath = fileLinkMeta.workspaceRelativePath;
     if (!threadRef || linkPath === null || !cwd || cwd !== threadPanelRoot(threadRef)) return null;
     if (scopedThreadKey(rightPanelHostRef(threadRef)) !== scopedThreadKey(threadRef)) return null;
@@ -1648,7 +1649,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <span>{label}</span>
       );
     }
+    const hub = use(CoordinatorHubContext);
     const workflowRun = href ? parseWorkflowRunHref(href) : null;
+    if (workflowRun && hub) return <span>{children}</span>;
     if (workflowRun) {
       return (
         <Link
@@ -1730,7 +1733,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 }
               : undefined;
       const canOpenInPreview =
-        canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
+        !hub &&
+        canOperatePreview &&
+        Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
       const linkChildren = <MarkdownLinkContext value>{children}</MarkdownLinkContext>;
       const link = (
         <a
@@ -1787,8 +1792,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
             }
             if (
               !href ||
-              openChangeRequestLink(event, href, undefined, environmentId ?? undefined) ||
-              openIssueLink(event, href, environmentId ?? undefined, issueTrackers)
+              (!hub &&
+                (openChangeRequestLink(event, href, undefined, environmentId ?? undefined) ||
+                  openIssueLink(event, href, environmentId ?? undefined, issueTrackers)))
             ) {
               return;
             }
@@ -1907,7 +1913,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           )}
         </a>
       );
-      if (!faviconHost || !href) {
+      if (hub || !faviconHost || !href) {
         return link;
       }
       if (pullRequestPreviewTarget !== null) {
@@ -1997,6 +2003,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       fileLinkChip,
       resolvedTheme,
     } = use(ChatMarkdownRendererContext);
+    const hub = use(CoordinatorHubContext);
     const insideLink = use(MarkdownLinkContext);
     const imageExpand = insideLink ? undefined : expandMedia;
     const contextReference = typeof src === "string" ? parseComposerContextHref(src) : null;
@@ -2042,7 +2049,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   threadId: threadRef.threadId,
                   path: filePath,
                 },
-                onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
+                onOpen: () =>
+                  hub?.openFile
+                    ? hub.openFile(threadRef, filePath)
+                    : useRightPanelStore.getState().openFile(threadRef, filePath),
                 workspaceMutationId,
               }
             : imageSource._tag === "Direct"

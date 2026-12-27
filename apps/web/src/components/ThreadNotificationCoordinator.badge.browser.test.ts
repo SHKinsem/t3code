@@ -247,10 +247,10 @@ function setup() {
   state.settingsListeners.clear();
   useUiStateStore.setState({ sidebarProjectScopeKeys: [] });
   stack.defer(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
-  const bindings = useCoordinatorHubStore.getState().coordinatorByProjectKey;
+  const hub = useCoordinatorHubStore.getState();
   useCoordinatorHubStore.setState({ coordinatorByProjectKey: {} });
   stack.defer(() => {
-    useCoordinatorHubStore.setState({ coordinatorByProjectKey: bindings });
+    useCoordinatorHubStore.setState(hub);
   });
   registry.set(environmentIdsAtom, ["one", "two"]);
   registry.set(requestsAtom("one"), new Map());
@@ -270,7 +270,7 @@ function setup() {
       .mockImplementation(() => visibility as DocumentVisibilityState),
   );
   const routeListeners = new Set<() => void>();
-  const route = { params: {} as Record<string, string> };
+  const route = { routeId: "", params: {} as Record<string, string> };
   const router = {
     state: { matches: [route] },
     navigate: state.navigate,
@@ -284,6 +284,11 @@ function setup() {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
+    openCoordinator: (projectKey: string) => {
+      route.routeId = "/_chat/coordinator/$projectKey";
+      route.params = { projectKey };
+      for (const listener of routeListeners) listener();
+    },
     openThread: (environmentId: string, threadId: string) => {
       route.params = { environmentId, threadId };
       for (const listener of routeListeners) listener();
@@ -297,12 +302,15 @@ function setup() {
 
 it("opens the notifying Coordinator in its project Hub from a system notification", async () => {
   await using app = setup();
+  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
   app.start();
   state.shells.set("one", shell({ title: "[Coordinator] Lead", hasPendingApprovals: true }));
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   TestNotification.sent[0]!.dispatchEvent(new Event("click"));
   expect(state.navigate).toHaveBeenCalledWith({
     to: "/coordinator/$projectKey",
+    search: {},
+    replace: false,
     params: { projectKey: "one:/repo/project" },
   });
   expect(useCoordinatorHubStore.getState().coordinatorByProjectKey["one:/repo/project"]).toEqual({
@@ -311,8 +319,32 @@ it("opens the notifying Coordinator in its project Hub from a system notificatio
   });
 });
 
+it("suppresses the active Coordinator toast but still announces a different environment", async () => {
+  await using app = setup();
+  focused = true;
+  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
+  useCoordinatorHubStore.getState().setProjectCoordinator("one:/repo/project", {
+    environmentId: EnvironmentId.make("one"),
+    threadId: ThreadId.make("thread"),
+  });
+  state.inApp = true;
+  const projects = registry.get(projectsAtom);
+  registry.set(projectsAtom, [...projects, { ...projects[0]!, environmentId: "two" }]);
+  app.openCoordinator("one:/repo/project");
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  state.shells.set("two", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(state.toast).toHaveBeenCalledTimes(1));
+  const toast = state.toast.mock.calls[0]![0] as { actionProps: { onClick: () => void } };
+  toast.actionProps.onClick();
+  expect(state.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({ params: { projectKey: "two:/repo/project" } }),
+  );
+});
+
 it("reveals the desktop window and opens a renamed, bound Coordinator", async () => {
   await using app = setup();
+  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
   const revealWindow = vi.fn(() => Promise.resolve());
   using _bridge = stubGlobal("desktopBridge", {
     revealWindow,
@@ -329,12 +361,15 @@ it("reveals the desktop window and opens a renamed, bound Coordinator", async ()
   expect(revealWindow).toHaveBeenCalledOnce();
   expect(state.navigate).toHaveBeenCalledWith({
     to: "/coordinator/$projectKey",
+    search: {},
+    replace: false,
     params: { projectKey: "one:/repo/project" },
   });
 });
 
 it("opens the remote Coordinator for a child approval toast despite colliding local IDs", async () => {
   await using app = setup();
+  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
   focused = true;
   state.inApp = true;
   const projects = registry.get(projectsAtom);
@@ -347,12 +382,31 @@ it("opens the remote Coordinator for a child approval toast despite colliding lo
   toast.actionProps.onClick();
   expect(state.navigate).toHaveBeenCalledWith({
     to: "/coordinator/$projectKey",
+    search: {},
+    replace: false,
     params: { projectKey: "two:/repo/project" },
   });
   expect(useCoordinatorHubStore.getState().coordinatorByProjectKey["two:/repo/project"]).toEqual({
     environmentId: "two",
     threadId: "thread",
   });
+});
+
+it("opens ordinary notifications in the owning project's worker pane without rebinding its lead", async () => {
+  await using app = setup();
+  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
+  app.start();
+  state.shells.set("one", shell({ hasPendingUserInput: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  TestNotification.sent[0]!.dispatchEvent(new Event("click"));
+  expect(state.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      to: "/coordinator/$projectKey",
+      params: { projectKey: "one:/repo/project" },
+      search: { pane: "thread", workerEnv: "one", workerId: "thread" },
+    }),
+  );
+  expect(useCoordinatorHubStore.getState().coordinatorByProjectKey).toEqual({});
 });
 
 it("keeps the scoped thread route when the remote project is missing", async () => {

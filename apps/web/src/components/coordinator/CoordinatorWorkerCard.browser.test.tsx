@@ -119,7 +119,6 @@ describe("CoordinatorWorkerCard watchdog alert", () => {
         canWakeCheck
         onInspectDiff={vi.fn()}
         onInspectThread={onInspectThread}
-        onOpenMainView={vi.fn()}
         onStop={vi.fn()}
         onWakeCheck={onWakeCheck}
       />,
@@ -165,7 +164,6 @@ describe("CoordinatorWorkerCard watchdog alert", () => {
         canWakeCheck
         onInspectDiff={vi.fn()}
         onInspectThread={vi.fn()}
-        onOpenMainView={vi.fn()}
         onStop={vi.fn()}
         onWakeCheck={onWakeCheck}
       />,
@@ -185,7 +183,6 @@ describe("CoordinatorWorkerCard watchdog alert", () => {
         canWakeCheck={false}
         onInspectDiff={vi.fn()}
         onInspectThread={vi.fn()}
-        onOpenMainView={vi.fn()}
         onStop={vi.fn()}
         onWakeCheck={onWakeCheck}
       />,

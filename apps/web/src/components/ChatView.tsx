@@ -1,3 +1,4 @@
+import { classicThreadModels } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import {
   CoordinatorHubContext,
   isHubCoordinator,
@@ -52,13 +53,7 @@ import {
   backgroundTasksForBanner,
   delegatedThreads,
   isCoordinatorThreadTitle,
-  resolveCoordinatorHubRouteForThread,
 } from "./coordinator/coordinatorHub.logic";
-import {
-  bindAndOpenCoordinatorHub,
-  buildCoordinatorHubProjectGroups,
-} from "./coordinator/coordinatorNavigation";
-import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
@@ -197,11 +192,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
-import { XIcon } from "lucide-react";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
-import { Button } from "./ui/button";
-import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
@@ -294,7 +285,6 @@ import {
 } from "~/lib/timelineSelectionDragLock";
 import { useThreadPopoutStore } from "~/threadPopoutStore";
 import {
-  deriveProviderEntriesByEnvironment,
   NO_PROVIDER_MODEL_SELECTION,
   providerInstanceEntriesFor,
   resolveProjectDefaultProviderModelSelection,
@@ -365,7 +355,6 @@ import {
   resolveThreadDetailRef,
   useEnvironmentSupportsServerBrowser,
   useProject,
-  useProjects,
   useQuietThreadProjection,
   useThreadUpdatedAt,
   useThreadLastVisitedAt,
@@ -555,11 +544,6 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
-      embeddedPanelSheet?: boolean;
-      embeddedPanelHost?: {
-        readonly docked: boolean;
-        readonly container: HTMLElement | null;
-      };
       extraBubbledThreads?: ReadonlyArray<ChildPendingThreadSource>;
       embeddedUsage?: {
         readonly handle: ReturnType<typeof PopoverCreateHandle>;
@@ -712,14 +696,6 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
   } = props;
   const embedded = parentPanel !== undefined;
-  const embeddedPanelHost =
-    routeKind === "server" && embedded ? props.embeddedPanelHost : undefined;
-  const embeddedPanelDocked = embeddedPanelHost?.docked === true;
-  const embeddedPanelSheet =
-    embedded &&
-    (props.embeddedPanelSheet === true ||
-      (embeddedPanelHost !== undefined && !embeddedPanelDocked));
-  const embeddedPanelEnabled = embeddedPanelDocked || embeddedPanelSheet;
   const extraBubbledThreads = routeKind === "server" ? props.extraBubbledThreads : undefined;
   const hub = use(CoordinatorHubContext);
   const onInspectChildThread = hub?.openWorker;
@@ -1113,16 +1089,21 @@ export default function ChatView(props: ChatViewProps) {
       });
     }
   }
+  const draftModels = classicThreadModels(
+    draftThread
+      ? (providersByEnvironment.get(draftThread.environmentId) ?? EMPTY_PROVIDERS)
+      : EMPTY_PROVIDERS,
+  );
+  const draftProviders = draftModels.providers;
   const draftDefaultModelSelection = draftThread
-    ? resolveProjectSettings(
-        settings,
-        fallbackDraftProject?.id ?? null,
-        fallbackDraftProject ?? undefined,
-      ).settings.defaultModelSelection
+    ? draftModels.selection(
+        resolveProjectSettings(
+          settings,
+          fallbackDraftProject?.id ?? null,
+          fallbackDraftProject ?? undefined,
+        ).settings.defaultModelSelection,
+      )
     : null;
-  const draftProviders = draftThread
-    ? (providersByEnvironment.get(draftThread.environmentId) ?? EMPTY_PROVIDERS)
-    : EMPTY_PROVIDERS;
   const draftResolvedDefaultSelection = draftThread
     ? (draftDefaultModelSelection ??
       resolveProjectDefaultProviderModelSelection(draftProviders, settings, draftThread.projectId))
@@ -1265,44 +1246,11 @@ export default function ChatView(props: ChatViewProps) {
       ? originRef.environmentId
       : null);
   const originEnvironmentLabel = useEnvironmentLabel(originEnvironmentId);
-  const originThreadShell = useQuietThreadShell(originRef);
-  const needsCoordinatorParentResolution = origin?.kind === "subagent";
   const isDelegatedOrigin =
     origin?.kind === "subagent" &&
     delegatedFrom !== null &&
     origin.ref.environmentId === delegatedFrom.environmentId &&
     origin.ref.threadId === delegatedFrom.threadId;
-  const allProjectsForCoordinator = useProjects();
-  const coordinatorGroupingSettings = useClientSettings(selectProjectGroupingSettings);
-  const coordinatorBindings = useCoordinatorHubStore((state) => state.coordinatorByProjectKey);
-  const coordinatorProjectGroups = needsCoordinatorParentResolution
-    ? buildCoordinatorHubProjectGroups(
-        allProjectsForCoordinator,
-        coordinatorGroupingSettings,
-        primaryEnvironment?.environmentId ?? null,
-      )
-    : [];
-  const coordinatorProviderEntriesByEnvironment = needsCoordinatorParentResolution
-    ? deriveProviderEntriesByEnvironment(
-        [...providersByEnvironment.entries()].map(([envId, providers]) => {
-          const envSettings = environmentById.get(envId)?.serverConfig?.settings;
-          return envSettings === undefined
-            ? ([envId, providers] as const)
-            : ([envId, providers, envSettings] as const);
-        }),
-      )
-    : undefined;
-  const coordinatorOriginHubRoute =
-    needsCoordinatorParentResolution && originRef !== null
-      ? resolveCoordinatorHubRouteForThread({
-          threadRef: originRef,
-          threadShell: originThreadShell,
-          ...(isDelegatedOrigin ? { delegatedFrom } : {}),
-          providerEntriesByEnvironment: coordinatorProviderEntriesByEnvironment,
-          projectGroups: coordinatorProjectGroups,
-          bindings: coordinatorBindings,
-        })
-      : null;
   const { threadError, sessionDismissal: threadErrorSessionDismissal } = resolveThreadErrorBanner({
     isServerThread,
     localServerError,
@@ -1428,14 +1376,12 @@ export default function ChatView(props: ChatViewProps) {
     setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
   }
   const storedRightPanelState = useRightPanelStore((state) =>
-    selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
+    selectThreadRightPanelState(state.byThreadKey, hub ? null : activeThreadRef),
   );
   const rightPanelState = poppedOut
     ? withoutConversationSurfaces(storedRightPanelState)
     : storedRightPanelState;
-  const shouldUsePlanSidebarSheet = embeddedPanelDocked
-    ? false
-    : embeddedPanelSheet || (prefersPlanSidebarSheet && rightPanelState.maximized !== true);
+  const shouldUsePlanSidebarSheet = prefersPlanSidebarSheet && rightPanelState.maximized !== true;
   const activeRightPanelSurface = rightPanelState.isOpen
     ? (rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId) ??
       null)
@@ -1459,7 +1405,7 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelPresence = usePanelPresence(
     rightPanelOpen && activeThreadRef !== null,
     storedRightPanelState,
-    panelAnimationsActive && !embeddedPanelDocked,
+    panelAnimationsActive,
     activeThreadKey,
     panelAnimationDurationMs,
   );
@@ -1540,10 +1486,10 @@ export default function ChatView(props: ChatViewProps) {
   const activeProjectScripts = activeProject ? resolveProjectScripts(settings, activeProject) : [];
   const { projectCloneBannerItem, projectCloneSendBlockReason } =
     useProjectCloneBanner(activeProjectRef);
-  const activeProjectDefaultModelSelection =
-    !isServerThread && draftFallback
-      ? draftFallback.selection
-      : activeProjectSettings.settings.defaultModelSelection;
+  const activeProjectDefaultModelSelection = !isServerThread
+    ? (draftFallback?.selection ??
+      draftModels.selection(activeProjectSettings.settings.defaultModelSelection))
+    : activeProjectSettings.settings.defaultModelSelection;
   const handleNewThreadInActiveProject = () => {
     startNewThreadForProject(
       activeProjectRef && readNewThreadProjectRef(activeProjectRef),
@@ -1781,6 +1727,7 @@ export default function ChatView(props: ChatViewProps) {
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
   const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
+    automaticDraft: !isServerThread && !composerModelSelectionExplicit,
     candidateInstanceIds: [
       selectedProviderByThreadId,
       activeRuntime?.providerInstanceId,
@@ -3140,8 +3087,7 @@ export default function ChatView(props: ChatViewProps) {
     const showsOrigin =
       (embedded && origin.kind === "side-chat") ||
       (parentPanel !== undefined && scopedThreadKey(parentPanel.hostRef) === scopedThreadKey(ref));
-    const isCoordinatorOrigin =
-      coordinatorOriginHubRoute !== null || (isDelegatedOrigin && isCoordinatorThreadTitle(title));
+    const isCoordinatorOrigin = isDelegatedOrigin && isCoordinatorThreadTitle(title);
     return {
       kind: origin.kind,
       title,
@@ -3159,11 +3105,8 @@ export default function ChatView(props: ChatViewProps) {
         ? {}
         : {
             open: (): void => {
-              if (onInspectChildThread) return onInspectChildThread(ref);
-              if (coordinatorOriginHubRoute !== null) {
-                bindAndOpenCoordinatorHub(navigate, coordinatorOriginHubRoute);
-                return;
-              }
+              if (onInspectChildThread)
+                return onInspectChildThread(ref, isDelegatedOrigin ? delegatedFrom : null);
               void onOpenRelatedThreadStable(ref.threadId, ref.environmentId);
             },
           }),
@@ -3346,7 +3289,7 @@ export default function ChatView(props: ChatViewProps) {
     const defaultSelection =
       draftDefaultModelSelection ??
       resolveProjectDefaultProviderModelSelection(
-        providerStatuses,
+        draftProviders,
         settings,
         draftThread?.projectId ?? null,
       );
@@ -5106,117 +5049,89 @@ export default function ChatView(props: ChatViewProps) {
         ) : null}
       </div>
 
-      {rightPanelPresent && activeThreadRef && (!embedded || embeddedPanelEnabled)
-        ? (() => {
-            const chatRightPanel = (
-              <ChatRightPanel
-                ref={rightPanelTabsRef}
-                threadRef={activeThreadRef}
-                sheet={shouldUsePlanSidebarSheet}
-                docked={embeddedPanelDocked}
-                workspaceLayoutElement={workspaceLayoutElement}
-                // `undefined` selects the hook's single app-wide key.
-                widthStorageKey={
-                  settings.sharedPanelWidth
-                    ? undefined
-                    : `t3code:preview-panel-width:${activeThreadKey}`
-                }
-                sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
-                onCloseSheet={closePreviewPanelStable}
-                open={embeddedPanelSheet ? rightPanelOpen && !hiddenThread : rightPanelOpen}
-                keybindings={keybindings}
-                getShortcutContext={getShortcutContextStable}
-                maximized={rightPanelMaximized}
-                layoutControls={
-                  rightPanelOpen && embeddedPanelEnabled ? (
-                    <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-                      <SharedTooltipTrigger
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label={gt`Close right panel`}
-                            onClick={closePreviewPanelStable}
-                          >
-                            <XIcon aria-hidden />
-                          </Button>
-                        }
-                        label={gt`Close right panel`}
-                        side="bottom"
-                      />
-                    </div>
-                  ) : rightPanelOpen ? (
-                    <div className="mr-px flex items-center gap-1">
-                      <RightPanelMaximizeControl
-                        maximized={rightPanelMaximized}
-                        onToggle={toggleRightPanelMaximizedStable}
-                        shortcutLabel={rightPanelMaximizeShortcutLabel}
-                      />
-                      {panelToggleControls}
-                    </div>
-                  ) : null
-                }
-                surfaces={renderedRightPanelSurfaces}
-                selectionScope={activeThreadKey}
-                environmentId={activeThreadRef.environmentId}
-                activeSurfaceId={renderedRightPanelSurface?.id ?? null}
-                pendingSurfaceIds={pendingFileSurfaceIds}
-                terminalLabelsById={activeTerminalLabelsById}
-                onActivate={activateRightPanelSurfaceStable}
-                onKeepFile={keepFileSurfaceStable}
-                onCloseSurface={closeRightPanelSurfaceStable}
-                onCloseSelectedSurfaces={closeSelectedRightPanelSurfaces}
-                onOpenInMainView={openSurfaceInMainView}
-                onRenameDevice={(surfaceId, title) => {
-                  if (activeThreadRef)
-                    useRightPanelStore
-                      .getState()
-                      .renameDevice(
-                        activeThreadRef,
-                        surfaceId,
-                        title,
-                        messages(msg({ context: "a simulator or emulator" })`Device`),
-                      );
-                }}
-                onCloseOtherSurfaces={closeOtherRightPanelSurfacesStable}
-                onCloseSurfacesToRight={closeRightPanelSurfacesToRightStable}
-                onCloseAllSurfaces={closeAllRightPanelSurfacesStable}
-                onMoveSurfaces={moveRightPanelSurfacesStable}
-                onCopyFilePath={copyRightPanelFilePathStable}
-                onAddBrowser={() => createBrowserSurface()}
-                onAddBrowserInProfile={createBrowserSurfaceStable}
-                onDuplicateBrowser={duplicateBrowserSurfaceStable}
-                onAddTerminal={addTerminalSurfaceStable}
-                onAddDiff={addDiffSurfaceStable}
-                onAddFiles={addFilesSurfaceStable}
-                onAddPullRequest={addPullRequestSurfaceStable}
-                onAddPullRequests={addPullRequestsSurfaceStable}
-                onAddDevice={addDeviceSurfaceStable}
-                onAddSubagents={
-                  isServerThread && !coordinatorTimeline ? addSubagentsSurfaceStable : undefined
-                }
-                onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
-                browserAvailable={canOperatePreview && browserAvailable}
-                terminalAvailable={activeProject !== null && canOperateTerminal}
-                diffAvailable={diffAvailable}
-                filesAvailable={activeProject !== null}
-                pullRequestAvailable={pullRequestSurfaceAvailable}
-                pullRequestsAvailable={linkedItemsSurfaceAvailable}
-                deviceAvailable={activeThreadRef !== null}
-                subagentsAvailable={subagentsSurfaceAvailable}
-                subagentsStatus={subagentsTabStatus}
-                sideChatAvailable={sideChat.available}
-                sideChatDisabledReason={sideChatDisabledReason}
-              >
-                {rightPanelContent}
-              </ChatRightPanel>
-            );
-            if (!embeddedPanelDocked) return chatRightPanel;
-            return embeddedPanelHost?.container
-              ? createPortal(chatRightPanel, embeddedPanelHost.container)
-              : null;
-          })()
-        : null}
+      {rightPanelPresent && activeThreadRef && !embedded ? (
+        <ChatRightPanel
+          ref={rightPanelTabsRef}
+          threadRef={activeThreadRef}
+          sheet={shouldUsePlanSidebarSheet}
+          workspaceLayoutElement={workspaceLayoutElement}
+          // `undefined` selects the hook's single app-wide key.
+          widthStorageKey={
+            settings.sharedPanelWidth ? undefined : `t3code:preview-panel-width:${activeThreadKey}`
+          }
+          sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
+          onCloseSheet={closePreviewPanelStable}
+          open={rightPanelOpen}
+          keybindings={keybindings}
+          getShortcutContext={getShortcutContextStable}
+          maximized={rightPanelMaximized}
+          layoutControls={
+            rightPanelOpen ? (
+              <div className="mr-px flex items-center gap-1">
+                <RightPanelMaximizeControl
+                  maximized={rightPanelMaximized}
+                  onToggle={toggleRightPanelMaximizedStable}
+                  shortcutLabel={rightPanelMaximizeShortcutLabel}
+                />
+                {panelToggleControls}
+              </div>
+            ) : null
+          }
+          surfaces={renderedRightPanelSurfaces}
+          selectionScope={activeThreadKey}
+          environmentId={activeThreadRef.environmentId}
+          activeSurfaceId={renderedRightPanelSurface?.id ?? null}
+          pendingSurfaceIds={pendingFileSurfaceIds}
+          terminalLabelsById={activeTerminalLabelsById}
+          onActivate={activateRightPanelSurfaceStable}
+          onKeepFile={keepFileSurfaceStable}
+          onCloseSurface={closeRightPanelSurfaceStable}
+          onCloseSelectedSurfaces={closeSelectedRightPanelSurfaces}
+          onOpenInMainView={openSurfaceInMainView}
+          onRenameDevice={(surfaceId, title) => {
+            if (activeThreadRef)
+              useRightPanelStore
+                .getState()
+                .renameDevice(
+                  activeThreadRef,
+                  surfaceId,
+                  title,
+                  messages(msg({ context: "a simulator or emulator" })`Device`),
+                );
+          }}
+          onCloseOtherSurfaces={closeOtherRightPanelSurfacesStable}
+          onCloseSurfacesToRight={closeRightPanelSurfacesToRightStable}
+          onCloseAllSurfaces={closeAllRightPanelSurfacesStable}
+          onMoveSurfaces={moveRightPanelSurfacesStable}
+          onCopyFilePath={copyRightPanelFilePathStable}
+          onAddBrowser={() => createBrowserSurface()}
+          onAddBrowserInProfile={createBrowserSurfaceStable}
+          onDuplicateBrowser={duplicateBrowserSurfaceStable}
+          onAddTerminal={addTerminalSurfaceStable}
+          onAddDiff={addDiffSurfaceStable}
+          onAddFiles={addFilesSurfaceStable}
+          onAddPullRequest={addPullRequestSurfaceStable}
+          onAddPullRequests={addPullRequestsSurfaceStable}
+          onAddDevice={addDeviceSurfaceStable}
+          onAddSubagents={
+            isServerThread && !coordinatorTimeline ? addSubagentsSurfaceStable : undefined
+          }
+          onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          browserAvailable={canOperatePreview && browserAvailable}
+          terminalAvailable={activeProject !== null && canOperateTerminal}
+          diffAvailable={diffAvailable}
+          filesAvailable={activeProject !== null}
+          pullRequestAvailable={pullRequestSurfaceAvailable}
+          pullRequestsAvailable={linkedItemsSurfaceAvailable}
+          deviceAvailable={activeThreadRef !== null}
+          subagentsAvailable={subagentsSurfaceAvailable}
+          subagentsStatus={subagentsTabStatus}
+          sideChatAvailable={sideChat.available}
+          sideChatDisabledReason={sideChatDisabledReason}
+        >
+          {rightPanelContent}
+        </ChatRightPanel>
+      ) : null}
 
       <RevertConfirmHost
         threadKey={routeThreadKey}

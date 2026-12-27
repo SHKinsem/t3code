@@ -1,3 +1,5 @@
+import { use } from "react";
+import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { AssistantCitation, ResponseContextRecord } from "@t3tools/contracts";
 import {
@@ -40,6 +42,7 @@ import { textDirection } from "~/textDirection";
 
 function useCitationSourceLinkProps(citation: AssistantCitation) {
   const navigate = useNavigate();
+  const hub = use(CoordinatorHubContext);
   const parentThreadId = useSideChatParentId(
     scopeThreadRef(citation.environmentId, citation.threadId),
   );
@@ -51,6 +54,7 @@ function useCitationSourceLinkProps(citation: AssistantCitation) {
         return;
       }
       event.preventDefault();
+      if (hub) return hub.openWorker(scopeThreadRef(citation.environmentId, citation.threadId));
       openAssistantCitation(navigate, citation, parentThreadId);
     },
   };

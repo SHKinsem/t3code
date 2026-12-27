@@ -1,3 +1,5 @@
+import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
+import { resolveCoordinatorRouteProjectKey } from "./sidebar/mainAppLocation";
 import { getMessages, msg, mSource } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import {
@@ -137,11 +139,15 @@ export function startThreadNotifications(
       openToasts.delete(key);
     }
   };
-  const activeThread = () =>
-    (router.state.matches.at(-1)?.params ?? {}) as {
+  const activeThread = () => {
+    const projectKey = resolveCoordinatorRouteProjectKey(router.state.matches);
+    if (projectKey)
+      return useCoordinatorHubStore.getState().coordinatorByProjectKey[projectKey] ?? {};
+    return (router.state.matches.at(-1)?.params ?? {}) as {
       environmentId?: EnvironmentId;
       threadId?: ThreadId;
     };
+  };
   const closeOpenedThreadToasts = () => {
     const { environmentId, threadId } = activeThread();
     if (environmentId === undefined || threadId === undefined) return;
@@ -527,7 +533,10 @@ export function startThreadNotifications(
     );
     const scope = resolveSidebarProjectScope({
       groups,
-      keys: useUiStateStore.getState().sidebarProjectScopeKeys,
+      keys:
+        useCoordinatorHubStore.getState().workspaceMode === "coordinator"
+          ? []
+          : useUiStateStore.getState().sidebarProjectScopeKeys,
       settings,
     });
     scopedProjectKeys = scope.scopedProjectKeys;
@@ -537,6 +546,11 @@ export function startThreadNotifications(
     if (state.sidebarProjectScopeKeys !== previous.sidebarProjectScopeKeys) syncProjectScope();
   });
   const unsubscribeProjects = [
+    useCoordinatorHubStore.subscribe((state, previous) => {
+      if (state.workspaceMode !== previous.workspaceMode) syncProjectScope();
+      if (state.coordinatorByProjectKey !== previous.coordinatorByProjectKey)
+        closeOpenedThreadToasts();
+    }),
     registry.subscribe(environmentProjects.projectsAtom, syncProjectScope),
     registry.subscribe(primaryEnvironmentIdAtom, syncProjectScope),
   ];
