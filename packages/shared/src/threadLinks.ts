@@ -664,10 +664,38 @@ export function replaceThreadLinks(
     bareEnd: boolean,
   ) => string | undefined,
 ): string {
-  if (!hasThreadLinks(markdown)) return markdown;
-  // A leading BOM is not content: Markdown blocks such as fences start after it.
-  if (markdown.startsWith("\uFEFF"))
-    return `\uFEFF${replaceThreadLinks(markdown.slice(1), replace, replaceShort)}`;
+  let result = "";
+  let cursor = 0;
+  visitThreadLinks(
+    markdown,
+    (link, label, start, end, bareEnd) => {
+      const rewritten =
+        "code" in link ? replaceShort?.(link, label, bareEnd) : replace(link, label);
+      if (rewritten === undefined) return;
+      result += markdown.slice(cursor, start) + rewritten;
+      cursor = end;
+    },
+    replaceShort !== undefined,
+  );
+  return cursor === 0 ? markdown : result + markdown.slice(cursor);
+}
+
+/** Visits links outside code with their original source ranges, leaving surrounding text untouched. */
+export function visitThreadLinks(
+  sourceText: string,
+  visit: (
+    link: ThreadLink | ShortThreadLink,
+    label: string | undefined,
+    start: number,
+    end: number,
+    bareEnd: boolean,
+  ) => void,
+  includeShort = true,
+): void {
+  if (!hasThreadLinks(sourceText)) return;
+  // Ignore leading BOMs for Markdown parsing but keep offsets relative to the original text.
+  const markdown = sourceText.replace(/^\uFEFF+/, "");
+  const offset = sourceText.length - markdown.length;
   // Hermes' matchAll yields matches without `groups`; exec keeps them.
   const { text, source, links, skippedRanges } = parsedLinkSource(markdown);
   const basePattern = skippedRanges ? THREAD_LINK : THREAD_LINK_OUTSIDE_CODE;
@@ -675,8 +703,6 @@ export function replaceThreadLinks(
     links.size ? String.raw`${basePattern.source}|\[` : basePattern.source,
     "gm",
   );
-  let result = "";
-  let cursor = 0;
   let lines: ReturnType<typeof codeSpanLines> | undefined;
   let lineIndex = 0;
   let rangeIndex = 0;
@@ -715,19 +741,15 @@ export function replaceThreadLinks(
     const label =
       parsed?.label ??
       (flatLabel && markdown.slice(match.index + 1, match.index + 1 + flatLabel.length));
-    const short = href && replaceShort ? parseShortThreadLinkHref(href) : null;
-    const rewritten = short
-      ? replaceShort?.(
-          short,
-          label,
-          match.groups?.short !== undefined && pattern.lastIndex === markdown.length,
-        )
-      : link === null
-        ? undefined
-        : replace(link, label);
-    if (rewritten === undefined) continue;
-    result += markdown.slice(cursor, match.index) + rewritten;
-    cursor = pattern.lastIndex;
+    const short = href && includeShort ? parseShortThreadLinkHref(href) : null;
+    const target = short ?? link;
+    if (target)
+      visit(
+        target,
+        label,
+        offset + match.index,
+        offset + pattern.lastIndex,
+        match.groups?.short !== undefined && pattern.lastIndex === markdown.length,
+      );
   }
-  return cursor === 0 ? markdown : result + markdown.slice(cursor);
 }

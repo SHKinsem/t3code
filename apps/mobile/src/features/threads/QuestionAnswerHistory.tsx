@@ -62,13 +62,15 @@ export function QuestionAnswerHistory(props: {
           ) : null}
           {text ? (
             hasThreadLinks(text) ? (
-              <QuestionText
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                workspaceRoot={null}
-                setDirection={undefined}
-                markdown={text}
-              />
+              <View className="ms-3">
+                <QuestionText
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  workspaceRoot={null}
+                  setDirection={undefined}
+                  markdown={text}
+                />
+              </View>
             ) : (
               <Text className="ms-3 text-sm text-foreground">{text}</Text>
             )

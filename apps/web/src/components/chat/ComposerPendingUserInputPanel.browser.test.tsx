@@ -4,7 +4,7 @@ import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -328,7 +328,7 @@ it("opens an option’s thread without choosing the answer", async () => {
     .mockReturnValue(
       Atom.make({ status: "resolved" as const, ...worker, title: "Build", runStatus: null }),
     );
-  const label = "等 t3://je7chq 把第 16 条合完";
+  const label = "1. 等 t3://je7chq 把第 16 条合完";
   await using screen = await render(
     <CoordinatorHubContext value={{ coordinatorRef: threadRef, openWorker }}>
       {panel(select, {
@@ -337,7 +337,19 @@ it("opens an option’s thread without choosing the answer", async () => {
       })}
     </CoordinatorHubContext>,
   );
-  await userEvent.click(screen.getByRole("button", { name: "Open Build" }));
+  const pill = screen.getByRole("button", { name: "Open Build" });
+  const option = pill.element().closest("[aria-pressed]")!;
+  expect(option.textContent).toContain("1. 等 ");
+  expect(option.querySelector("p, ol, ul, li")).toBeNull();
+  await userEvent.hover(pill);
+  const view = page.getByRole("button", { name: "View in right panel" });
+  await expect.element(view).toBeVisible();
+  expect(option.contains(view.element())).toBe(false);
+  await userEvent.click(view);
+  expect(openWorker).toHaveBeenCalledExactlyOnceWith(worker);
+  expect(select).not.toHaveBeenCalled();
+  await userEvent.click(pill);
+  expect(openWorker).toHaveBeenCalledTimes(2);
   expect(lookup.mock.calls[0]?.[2]?.code).toBe("je7chq");
   expect(openWorker).toHaveBeenCalledWith(worker);
   expect(select).not.toHaveBeenCalled();

@@ -1,6 +1,8 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { hasThreadLinks } from "@t3tools/shared/threadLinks";
-import ChatMarkdown from "../ChatMarkdown";
+import { hasThreadLinks, threadLinkLabelText, visitThreadLinks } from "@t3tools/shared/threadLinks";
+import { use, type ReactNode } from "react";
+import { DelegationContext } from "./DelegatedThreadPill";
+import { MarkdownThreadLink } from "./MarkdownThreadLink";
 
 export function QuestionText({
   text,
@@ -9,20 +11,27 @@ export function QuestionText({
   text: string;
   threadRef: ScopedThreadRef | null;
 }) {
-  if (!threadRef || !hasThreadLinks(text)) return text;
-  return (
-    <span
-      onClick={(event) => {
-        const link =
-          event.target instanceof Element
-            ? event.target.closest('[data-slot="context-chip"], a, button')
-            : null;
-        if (link && event.currentTarget.contains(link)) {
-          event.stopPropagation();
-        }
-      }}
-    >
-      <ChatMarkdown inline text={text} threadRef={threadRef} cwd={undefined} parseRawHtml={false} />
-    </span>
-  );
+  if (!hasThreadLinks(text)) return text;
+  const source = threadRef ?? use(DelegationContext)?.parent;
+  if (!source) return text;
+
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  visitThreadLinks(text, (link, label, start, end) => {
+    parts.push(text.slice(cursor, start));
+    // Only the chip and its portalled preview stop clicks. Plain text selects the option.
+    parts.push(
+      <span key={start} onClick={(event) => event.stopPropagation()}>
+        <MarkdownThreadLink
+          environmentId={source.environmentId}
+          threadRef={source}
+          link={link}
+          label={label ? threadLinkLabelText(label) : null}
+        />
+      </span>,
+    );
+    cursor = end;
+  });
+  parts.push(text.slice(cursor));
+  return parts;
 }

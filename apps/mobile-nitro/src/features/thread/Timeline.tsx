@@ -1406,7 +1406,9 @@ function WorkRowDetail(props: {
             ) : null}
             {text ? (
               hasThreadLinks(text) ? (
-                <MessageMarkdown threadRef={threadRef} text={text} />
+                <View layout={{ marginLeft: 12 }}>
+                  <MessageMarkdown threadRef={threadRef} text={text} />
+                </View>
               ) : (
                 <Text fontSize={14} color={theme.foreground} layout={{ marginLeft: 12 }}>
                   {text}
