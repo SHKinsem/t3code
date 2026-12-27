@@ -662,8 +662,6 @@ function isUpperEnvKey(rawKey: string): boolean {
 }
 
 function isPlainBase64Candidate(rawKey: string): boolean {
-  // A single padding '=' needs at least three preceding Base64 characters.
-  if (rawKey.length < 3) return false;
   if (rawKey.includes(".") || rawKey.includes("[") || rawKey.includes("$")) return false;
   return classifySensitiveFieldKey(rawKey) === "none";
 }
@@ -734,7 +732,11 @@ function peekChainedAssignment(
   afterOp: number,
   opKind: "=" | ":",
   effectiveSensitivity: SensitiveFieldKeyKind,
-): { readonly keyStart: number; readonly possiblePaddingEnd?: number } | null {
+): {
+  readonly keyStart: number;
+  readonly possiblePaddingEnd?: number;
+  readonly compactKeyLength?: number;
+} | null {
   const len = text.length;
   let keyStart = afterOp;
   while (keyStart < len && isHorizontalWhitespace(text.charCodeAt(keyStart))) {
@@ -784,16 +786,29 @@ function peekChainedAssignment(
   if (rhsIsQuoted) {
     const quoted = parseQuotedValueAt(text, rhsStart);
     if (quoted === null) return null;
-    // In `{"cmd":"DB_PASSWORD=YWJjZGU=" , "user":"alice"}` the apparent quoted
-    // value is just the separator between fields.
-    if (
-      !hasSpaceBeforeSecondEq &&
-      !hasSpaceAfterSecondEq &&
-      (isRhsTerminatorChar(text.charCodeAt(quoted.contentStart)) ||
-        text.slice(quoted.contentStart, quoted.contentEnd).trim() === ",")
-    ) {
-      return null;
+    // JSON separators end at another delimiter. A real quoted secret can begin
+    // with whitespace and punctuation too, e.g. " ,value".
+    if (!hasSpaceBeforeSecondEq && !hasSpaceAfterSecondEq) {
+      if (isRhsTerminatorChar(text.charCodeAt(quoted.contentStart))) return null;
+      const trimmed = text.slice(quoted.contentStart, quoted.contentEnd).trim();
+      if (
+        trimmed.length > 0 &&
+        isRhsTerminatorChar(trimmed.charCodeAt(0)) &&
+        isBoundaryChar(trimmed.charCodeAt(trimmed.length - 1))
+      ) {
+        return null;
+      }
     }
+  }
+
+  if (
+    opKind === "=" &&
+    !hasSpaceAfterFirstOp &&
+    !hasSpaceBeforeSecondEq &&
+    !hasSpaceAfterSecondEq &&
+    !rhsIsQuoted
+  ) {
+    return { keyStart, compactKeyLength: nextKey.rawKey.length };
   }
 
   // Standalone env/CLI/config assignments with Base64 trailing `=` padding (e.g.
@@ -802,7 +817,8 @@ function peekChainedAssignment(
   if (
     effectiveSensitivity !== "none" &&
     !hasSpaceBeforeSecondEq &&
-    (hasSpaceAfterSecondEq || rhsCrossedNewline) &&
+    hasSpaceAfterSecondEq &&
+    nextKey.rawKey.length >= 3 &&
     isPlainBase64Candidate(nextKey.rawKey)
   ) {
     if (opKind === "=" && !hasSpaceAfterFirstOp) {
@@ -918,6 +934,7 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
   const len = text.length;
   let i = 0;
   let chainSensitivity: SensitiveFieldKeyKind = "none";
+  let barePrefixStart: number | undefined;
 
   while (i < len) {
     const code = text.charCodeAt(i);
@@ -1008,6 +1025,13 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     // Chained assignment: inherit max sensitivity and advance straight to the next LHS key.
     const chain = peekChainedAssignment(text, rawKey!, sep.afterOp, sep.kind, effectiveSensitivity);
     if (chain !== null) {
+      // A bare credential such as v1=abc or a=b=c must be checked as a whole.
+      // Defer the decision until we know the chain doesn't end in a quoted assignment.
+      if (chain.compactKeyLength === undefined) {
+        barePrefixStart = undefined;
+      } else if (effectiveSensitivity !== "none" && chain.compactKeyLength < 3) {
+        barePrefixStart ??= chain.keyStart;
+      }
       if (chain.possiblePaddingEnd !== undefined) {
         ranges.push({ start: chain.keyStart, end: chain.possiblePaddingEnd });
         if (stopAtFirst) return ranges;
@@ -1019,6 +1043,8 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
 
     // Terminal value reached; reset chain state before evaluating the value.
     chainSensitivity = "none";
+    const prefixStart = barePrefixStart;
+    barePrefixStart = undefined;
 
     // Non-sensitive key at terminal position: advance only past the separator so nested objects
     // and string values (e.g. `{"log": "auth.token=secret"}`, `{ auth: { token: ... } }`) are scanned.
@@ -1068,17 +1094,18 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     }
 
     // Unquoted terminal value (preserving optional `Bearer` / `Basic` / `Token` / `ApiKey` scheme).
-    const bareStart = skipAuthSchemePrefix(text, valStart);
-    let bareEnd = bareStart;
+    const valueStart = skipAuthSchemePrefix(text, valStart);
+    let bareEnd = valueStart;
     while (bareEnd < len && isUnquotedValueChar(text.charCodeAt(bareEnd))) {
       bareEnd += 1;
     }
-    if (bareEnd === bareStart) {
+    if (bareEnd === valueStart) {
       // E.g. `token = { ... }`, `token = (...)`, or `token = [REDACTED]`: land on delimiter to scan inside.
-      i = bareStart;
+      i = valueStart;
       continue;
     }
 
+    const bareStart = prefixStart ?? valueStart;
     const rawValue = text.slice(bareStart, bareEnd);
     if (isSensitiveUnquotedValue(rawValue, effectiveSensitivity === "ambiguous_token")) {
       ranges.push({ start: bareStart, end: bareEnd });
@@ -1090,7 +1117,7 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
   return ranges;
 }
 
-const READ_CONTINUATION_SUFFIX = /^(.*?)\/?#byteOffset=(\d+)$/;
+const READ_CONTINUATION_SUFFIX = /^(.*?)[\\/]?#byteOffset=(\d+)$/;
 
 // A regular file cannot have a child, so a sibling named `file#byteOffset=N` cannot
 // shadow this selector. Continue accepting the original suffix on read.

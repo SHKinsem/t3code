@@ -15,6 +15,7 @@ import {
   boundExplicitLineSlice,
   boundMcpTextBlocks,
   containsSensitiveToolOutput,
+  parseReadContinuationPath,
   readAuthorizedSpillFile,
   redactSensitiveToolOutput,
   spillDirectoryForThread,
@@ -92,6 +93,10 @@ describe("ToolOutputGuard", () => {
     expect(sliced.content).not.toContain("line=2");
     expect(sliced.content).toContain("byteOffset=");
     expect(sliced.nextByteOffset).toBeGreaterThan(0);
+    expect(parseReadContinuationPath("C:\\logs\\single.txt\\#byteOffset=42")).toEqual({
+      filePath: "C:\\logs\\single.txt",
+      byteOffset: 42,
+    });
 
     // Byte-offset continuation reads the next chunk cleanly within limit.
     const nextChunk = boundExplicitLineSlice({
@@ -1218,6 +1223,31 @@ describe("ToolOutputGuard", () => {
             secrets: ["fake_918273"],
           },
           {
+            label: "short prefix and numeric suffix form a single credential",
+            snippet: "DB_PASSWORD=ab=123",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]",
+            secrets: ["ab=123"],
+          },
+          {
+            label: "repeated single-letter segments form a single credential",
+            snippet: "DB_PASSWORD=a=b=c",
+            expectedRedacted: "DB_PASSWORD=[REDACTED]",
+            secrets: ["a=b=c"],
+          },
+          {
+            label: "version prefix is part of the bare credential",
+            snippet: "DB_PASSWORD=v1=fake_918273 DB_USER=alice",
+            expectedRedacted: "DB_PASSWORD=[REDACTED] DB_USER=alice",
+            secrets: ["v1=", "fake_918273"],
+            preserved: ["DB_USER=alice"],
+          },
+          {
+            label: "short intermediate before an unspaced quoted assignment",
+            snippet: 'DB_PASSWORD=A=CACHE_VAR="fake_918273"',
+            expectedRedacted: 'DB_PASSWORD=A=CACHE_VAR="[REDACTED]"',
+            secrets: ["fake_918273"],
+          },
+          {
             label: "uppercase intermediate variable before a spaced quoted value",
             snippet: 'DB_PASSWORD=CACHE_VAR= "fake_918273"',
             expectedRedacted: 'DB_PASSWORD=CACHE_VAR= "[REDACTED]"',
@@ -1326,6 +1356,26 @@ describe("ToolOutputGuard", () => {
             expectedRedacted: '{"cmd": "DB_PASSWORD=[REDACTED]" \t, "user": "alice"}',
             secrets: ["YWJjZGU="],
             preserved: ['"user": "alice"'],
+          },
+          {
+            label: "punctuation at the start of a quoted credential is not a JSON separator",
+            snippet: 'DB_PASSWORD=CACHE_VAR=" ,fake_918273"',
+            expectedRedacted: 'DB_PASSWORD=CACHE_VAR="[REDACTED]"',
+            secrets: ["fake_918273"],
+          },
+          {
+            label: "padded Base64 before whitespace and an object boundary",
+            snippet: '[{"cmd":"password=YWJjZGU=" }, {"user":"alice"}]',
+            expectedRedacted: '[{"cmd":"password=[REDACTED]" }, {"user":"alice"}]',
+            secrets: ["YWJjZGU="],
+            preserved: ['"user":"alice"'],
+          },
+          {
+            label: "padded Base64 before whitespace and an array boundary",
+            snippet: '[["DB_PASSWORD=YWJjZGU=" \t], ["alice"]]',
+            expectedRedacted: '[["DB_PASSWORD=[REDACTED]" \t], ["alice"]]',
+            secrets: ["YWJjZGU="],
+            preserved: ['["alice"]'],
           },
           {
             label: "empty DB_PASSWORD followed by quoted JSON api_key on next line",
