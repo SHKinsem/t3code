@@ -13,6 +13,7 @@ describe("AcpMcpOverAcpBridge", () => {
       const deleteStarted = Promise.withResolvers<void>();
       const deleteResponse = Promise.withResolvers<void>();
       const requests: Array<{
+        readonly url: string;
         readonly method: string;
         readonly headers: Headers;
         readonly body: unknown;
@@ -24,11 +25,11 @@ describe("AcpMcpOverAcpBridge", () => {
         authorization: "Bearer bridge-test",
         toolExposure: "deferred-proxy",
         allocateConnectionId: Effect.succeed("connection-1"),
-        fetchImplementation: async (_url, init) => {
+        fetchImplementation: async (url, init) => {
           const method = init?.method ?? "GET";
           const headers = new Headers(init?.headers);
           const body = init?.body === undefined ? null : JSON.parse(String(init.body));
-          requests.push({ method, headers, body });
+          requests.push({ url: String(url), method, headers, body });
           if (method === "DELETE") {
             if (++deletes > 1) return new Response(null, { status: 204 });
             deleteStarted.resolve();
@@ -68,7 +69,9 @@ describe("AcpMcpOverAcpBridge", () => {
         },
       });
 
+      bridge.setActivation("original");
       const connected = yield* bridge.connect({ serverId: "t3-code" });
+      bridge.setActivation("replacement");
       expect(connected).toEqual({ connectionId: "connection-1" });
       const initialize = yield* bridge
         .message({ connectionId: connected.connectionId, method: "initialize" })
@@ -105,6 +108,9 @@ describe("AcpMcpOverAcpBridge", () => {
       yield* bridge.disconnect({ connectionId: connected.connectionId });
       expect(deletes).toBe(2);
 
+      expect(new Set(requests.map((request) => request.url))).toEqual(
+        new Set(["http://127.0.0.1:1/mcp?t3Activation=original"]),
+      );
       expect(requests[0]?.headers.get("authorization")).toBe("Bearer bridge-test");
       expect(requests[1]?.headers.get("mcp-session-id")).toBe("session-42");
       expect(requests[1]?.headers.get("mcp-protocol-version")).toBe("2025-06-18");

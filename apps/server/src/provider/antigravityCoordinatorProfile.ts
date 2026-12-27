@@ -141,6 +141,7 @@ const prepareManagedLeafFile = (input: {
   readonly filePath: string;
   readonly parentRealPath: string;
   readonly unlinkConfirmedFileSymlink: boolean;
+  readonly replaceSharedMirror?: boolean;
 }) =>
   verifyManagedLeafFile({
     ...input,
@@ -681,6 +682,7 @@ const prepareIsolatedProfile = Effect.fn("prepareIsolatedProfile")(function* (
           path,
           platform,
           filePath: path.join(existingCoordDir.path, fileName),
+          replaceSharedMirror: true,
           parentRealPath: existingCoordDir.realPath,
           unlinkConfirmedFileSymlink: false,
         });

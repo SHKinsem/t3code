@@ -90,6 +90,11 @@ export interface AcpSessionRuntimeOptions {
   readonly spawn: AcpSpawnInput;
   readonly cwd: string;
   readonly resumeSessionId?: string;
+  /** Fork directly after initialize, without first opening a disposable session. */
+  readonly initialFork?: {
+    readonly sessionId: string;
+    readonly meta?: NonNullable<EffectAcpSchema.ForkSessionRequest["_meta"]>;
+  };
   readonly resumeMethod?: "load" | "resume";
   readonly interruptPromptOnCancel?: boolean;
   readonly cancelBehavior?: "interrupt" | "wait-for-prompt";
@@ -1070,6 +1075,21 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         | EffectAcpSchema.NewSessionResponse
         | EffectAcpSchema.ResumeSessionResponse;
       const additionalDirectories = sessionSetupFields(initializeResult);
+      if (options.initialFork) {
+        const request = {
+          sessionId: options.initialFork.sessionId,
+          cwd: options.cwd,
+          ...additionalDirectories,
+          mcpServers: sessionMcpServers(initializeResult),
+          ...(options.initialFork.meta === undefined ? {} : { _meta: options.initialFork.meta }),
+        } satisfies EffectAcpSchema.ForkSessionRequest;
+        const forked = yield* runLoggedRequest(
+          "session/fork",
+          request,
+          withStartupTimeout("session/fork", acp.agent.forkSession(request)),
+        );
+        return { sessionId: forked.sessionId, sessionSetupResult: forked };
+      }
       if (options.resumeSessionId) {
         sessionId = options.resumeSessionId;
         if (

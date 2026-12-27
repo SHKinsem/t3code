@@ -338,8 +338,86 @@ const withLinkLabel = (
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
+const decodeMcpResponse = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+// SSE frames (including UTF-8 characters) may span arbitrary transport chunks.
+// Preserve the original response bytes and flush an unterminated JSON body at EOF.
+export const observeMcpListResponse = Effect.fn("observeMcpListResponse")(function* (
+  response: HttpServerResponse.HttpServerResponse,
+  id: string | number,
+  record: (names: ReadonlyArray<string>) => Effect.Effect<void>,
+) {
+  if (response.status !== 200) return response;
+  const decoder = new TextDecoder();
+  let pending = "";
+  const observe = (chunk?: Uint8Array) => {
+    const lines = (pending + decoder.decode(chunk, { stream: chunk !== undefined })).split("\n");
+    pending = chunk === undefined ? "" : (lines.pop() ?? "");
+    for (const line of lines) {
+      const frame = Option.getOrUndefined(decodeMcpResponse(line.replace(/^data: */, "")));
+      if (
+        !Predicate.isReadonlyObject(frame) ||
+        frame.id !== id ||
+        "error" in frame ||
+        !Predicate.isReadonlyObject(frame.result) ||
+        !Array.isArray(frame.result.tools)
+      )
+        continue;
+      const names = frame.result.tools.flatMap((tool: unknown) =>
+        Predicate.isReadonlyObject(tool) && typeof tool.name === "string" ? [tool.name] : [],
+      );
+      if (names.length > 0) return record(names);
+    }
+    return Effect.void;
+  };
+  const body = response.body;
+  if (body._tag === "Uint8Array") {
+    yield* observe(body.body);
+    yield* observe();
+  } else if (body._tag === "Stream") {
+    return HttpServerResponse.setBody(
+      response,
+      HttpBody.stream(
+        body.stream.pipe(
+          Stream.tap((chunk) => observe(chunk)),
+          Stream.onEnd(Effect.suspend(() => observe())),
+        ),
+        body.contentType,
+        body.contentLength,
+      ),
+    );
+  }
+  return response;
+});
+
+// Observe the actual result, after every visibility check and tool source has succeeded.
+const observeToolListing = Effect.fnUntraced(function* (
+  response: HttpServerResponse.HttpServerResponse,
+  request: HttpServerRequest.HttpServerRequest,
+  thread: McpInvocationContext.McpThreadCaller | undefined,
+  sessions: McpProviderSessions.McpProviderSessions["Service"] | undefined,
+) {
+  if (!thread || !sessions || request.method !== "POST") return response;
+  const message = yield* request.json.pipe(Effect.orElseSucceed(() => undefined));
+  if (
+    !Predicate.isReadonlyObject(message) ||
+    message.method !== "tools/list" ||
+    (typeof message.id !== "number" && typeof message.id !== "string")
+  )
+    return response;
+  const activation = Option.getOrUndefined(requestUrl(request))?.searchParams.get("t3Activation");
+  return yield* observeMcpListResponse(response, message.id, (names) =>
+    sessions.recordDirectMcpToolsListed(
+      thread.threadId,
+      thread.providerSessionId,
+      activation ? { activation, names } : undefined,
+    ),
+  );
+});
+
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const sessionsForListing = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
@@ -522,6 +600,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.map(normalizeMcpHttpResponse),
+      Effect.flatMap((response) =>
+        observeToolListing(
+          response,
+          request,
+          admitted.thread,
+          Option.getOrUndefined(sessionsForListing),
+        ),
+      ),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
         linkExpiresAt === undefined
@@ -2086,19 +2172,12 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
-    const mcpSessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       const thread = Option.getOrUndefined(scope)?.thread;
       const providerSessionId = thread?.providerSessionId;
-      if (thread !== undefined && Option.isSome(mcpSessions)) {
-        yield* mcpSessions.value.recordDirectMcpToolsListed(
-          thread.threadId,
-          thread.providerSessionId,
-        );
-      }
       if (thread?.coordinatorWorker && !thread.coordinator) {
         return (
           headers[MCP_DIRECT_TOOLS_HEADER]?.trim() !== "1" &&

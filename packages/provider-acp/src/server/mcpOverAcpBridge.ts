@@ -25,6 +25,7 @@ interface JsonRpcEnvelope {
 }
 
 interface Connection {
+  readonly endpoint: string;
   readonly mutex: Semaphore.Semaphore;
   sessionId: string | null;
   protocolVersion: string | null;
@@ -79,6 +80,7 @@ export interface AcpMcpOverAcpBridgeOptions {
 }
 
 export interface AcpMcpOverAcpBridge {
+  readonly setActivation: (activation: string) => void;
   readonly connect: (
     request: AcpSchema.ConnectMcpRequest,
   ) => Effect.Effect<AcpSchema.ConnectMcpResponse, AcpMcpOverAcpError>;
@@ -99,6 +101,7 @@ export interface AcpMcpOverAcpBridge {
 export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(function* (
   options: AcpMcpOverAcpBridgeOptions,
 ): Effect.fn.Return<AcpMcpOverAcpBridge> {
+  let activationEndpoint = options.endpoint;
   const fetchImplementation = options.fetchImplementation ?? fetch;
   const connections = yield* Effect.sync(() => new Map<string, Connection>());
   let callsStopped = yield* Deferred.make<void>();
@@ -144,7 +147,7 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
           }
           const response = yield* Effect.tryPromise({
             try: (signal) =>
-              fetchImplementation(options.endpoint, {
+              fetchImplementation(connection.endpoint, {
                 method: "POST",
                 signal,
                 headers: {
@@ -213,7 +216,7 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
       if (sessionId === null) return;
       const response = yield* Effect.tryPromise({
         try: (signal) =>
-          fetchImplementation(options.endpoint, {
+          fetchImplementation(connection.endpoint, {
             method: "DELETE",
             signal,
             headers: {
@@ -252,6 +255,11 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
   });
 
   return {
+    setActivation: (activation) => {
+      const endpoint = new URL(options.endpoint);
+      endpoint.searchParams.set("t3Activation", activation);
+      activationEndpoint = endpoint.toString();
+    },
     connect: Effect.fn("mcpOverAcpBridge.connect")(function* (request) {
       if (request.serverId !== "t3-code") {
         return yield* new AcpMcpOverAcpError({
@@ -261,8 +269,10 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
       if (connections.size >= MAX_CONNECTIONS) {
         return yield* new AcpMcpOverAcpError({ message: "Too many MCP-over-ACP connections." });
       }
+      const endpoint = activationEndpoint;
       const connectionId = yield* options.allocateConnectionId;
       connections.set(connectionId, {
+        endpoint,
         mutex: yield* Semaphore.make(1),
         sessionId: null,
         protocolVersion: null,

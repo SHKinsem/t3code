@@ -553,6 +553,20 @@ describe("antigravityCoordinatorProfile", () => {
         expect(err5._tag).toBe("AcpTransportError");
         expect(yield* fs.readFileString(hostAgentsPath)).toBe(hostAgentsPayload);
 
+        yield* fs.remove(path.join(coord5, "AGENTS.md"));
+        yield* fs.link(hostAgentsPath, path.join(coord5, "AGENTS.md"));
+        yield* prepareAntigravityCoordinatorProfile({
+          mainProfileDirectory: main5,
+          userHome,
+          platform: "win32",
+          runtimeExecutablePath: process.execPath,
+        });
+        expect(yield* fs.readFileString(hostAgentsPath)).toBe(hostAgentsPayload);
+        expect(yield* fs.readFileString(path.join(coord5, "AGENTS.md"))).toBe(
+          "global-agents-rule\n",
+        );
+        expect((yield* fs.lstat(path.join(coord5, "AGENTS.md"))).nlink.valueOrUndefined).toBe(1n);
+
         // Case 6: Shared hard link (nlink > 1) at config/hooks.json fails closed
         const main6 = path.join(tempRoot, "providers", "antigravity", "inst-hardlink-hooks");
         const coord6 = resolveAntigravityCoordinatorProfileDirectory(main6, path);

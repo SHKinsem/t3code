@@ -884,6 +884,51 @@ describe("readAntigravityProfileMcpNames", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("opens a target fork directly without an intermediate session/new", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const requestLog = path.join(cwd, "requests.ndjson");
+      const agent = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      const runtime = yield* makeAntigravityAcpRuntime({
+        cwd,
+        childProcessSpawner,
+        initialFork: { sessionId: "source" },
+        spawn: {
+          command: process.execPath,
+          args: [agent],
+          cwd,
+          env: {
+            T3_ACP_ANTIGRAVITY: "1",
+            T3_ACP_SESSION_LIFECYCLE: "1",
+            T3_ACP_REQUEST_LOG_PATH: requestLog,
+            T3_ACP_AGENT_VERSION: "1.6.4",
+          },
+        },
+        mcpServers: [
+          {
+            name: "t3-code",
+            command: "t3",
+            args: [],
+            env: [
+              { name: "T3_ACP_MCP_ENDPOINT", value: "http://localhost/mcp?t3Activation=target" },
+            ],
+          },
+        ],
+        eagerMcpServers: ["t3-code"],
+      });
+      expect((yield* runtime.start()).sessionId).toBe("source-fork");
+      const requests = yield* fs.readFileString(requestLog);
+      expect(requests).not.toContain("session/new");
+      expect(requests).toContain("session/fork");
+      expect(requests).toContain("t3Activation=target");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("polls profile MCP early before settling to 250ms", () =>
     Effect.gen(function* () {
       const collectDelays = Effect.gen(function* () {

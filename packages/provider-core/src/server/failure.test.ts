@@ -18,6 +18,7 @@ import * as Layer from "effect/Layer";
 
 import {
   knownProviderFailureMessage,
+  providerStartFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
@@ -134,6 +135,59 @@ it("preserves actionable T3 errors wrapped by turn startup", () => {
     }).message,
     unanswered.message,
   );
+});
+
+it("reports the innermost sanitized startup reason through session wrappers and Effect causes", () => {
+  const detail = "Antigravity profile managed file 'GEMINI.md' must not be a symlink.";
+  const open = new ProviderAdapter.ProviderAdapterOpenSessionError({
+    driver: ProviderDriverKind.make("antigravity"),
+    providerSessionId: ProviderSessionId.make("ps:private"),
+    cause: Cause.fail({ _tag: "AcpTransportError", detail, message: "ACP transport failed" }),
+  });
+  const wrapper = new Error("Failed to open", { cause: open });
+  assert.equal(providerStartFailureMessage(wrapper), detail);
+  assert.equal(makeProviderFailure({ cause: open }).message, detail);
+  const inner = new Error("Unable to connect: Bearer hidden token=private");
+  inner.cause = inner;
+  assert.equal(
+    providerStartFailureMessage(new Error("outer", { cause: inner })),
+    "Unable to connect: Bearer [REDACTED] token=[REDACTED]",
+  );
+});
+
+it("keeps the friendly startup category when an untrusted request follows wrappers", () => {
+  for (const _tag of ["AcpRequestError", "CodexAppServerRequestError", "CommandExecutionError"]) {
+    const error = new ProviderAdapter.ProviderAdapterTurnStartError({
+      driver: ProviderDriverKind.make("antigravity"),
+      threadId: ThreadId.make("thread:private"),
+      providerThreadId: ProviderThreadId.make("pt:private"),
+      runId: RunId.make("run:private"),
+      cause: new Error("private wrapper", {
+        cause: { _tag, code: -32603, message: "private response" },
+      }),
+    });
+    const message = providerStartFailureMessage(error);
+    assert.include(message, "The provider could not start this turn");
+    assert.notInclude(message, "private");
+  }
+});
+
+it("reveals only the actionable startup reason and hides home directory names", () => {
+  for (const _tag of ["ProviderAdapterEnsureThreadError", "ProviderAdapterResumeThreadError"]) {
+    const cause = {
+      _tag,
+      message: "private wrapper",
+      cause: Cause.fail(
+        new Error(
+          "EACCES /Users/alice/GEMINI.md /home/bob/config.json C:\\Users\\Local User\\profile\\AGENTS.md",
+        ),
+      ),
+    };
+    assert.equal(
+      makeProviderFailure({ cause }).message,
+      "EACCES ~/GEMINI.md ~/config.json ~/profile\\AGENTS.md",
+    );
+  }
 });
 
 it("tells the user to sign in only when an ACP agent answers auth_required", () => {
