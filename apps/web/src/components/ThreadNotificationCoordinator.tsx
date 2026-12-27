@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { resolveThreadAlertKinds } from "@t3tools/client-runtime/state/thread-alert-kinds";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { resolveThreadRouteRef } from "../threadRoutes";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
@@ -36,7 +37,11 @@ import {
   threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
-import { openThreadFromNotification } from "./coordinator/coordinatorNavigation";
+import {
+  openThreadFromNotification,
+  parseCoordinatorRightPaneMode,
+  validateCoordinatorHubSearch,
+} from "./coordinator/coordinatorNavigation";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import {
   resolveThreadListStatus,
@@ -139,20 +144,25 @@ export function startThreadNotifications(
       openToasts.delete(key);
     }
   };
-  const activeThread = () => {
-    const projectKey = resolveCoordinatorRouteProjectKey(router.state.matches);
-    if (projectKey)
-      return useCoordinatorHubStore.getState().coordinatorByProjectKey[projectKey] ?? {};
-    return (router.state.matches.at(-1)?.params ?? {}) as {
-      environmentId?: EnvironmentId;
-      threadId?: ThreadId;
-    };
+  const activeThreadKeys = () => {
+    const matches = router.state.matches;
+    const projectKey = resolveCoordinatorRouteProjectKey(matches);
+    const primary = projectKey
+      ? useCoordinatorHubStore.getState().coordinatorByProjectKey[projectKey]
+      : resolveThreadRouteRef(matches.at(-1)?.params ?? {});
+    const keys = new Set<string>();
+    if (primary) keys.add(threadKey(primary));
+    if (projectKey) {
+      const mode = parseCoordinatorRightPaneMode(
+        validateCoordinatorHubSearch(matches.at(-1)?.search ?? {}),
+      );
+      if (mode.kind === "thread") keys.add(threadKey(mode.workerRef));
+    }
+    return keys;
   };
   const closeOpenedThreadToasts = () => {
-    const { environmentId, threadId } = activeThread();
-    if (environmentId === undefined || threadId === undefined) return;
-    const opened = threadKey({ environmentId, threadId });
-    closeToasts((key) => key === opened);
+    const opened = activeThreadKeys();
+    closeToasts((key) => opened.has(key));
   };
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
   // one whose thread left the live list (archived) cannot be judged, so it closes too.
@@ -207,7 +217,6 @@ export function startThreadNotifications(
       !resolveThreadAlertKinds(notificationsOnlyWhenNeeded).notifyOnCompletion
         ? "off"
         : notificationMode;
-    const active = activeThread();
     const title =
       kind === "completion"
         ? m(msg("Thread completed"))
@@ -237,9 +246,7 @@ export function startThreadNotifications(
       document.visibilityState === "visible" &&
       document.hasFocus() &&
       // The main window has only a placeholder for a popped-out thread.
-      (active.environmentId !== environmentId ||
-        active.threadId !== thread.id ||
-        isThreadPoppedOut(threadRef))
+      (!activeThreadKeys().has(threadKey(threadRef)) || isThreadPoppedOut(threadRef))
     ) {
       const toastKey = threadKey({ environmentId, threadId: thread.id });
       const toastId: ToastId = toastManager.add({

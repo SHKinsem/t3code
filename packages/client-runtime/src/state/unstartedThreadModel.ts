@@ -1,4 +1,4 @@
-import type { ModelSelection, ServerProvider } from "@t3tools/contracts";
+import { isProviderAvailable, type ModelSelection, type ServerProvider } from "@t3tools/contracts";
 
 import type { EnvironmentThreadShell } from "./models.ts";
 
@@ -35,12 +35,19 @@ export function isCoordinatorInstance(entry: {
 
 /** Automatic picks can turn an ordinary draft into a read-only coordinator on the server. */
 export function classicThreadModels(providers: readonly ServerProvider[]) {
+  const preferOrdinary = providers.some(
+    (provider) =>
+      provider.enabled && isProviderAvailable(provider) && !isCoordinatorInstance(provider),
+  );
   const allows = (instanceId: string) =>
+    !preferOrdinary ||
     !isCoordinatorInstance(
       providers.find((provider) => provider.instanceId === instanceId) ?? { instanceId },
     );
   return {
-    providers: providers.filter((provider) => !isCoordinatorInstance(provider)),
+    providers: preferOrdinary
+      ? providers.filter((provider) => !isCoordinatorInstance(provider))
+      : providers,
     allows,
     selection: (selection: ModelSelection | null | undefined) =>
       selection && allows(selection.instanceId) ? selection : null,

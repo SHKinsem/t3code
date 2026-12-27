@@ -10,6 +10,7 @@ import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
+import { useWorkspaceSwitching } from "../hooks/useWorkspaceSwitch";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 
 function ChatRouteLayout() {
@@ -18,11 +19,14 @@ function ChatRouteLayout() {
   const coordinator = useCoordinatorMode();
   const pathname = useLocation({ select: (location) => location.pathname });
   const loading = useRouterState({ select: (state) => state.isLoading });
+  // A mode switch commits its destination before enabling that workspace's route guards.
+  if (useWorkspaceSwitching()) return null;
   if (
     !modalOpen &&
-    (coordinator
-      ? !shownCoordinatorProjectKey && !shownTarget && pathname !== "/"
-      : shownCoordinatorProjectKey !== null)
+    coordinator &&
+    !shownCoordinatorProjectKey &&
+    !shownTarget &&
+    pathname !== "/"
   ) {
     return loading ? null : <Navigate to="/" replace />;
   }

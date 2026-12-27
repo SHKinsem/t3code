@@ -297,6 +297,22 @@ describe("resolveComposerProviderSelection", () => {
     ])[0]!;
   }
 
+  it("only skips a Coordinator seed for an enabled, available alternative", () => {
+    const lead = entry("codex", "codex-Coordinator");
+    const select = (ordinary: typeof lead) =>
+      resolveComposerProviderSelection({
+        automaticDraft: true,
+        entries: [lead, ordinary],
+        candidateInstanceIds: [lead.instanceId],
+        lockedProvider: null,
+        lockedInstanceId: null,
+      }).selectedProviderEntry;
+    const ordinary = entry("claudeAgent");
+    expect(select(ordinary)).toBe(ordinary);
+    expect(select({ ...ordinary, enabled: false })).toBe(lead);
+    expect(select({ ...ordinary, isAvailable: false })).toBe(lead);
+  });
+
   function importedThread(instanceId: ProviderInstanceId) {
     return makeThread({
       modelSelection: { instanceId, model: "default" },

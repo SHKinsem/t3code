@@ -63,6 +63,21 @@ it("excludes dedicated instances from defaults, sticky picks and quota fallback 
   expect(models.providers).toEqual([ordinary]);
   expect(models.selection(codex)).toBeNull();
   expect(models.selection(claude)).toBe(claude);
-  expect(classicThreadModels([]).allows(byId.instanceId)).toBe(false);
-  expect(classicThreadModels([dedicated, byId]).providers).toEqual([]);
+  expect(models.allows(byId.instanceId)).toBe(false);
+});
+
+it("retains all candidates when no ordinary provider is enabled and available", () => {
+  const lead = codexProvider({ displayName: "Coordinator" });
+  const byId = codexProvider({ instanceId: ProviderInstanceId.make("remote-Coordinator") });
+  const disabled = codexProvider({ instanceId: claude.instanceId, enabled: false });
+  const unavailable = codexProvider({
+    instanceId: ProviderInstanceId.make("other"),
+    availability: "unavailable",
+  });
+  for (const providers of [[], [lead, byId], [lead, disabled, unavailable]]) {
+    const models = classicThreadModels(providers);
+    expect(models.providers).toEqual(providers);
+    expect(models.selection(codex)).toBe(codex);
+    expect(models.allows(byId.instanceId)).toBe(true);
+  }
 });

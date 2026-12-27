@@ -627,9 +627,11 @@ export function ProjectCoordinatorHubPage(props: {
   };
 
   const openWorker = useStableCallback(handleInspectBubbledThread);
+  const [fileRevealRequestId, setFileRevealRequestId] = useState(0);
   const openFile = useStableCallback(
     (ref: ScopedThreadRef, filePath: string, line?: number | null) => {
       openRightBoard();
+      if (line != null) setFileRevealRequestId((id) => id + 1);
       setRightPaneMode({
         kind: "file",
         environmentId: ref.environmentId,
@@ -1524,6 +1526,7 @@ export function ProjectCoordinatorHubPage(props: {
                     electron={isElectron}
                     visible={!background}
                     mode={rightPaneMode}
+                    fileRevealRequestId={fileRevealRequestId}
                     scope={effectiveBoardScope}
                     coordinatorRef={coordinatorRef}
                     cards={visibleCards}
@@ -1581,6 +1584,7 @@ export function ProjectCoordinatorHubPage(props: {
               inSheet
               visible={sheetOpen && !background}
               mode={rightPaneMode}
+              fileRevealRequestId={fileRevealRequestId}
               scope={effectiveBoardScope}
               coordinatorRef={coordinatorRef}
               cards={visibleCards}

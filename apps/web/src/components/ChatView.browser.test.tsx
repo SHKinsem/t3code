@@ -1,4 +1,6 @@
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { openCommandPalette } from "../commandPaletteBus";
+import { startMainAppLocationTracking } from "./sidebar/mainAppLocation";
 import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
@@ -64,6 +66,7 @@ import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelSto
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { getRouter } from "~/router";
 import { environmentSession, readEnvironmentScope } from "~/state/session";
+import { useUiStateStore } from "~/uiStateStore";
 import { useTerminalUiStateStore } from "~/terminalUiStateStore";
 import {
   addPreparingComposerImages,
@@ -1067,37 +1070,77 @@ function coordinatorWorkspace() {
   return { [Symbol.dispose]: () => useCoordinatorHubStore.setState(previous) };
 }
 
-it("launches an ordinary draft on a writing instance when defaults and sticky selection name a Coordinator", async () => {
-  const dedicated = {
-    ...CODEX_PROVIDER,
-    instanceId: "lead",
-    displayName: "Antigravity Coordinator",
-  };
-  const selection = { instanceId: ProviderInstanceId.make("lead"), model: "gpt-5.4" };
-  using _environment = installFakeEnvironment([], {
-    providers: [dedicated, CLAUDE_PROVIDER],
-    settings: {
-      defaultThreadEnvMode: "local",
-      defaultModelSelection: selection,
-      fallbackModelSelection: selection,
-    },
-  });
-  const previous = useComposerDraftStore.getState();
-  using _restore = { [Symbol.dispose]: () => useComposerDraftStore.setState(previous) };
-  previous.setStickyModelSelection(selection);
-  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
-    ORCHESTRATION_V2_WS_METHODS.launchThread,
-    Effect.fail(new LaunchRefused()),
-  );
-  await using _app = await openApp("/");
-  await expect.element(page.getByRole("button", { name: /Opus 4\.6/ })).toBeVisible();
-  await userEvent.click(page.getByTestId("composer-editor"));
-  await insertText("hello");
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
-  expect(launch.calls[0]?.modelSelection.instanceId).toBe(CLAUDE_PROVIDER.instanceId);
-  launch.release();
-});
+it.each([
+  { ordinary: true, model: "Opus 4.6" },
+  { ordinary: false, model: "GPT-5.4" },
+])(
+  "launches a classic draft with $model when defaults and sticky selection name a Coordinator",
+  async ({ ordinary, model }) => {
+    await page.viewport(1400, 900);
+    const dedicated = {
+      ...CODEX_PROVIDER,
+      instanceId: "lead",
+      displayName: "Antigravity Coordinator",
+    };
+    const selection = { instanceId: ProviderInstanceId.make("lead"), model: "gpt-5.4" };
+    using _environment = installFakeEnvironment([], {
+      providers: ordinary ? [dedicated, CLAUDE_PROVIDER] : [dedicated],
+      settings: {
+        defaultThreadEnvMode: "local",
+        providerInstances: {
+          lead: { driver: "codex", enabled: true },
+        },
+        defaultModelSelection: selection,
+        fallbackModelSelection: selection,
+      },
+    });
+    const previous = useComposerDraftStore.getState();
+    using _restore = { [Symbol.dispose]: () => useComposerDraftStore.setState(previous) };
+    useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
+    previous.setStickyModelSelection(selection);
+    using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      Effect.fail(new LaunchRefused()),
+    );
+    await using _app = await openApp("/");
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: model, exact: false })).toBeVisible();
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await insertText("hello");
+    await page.getByRole("button", { name: "Submit message", exact: true }).click();
+    await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+    expect(launch.calls[0]?.modelSelection.instanceId).toBe(
+      ordinary ? CLAUDE_PROVIDER.instanceId : dedicated.instanceId,
+    );
+    launch.release();
+  },
+);
+
+it.each(["/settings/general", "/usage"])(
+  "switches workspaces from %s and returns to the original classic thread",
+  async (modal) => {
+    const previous = useCoordinatorHubStore.getState();
+    using _restore = { [Symbol.dispose]: () => useCoordinatorHubStore.setState(previous) };
+    previous.setWorkspaceMode("classic");
+    await page.viewport(1400, 900);
+    const thread = threadWithHistory("classic-return", 1);
+    const lead = { ...threadWithHistory("modal-lead", 1), title: "[Coordinator] render" };
+    using _environment = installFakeEnvironment([thread, lead]);
+    const href = `/${ENVIRONMENT_ID}/${thread.id}#return`;
+    await using app = await openApp(href);
+    const router = app.router;
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+    await router.navigate({ href: modal });
+    await vi.waitFor(() => expect(router.state.resolvedLocation?.pathname).toBe(modal));
+    openCommandPalette({ query: "Switch to Coordinator mode" });
+    await page.getByRole("option", { name: /Switch to Coordinator mode/ }).click();
+    await expect.element(page.getByTestId("project-coordinator-hub")).toBeVisible();
+    await page.getByRole("button", { name: /Switch to classic mode/ }).click();
+    await vi.waitFor(() => expect(router.state.resolvedLocation?.href).toBe(href));
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+    expect(useCoordinatorHubStore.getState().workspaceMode).toBe("classic");
+  },
+);
 
 it("keeps a worker deep link and a t3 link back to its Coordinator inside the Hub", async () => {
   using _mode = coordinatorWorkspace();
@@ -1136,6 +1179,10 @@ it("keeps a worker deep link and a t3 link back to its Coordinator inside the Hu
 });
 
 it("toggles a regular project without creating a Coordinator", async () => {
+  const previous = useUiStateStore.getState().projectExpandedById;
+  using _restore = {
+    [Symbol.dispose]: () => useUiStateStore.setState({ projectExpandedById: previous }),
+  };
   const worker = threadWithHistory("regular-project", 1);
   using _environment = installFakeEnvironment([worker], {
     providers: [{ ...CODEX_PROVIDER, instanceId: "cursor", driver: "cursor" }],
@@ -1215,8 +1262,14 @@ it.each([true, false])(
   },
 );
 
-it("previews host files inside the Coordinator board without a classic panel", async () => {
-  using _mode = coordinatorWorkspace();
+it("adopts a bookmarked Coordinator URL and previews host files without a classic panel", async () => {
+  const previous = useCoordinatorHubStore.getState();
+  using _restore = { [Symbol.dispose]: () => useCoordinatorHubStore.setState(previous) };
+  previous.setWorkspaceMode("classic");
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
   const history = threadWithHistory("host-file", 1);
   const path = "C:/Users/test/AppData/Local/Temp/coordinator-smoke.md";
   const thread = {
@@ -1228,10 +1281,11 @@ it("previews host files inside the Coordinator board without a classic panel", a
         : item,
     ),
   };
+  const contents = "Smoke passed\n\n" + "Another line\n".repeat(300);
   using _read = answerRpc(
     WS_METHODS.projectsReadFile,
     ({ relativePath }: { relativePath: string }) =>
-      Effect.succeed({ relativePath, contents: "Smoke passed", byteLength: 12, truncated: false }),
+      Effect.succeed({ relativePath, contents, byteLength: contents.length, truncated: false }),
   );
   using _environment = installFakeEnvironment([thread]);
   __setClientSettingsForTests({
@@ -1244,6 +1298,9 @@ it("previews host files inside the Coordinator board without a classic panel", a
   const router = getRouter(createMemoryHistory({ initialEntries: [route] }));
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByTestId("project-coordinator-hub")).toBeVisible();
+  expect(useCoordinatorHubStore.getState().workspaceMode).toBe("coordinator");
+  expect(router.state.location.pathname).toBe(route);
   await page.getByText("Smoke checklist").click();
   await expect.element(page.getByText("Smoke passed")).toBeVisible();
   await expect
@@ -1262,6 +1319,24 @@ it("previews host files inside the Coordinator board without a classic panel", a
       fileLine: 7,
     }),
   );
+  const scroller = () => document.querySelector<HTMLElement>(".file-preview-virtualizer");
+  await vi.waitFor(() => expect(scroller()?.scrollHeight).toBeGreaterThan(3000));
+  const lineSeven = () =>
+    scroller()
+      ?.querySelector("diffs-container")
+      ?.shadowRoot?.querySelector('[data-line="7"][data-file-link-reveal]');
+  await vi.waitFor(() => expect(lineSeven()).toBeTruthy());
+  scroller()!.dispatchEvent(new WheelEvent("wheel"));
+  scroller()!.scrollTop = 2500;
+  await vi.waitFor(() => {
+    expect(scroller()?.scrollTop).toBe(2500);
+    expect(lineSeven()).toBeNull();
+  });
+  await page.getByText("Line seven").click();
+  await vi.waitFor(() => {
+    expect(scroller()?.scrollTop).toBe(0);
+    expect(lineSeven()).toBeTruthy();
+  });
   await expect.element(page.getByTestId("project-coordinator-hub")).toBeInTheDocument();
 });
 
@@ -2161,7 +2236,7 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   expect(focusedKeys).toEqual([]);
 });
 
-it("shows Coordinator unread dot on the project row, clears it on open, and re-lights on new reply while away", async () => {
+it("keeps Coordinator visits in the Hub and leaves classic project rows unmarked", async () => {
   const visitedBefore = DateTime.makeUnsafe("2026-03-17T19:00:00.000Z");
   const completedAt1 = DateTime.makeUnsafe("2026-03-17T19:15:00.000Z");
   const completedAt2 = DateTime.makeUnsafe("2026-03-17T19:20:00.000Z");
@@ -2201,10 +2276,14 @@ it("shows Coordinator unread dot on the project row, clears it on open, and re-l
   const folderDot = () =>
     document.querySelector<HTMLElement>('[data-testid="sidebar-project-folder-status-dot"]');
 
-  // 1. While viewing another thread, the Coordinator's unseen completion lights up the project row dot.
-  await vi.waitFor(() => {
-    expect(folderDot()?.getAttribute("data-status-dot")).toBe("unread");
-  });
+  await expect
+    .element(
+      page
+        .getByTestId("sidebar-project-folder")
+        .getByRole("button", { name: "render", exact: true }),
+    )
+    .toHaveAttribute("aria-expanded", "true");
+  expect(folderDot()).toBeNull();
 
   await page.getByRole("button", { name: /Switch to Coordinator mode/ }).click();
   await expect.element(page.getByTestId("project-coordinator-hub")).toBeVisible();
@@ -2220,7 +2299,7 @@ it("shows Coordinator unread dot on the project row, clears it on open, and re-l
     ).toBe(true);
   });
 
-  // 3. While staying on Coordinator Hub, a new completion immediately marks visited and never flashes unread.
+  // The focused Hub immediately marks a new completion visited.
   await updateFakeThread(lead.id, (current) => ({
     ...current,
     updatedAt: completedAt2,
@@ -2245,13 +2324,12 @@ it("shows Coordinator unread dot on the project row, clears it on open, and re-l
   });
   expect(folderDot()).toBeNull();
 
-  // 4. Leaving Coordinator Hub back to the worker thread keeps the dot cleared (no bounce back).
   await page.getByRole("button", { name: /Switch to classic mode/ }).click();
   await vi.waitFor(() => expect(router.state.location.pathname).toBe(workerPath));
   await expect.element(page.getByTestId("project-coordinator-hub")).not.toBeInTheDocument();
   expect(folderDot()).toBeNull();
 
-  // 5. Receiving another Coordinator completion while away lights up the unread dot again.
+  // New replies stay on the classic thread row.
   await updateFakeThread(lead.id, (current) => ({
     ...current,
     updatedAt: completedAt3,
@@ -2264,9 +2342,7 @@ it("shows Coordinator unread dot on the project row, clears it on open, and re-l
       },
     ],
   }));
-  await vi.waitFor(() => {
-    expect(folderDot()?.getAttribute("data-status-dot")).toBe("unread");
-  });
+  expect(folderDot()).toBeNull();
 });
 
 it("lights Coordinator unread dot while the Hub window is unfocused and clears it once focus returns", async () => {
@@ -2369,7 +2445,7 @@ it("lights Coordinator unread dot while the Hub window is unfocused and clears i
   });
 });
 
-it("suppresses Coordinator unread dot during 1-RTT in full thread view only while focused", async () => {
+it("keeps the classic project unmarked even when the open Coordinator loses focus", async () => {
   const visitedBefore = DateTime.makeUnsafe("2026-03-17T19:00:00.000Z");
   const completedAt1 = DateTime.makeUnsafe("2026-03-17T19:15:00.000Z");
 
@@ -2412,23 +2488,13 @@ it("suppresses Coordinator unread dot during 1-RTT in full thread view only whil
   const folderDot = () =>
     document.querySelector<HTMLElement>('[data-testid="sidebar-project-folder-status-dot"]');
 
-  // Focused full thread view suppresses the 1-RTT unread flash.
   await expect.element(page.getByTestId("sidebar-project-folder")).toBeVisible();
   expect(folderDot()).toBeNull();
-
-  // Losing focus stops suppressing the unread dot while the visit has not landed.
   focused = false;
-  window.dispatchEvent(new Event("blur"));
-  await vi.waitFor(() => {
-    expect(folderDot()?.getAttribute("data-status-dot")).toBe("unread");
+  await act(async () => {
+    window.dispatchEvent(new Event("blur"));
   });
-
-  // Regaining focus suppresses the dot again while viewing the full thread.
-  focused = true;
-  window.dispatchEvent(new Event("focus"));
-  await vi.waitFor(() => {
-    expect(folderDot()).toBeNull();
-  });
+  expect(folderDot()).toBeNull();
 });
 
 it("merges same-account Antigravity instances in the Coordinator usage popover while keeping distinct accounts separate", async () => {

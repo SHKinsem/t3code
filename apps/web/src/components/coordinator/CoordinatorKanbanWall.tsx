@@ -147,6 +147,7 @@ function EmbeddedLibraryFileView(props: {
   readonly environmentId: EnvironmentId;
   readonly filePath: string;
   readonly fileLine?: number | undefined;
+  readonly revealRequestId: number;
   readonly target: CoordinatorFilePreviewTarget;
   readonly onOpenFile: (nextRelativePath: string) => void;
 }) {
@@ -187,7 +188,7 @@ function EmbeddedLibraryFileView(props: {
           openInShortcutEnabled={false}
           relativePath={effectiveRelativePath}
           revealLine={props.fileLine ?? null}
-          revealRequestId={props.fileLine ?? 0}
+          revealRequestId={props.revealRequestId}
           onOpenFile={(nextRelativePath) => {
             setFolderState(null);
             props.onOpenFile(nextRelativePath);
@@ -318,6 +319,7 @@ export interface CoordinatorKanbanWallProps {
   readonly inSheet?: boolean;
   readonly visible?: boolean;
   readonly mode: CoordinatorRightPaneMode;
+  readonly fileRevealRequestId: number;
   readonly scope: CoordinatorBoardScope;
   readonly coordinatorRef: ScopedThreadRef | null;
   readonly cards: ReadonlyArray<CoordinatorWorkerCardModel>;
@@ -1150,6 +1152,7 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
               environmentId={mode.environmentId}
               filePath={mode.filePath}
               fileLine={mode.fileLine}
+              revealRequestId={props.fileRevealRequestId}
               target={activeFileTarget}
               onOpenFile={(nextRelativePath) =>
                 props.onModeChange({

@@ -244,7 +244,7 @@ it("holds an incoming share until the sent draft is reset, and releases it when 
   await expect(failing).rejects.toThrow("disk full");
 });
 
-it("never auto-selects a dedicated instance, including when it is the only option", () => {
+it("prefers ordinary instances but accepts a dedicated instance as the only option", () => {
   const provider = {
     driver: "codex",
     enabled: true,
@@ -257,11 +257,14 @@ it("never auto-selects a dedicated instance, including when it is the only optio
     providers: [lead, { ...provider, instanceId: "codex", displayName: "Codex" }],
     settings: {
       ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        lead: { driver: "codex", enabled: true },
+      },
       defaultModelSelection: { instanceId: "lead", model: "gpt-5" },
     },
   } as unknown as ServerConfig;
   expect(defaultNewThreadModel(config, null)).toMatchObject({ instanceId: "codex" });
   expect(
     defaultNewThreadModel({ ...config, providers: config.providers.slice(0, 1) }, null),
-  ).toBeNull();
+  ).toMatchObject({ instanceId: "lead", model: "gpt-5" });
 });

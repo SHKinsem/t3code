@@ -580,9 +580,13 @@ export function resolveComposerProviderSelection(input: {
   lockedProvider: ProviderDriverKind | null;
   lockedInstanceId: ProviderInstanceId | null | undefined;
 }) {
-  const entries = input.automaticDraft
-    ? input.entries.filter((entry) => !isCoordinatorInstance(entry))
-    : input.entries;
+  const entries =
+    input.automaticDraft &&
+    input.entries.some(
+      (entry) => entry.enabled && entry.isAvailable && !isCoordinatorInstance(entry),
+    )
+      ? input.entries.filter((entry) => !isCoordinatorInstance(entry))
+      : input.entries;
   const requestedInstanceId = input.candidateInstanceIds.find(
     (candidate) => candidate != null && candidate !== NO_PROVIDER_MODEL_SELECTION.instanceId,
   );

@@ -270,7 +270,7 @@ function setup() {
       .mockImplementation(() => visibility as DocumentVisibilityState),
   );
   const routeListeners = new Set<() => void>();
-  const route = { routeId: "", params: {} as Record<string, string> };
+  const route = { routeId: "", params: {} as Record<string, string>, search: {} };
   const router = {
     state: { matches: [route] },
     navigate: state.navigate,
@@ -284,7 +284,8 @@ function setup() {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
-    openCoordinator: (projectKey: string) => {
+    openCoordinator: (projectKey: string, search: Record<string, string> = {}) => {
+      route.search = search;
       route.routeId = "/_chat/coordinator/$projectKey";
       route.params = { projectKey };
       for (const listener of routeListeners) listener();
@@ -340,6 +341,34 @@ it("suppresses the active Coordinator toast but still announces a different envi
   expect(state.navigate).toHaveBeenCalledWith(
     expect.objectContaining({ params: { projectKey: "two:/repo/project" } }),
   );
+});
+
+it("quiets the open worker and Coordinator while still notifying for another environment", async () => {
+  await using app = setup();
+  focused = true;
+  state.inApp = true;
+  const key = "one:/repo/project";
+  useCoordinatorHubStore.getState().setProjectCoordinator(key, {
+    environmentId: EnvironmentId.make("one"),
+    threadId: ThreadId.make("lead"),
+  });
+  const worker = { workerEnv: "one", workerId: "thread" };
+  app.openCoordinator(key, { ...worker, pane: "thread" });
+  state.shells.set("one", shell({}, { id: "lead" }));
+  state.toast.mockReturnValueOnce("remote");
+  app.start();
+  const latestTurn = {
+    turnId: "turn",
+    state: "completed",
+    completedAt: "2026-09-13T07:05:00.000Z",
+  };
+  state.shells.set("one", shell({ latestTurn }, { id: "lead", latestTurn }));
+  state.shells.set("two", shell({ latestTurn }));
+  await vi.waitFor(() => expect(state.toast).toHaveBeenCalledTimes(1));
+  app.openCoordinator(key, { ...worker, workerEnv: "two", pane: "diff" });
+  expect(state.closeToast).not.toHaveBeenCalled();
+  app.openCoordinator(key, { ...worker, workerEnv: "two", pane: "thread" });
+  expect(state.closeToast).toHaveBeenCalledWith("remote");
 });
 
 it("reveals the desktop window and opens a renamed, bound Coordinator", async () => {

@@ -164,6 +164,10 @@ export function getAppModalReturnThreadTarget() {
   return appModalReturnLocations.at(-1)?.threadTarget ?? null;
 }
 
+export function getAppModalReturnThreadHref() {
+  return getAppModalReturnThreadTarget() ? (appModalReturnLocations.at(-1)?.href ?? null) : null;
+}
+
 /** The Coordinator hub Settings or Usage opened over, for views mounted while the modal is open. */
 export function getAppModalReturnCoordinatorProjectKey() {
   return appModalReturnLocations.at(-1)?.coordinatorProjectKey ?? null;

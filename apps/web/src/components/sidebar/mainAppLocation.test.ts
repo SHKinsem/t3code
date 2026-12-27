@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   getAppModalReturnCoordinatorProjectKey,
+  getAppModalReturnThreadHref,
   getAppModalReturnThreadTarget,
   isSidebarUtilityPage,
   resolveCoordinatorRouteProjectKey,
@@ -88,6 +89,7 @@ describe("mainAppLocation", () => {
     try {
       expect(getAppModalReturnCoordinatorProjectKey()).toBe("demo-key");
       expect(getAppModalReturnThreadTarget()).toBeNull();
+      expect(getAppModalReturnThreadHref()).toBeNull();
 
       // Opening Settings or Usage must preserve the Coordinator hub return key.
       mock.emit({
@@ -120,7 +122,7 @@ describe("mainAppLocation", () => {
       mock.emit({
         location: {
           pathname: "/env-1/thread-1",
-          href: "/env-1/thread-1",
+          href: "/env-1/thread-1?panel=files#return",
           state: { __TSR_index: 4, __TSR_key: "thread-1" },
         },
         matches: [
@@ -131,6 +133,15 @@ describe("mainAppLocation", () => {
           },
         ],
       });
+      mock.emit({
+        location: {
+          pathname: "/usage",
+          href: "/usage",
+          state: { __TSR_index: 5, __TSR_key: "usage-2" },
+        },
+        matches: [{ routeId: "/_chat/usage", params: {} }],
+      });
+      expect(getAppModalReturnThreadHref()).toBe("/env-1/thread-1?panel=files#return");
       expect(getAppModalReturnCoordinatorProjectKey()).toBeNull();
       expect(getAppModalReturnThreadTarget()).toEqual({
         kind: "server",
