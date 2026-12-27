@@ -10,6 +10,7 @@ import {
   createThreadFeedCache,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { linkedTopicReview } from "@t3tools/client-runtime/state/thread-subagents";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { msg } from "gt-i18n";
@@ -150,6 +151,7 @@ export function LinkedThreadScreen(props?: { readonly inspector?: LinkedThreadIn
   const failure =
     error === null ? null : linkedThreadFailure(error, { via, label: target.label }, m);
   const projection = view?.thread.projection ?? null;
+  const review = linkedTopicReview(target, view, m, error !== null);
   const [feedCache] = useState(createThreadFeedCache);
   const feed =
     projection === null
@@ -259,6 +261,11 @@ export function LinkedThreadScreen(props?: { readonly inspector?: LinkedThreadIn
           gap: 2,
         }}
       >
+        {review ? (
+          <Text fontSize={12} color={theme.secondary}>
+            {review.summary} · {review.model}
+          </Text>
+        ) : null}
         <Text fontSize={14} fontWeight="bold" color={theme.foreground}>
           {m(msg("Read-only"))}
         </Text>

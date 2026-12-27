@@ -3129,7 +3129,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // Client terminals run with server privileges; apply turn policy and prior user approvals.
         const clientPolicyGrants = makeAcpClientPolicyGrants();
         let latestRuntimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy = input.runtimePolicy;
-        let runtimeCoordinatorReadOnly = input.runtimePolicy.coordinatorReadOnly === true;
+        const runtimeRole = (policy: ProviderAdapter.ProviderAdapterRuntimePolicy) =>
+          policy.independentReview
+            ? "review"
+            : policy.coordinatorReadOnly
+              ? "coordinator"
+              : policy.coordinatorWorker
+                ? "worker"
+                : "regular";
+        let activeRuntimeRole = runtimeRole(input.runtimePolicy);
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
@@ -10160,7 +10168,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           openAgentRequests = new Set();
-          const nextCoordinatorReadOnly = latestRuntimePolicy.coordinatorReadOnly === true;
+          const nextRole = runtimeRole(latestRuntimePolicy);
           runtime = yield* flavor
             .makeRuntime(
               makeRuntimeInput(
@@ -10177,7 +10185,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               Effect.provideService(AgentScope, agentScope),
               Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
             );
-          runtimeCoordinatorReadOnly = nextCoordinatorReadOnly;
+          activeRuntimeRole = nextRole;
         });
 
         const startAcpRuntime = Effect.fnUntraced(function* (
@@ -10245,7 +10253,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const startup = Effect.gen(function* () {
             const mcpContext = yield* readSessionMcpContext(threadId);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
-            const replacementCoordinatorReadOnly = latestRuntimePolicy.coordinatorReadOnly === true;
+            const replacementRole = runtimeRole(latestRuntimePolicy);
             const replacementRuntime = yield* flavor
               .makeRuntime({
                 ...makeRuntimeInput(
@@ -10269,7 +10277,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             yield* wireAcpRuntimeMcpHandlers(replacementRuntime, replacementMcpBridge);
             const started = yield* replacementRuntime.start();
-            return { replacementRuntime, started, replacementCoordinatorReadOnly };
+            return { replacementRuntime, started, replacementRole };
           });
           const replacementExit = yield* Effect.exit(
             (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
@@ -10312,7 +10320,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   runtimeStartedAt = replacementStartedAt;
                   runtimeThreadId = threadId;
                   runtimeMcpBridge = replacementMcpBridge;
-                  runtimeCoordinatorReadOnly = replacementExit.value.replacementCoordinatorReadOnly;
+                  activeRuntimeRole = replacementExit.value.replacementRole;
                   openAgentRequests = replacementAgentRequests;
                   yield* Ref.set(runtimeCallbackGeneration, replacementGeneration);
                   prepareTerminalEnvironment(
@@ -12160,7 +12168,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ) !== true),
           });
           const bridgeAnchor =
-            turnInput.runtimePolicy.coordinatorReadOnly === true && !isNativeSlashCommand
+            turnInput.runtimePolicy.coordinatorReadOnly === true &&
+            !turnInput.runtimePolicy.independentReview &&
+            !isNativeSlashCommand
               ? buildCoordinatorBridgeAnchorNote(turnInput.message.text)
               : undefined;
           const runtimeInstructionsDigest = hashAcpDeliveryText(runtimeInstructions);
@@ -12210,7 +12220,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           nextPolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
         ) {
           latestRuntimePolicy = nextPolicy;
-          if ((nextPolicy.coordinatorReadOnly === true) !== runtimeCoordinatorReadOnly) {
+          if (runtimeRole(nextPolicy) !== activeRuntimeRole) {
             yield* Ref.set(runtimeRestartRequired, true);
             return true;
           }

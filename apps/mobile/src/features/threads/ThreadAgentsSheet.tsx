@@ -1,4 +1,4 @@
-import { AuthFilesystemReadScope } from "@t3tools/contracts";
+import { AuthFilesystemReadScope, topicReviewHead } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentQuery } from "../../state/query";
 import { vcsEnvironment } from "../../state/vcs";
@@ -633,7 +633,7 @@ function AgentRowBody(props: {
   const statusQuery = cwd
     ? vcsEnvironment.status({ environmentId: tree.environmentId, input: { cwd } })
     : null;
-  const head = useEnvironmentQuery(statusQuery).data?.headSha;
+  const head = topicReviewHead(useEnvironmentQuery(statusQuery).data);
   const displaySubagent =
     row.subagent ??
     (row.childShell !== null
@@ -666,7 +666,7 @@ function AgentRowBody(props: {
     displaySubagent,
     target !== null,
     messages,
-    head ?? undefined,
+    head,
   );
 
   return (

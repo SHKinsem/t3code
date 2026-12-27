@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import {
+  AuthFilesystemReadScope,
   EnvironmentId,
   ThreadId,
   ProviderInstanceId,
@@ -13,6 +14,10 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { act, render } from "../../../test/render";
 import { Profiler } from "react";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { environmentSession } from "~/state/session";
+import { environmentThreadDetails } from "~/state/threads";
+import { vcsEnvironment } from "~/state/vcs";
 import { CoordinatorHubContext, CoordinatorWorkersContext } from "./CoordinatorHubContext";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { CoordinatorWorkerCard } from "./CoordinatorWorkerCard";
@@ -139,7 +144,7 @@ it("folds a topic review into the card with one scoped link and its original rep
     prompt: "Review",
     title: "Audit",
     model: "neon",
-    executedModel: "neon",
+    executedModel: "neon-high",
     status: "completed",
     result: null,
     report: { verdict: "pass", p0: 0, p1: 0, notes: "Exact report" },
@@ -147,10 +152,32 @@ it("folds a topic review into the card with one scoped link and its original rep
     completedAt: now,
     updatedAt: now,
   };
-  await using screen = await render(
+  using _session = vi
+    .spyOn(environmentSession, "sessionStateAtom")
+    .mockReturnValue(
+      Atom.make(
+        AsyncResult.success({ authenticated: true, permissions: [AuthFilesystemReadScope] }),
+      ) as never,
+    );
+  using worktree = vi
+    .spyOn(environmentThreadDetails, "worktreePathAtom")
+    .mockReturnValue(Atom.make("/topic"));
+  using status = vi
+    .spyOn(vcsEnvironment, "status")
+    .mockReturnValue(
+      Atom.make(
+        AsyncResult.success({ isRepo: true, headSha: commitSha, hasWorkingTreeChanges: false }),
+      ) as never,
+    );
+  const card = (linked: boolean) => (
     <CoordinatorHubContext value={{ coordinatorRef: null, openWorker }}>
       <CoordinatorWorkerCard
-        card={makeCard({ watchdogAlert: null, topicTasks: [task] })}
+        card={makeCard({
+          watchdogAlert: null,
+          remoteConnectionState: linked ? "linked" : null,
+          isRemote: linked,
+          topicTasks: linked ? [{ ...task, reviewHead: commitSha }] : [task],
+        })}
         providerEntry={undefined}
         selected={false}
         stopping={false}
@@ -162,11 +189,13 @@ it("folds a topic review into the card with one scoped link and its original rep
         onStop={vi.fn()}
         onWakeCheck={vi.fn()}
       />
-    </CoordinatorHubContext>,
+    </CoordinatorHubContext>
   );
+  await using screen = await render(card(true));
   const toggle = screen.getByRole("button", { name: "Subtasks (1)" });
   const link = screen.getByRole("button", { name: "Audit" });
   await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByText(/Review passed · 11111111/)).toBeVisible();
   await expect.element(link).not.toBeInTheDocument();
   await toggle.click();
   await screen.getByText(/Original review/).click();
@@ -180,6 +209,15 @@ it("folds a topic review into the card with one scoped link and its original rep
   expect(onInspectThread).not.toHaveBeenCalled();
   await toggle.click();
   await expect.element(link).not.toBeInTheDocument();
+  expect(worktree).not.toHaveBeenCalled();
+  expect(status).not.toHaveBeenCalled();
+  await screen.rerender(card(false));
+  expect(worktree).toHaveBeenCalledWith(parent);
+  expect(status).toHaveBeenCalledWith({
+    environmentId: parent.environmentId,
+    input: { cwd: "/topic" },
+  });
+  await expect.element(screen.getByText(/Review passed · 11111111/)).toBeVisible();
 });
 
 describe("CoordinatorWorkerCard watchdog alert", () => {

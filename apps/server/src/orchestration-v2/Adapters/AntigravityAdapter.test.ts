@@ -34,6 +34,7 @@ import {
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV,
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
   ANTIGRAVITY_COORDINATOR_RUN_ID_ENV,
+  ANTIGRAVITY_INDEPENDENT_REVIEW_ENV,
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
   COORDINATOR_SESSION_PROMPT,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
@@ -4586,26 +4587,36 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
         const agy = yield* openAgyHarness({
           runtimeMode: "full-access",
           runtimePolicy: { coordinatorReadOnly: true, independentReview },
-          runtime: {
-            onPrompt: (params, _opts, ctrl) =>
-              Effect.gen(function* () {
-                capturedPrompts.push(
-                  params.prompt
-                    .flatMap((block) => (block.type === "text" ? [block.text] : []))
-                    .join("\n"),
-                );
-                yield* ctrl.emitSessionUpdate(u.msg("Understood."));
-                yield* ctrl.emitSessionUpdate(AGY_USAGE);
-                return END_TURN;
-              }),
+          runtime: (_index, input) => {
+            assert.equal(
+              input.processEnvironment?.[ANTIGRAVITY_INDEPENDENT_REVIEW_ENV],
+              independentReview ? "1" : "0",
+            );
+            if (independentReview) assert.equal(input.sessionSystemPromptAppend, "");
+            return {
+              onPrompt: (params, _opts, ctrl) =>
+                Effect.gen(function* () {
+                  capturedPrompts.push(
+                    params.prompt
+                      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                      .join("\n"),
+                  );
+                  yield* ctrl.emitSessionUpdate(u.msg("Understood."));
+                  yield* ctrl.emitSessionUpdate(AGY_USAGE);
+                  return END_TURN;
+                }),
+            };
           },
         });
 
         yield* agy.thread.turn(
-          independentReview ? "Review the commit." : "Coordinate the rollout.",
+          independentReview
+            ? "Delegated task finished. Review the commit."
+            : "Coordinate the rollout.",
         );
         if (independentReview) {
           assert.include(capturedPrompts[0] ?? "", "Review the commit.");
+          assert.notInclude(capturedPrompts[0] ?? "", COORDINATOR_BRIDGE_DIGEST_ANCHOR);
           assert.notInclude(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);
         } else {
           assert.include(capturedPrompts[0] ?? "", COORDINATOR_SESSION_PROMPT);

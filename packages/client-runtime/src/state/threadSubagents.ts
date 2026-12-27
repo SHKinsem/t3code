@@ -13,7 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { copySorted } from "@t3tools/shared/Array";
 
-import { resolveLinkedThreadOpen } from "../linkedThread.ts";
+import { resolveLinkedThreadOpen, type LinkedThreadView } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
 import {
   deriveWorkflowGroups,
@@ -94,15 +94,41 @@ export function topicTasks(
   );
 }
 
+export type TopicTask = Subagent & { readonly reviewHead?: string | null | undefined };
+
+export function linkedTopicTasks(
+  topic: ScopedThreadRef,
+  view: LinkedThreadView | null | undefined,
+  offline = false,
+): TopicTask[] {
+  const head = offline || view?.error ? undefined : view?.reviewHead;
+  return topicTasks(topic, view?.thread.projection ?? null).map((task) =>
+    task.assignment?.review ? { ...task, reviewHead: head } : task,
+  );
+}
+
+export function linkedTopicReview(
+  topic: ScopedThreadRef,
+  view: LinkedThreadView | null | undefined,
+  resolve: M,
+  offline = false,
+) {
+  const task = linkedTopicTasks(topic, view, offline).find((task) => task.assignment?.review);
+  return task ? topicReview(task, undefined, resolve) : null;
+}
+
 export function topicReview(
-  task: Pick<Subagent, "assignment" | "status" | "executedModel" | "report" | "result">,
-  head: string | undefined,
+  task: Pick<
+    TopicTask,
+    "assignment" | "status" | "executedModel" | "report" | "result" | "reviewHead"
+  >,
+  head: string | null | undefined,
   resolve: M,
 ) {
   const binding = task.assignment?.review;
   if (!binding) return null;
   const report = task.report;
-  const state = independentReviewState(task, head);
+  const state = independentReviewState(task, head === undefined ? task.reviewHead : head);
   const label =
     state === "stale"
       ? resolve(msg("Review outdated"))

@@ -3,8 +3,10 @@ import {
   delegationDepth,
   depthDenied,
   guardDelegation,
+  validAssignment,
   independentModels,
   topicDelivery,
+  readTopicHead,
   independentReviewPrompt,
   independentReviewSchema,
   supportsDelegationLock,
@@ -1986,18 +1988,22 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         );
 
+  const reviewHead = (cwd: string | null) =>
+    readTopicHead(cwd).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver));
   const resolveReviewCommit = Effect.fn("OrchestratorMcpService.resolveReviewCommit")(function* (
     cwd: string | null,
   ) {
     if (!cwd)
       return yield* failure("invalid_request", "A topic review requires an isolated worktree.");
-    return (yield* gitDriver
-      .resolveCommit({ cwd, revision: "HEAD" })
-      .pipe(
-        Effect.mapError(() =>
-          failure("invalid_request", "Cannot resolve the commit in the topic worktree."),
-        ),
-      )).commitSha;
+    const head = yield* reviewHead(cwd);
+    if (head === null)
+      return yield* failure(
+        "invalid_request",
+        "Commit or discard all changes in the topic worktree before requesting a review.",
+      );
+    if (!head)
+      return yield* failure("invalid_request", "Cannot resolve the commit in the topic worktree.");
+    return head;
   });
 
   const scanWorkspace = (
@@ -2584,7 +2590,7 @@ const make = Effect.gen(function* () {
     }
     const currentHead = task.assignment?.review
       ? yield* loadCallerRecords(scope.thread.threadId, ["runs"]).pipe(
-          Effect.flatMap(({ thread }) => resolveReviewCommit(thread.worktreePath)),
+          Effect.flatMap(({ thread }) => reviewHead(thread.worktreePath)),
           Effect.orElseSucceed(() => undefined),
         )
       : undefined;
@@ -5347,6 +5353,24 @@ const make = Effect.gen(function* () {
     remoteSend: Effect.fn("OrchestratorMcpService.remoteSend")(
       function* (scope, input, environmentId, forward) {
         const { parent } = yield* loadCaller(scope, []);
+        if (parent && (scope.thread?.subagent || delegationDepth(parent.thread) !== 0)) {
+          if (!isTopicCoordinator(parent.thread)) return yield* depthDenied;
+          const { subagents } = yield* loadThreadRecords(parent.thread.id, ["subagents"], {
+            subagentRemoteChild: { environmentId, threadId: input.threadId },
+          });
+          if (
+            !subagents.some(
+              (task) =>
+                task.origin === "app_owned" &&
+                task.threadId === parent.thread.id &&
+                task.remoteChild?.environmentId === environmentId &&
+                task.remoteChild.threadId === input.threadId &&
+                task.role !== "review" &&
+                validAssignment(parent.thread, scope.environmentId, task.assignment, undefined),
+            )
+          )
+            return yield* depthDenied;
+        }
         const owns = yield* remoteDelegation.checkProject(scope, environmentId, input.threadId, {
           wakeIfUnreachable: true,
         });
@@ -5380,6 +5404,20 @@ const make = Effect.gen(function* () {
       if (parent && parent.thread.projectId !== target.thread.projectId)
         return yield* peerProjectDenied;
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
+      if (
+        parent &&
+        (scope.thread?.subagent || delegationDepth(parent.thread) !== 0) &&
+        (!isTopicCoordinator(parent.thread) ||
+          target.thread.lineage.relationshipToParent !== "subagent" ||
+          target.thread.lineage.parentThreadId !== parent.thread.id ||
+          !validAssignment(
+            parent.thread,
+            scope.environmentId,
+            delegationAssignment(target.thread),
+            undefined,
+          ))
+      )
+        return yield* depthDenied;
       yield* assertSendableThread(target.thread, parent?.thread.id);
       if (delegationAssignment(target.thread)?.review)
         return yield* failure(
@@ -5772,9 +5810,7 @@ const make = Effect.gen(function* () {
               yield* threadManagement
                 .getThreadRecords(input.threadId, ["runs", "subagents"])
                 .pipe(Effect.mapError(threadManagementFailure)),
-              yield* resolveReviewCommit(target.thread.worktreePath).pipe(
-                Effect.orElseSucceed(() => undefined),
-              ),
+              yield* reviewHead(target.thread.worktreePath),
             )
           : undefined;
       return {

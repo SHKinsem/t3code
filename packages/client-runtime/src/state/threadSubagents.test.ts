@@ -12,7 +12,10 @@ import {
 import { mSource } from "gt-i18n";
 import * as DateTime from "effect/DateTime";
 
+import { v2Projection } from "./orchestrationV2TestFixtures.ts";
+import { initialThreadStreamState } from "./threadStream.ts";
 import {
+  linkedTopicReview,
   topicReview,
   topicTasks,
   deriveThreadSubagentsOverview,
@@ -101,9 +104,33 @@ describe("topic tasks", () => {
       original: JSON.stringify(task.report, null, 2),
     });
   });
+  it("uses only live owner evidence for the linked review badge", () => {
+    const view = {
+      thread: {
+        ...initialThreadStreamState,
+        projection: { ...v2Projection, subagents: [{ ...task, executedModel: "neon-high" }] },
+      },
+      reviewHead: commitSha,
+      snapshot: null,
+      error: null,
+      history: { loading: false, failed: false },
+      loadedHistory: null,
+      loadEarlier: () => {},
+    };
+    expect(linkedTopicReview(parent, view, mSource)?.state).toBe("passed");
+    expect(linkedTopicReview(parent, { ...view, reviewHead: null }, mSource)?.state).toBe("stale");
+    expect(linkedTopicReview(parent, { ...view, error: "offline" }, mSource)?.state).toBe(
+      "unknown",
+    );
+    expect(linkedTopicReview(parent, view, mSource, true)?.state).toBe("unknown");
+  });
   it("invalidates on commit changes, fallback, offline reads and blocking findings", () => {
     expect(topicReview(task, "b".repeat(40), mSource)?.state).toBe("stale");
     expect(topicReview(task, undefined, mSource)?.state).toBe("unknown");
+    expect(topicReview(task, null, mSource)?.state).toBe("stale");
+    const linked = { ...task, reviewHead: commitSha, executedModel: "neon-high" };
+    expect(topicReview(linked, undefined, mSource)?.state).toBe("passed");
+    expect(topicReview(linked, null, mSource)?.state).toBe("stale");
     expect(topicReview({ ...task, executedModel: "astra" }, commitSha, mSource)?.state).toBe(
       "unknown",
     );

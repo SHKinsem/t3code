@@ -1,29 +1,33 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { topicReview } from "@t3tools/client-runtime/state/thread-subagents";
+import { topicReview, type TopicTask } from "@t3tools/client-runtime/state/thread-subagents";
 import {
   AuthFilesystemReadScope,
   isOrchestrationV2WorkActive,
-  type OrchestrationV2Subagent,
+  topicReviewHead,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, GitForkIcon } from "lucide-react";
 import { use, useState } from "react";
 import { cn } from "~/lib/utils";
 import { useEnvironmentScope } from "~/state/session";
+import { environmentThreadDetails } from "~/state/threads";
 import { chatGitStatusAtom, NO_CHAT_GIT_STATUS_ATOM, vcsEnvironment } from "~/state/vcs";
 import { textDirection } from "~/textDirection";
 import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 
+const NO_WORKTREE = Atom.make(null);
+
 export function TopicSubagents({
   tasks,
   topic,
-  cwd,
+  cwd: shellCwd,
 }: {
-  readonly tasks: readonly OrchestrationV2Subagent[];
+  readonly tasks: readonly TopicTask[];
   readonly topic: ScopedThreadRef;
   readonly cwd: string | null;
 }) {
@@ -33,8 +37,15 @@ export function TopicSubagents({
   const m = useMessages();
   const latest = tasks.find((task) => task.assignment?.review);
   const canReadFiles = useEnvironmentScope(topic.environmentId, AuthFilesystemReadScope);
+  // Settled children can be absent from the shell list until opened. Their topic
+  // projection is already subscribed. Linked topics always use the owner's evidence.
+  const direct = latest && !("reviewHead" in latest) && canReadFiles;
+  const worktree = useAtomValue(
+    direct && !shellCwd ? environmentThreadDetails.worktreePathAtom(topic) : NO_WORKTREE,
+  );
+  const cwd = shellCwd ?? worktree;
   const status = useAtomValue(
-    latest && cwd && canReadFiles
+    direct && cwd
       ? chatGitStatusAtom(
           vcsEnvironment.status({
             environmentId: topic.environmentId,
@@ -45,7 +56,8 @@ export function TopicSubagents({
   );
   if (!tasks.length) return null;
   const running = tasks.filter((task) => isOrchestrationV2WorkActive(task.status)).length;
-  const review = latest && topicReview(latest, status?.headSha, m);
+  const head = topicReviewHead(status);
+  const review = latest && topicReview(latest, head, m);
   const count = tasks.length;
   return (
     <div className="relative z-10 min-w-0 text-2xs">
@@ -70,7 +82,7 @@ export function TopicSubagents({
               ? scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId)
               : task.childThreadId && scopeThreadRef(topic.environmentId, task.childThreadId);
             const title = task.title || task.prompt;
-            const result = topicReview(task, status?.headSha, m);
+            const result = topicReview(task, head, m);
             return (
               <li key={task.id} className="min-w-0 py-1.5">
                 <div className="flex items-center gap-2">

@@ -1,10 +1,19 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef, OrchestrationV2DelegatedFrom } from "@t3tools/contracts";
 import { createContext, type ContextType, type ReactNode } from "react";
 import { HiddenThreadContext } from "../chat/backgroundThread";
-import type { CoordinatorWorkerCardModel } from "./coordinatorHub.logic";
+import {
+  delegatedThreads,
+  type CoordinatorWorkerCardModel,
+  type DelegatedThread,
+} from "./coordinatorHub.logic";
 
 export const CoordinatorHubContext = createContext<{
   readonly coordinatorRef: ScopedThreadRef | null;
+  readonly activeTopic?: {
+    readonly key: string;
+    readonly children: ReadonlyMap<string, DelegatedThread>;
+  } | null;
   readonly readOnly?: boolean;
   readonly openFile?:
     | ((ref: ScopedThreadRef, path: string, line?: number | null) => void)
@@ -29,6 +38,13 @@ export function isHubCoordinator(
   );
 }
 
+export function hubTopicChildren(
+  hub: ContextType<typeof CoordinatorHubContext>,
+  ref: ScopedThreadRef | null,
+) {
+  return ref && hub?.activeTopic?.key === scopedThreadKey(ref) ? hub.activeTopic.children : null;
+}
+
 export const CoordinatorWorkersContext = createContext<{
   readonly cards: readonly CoordinatorWorkerCardModel[];
   readonly operable: ReadonlySet<string>;
@@ -39,6 +55,7 @@ export function CoordinatorHubScope(props: {
   readonly children: ReactNode;
   readonly background: boolean;
   readonly coordinatorRef: ScopedThreadRef | null;
+  readonly activeTopic?: CoordinatorWorkerCardModel | undefined;
   readonly readOnly?: boolean;
   readonly openFile?:
     | ((ref: ScopedThreadRef, path: string, line?: number | null) => void)
@@ -52,8 +69,16 @@ export function CoordinatorHubScope(props: {
   const environmentId = props.coordinatorRef?.environmentId;
   const threadId = props.coordinatorRef?.threadId;
   const coordinatorRef = environmentId && threadId ? { environmentId, threadId } : null;
+  const topic = props.activeTopic;
   const navigation = {
     coordinatorRef,
+    activeTopic:
+      topic?.threadRef && topic.topicTasks?.length
+        ? {
+            key: scopedThreadKey(topic.threadRef),
+            children: delegatedThreads(topic.threadRef, topic.topicTasks),
+          }
+        : null,
     readOnly: props.readOnly === true,
     openWorker: props.openWorker,
     openFile: props.openFile,

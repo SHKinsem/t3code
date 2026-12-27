@@ -125,6 +125,9 @@ describe("delegation policy", () => {
           .code,
       ).toBe("model_unavailable");
       expect(independentModels(implementer, reviewer)).toBe(true);
+      for (const model of ["carbon", "helium", "hydrogen", "argon", "gemini-4-neon"]) {
+        expect(independentModels(reviewer, { ...implementer, model })).toBe(false);
+      }
       expect(independentModels(implementer, { ...reviewer, model: "codex-mini" })).toBe(false);
       expect(independentModels(implementer, { ...implementer, model: "neon" })).toBe(false);
     }),
@@ -158,7 +161,12 @@ describe("delegation policy", () => {
     const delivery = (...subagents: OrchestrationV2Subagent[]) =>
       topicDelivery(topic, { subagents, runs: [] }, review.commitSha);
     expect(delivery()).toBe("unknown");
-    expect(delivery({ ...task, executedModel: "gemini" })).toBe("unknown");
+    expect(topicDelivery(topic, { runs: [], subagents: [task] }, null)).toBe("stale");
+    expect(topicDelivery(topic, { runs: [], subagents: [task] }, undefined)).toBe("unknown");
+    for (const executedModel of ["gemini", "neon-latest", "neon-high-low", undefined]) {
+      expect(delivery({ ...task, executedModel })).toBe("unknown");
+    }
+    expect(delivery({ ...task, executedModel: "neon-high" })).toBe("passed");
     const findings = { ...task, report: { verdict: "pass", p0: 0, p1: 1 } };
     expect(delivery(task, findings)).toBe("blocked");
     expect(delivery(findings, task)).toBe("passed");

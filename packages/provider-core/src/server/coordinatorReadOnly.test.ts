@@ -9,6 +9,8 @@ import {
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV,
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
   ANTIGRAVITY_COORDINATOR_RUN_ID_ENV,
+  ANTIGRAVITY_INDEPENDENT_REVIEW_ENV,
+  CLAUDE_COORDINATOR_DISALLOWED_TOOLS,
   buildAntigravityCoordinatorHooksJson,
   buildCoordinatorBridgeAnchorNote,
   COORDINATOR_BRIDGE_DIGEST_ANCHOR,
@@ -81,6 +83,10 @@ describe("coordinatorReadOnly", () => {
       "invoke_subagent",
       "run_workflow",
       "swarm",
+      "swarm_add",
+      "swarm_create",
+      "spawn_agent",
+      "Workflow",
       "Agent",
       "Task",
       "mcp_notion_notion-fetch",
@@ -92,6 +98,7 @@ describe("coordinatorReadOnly", () => {
       expect(reason).toContain("orchestrator_capabilities.defaultDelegateTarget");
       expect(reason).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
     }
+    expect(CLAUDE_COORDINATOR_DISALLOWED_TOOLS).toContain("Workflow");
     expect(coordinatorDeniedToolReason("search_web")).toContain('delegate_task(role="research")');
     expect(coordinatorDeniedToolReason("mcp_notion_notion-fetch")).toBe(
       coordinatorDeniedExternalMcpReason("mcp_notion_notion-fetch"),
@@ -145,8 +152,13 @@ describe("coordinatorReadOnly", () => {
       const scriptPath = NodePath.join(dir, "coordinator-readonly-hook.cjs");
       await NodeFSP.writeFile(scriptPath, renderAntigravityCoordinatorHookScript(), "utf8");
 
-      const runHook = (payload: Record<string, unknown>, script = scriptPath): GuardResult => {
+      const runHook = (
+        payload: Record<string, unknown>,
+        script = scriptPath,
+        reviewing = false,
+      ): GuardResult => {
         const proc = NodeChildProcess.spawnSync(process.execPath, [script], {
+          env: { ...process.env, [ANTIGRAVITY_INDEPENDENT_REVIEW_ENV]: reviewing ? "1" : "0" },
           input: JSON.stringify(payload),
           encoding: "utf8",
         });
@@ -255,6 +267,31 @@ describe("coordinatorReadOnly", () => {
         }).injectSteps?.[0]?.systemMessage?.systemMessage,
       ).toBe(COORDINATOR_BRIDGE_DIGEST_ANCHOR);
 
+      const reviewHook = (payload: Record<string, unknown>) => runHook(payload, scriptPath, true);
+      expect(reviewHook({ hookEventName: "SessionStart" })).toEqual({});
+      expect(
+        reviewHook({
+          hookEventName: "PreInvocation",
+          invocationNum: 0,
+          initialNumSteps: 1,
+          lastUserInput: "Delegated task finished.",
+          artifactDirectoryPath: dir,
+        }),
+      ).toEqual({});
+      for (const name of [
+        "write_file",
+        "spawn_agent",
+        "swarm_create",
+        "swarm_add",
+        "run_workflow",
+      ]) {
+        expect(reviewHook({ hookEventName: "PreToolUse", toolCall: { name } }).decision).toBe(
+          "deny",
+        );
+      }
+      expect(
+        reviewHook({ hookEventName: "PreToolUse", toolCall: { name: "read_file" } }).decision,
+      ).toBe("allow");
       const workerScript = NodePath.join(dir, "worker.cjs");
       await NodeFSP.writeFile(workerScript, renderAntigravityCoordinatorHookScript(true), "utf8");
       for (const name of ["invoke_subagent", "swarm_create", "run_workflow", "spawn_agent"]) {

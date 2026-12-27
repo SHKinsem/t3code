@@ -615,6 +615,17 @@ const LinkedProbeToolkit = Toolkit.make(
   Tool.make("t3_thread_launch", linkedProbe),
   Tool.make("create_threads", linkedProbe),
   Tool.make("t3_project_memory_upsert", linkedProbe),
+  Tool.make("t3_coordinator_rollover", linkedProbe),
+  Tool.make("t3_project_library_register", linkedProbe),
+  Tool.make("pull_request_create", linkedProbe),
+  Tool.make("pull_request_merge", linkedProbe),
+  Tool.make("pull_request_update", linkedProbe),
+  Tool.make("pull_request_respond", linkedProbe),
+  Tool.make("pull_request_review", linkedProbe),
+  Tool.make("ci_rerun", linkedProbe),
+  Tool.make("write_pull_request_guides", linkedProbe),
+  Tool.make("t3_thread_send", linkedProbe),
+
   Tool.make("writes_environment", linkedProbe),
 );
 /** Runs here, and tells whether `environmentId` reached the handler. */
@@ -649,6 +660,17 @@ const makeLinkedProbeServer = () => {
       t3_thread_launch: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
       create_threads: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
       t3_project_memory_upsert: McpToolAccess.writes(ranHere),
+      t3_coordinator_rollover: McpToolAccess.writes(ranHere),
+      t3_project_library_register: McpToolAccess.writes(ranHere),
+      pull_request_create: McpToolAccess.writes(ranHere),
+      pull_request_merge: McpToolAccess.writes(ranHere),
+      pull_request_update: McpToolAccess.writes(ranHere),
+      pull_request_respond: McpToolAccess.writes(ranHere),
+      pull_request_review: McpToolAccess.writes(ranHere),
+      ci_rerun: McpToolAccess.writes(ranHere),
+      write_pull_request_guides: McpToolAccess.writes(ranHere),
+      t3_thread_send: McpToolAccess.writes(ranHere),
+
       writes_environment: McpToolAccess.writesEnvironment(ranHere),
     }),
   ).pipe(
@@ -743,7 +765,21 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
             ...fullAccess,
             thread: { ...fullAccess.thread!, subagent: true, topicCoordinator },
           };
-          for (const name of ["create_threads", "t3_thread_launch", "t3_project_memory_upsert"]) {
+          for (const name of [
+            "create_threads",
+            "t3_thread_launch",
+            "t3_project_memory_upsert",
+            "t3_coordinator_rollover",
+            "t3_project_library_register",
+            "pull_request_create",
+            "pull_request_merge",
+            "pull_request_update",
+            "pull_request_respond",
+            "pull_request_review",
+            "ci_rerun",
+            "write_pull_request_guides",
+            ...(topicCoordinator ? [] : ["t3_thread_send"]),
+          ]) {
             for (const environmentId of [here, box]) {
               expect(yield* call(name, scope, { environmentId })).toBe("capability_denied");
             }

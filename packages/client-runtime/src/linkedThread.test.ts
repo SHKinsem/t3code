@@ -31,7 +31,7 @@ import { v2Now, v2Projection } from "./state/orchestrationV2TestFixtures.ts";
 const snapshot = (
   snapshotSequence: number,
   historyCursor: string | null = null,
-): OrchestrationV2ThreadStreamItem => ({
+): Extract<OrchestrationV2ThreadStreamItem, { kind: "snapshot" }> => ({
   kind: "snapshot",
   snapshotSequence,
   projection: v2Projection,
@@ -39,7 +39,10 @@ const snapshot = (
   hasMoreHistory: historyCursor !== null,
 });
 
-const retitled = (sequence: number, title: string): OrchestrationV2ThreadStreamItem => ({
+const retitled = (
+  sequence: number,
+  title: string,
+): Extract<OrchestrationV2ThreadStreamItem, { kind: "event" }> => ({
   kind: "event",
   sequence,
   event: {
@@ -56,10 +59,13 @@ const titleOf = (view: LinkedThreadView) => view.thread.projection?.thread.title
 
 it.effect("keeps what it read while a linked environment is out of reach, and asks it again", () =>
   Effect.gen(function* () {
-    const attempts = [
-      Stream.make(snapshot(1), retitled(2, "Renamed")).pipe(
-        Stream.concat(Stream.fail(failure("unreachable"))),
-      ),
+    const attempts: Array<
+      Stream.Stream<OrchestrationV2ThreadStreamItem, ReturnType<typeof failure>>
+    > = [
+      Stream.make({ ...snapshot(1), reviewHead: "a".repeat(40) }, retitled(2, "Renamed"), {
+        ...retitled(3, "Dirty"),
+        reviewHead: null,
+      }).pipe(Stream.concat(Stream.fail(failure("unreachable")))),
       Stream.make(snapshot(5)).pipe(Stream.concat(Stream.fail(failure("expired")))),
     ];
     let opened = 0;
@@ -73,16 +79,22 @@ it.effect("keeps what it read while a linked environment is out of reach, and as
       Effect.forkChild,
     );
 
-    expect(titleOf(yield* Queue.take(views))).toBe(v2Projection.thread.title);
-    expect(titleOf(yield* Queue.take(views))).toBe("Renamed");
+    const first = yield* Queue.take(views);
+    expect(titleOf(first)).toBe(v2Projection.thread.title);
+    expect(first.reviewHead).toBe("a".repeat(40));
+    const renamed = yield* Queue.take(views);
+    expect(titleOf(renamed)).toBe("Renamed");
+    expect(renamed.reviewHead).toBe(first.reviewHead);
+    expect((yield* Queue.take(views)).reviewHead).toBeNull();
     // Out of reach: the thread stays as read, with the reason beside it.
     const waiting = yield* Queue.take(views);
-    expect([titleOf(waiting), waiting.error]).toEqual(["Renamed", failure("unreachable")]);
+    expect([titleOf(waiting), waiting.error]).toEqual(["Dirty", failure("unreachable")]);
     expect(opened).toBe(1);
 
     yield* TestClock.adjust(LINKED_THREAD_RETRY_MS);
     // It answers again: its snapshot replaces the thread and clears the reason.
     const back = yield* Queue.take(views);
+    expect(back.reviewHead).toBeUndefined();
     expect([titleOf(back), back.error, back.thread.sequence]).toEqual([
       v2Projection.thread.title,
       null,

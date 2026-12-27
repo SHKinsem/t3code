@@ -17030,7 +17030,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                         );
                         appContextSent = withContext !== message;
                         const bridgeAnchor =
-                          turnInput.runtimePolicy.coordinatorReadOnly === true
+                          turnInput.runtimePolicy.coordinatorReadOnly === true &&
+                          !turnInput.runtimePolicy.independentReview
                             ? buildCoordinatorBridgeAnchorNote(turnInput.message.text)
                             : undefined;
                         return appendClaudeCoordinatorBridgeAnchor(withContext, bridgeAnchor);

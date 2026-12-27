@@ -93,7 +93,7 @@ export function resolveSubagentRowPresentation(
   >,
   canOpenRemote = false,
   resolve: MessageResolver = mSource,
-  head?: string,
+  head?: string | null,
 ): SubagentRowPresentation {
   const live = isActiveSubagentStatus(subagent.status);
   const review = topicReview(subagent, head, resolve);

@@ -1,6 +1,7 @@
 import {
   delegationAssignment,
   independentReviewState,
+  topicReviewHead,
   type OrchestrationV2Subagent,
   type OrchestrationV2Run,
   isDelegatedAppThread,
@@ -18,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { reportSchema } from "./delegatedTaskModes.ts";
 
 type Parent = Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "delegatedFrom" | "linkOrigin">;
@@ -76,7 +78,7 @@ export const supportsDelegationLock = (driver: string) =>
 function modelFamily(model: string) {
   const name = model.toLowerCase();
   if (/claude|opus|sonnet|haiku/u.test(name)) return "claude";
-  if (/gemini|neon/u.test(name)) return "gemini";
+  if (/gemini|neon|argon|carbon|helium|hydrogen/u.test(name)) return "gemini";
   if (/gpt|codex|astra|\bo[134]\b/u.test(name)) return "openai";
   return name.split(/[/:.\s_-]/u)[0];
 }
@@ -102,6 +104,24 @@ export function independentReviewSchema() {
   };
 }
 
+export const readTopicHead = Effect.fn("delegationPolicy.readTopicHead")(function* (
+  cwd: string | null,
+) {
+  if (!cwd) return undefined;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  return yield* git
+    .statusDetailsLocal(cwd, {
+      fullStatCheck: true,
+      includeBranchChanges: false,
+      includeDivergence: false,
+      includeNumstat: false,
+    })
+    .pipe(
+      Effect.map(topicReviewHead),
+      Effect.orElseSucceed(() => undefined),
+    );
+});
+
 // Only the newest review of this topic can release its branch. A rolled-back
 // run, model fallback or unavailable checkout must never count as a pass.
 export function topicDelivery(
@@ -110,7 +130,7 @@ export function topicDelivery(
     readonly subagents: readonly OrchestrationV2Subagent[];
     readonly runs: readonly OrchestrationV2Run[];
   },
-  head: string | undefined,
+  head: string | null | undefined,
 ) {
   const rolledBack = new Set(
     records.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
@@ -176,7 +196,16 @@ export function validPeerAssignment(
   parentDepth: 0 | 1 | undefined,
 ) {
   const stamp = origin?.assignment;
-  if (!stamp) return !origin && !!sender && parentDepth === 0;
+  if (!stamp) {
+    if (!origin) return !!sender && (parentDepth === undefined || parentDepth === 0);
+    // The handler authenticates the link. Legacy peers may omit sender metadata.
+    // With no assignment this can only become a leaf, even for a coordinator.
+    return (
+      parentDepth === undefined &&
+      (!sender ||
+        (origin.threadId === sender.threadId && origin.environmentId === sender.environmentId))
+    );
+  }
   return (
     !!origin?.projectId &&
     !!sender &&

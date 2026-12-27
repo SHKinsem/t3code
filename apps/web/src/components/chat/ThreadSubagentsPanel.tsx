@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { textDirection } from "~/textDirection";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   sideThreadComposer,
   sideThreadKindOf,
@@ -79,7 +79,7 @@ import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
-import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
+import { CoordinatorHubContext, hubTopicChildren } from "../coordinator/CoordinatorHubContext";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { useOpenThreadFamily } from "../ThreadRouteView";
 import { Button } from "../ui/button";
@@ -108,6 +108,7 @@ const TRIGGER_CLASS =
   "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
 
 interface PanelCtxValue {
+  readonly headerChildren: ReturnType<typeof hubTopicChildren>;
   readonly threadRef: ScopedThreadRef;
   readonly currentThread: Pick<
     OrchestrationV2ThreadShell,
@@ -373,6 +374,7 @@ function RemoteSubagentRow(props: {
   const { row, subagent } = props;
   const { remoteChild } = subagent;
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
+  const inHeader = ctx.headerChildren?.has(scopedThreadKey(childRef));
   const childShell = useQuietThreadShell(childRef);
   const connected = useEnvironmentConnected(remoteChild.environmentId);
   const titles = useEnvironmentQuery(
@@ -438,19 +440,23 @@ function RemoteSubagentRow(props: {
           ) : null
         }
         updatedAt={!row.active && row.updatedAt ? DateTime.formatIso(row.updatedAt) : null}
-        triggerProps={opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : null}
+        triggerProps={
+          !inHeader && opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : null
+        }
         tooltip={
-          <TooltipPopup side="left">
-            <span className="block font-medium">{title}</span>
-            <span className="block text-muted-foreground">
-              {opener?.mode === "linked"
-                ? gt`Read the thread on ${{ label: remoteChild.label }}`
-                : gt`Open on ${{ label: remoteChild.label }}`}
-            </span>
-          </TooltipPopup>
+          inHeader ? null : (
+            <TooltipPopup side="left">
+              <span className="block font-medium">{title}</span>
+              <span className="block text-muted-foreground">
+                {opener?.mode === "linked"
+                  ? gt`Read the thread on ${{ label: remoteChild.label }}`
+                  : gt`Open on ${{ label: remoteChild.label }}`}
+              </span>
+            </TooltipPopup>
+          )
         }
       />
-      <SubagentReview task={subagent} />
+      {!inHeader && subagent.assignment?.review ? <SubagentReview task={subagent} /> : null}
     </div>
   );
 }
@@ -466,6 +472,11 @@ function SubagentRowItem(props: {
   const { row } = props;
   const { subagent, rawSubagent, childShell, childThreadId, workflowGroup, status, active } = row;
   const depth = props.depthOverride ?? row.depth;
+  const inHeader =
+    childThreadId !== null &&
+    ctx.headerChildren?.has(
+      scopedThreadKey(scopeThreadRef(ctx.threadRef.environmentId, childThreadId)),
+    );
   const workflowExpanded =
     ctx.expandedWorkflows.get(row.key) ?? (workflowGroup !== null && row.subtreeActive);
   const phaseOpen = ctx.openPhases.get(row.key);
@@ -711,7 +722,7 @@ function SubagentRowItem(props: {
           ) : null
         }
         updatedAt={!active && row.updatedAt ? DateTime.formatIso(row.updatedAt) : null}
-        triggerProps={openTrigger(childThreadId)}
+        triggerProps={inHeader ? null : openTrigger(childThreadId)}
         tooltip={
           subagent && providerInstanceId ? (
             <ThreadHoverCardPopup side="left">
@@ -765,7 +776,7 @@ function SubagentRowItem(props: {
           ) : null
         }
         actions={
-          stopTarget !== null || childThreadId !== null ? (
+          stopTarget !== null || (!inHeader && childThreadId !== null) ? (
             <>
               {stopTarget !== null ? (
                 <RowActionButton
@@ -791,7 +802,7 @@ function SubagentRowItem(props: {
                   )}
                 </RowActionButton>
               ) : null}
-              {childThreadId !== null ? (
+              {!inHeader && childThreadId !== null ? (
                 <RowActionButton
                   label={gt`Open in main view`}
                   onClick={() => ctx.openInMain(childThreadId)}
@@ -804,7 +815,7 @@ function SubagentRowItem(props: {
         }
       />
 
-      {subagent?.assignment?.review ? <SubagentReview task={subagent} /> : null}
+      {!inHeader && subagent?.assignment?.review ? <SubagentReview task={subagent} /> : null}
       {workflowGroup !== null && workflowExpanded && providerInstanceId ? (
         <div className="flex flex-col">
           {phases.map((phase) => {
@@ -1007,6 +1018,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           providersByEnvironment,
           openSurfaceIds: new Set(openSurfaces.map((surface) => surface.id)),
           workflowMemberDescendants: overview.workflowMemberDescendants,
+          headerChildren: hubTopicChildren(hub, threadRef),
           stoppingId,
           expandedWorkflows,
           openPhases,

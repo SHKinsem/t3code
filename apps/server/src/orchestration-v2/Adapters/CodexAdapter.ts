@@ -1074,9 +1074,10 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     const turnText = input.codexInput
       .flatMap((entry) => (entry.type === "text" ? [entry.text] : []))
       .join("\n");
-    const bridgeAnchor = isCoordinatorReadOnly
-      ? buildCoordinatorBridgeAnchorNote(turnText)
-      : undefined;
+    const bridgeAnchor =
+      isCoordinatorReadOnly && !input.runtimePolicy.independentReview
+        ? buildCoordinatorBridgeAnchorNote(turnText)
+        : undefined;
     const coordinatorBridgeContext =
       bridgeAnchor === undefined
         ? undefined
@@ -10329,6 +10330,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       }),
                     ),
                   ),
+              ),
+              Effect.tap((response) =>
+                decodeCodexChildModel(response).pipe(
+                  Effect.flatMap(({ thread, model, reasoningEffort, serviceTier }) =>
+                    updateSubagentSelection(thread.id, model, reasoningEffort, serviceTier),
+                  ),
+                  Effect.ignore,
+                ),
               ),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);

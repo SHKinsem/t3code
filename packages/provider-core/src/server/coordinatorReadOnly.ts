@@ -1,6 +1,7 @@
 const BRIDGE_ANCHOR_HEADER = "[Coordinator Bridge Anchor]";
 export const ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME = "coordinator-denials.jsonl";
 export const ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV = "T3_COORDINATOR_DENIAL_LOG";
+export const ANTIGRAVITY_INDEPENDENT_REVIEW_ENV = "T3_ANTIGRAVITY_INDEPENDENT_REVIEW";
 export const ANTIGRAVITY_COORDINATOR_RUN_ID_ENV = "T3_COORDINATOR_RUN_ID";
 
 export interface CoordinatorHookDenialRecord {
@@ -103,9 +104,11 @@ const COORDINATOR_DENIED_TOOL_NAMES_LIST = [
   "terminal",
   "killshell",
   "kill_shell",
+  "spawn_agent",
   "invoke_subagent",
   "define_subagent",
   "manage_subagents",
+  "workflow",
   "run_workflow",
   "swarm",
   "agent",
@@ -119,6 +122,7 @@ const COORDINATOR_DENIED_TOOL_NAMES: ReadonlySet<string> = new Set(
 );
 
 const COORDINATOR_DENIED_TOOL_PREFIXES = [
+  "swarm_",
   "browser_",
   "mcp__claude-in-chrome__",
   "write_",
@@ -176,6 +180,7 @@ export const CLAUDE_COORDINATOR_DISALLOWED_TOOLS: ReadonlyArray<string> = [
   "WebFetch",
   "Agent",
   "Task",
+  "Workflow",
   "TeamCreate",
   "TeamDelete",
 ];
@@ -523,10 +528,13 @@ function handlePayload(payload) {
   if (${worker}) {
     if (eventName !== "PreToolUse") return {};
     const name = String(payload?.toolCall?.name ?? "").toLowerCase();
-    return /^(?:invoke_subagent|define_subagent|manage_subagents|spawn_agent|run_workflow|swarm(?:_.*)?|agent|task|teamcreate|teamdelete)$/.test(name)
+    return /^(?:invoke_subagent|define_subagent|manage_subagents|spawn_agent|workflow|run_workflow|swarm(?:_.*)?|agent|task|teamcreate|teamdelete)$/.test(name)
       ? { decision: "deny", reason: "Native subagents are disabled for delegated threads. L2 cannot start L3." }
       : { decision: "allow" };
   }
+
+  const reviewing = process.env.${ANTIGRAVITY_INDEPENDENT_REVIEW_ENV} === "1";
+  if (reviewing && eventName !== "PreToolUse") return {};
 
   if (eventName === "SessionStart") {
     logDecision(eventName, "", "inject");
@@ -566,7 +574,7 @@ function handlePayload(payload) {
         reason,
       };
     }
-    if (isWorkerReadToolCall(toolCall)) {
+    if (!reviewing && isWorkerReadToolCall(toolCall)) {
       const statePath = resolveBridgeStatePath(payload, conversationId);
       const prev = readBridgeState(statePath);
       if (prev.anchoredThisTurn === true) {

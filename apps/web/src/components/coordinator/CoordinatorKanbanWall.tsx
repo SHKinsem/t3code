@@ -1202,7 +1202,7 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
               }
             />
           ) : null}
-          {activeCard?.topicTasks ? (
+          {activeCard?.topicTasks?.length ? (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
               <TopicSubagents
                 key={scopedThreadKey(mode.workerRef)}

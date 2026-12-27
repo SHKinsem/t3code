@@ -1,3 +1,4 @@
+import type { TopicTask } from "@t3tools/client-runtime/state/thread-subagents";
 import { isCoordinatorInstance as isCoordinatorProviderEntry } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -102,7 +103,7 @@ export interface CoordinatorWorkerWatchdogAlert {
 
 export interface CoordinatorWorkerCardModel {
   readonly id: string;
-  readonly topicTasks?: ReadonlyArray<OrchestrationV2Subagent>;
+  readonly topicTasks?: ReadonlyArray<TopicTask>;
   readonly threadRef: ScopedThreadRef | null;
   readonly title: string;
   readonly column: WorkerKanbanColumn;
@@ -865,7 +866,7 @@ export function deriveProjectWorkerCards(input: {
   readonly coordinatorThread: EnvironmentThreadShell | null;
   readonly coordinatorProjection: ThreadStructure | null;
   readonly descendantSubagents: ReadonlyArray<OrchestrationV2ThreadShell>;
-  readonly topics?: ReadonlyMap<string, readonly OrchestrationV2Subagent[]>;
+  readonly topics?: ReadonlyMap<string, readonly TopicTask[]>;
   readonly projectThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly allThreadShellByKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly linkedPending?: ReadonlyMap<string, PendingThreadRequests>;

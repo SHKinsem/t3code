@@ -1,7 +1,12 @@
 import * as ThreadShortRefs from "../mcp/ThreadShortRefs.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { depthDenied, topicDelivery, validAssignment } from "../mcp/delegationPolicy.ts";
+import {
+  depthDenied,
+  readTopicHead,
+  topicDelivery,
+  validAssignment,
+} from "../mcp/delegationPolicy.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
@@ -18841,9 +18846,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const cwd = childControls.thread.worktreePath;
         const head =
           cwd && Option.isSome(reviewGit)
-            ? yield* reviewGit.value.resolveCommit({ cwd, revision: "HEAD" }).pipe(
-                Effect.map(({ commitSha }) => commitSha),
-                Effect.orElseSucceed(() => undefined),
+            ? yield* readTopicHead(cwd).pipe(
+                Effect.provideService(GitVcsDriver.GitVcsDriver, reviewGit.value),
               )
             : undefined;
         const state = topicDelivery(

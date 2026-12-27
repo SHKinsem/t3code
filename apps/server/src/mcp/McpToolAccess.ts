@@ -620,7 +620,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           return yield* depthDenied;
         if (
           thread?.subagent &&
-          ((name === "delegate_task" && !thread.topicCoordinator) ||
+          (((name === "delegate_task" || name === "t3_thread_send") && !thread.topicCoordinator) ||
             name === "create_threads" ||
             name === "t3_thread_launch" ||
             name === "t3_thread_import" ||
@@ -639,13 +639,20 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (
           thread?.subagent &&
           (name === "t3_project_memory_upsert" ||
+            name === "t3_coordinator_rollover" ||
+            name === "t3_project_library_register" ||
+            name === "write_pull_request_guides" ||
+            name === "ci_rerun" ||
+            name === "pull_request_update" ||
+            name === "pull_request_respond" ||
+            name === "pull_request_review" ||
             name === "pull_request_merge" ||
             name === "pull_request_create")
         )
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
             message:
-              "Project memory, publishing and merging require the project Coordinator and user.",
+              "Project changes and pull request writes require the project Coordinator and user.",
           });
         if (!refs) return yield* invoke(params);
         let expanded = params;

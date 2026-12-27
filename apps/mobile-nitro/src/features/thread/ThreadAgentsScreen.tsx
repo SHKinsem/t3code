@@ -21,6 +21,7 @@ import {
   type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { topicReviewHead } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   OrchestrationProjectShell,
@@ -366,7 +367,9 @@ function AgentRowBody(props: {
     ? vcsEnvironment.status({ environmentId: tree.environmentId, input: { cwd } })
     : null;
   const statusResult = useOptionalAtomValue(statusQuery);
-  const head = statusResult ? AsyncResult.getOrElse(statusResult, () => null)?.headSha : undefined;
+  const head = topicReviewHead(
+    statusResult ? AsyncResult.getOrElse(statusResult, () => null) : null,
+  );
   const displaySubagent =
     row.subagent ??
     (row.childShell !== null
@@ -390,12 +393,7 @@ function AgentRowBody(props: {
       : row.childThreadId !== null
         ? { environmentId, threadId: row.childThreadId }
         : null;
-  const presentation = resolveSubagentRowPresentation(
-    displaySubagent,
-    target !== null,
-    m,
-    head ?? undefined,
-  );
+  const presentation = resolveSubagentRowPresentation(displaySubagent, target !== null, m, head);
 
   return (
     <TreeRow

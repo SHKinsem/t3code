@@ -13,7 +13,11 @@ import {
   derivePendingThreadRequests,
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { topicTasks } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  linkedTopicTasks,
+  topicTasks,
+  type TopicTask,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import { useCreateCoordinator, useCreatingCoordinator } from "./useCreateCoordinator";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -161,6 +165,32 @@ import {
 import { HubCloudEnvironment } from "../settings/ProjectCloudEnvSettings";
 import { CoordinatorRolloverControls } from "./CoordinatorRolloverControls";
 import { useCoordinatorTerminal } from "./useCoordinatorTerminal";
+
+const topicTasksAtom = Atom.family(
+  (
+    sources: readonly {
+      readonly ref: ScopedThreadRef;
+      readonly via: EnvironmentId | null;
+    }[],
+  ) =>
+    Atom.make((get) => {
+      const result = new Map<string, readonly TopicTask[]>();
+      for (const { ref, via } of sources) {
+        const key = scopedThreadKey(ref);
+        if (via === null) {
+          result.set(key, topicTasks(ref, get(environmentThreadDetails.subagentsSourceAtom(ref))));
+        } else {
+          const target = { environmentId: via, input: ref };
+          const live = get(peerLinkEnvironment.threadView(target));
+          const view = AsyncResult.isSuccess(live)
+            ? live.value
+            : get(peerLinkEnvironment.lastThreadView(target));
+          result.set(key, linkedTopicTasks(ref, view, !AsyncResult.isSuccess(live)));
+        }
+      }
+      return result;
+    }).pipe(Atom.withEquality(Equal.equals)),
+);
 
 function ProviderBadgeIcon(props: {
   readonly entry: ProviderInstanceEntry | undefined;
@@ -476,25 +506,20 @@ export function ProjectCoordinatorHubPage(props: {
       topicRefs.set(scopedThreadKey(ref), ref);
     }
   }
-  const topics = useAtomValue(
-    Atom.make((get) => {
-      const result = new Map<string, readonly OrchestrationV2Subagent[]>();
-      if (!targetEnvironmentId) return result;
-      for (const [key, ref] of topicRefs) {
-        if (ownEnvironmentsById.has(ref.environmentId)) {
-          result.set(key, topicTasks(ref, get(environmentThreadDetails.subagentsSourceAtom(ref))));
-        } else if (linkedEnvironmentLabels.has(ref.environmentId)) {
-          const target = { environmentId: targetEnvironmentId, input: ref };
-          const live = get(peerLinkEnvironment.threadView(target));
-          const view = AsyncResult.isSuccess(live)
-            ? live.value
-            : get(peerLinkEnvironment.lastThreadView(target));
-          result.set(key, topicTasks(ref, view?.thread.projection ?? null));
-        }
-      }
-      return result;
-    }).pipe(Atom.withEquality(Equal.equals)),
-  );
+  const topicSources = [...topicRefs.keys()].sort().flatMap((key) => {
+    const ref = topicRefs.get(key)!;
+    if (!targetEnvironmentId) return [];
+    const mode = resolveLinkedThreadOpen({
+      environmentId: ref.environmentId,
+      viaEnvironmentId: targetEnvironmentId,
+      own: ownEnvironmentsById.get(ref.environmentId),
+      linked: linkedEnvironmentLabels.has(ref.environmentId),
+    });
+    return mode === "unavailable"
+      ? []
+      : [{ ref, via: mode === "direct" ? null : targetEnvironmentId }];
+  });
+  const topics = useAtomValue(topicTasksAtom(topicSources));
   const linkedTargets = new Map<string, ScopedThreadRef>();
   const nestedTargets = new Map<string, OrchestrationV2Subagent>();
   for (const tasks of topics.values()) {
@@ -1074,6 +1099,7 @@ export function ProjectCoordinatorHubPage(props: {
       openFile={openFile}
       background={background}
       coordinatorRef={coordinatorRef}
+      activeTopic={workerKey ? visibleCards.find((card) => card.id === workerKey) : undefined}
       readOnly={activeCoordinatorIsHardReadOnly}
       workers={{ cards: allProjectCards, operable: operableEnvironmentIds, stop: stopWorker }}
     >

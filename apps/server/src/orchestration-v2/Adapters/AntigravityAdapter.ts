@@ -24,6 +24,7 @@ import {
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV,
   ANTIGRAVITY_COORDINATOR_DENIAL_LOG_FILENAME,
   ANTIGRAVITY_COORDINATOR_RUN_ID_ENV,
+  ANTIGRAVITY_INDEPENDENT_REVIEW_ENV,
   COORDINATOR_SESSION_PROMPT,
   type CoordinatorHookDenialRecord,
   parseCoordinatorHookDenialLine,
@@ -267,14 +268,20 @@ export function makeAntigravityAcpAdapterFlavor(
               `coordinator-denials-${coordinatorRunId}.jsonl`,
             )
           : undefined;
-      const runtimeProcessEnvironment =
-        coordinatorDenialLogFile !== undefined && coordinatorRunId !== undefined
-          ? {
-              ...input.processEnvironment,
-              [ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV]: coordinatorDenialLogFile,
-              [ANTIGRAVITY_COORDINATOR_RUN_ID_ENV]: coordinatorRunId,
-            }
-          : input.processEnvironment;
+      const runtimeProcessEnvironment = coordinatorReadOnly
+        ? {
+            ...input.processEnvironment,
+            [ANTIGRAVITY_INDEPENDENT_REVIEW_ENV]: input.runtimePolicy?.independentReview
+              ? "1"
+              : "0",
+            ...(coordinatorDenialLogFile !== undefined && coordinatorRunId !== undefined
+              ? {
+                  [ANTIGRAVITY_COORDINATOR_DENIAL_LOG_ENV]: coordinatorDenialLogFile,
+                  [ANTIGRAVITY_COORDINATOR_RUN_ID_ENV]: coordinatorRunId,
+                }
+              : {}),
+          }
+        : input.processEnvironment;
       let excludesT3CodeMcp = options.profileMcpNames?.includes("t3-code") === true;
       const recordSessionProfileDirectory = (sessionId: string) => {
         if (effectiveProfileDirectory !== undefined) {

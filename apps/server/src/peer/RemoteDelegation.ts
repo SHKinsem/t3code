@@ -977,6 +977,7 @@ const make = Effect.gen(function* () {
       const parentThreadId = scope.thread.threadId;
       const parent = yield* threads
         .getThreadRecords(parentThreadId, ["runs", "subagents"], {
+          subagentRemoteChild: { environmentId, threadId: sent.threadId },
           runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
           includeLatestExecutedRun: true,
         })
@@ -1034,6 +1035,7 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task: request.message,
+          ...(existing.assignment ? { assignment: existing.assignment } : {}),
           icon: existing.icon,
           role: existing.role,
           ...(existing.title === null ? {} : { title: existing.title }),
@@ -1940,7 +1942,7 @@ const make = Effect.gen(function* () {
           deliveryBlocked ? "failed" : terminalStatus(status),
           deliveryBlocked
             ? "[Topic delivery blocked: a passing independent review of the current commit is required.]\n" +
-                reply.text
+                (reply.text ?? noReply)
             : remote.hasOutputSchema &&
                 waited.output === undefined &&
                 owner?.report === undefined &&
