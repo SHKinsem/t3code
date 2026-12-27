@@ -728,10 +728,11 @@ function startsAssignmentAt(
  */
 function peekChainedAssignment(
   text: string,
-  rawKey: string,
-  afterOp: number,
-  opKind: "=" | ":",
+  { afterOp, kind: opKind }: KeyValueSeparator,
   effectiveSensitivity: SensitiveFieldKeyKind,
+  isEnvCredential: boolean,
+  hasBarePrefix: boolean,
+  openQuotes: ReadonlySet<number>,
 ): {
   readonly keyStart: number;
   readonly possiblePaddingEnd?: number;
@@ -786,15 +787,15 @@ function peekChainedAssignment(
   if (rhsIsQuoted) {
     const quoted = parseQuotedValueAt(text, rhsStart);
     if (quoted === null) return null;
-    // JSON separators end at another delimiter. A real quoted secret can begin
-    // with whitespace and punctuation too, e.g. " ,value".
+    // A separator can include the next unquoted key (`" , user: "alice"`).
+    // Check the enclosing string so a real quoted secret like " ,value=" still matches.
     if (!hasSpaceBeforeSecondEq && !hasSpaceAfterSecondEq) {
       if (isRhsTerminatorChar(text.charCodeAt(quoted.contentStart))) return null;
       const trimmed = text.slice(quoted.contentStart, quoted.contentEnd).trim();
       if (
         trimmed.length > 0 &&
         isRhsTerminatorChar(trimmed.charCodeAt(0)) &&
-        isBoundaryChar(trimmed.charCodeAt(trimmed.length - 1))
+        (openQuotes.has(rhsChar) || isBoundaryChar(trimmed.charCodeAt(trimmed.length - 1)))
       ) {
         return null;
       }
@@ -818,24 +819,29 @@ function peekChainedAssignment(
     effectiveSensitivity !== "none" &&
     !hasSpaceBeforeSecondEq &&
     hasSpaceAfterSecondEq &&
-    nextKey.rawKey.length >= 3 &&
-    isPlainBase64Candidate(nextKey.rawKey)
+    (hasBarePrefix || isEnvCredential || nextKey.rawKey.length >= 3)
   ) {
-    if (opKind === "=" && !hasSpaceAfterFirstOp) {
-      if (startsAssignmentAt(text, rhsStart, false, rhsCrossedNewline)) return null;
-      if (
-        effectiveSensitivity === "explicit_credential" &&
-        (isUpperEnvKey(rawKey) || rawKey.includes("-"))
-      ) {
-        if (!rhsIsQuoted || !isUpperEnvKey(nextKey.rawKey)) return null;
+    const plain = isPlainBase64Candidate(nextKey.rawKey);
+    if (
+      (hasBarePrefix || (isEnvCredential && plain)) &&
+      startsAssignmentAt(text, rhsStart, false, true)
+    ) {
+      return null;
+    }
+    if (plain) {
+      if (hasBarePrefix || isEnvCredential) {
+        if (!rhsIsQuoted) return null;
+        if (nextKey.rawKey.length >= 3 && !isUpperEnvKey(nextKey.rawKey)) return null;
         // An uppercase padded value followed by a quoted command can also look like a
         // chained assignment. Protect both values when the padding fits a Base64 quartet.
         if ((nextKey.rawKey.length + 1) % 4 === 0) {
           return { keyStart, possiblePaddingEnd: afterNextEq };
         }
+      } else if (opKind === "=" && !hasSpaceAfterFirstOp) {
+        if (startsAssignmentAt(text, rhsStart, false, rhsCrossedNewline)) return null;
+      } else if (startsAssignmentAt(text, rhsStart, true, opKind === ":")) {
+        return null;
       }
-    } else if (startsAssignmentAt(text, rhsStart, true, opKind === ":")) {
-      return null;
     }
   }
 
@@ -935,6 +941,8 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
   let i = 0;
   let chainSensitivity: SensitiveFieldKeyKind = "none";
   let barePrefixStart: number | undefined;
+  // Track delimiters independently so shell quotes inside a log string cannot hide its end.
+  const openQuotes = new Set<number>();
 
   while (i < len) {
     const code = text.charCodeAt(i);
@@ -945,6 +953,7 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     }
 
     if (isBoundaryChar(code) || code === 61 /* = */ || code === 58 /* : */) {
+      if (isVerticalWhitespace(code)) openQuotes.clear();
       chainSensitivity = "none";
       i += 1;
       continue;
@@ -961,11 +970,7 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     let sep: KeyValueSeparator | null = null;
 
     // 1. Potential quoted key: "...", '...', or \"...\"
-    if (
-      code === 34 /* " */ ||
-      code === 39 /* ' */ ||
-      (code === 92 /* \ */ && i + 1 < len && text.charCodeAt(i + 1) === 34) /* " */
-    ) {
+    if (isQuoteValueStartAt(text, i)) {
       const openingLen = code === 92 ? 2 : 1;
       const parsedKey = parseQuotedKeyAt(text, i);
       if (parsedKey !== null) {
@@ -981,6 +986,7 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
       }
       if (sep === null) {
         // Step inside the quote so embedded assignments like `{"log": "auth.token=secret"}` match.
+        if (!openQuotes.delete(code)) openQuotes.add(code);
         chainSensitivity = "none";
         i += openingLen;
         continue;
@@ -1021,20 +1027,32 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
     // 3. Key-value pair matched (`rawKey`, `sep`).
     const keySensitivity = classifySensitiveFieldKey(rawKey!);
     const effectiveSensitivity = maxSensitiveFieldKeyKind(chainSensitivity, keySensitivity);
+    const isEnvCredential =
+      effectiveSensitivity === "explicit_credential" &&
+      sep.kind === "=" &&
+      !isAnyWhitespace(text.charCodeAt(sep.afterOp)) &&
+      (isUpperEnvKey(rawKey!) || rawKey!.includes("-"));
 
     // Chained assignment: inherit max sensitivity and advance straight to the next LHS key.
-    const chain = peekChainedAssignment(text, rawKey!, sep.afterOp, sep.kind, effectiveSensitivity);
+    const chain = peekChainedAssignment(
+      text,
+      sep,
+      effectiveSensitivity,
+      isEnvCredential,
+      barePrefixStart !== undefined,
+      openQuotes,
+    );
     if (chain !== null) {
+      if (chain.possiblePaddingEnd !== undefined) {
+        ranges.push({ start: barePrefixStart ?? chain.keyStart, end: chain.possiblePaddingEnd });
+        if (stopAtFirst) return ranges;
+      }
       // A bare credential such as v1=abc or a=b=c must be checked as a whole.
       // Defer the decision until we know the chain doesn't end in a quoted assignment.
       if (chain.compactKeyLength === undefined) {
         barePrefixStart = undefined;
       } else if (effectiveSensitivity !== "none" && chain.compactKeyLength < 3) {
         barePrefixStart ??= chain.keyStart;
-      }
-      if (chain.possiblePaddingEnd !== undefined) {
-        ranges.push({ start: chain.keyStart, end: chain.possiblePaddingEnd });
-        if (stopAtFirst) return ranges;
       }
       chainSensitivity = effectiveSensitivity;
       i = chain.keyStart;
@@ -1107,7 +1125,10 @@ function scanSensitiveFieldRanges(text: string, stopAtFirst: boolean): Array<Tex
 
     const bareStart = prefixStart ?? valueStart;
     const rawValue = text.slice(bareStart, bareEnd);
-    if (isSensitiveUnquotedValue(rawValue, effectiveSensitivity === "ambiguous_token")) {
+    if (
+      (isEnvCredential && rawValue.endsWith("=")) ||
+      isSensitiveUnquotedValue(rawValue, effectiveSensitivity === "ambiguous_token")
+    ) {
       ranges.push({ start: bareStart, end: bareEnd });
       if (stopAtFirst) return ranges;
     }
