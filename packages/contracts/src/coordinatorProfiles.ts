@@ -6,7 +6,7 @@ import type { ServerSettings } from "./settings.ts";
 export const COORDINATOR_PROFILE_IDS = ["economy", "balanced", "turbo"] as const;
 export type CoordinatorBuiltinId = (typeof COORDINATOR_PROFILE_IDS)[number];
 const followUpGuidance =
-  "续发默认省略 model 和 options，保留热缓存。仅当原上下文不可或缺、任务范围或难度显著变化且不便另开线程时才原地切换。达到 12 万 tokens 后优先原配收尾或摘要交接。";
+  "续发默认省略 model 和 options，保留热缓存。仅当原上下文不可或缺、任务范围或难度显著变化且不便另开线程时才原地切换。达到 12 万 tokens 后优先保持原配置收尾或摘要交接。";
 export const DEFAULT_COORDINATOR_PROMPTS = {
   economy:
     "首次派单按风险选择模型和思考档位，常规任务用低档。优先复用已有结论，集中派单并保留必要验证。" +

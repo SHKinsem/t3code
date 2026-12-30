@@ -1,8 +1,16 @@
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
 import { getQuestionAnswerText } from "@t3tools/shared/questionAnswers";
 
-import { getQuestionAnswerHistory } from "./userInput.js";
+import { getQuestionAnswerHistory, isQuestionHistoryItem } from "./userInput.js";
 
 // agy's ask_question submits 1-based option values that differ from the labels shown.
 const numberedQuestion = {
@@ -71,5 +79,33 @@ describe("answers with attached files", () => {
     const typed = 'Attached image "screen.png": "/tmp/original.png"';
     expect(text(typed, [img])).toBe(typed);
     expect(text(`My note\n${imgLine}`, [img])).toBe(`My note\n${imgLine}`);
+  });
+});
+
+describe("isQuestionHistoryItem", () => {
+  const timestamp = DateTime.makeUnsafe("2026-10-19T00:00:00.000Z");
+  const baseItem: OrchestrationV2TurnItem = {
+    id: TurnItemId.make("item-1"),
+    threadId: ThreadId.make("thread-1"),
+    runId: RunId.make("run-1"),
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    title: null,
+    startedAt: timestamp,
+    completedAt: timestamp,
+    updatedAt: timestamp,
+    type: "user_input_request",
+    requestId: RuntimeRequestId.make("req-1"),
+    questions: [numberedQuestion],
+    status: "cancelled",
+  };
+
+  it("excludes cancelled user input requests with no questions", () => {
+    expect(isQuestionHistoryItem({ ...baseItem, questions: [] })).toBe(false);
+    expect(isQuestionHistoryItem(baseItem)).toBe(true);
   });
 });

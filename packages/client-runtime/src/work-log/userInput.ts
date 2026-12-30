@@ -50,7 +50,8 @@ export function isQuestionHistoryItem(
 ): item is QuestionHistoryItem {
   return (
     item?.type === "user_input_request" &&
-    (item.questionAnswer !== undefined || item.status === "cancelled")
+    (item.questionAnswer !== undefined ||
+      (item.status === "cancelled" && item.questions.length > 0))
   );
 }
 
