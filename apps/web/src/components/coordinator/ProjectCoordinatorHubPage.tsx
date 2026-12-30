@@ -1,12 +1,35 @@
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  type OrchestrationV2DelegatedFrom,
+  type OrchestrationV2Subagent,
+  isTopicCoordinator,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProjectLibraryItem } from "@t3tools/contracts/projectContext";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   bindAndOpenCoordinatorHub,
   workspaceDestinationFromState,
   openWorkspaceWorker,
+  clearCoordinatorDrillInHistoryState,
+  coordinatorDrillInFallbackMode,
+  coordinatorFileBaseName,
+  coordinatorRightPaneModeKey,
+  hasCoordinatorDrillIn,
+  isCoordinatorDrillInMode,
+  isSameCoordinatorRightPaneMode,
+  nextCoordinatorRightPaneHistoryState,
+  parseCoordinatorRightPaneMode,
+  serializeCoordinatorRightPaneMode,
+  shouldPushCoordinatorRightPaneMode,
+  validateCoordinatorHubSearch,
 } from "./coordinatorNavigation";
 import { CoordinatorHubScope } from "./CoordinatorHubContext";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Equal from "effect/Equal";
 import {
   linkedPendingRequests,
@@ -27,18 +50,6 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  DEFAULT_SERVER_SETTINGS,
-  type EnvironmentId,
-  type OrchestrationV2DelegatedFrom,
-  type OrchestrationV2Subagent,
-  isTopicCoordinator,
-  type ProjectLibraryItem,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
 import { Link, useLocation, useMatches, useNavigate, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
@@ -148,20 +159,6 @@ import {
   useCoordinatorHubStore,
 } from "./coordinatorHubStore";
 import { CoordinatorKanbanWall, type CoordinatorRightPaneMode } from "./CoordinatorKanbanWall";
-import {
-  clearCoordinatorDrillInHistoryState,
-  coordinatorDrillInFallbackMode,
-  coordinatorFileBaseName,
-  coordinatorRightPaneModeKey,
-  hasCoordinatorDrillIn,
-  isCoordinatorDrillInMode,
-  isSameCoordinatorRightPaneMode,
-  nextCoordinatorRightPaneHistoryState,
-  parseCoordinatorRightPaneMode,
-  serializeCoordinatorRightPaneMode,
-  shouldPushCoordinatorRightPaneMode,
-  validateCoordinatorHubSearch,
-} from "./coordinatorNavigation";
 import { HubCloudEnvironment } from "../settings/ProjectCloudEnvSettings";
 import { CoordinatorRolloverControls } from "./CoordinatorRolloverControls";
 import { useCoordinatorTerminal } from "./useCoordinatorTerminal";

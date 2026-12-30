@@ -1,25 +1,23 @@
-import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   SourceControlProviderKind,
-  type ServerProvider,
   type SourceControlDiscoveryResult,
   type SourceControlRepositoryListResult,
   type SourceControlRepositorySearchResult,
   type SourceControlRepositorySummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sourceControl";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { act, render, stubGlobal } from "../../test/render";
-import { CommandPalette } from "./CommandPalette";
+import { CommandPalette } from "./CommandPaletteHost";
 import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId } from "../composerDraftStore";

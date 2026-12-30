@@ -1,3 +1,10 @@
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  COORDINATOR_PROFILE_NAME_LIMIT,
+  COORDINATOR_PROMPT_LIMIT,
+} from "@t3tools/contracts/coordinatorProfiles";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { environmentPresentations } from "../../state/environments.ts";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -9,14 +16,6 @@ import {
   type ProfileDraft,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthSettingsWriteScope,
-  COORDINATOR_PROFILE_NAME_LIMIT,
-  COORDINATOR_PROMPT_LIMIT,
-  isManagedSettingPath,
-  type EnvironmentId,
-  type ProjectId,
-} from "@t3tools/contracts";
 import { Fragment, useState } from "react";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";

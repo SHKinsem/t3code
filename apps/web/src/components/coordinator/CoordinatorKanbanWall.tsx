@@ -1,16 +1,11 @@
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2DelegatedFrom } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectContextSnapshot, ProjectLibraryItem } from "@t3tools/contracts/projectContext";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { deriveWorkspaceMutationId } from "@t3tools/client-runtime/state/threads";
-import type {
-  EnvironmentId,
-  OrchestrationV2DelegatedFrom,
-  ProjectContextSnapshot,
-  ProjectId,
-  ProjectLibraryItem,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -34,7 +29,7 @@ import { lazy, Suspense, useState } from "react";
 import { ComposerHandleContext } from "~/composerHandleContext";
 import { useDiffPanelStore, type ToolCallDiffTarget } from "~/diffPanelStore";
 import { FileMetadataThreadProvider } from "~/hooks/FileMetadataThreadProvider";
-import { useWorkspaceRevision } from "~/hooks/useWorkspaceRevision";
+import { useWorkspaceVisit, workspaceRevisionOf } from "~/hooks/useWorkspaceRevision";
 import type { SideChatParentPanel } from "~/lib/sideChatPane";
 import { cn } from "~/lib/utils";
 import { linkedThreadSurface } from "~/linkedThreadSurface";
@@ -124,11 +119,14 @@ function EmbeddedWorkerDiffView(props: {
         checkpoints.at(-1)?.completedAt ?? null,
       )
     : null;
-  const revision = useWorkspaceRevision({
-    threadKey: scopedThreadKey(props.threadRef),
-    unloaded: projection === null,
+  const revision = workspaceRevisionOf(
+    useWorkspaceVisit({
+      threadKey: scopedThreadKey(props.threadRef),
+      unloaded: projection === null,
+      detailRef: props.threadRef,
+    }),
     mutationId,
-  });
+  );
 
   return (
     <Suspense fallback={null}>

@@ -6,15 +6,19 @@ import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { checkMigrationHistory, migrationManifest, runMigrations } from "./Migrations.ts";
-import ProjectInstructions from "./Migrations/179_ProjectInstructions.ts";
-import ProjectMemories from "./Migrations/180_ProjectMemories.ts";
-import ProjectLibrary from "./Migrations/181_ProjectLibrary.ts";
-import CoordinatorRollover from "./Migrations/182_CoordinatorRollover.ts";
-import ProjectContextDeliveries from "./Migrations/183_ProjectContextDeliveries.ts";
-import WorktreeRepositories from "./Migrations/184_WorktreeRepositories.ts";
-import ProjectionThreadsWatchdogIndex from "./Migrations/185_ProjectionThreadsWatchdogIndex.ts";
-import ProgressiveContextInjection from "./Migrations/186_ProgressiveContextInjection.ts";
-import ProjectMemoryLifecycleAndHygiene from "./Migrations/187_ProjectMemoryLifecycleAndHygiene.ts";
+import ProjectInstructions from "./Migrations/192_ProjectInstructions.ts";
+import ProjectMemories from "./Migrations/193_ProjectMemories.ts";
+import ProjectLibrary from "./Migrations/194_ProjectLibrary.ts";
+import CoordinatorRollover from "./Migrations/195_CoordinatorRollover.ts";
+import ProjectContextDeliveries from "./Migrations/196_ProjectContextDeliveries.ts";
+import WorktreeRepositories from "./Migrations/197_WorktreeRepositories.ts";
+import ProjectionThreadsWatchdogIndex from "./Migrations/198_ProjectionThreadsWatchdogIndex.ts";
+import ProgressiveContextInjection from "./Migrations/199_ProgressiveContextInjection.ts";
+import ProjectMemoryLifecycleAndHygiene from "./Migrations/200_ProjectMemoryLifecycleAndHygiene.ts";
+import ThreadShortRefs from "./Migrations/201_ThreadShortRefs.ts";
+import ThreadShortEnvironment from "./Migrations/202_ThreadShortEnvironment.ts";
+import PeerHandoffs from "./Migrations/203_PeerHandoffs.ts";
+import ProjectHistorySearch from "./Migrations/204_ProjectHistorySearch.ts";
 
 const readHistory = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -122,8 +126,138 @@ const seedLegacyModV0118Database = Effect.gen(function* () {
   `;
 });
 
-describe("legacy Mod migration reconciliation (136..141 & 165..173 -> 179..187)", () => {
-  it.effect("migrates a blank database from scratch through upstream 178 and Mod 187", () =>
+const modSchema = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql`SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`;
+});
+
+const modRows = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* Effect.forEach(
+    [
+      "project_instructions",
+      "project_memories",
+      "project_memory_audit_state",
+      "project_library_items",
+      "coordinator_rolling_summaries",
+      "coordinator_rollover_seeds",
+      "project_context_deliveries",
+      "worktree_repositories",
+      "thread_short_refs",
+      "peer_channels",
+      "peer_rounds",
+      "peer_activity",
+      "peer_subscriptions",
+      "peer_inbox",
+      "peer_reads",
+      "project_history_messages",
+    ],
+    (table) => sql`SELECT * FROM ${sql(table)}`,
+  );
+});
+
+const seedModV0126 = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* runMigrations({ toMigrationInclusive: 178 });
+  yield* Migrator.make({})({
+    loader: Migrator.fromRecord({
+      "179_ProjectInstructions": ProjectInstructions,
+      "180_ProjectMemories": ProjectMemories,
+      "181_ProjectLibrary": ProjectLibrary,
+      "182_CoordinatorRollover": CoordinatorRollover,
+      "183_ProjectContextDeliveries": ProjectContextDeliveries,
+      "184_WorktreeRepositories": WorktreeRepositories,
+      "185_ProjectionThreadsWatchdogIndex": ProjectionThreadsWatchdogIndex,
+      "186_ProgressiveContextInjection": ProgressiveContextInjection,
+      "187_ProjectMemoryLifecycleAndHygiene": ProjectMemoryLifecycleAndHygiene,
+      "188_ThreadShortRefs": ThreadShortRefs,
+      "189_ThreadShortEnvironment": ThreadShortEnvironment,
+      "190_PeerHandoffs": PeerHandoffs,
+      "191_ProjectHistorySearch": ProjectHistorySearch,
+    }),
+  });
+  yield* seedLegacyModRows;
+  yield* sql`UPDATE project_memories SET pinned = 1, hit_count = 17`;
+  yield* sql`INSERT INTO project_memory_audit_state VALUES ('proj-1', '2026-12-29')`;
+  yield* sql`INSERT INTO thread_short_refs VALUES ('proj-1', 'cloud', 'worker', 'a1b2')`;
+  yield* sql`INSERT INTO peer_channels VALUES ('channel', 'proj-1', 'worker', 'other', 'cloud', 2, 'open', 'coord', 'home', 'summary')`;
+  yield* sql`INSERT INTO peer_rounds VALUES ('request', 'channel', 'worker', 'other', 'run', 'warning', 'excerpt', 1)`;
+  yield* sql`INSERT INTO peer_subscriptions VALUES ('coord', 'cloud', 'worker', 7)`;
+  // A historical remote task whose subscription was removed must stay unsubscribed.
+  yield* sql`INSERT INTO orchestration_v2_projection_subagents
+    (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+    VALUES ('past', 'coord', 'node', 'codex', 'app_owned', 'completed', '2026-12-01',
+      '{"remoteChild":{"environmentId":"cloud","threadId":"removed"}}')`;
+  yield* sql`INSERT INTO peer_inbox VALUES (1, 'proj-1', 'worker', 'message', 'body')`;
+  yield* sql`INSERT INTO peer_reads VALUES ('coord', 'worker', 'message')`;
+  yield* sql`INSERT INTO orchestration_v2_projection_threads
+    (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, archived_at, payload_json)
+    VALUES ('worker', 'proj-1', 'Archived', 'codex', 'full-access', 'default', '2026-12-01', '2026-12-02', '2026-12-03', '{}')`;
+  yield* sql`INSERT INTO orchestration_v2_projection_messages
+    (message_id, thread_id, role, streaming, created_at, updated_at, payload_json, cjk_bigrams)
+    VALUES ('message', 'worker', 'user', 0, '2026-12-01', '2026-12-01', '{"createdBy":"user","text":"retained 归档"}', '归档')`;
+});
+
+describe("legacy Mod migration reconciliation", () => {
+  it.effect(
+    "upgrades Mod v0.1.26 (179..191), preserving every Mod table and both history indexes",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const fresh = yield* runMigrations().pipe(
+          Effect.andThen(modSchema),
+          Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+        );
+        yield* seedModV0126;
+        const before = yield* modRows;
+        assert.isTrue(before.every((rows) => rows.length === 1));
+        const hits = Effect.gen(function* () {
+          return [
+            yield* sql`SELECT rowid FROM project_history_search WHERE project_history_search MATCH 'retained'`,
+            yield* sql`SELECT rowid FROM project_history_cjk_search WHERE project_history_cjk_search MATCH '归档'`,
+          ];
+        });
+        assert.deepStrictEqual(yield* hits, [[{ rowid: 1 }], [{ rowid: 1 }]]);
+        const preflight = checkMigrationHistory(
+          (yield* readHistory).map(([id, name]) => ({ id, name })),
+        );
+        assert.strictEqual(preflight.latest, 178);
+        assert.strictEqual(preflight.legacyMod, true);
+        assert.deepStrictEqual(
+          yield* runMigrations(),
+          migrationManifest.filter(([id]) => id >= 179),
+        );
+        // Includes all table definitions, partial and covering indexes, views and FTS triggers.
+        assert.deepStrictEqual(yield* modSchema, fresh);
+        assert.deepStrictEqual(yield* readHistory, migrationManifest);
+        assert.deepStrictEqual(yield* modRows, before);
+        assert.deepStrictEqual(yield* hits, [[{ rowid: 1 }], [{ rowid: 1 }]]);
+        // The refreshed thread triggers must remove and restore BOTH postings, even if
+        // cleanup encounters invalid JSON on a deleted thread.
+        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-05', payload_json = '!' WHERE thread_id = 'worker'`;
+        assert.deepStrictEqual(yield* hits, [[], []]);
+        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = NULL, payload_json = '{}' WHERE thread_id = 'worker'`;
+        assert.deepStrictEqual(yield* hits, [[{ rowid: 1 }], [{ rowid: 1 }]]);
+        yield* sql`PRAGMA query_only = ON`;
+        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(yield* readHistory, migrationManifest);
+        assert.deepStrictEqual(yield* modRows, before);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps official 179..191 and applies only the Mod suffix", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 191 });
+      assert.deepStrictEqual((yield* readHistory).at(-1), [191, "SubagentThreadIndex"]);
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 192),
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("migrates a blank database through the complete manifest", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const executed = yield* runMigrations();
@@ -155,7 +289,7 @@ describe("legacy Mod migration reconciliation (136..141 & 165..173 -> 179..187)"
   );
 
   it.effect(
-    "upgrades a legacy Mod v0.1.16 database (136..141) losslessly while applying upstream 136..178",
+    "upgrades a legacy Mod v0.1.16 database (136..141) losslessly while applying upstream 136..191",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -182,7 +316,7 @@ describe("legacy Mod migration reconciliation (136..141 & 165..173 -> 179..187)"
         );
         assert.deepStrictEqual(yield* readHistory, migrationManifest);
 
-        // All legacy Mod business rows must remain 100% intact (with additive default columns from 186 & 187).
+        // All legacy Mod business rows must remain 100% intact (with additive default columns from 199 & 200).
         assert.deepStrictEqual(yield* sql`SELECT * FROM project_instructions`, beforeInstructions);
         assert.deepStrictEqual(
           yield* sql`
@@ -216,7 +350,7 @@ describe("legacy Mod migration reconciliation (136..141 & 165..173 -> 179..187)"
         );
         assert.deepStrictEqual(yield* sql`SELECT * FROM worktree_repositories`, beforeWorktrees);
 
-        // Upstream 136..178 schema artifacts must all be applied.
+        // Upstream 136..191 schema artifacts must all be applied.
         const tables = yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master WHERE type = 'table'
         `;
@@ -250,7 +384,7 @@ describe("legacy Mod migration reconciliation (136..141 & 165..173 -> 179..187)"
   );
 
   it.effect(
-    "upgrades a legacy Mod v0.1.18-20261221 database (165..173) losslessly while applying upstream 165..178",
+    "upgrades a legacy Mod v0.1.18-20261221 database (165..173) losslessly while applying upstream 165..191",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;

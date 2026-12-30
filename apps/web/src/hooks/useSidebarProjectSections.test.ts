@@ -2,8 +2,9 @@ import {
   DEFAULT_SIDEBAR_PROJECT_SECTIONS,
   type SidebarProjectSection,
   type SidebarProjectSectionsConfig,
-} from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/settings";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createSidebarProjectSectionsOptimisticController } from "./useSidebarProjectSections";

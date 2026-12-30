@@ -1,3 +1,10 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2ThreadReference,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { UserMessageBubble } from "./TimelineUserMessageRow";
 import { QuestionText } from "./QuestionText";
 import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
@@ -10,14 +17,6 @@ import {
   questionHistorySections,
   type QuestionHistoryItem,
 } from "@t3tools/client-runtime/work-log/user-input";
-import {
-  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
-  type EnvironmentId,
-  type OrchestrationV2ThreadReference,
-  type ScopedThreadRef,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { splitThreadNames } from "@t3tools/client-runtime/thread-origin";
 import { useSyncLayout } from "@legendapp/list/react";
@@ -68,7 +67,7 @@ import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
 import { useThreadTitle } from "../../state/threadTitles";
 import { useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { environmentPresentations } from "../../state/presentation";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useTurnItemDetail } from "../../state/queries";
@@ -217,9 +216,7 @@ export function ThreadReadLabel({
     children: label.title,
   };
   const title = !linked ? (
-    // Not `truncate`: the live row's `background-clip: text` shine paints a right-to-left
-    // scroll container's text at the wrong offset, so this clips without scrolling.
-    <span className="min-w-0 overflow-clip text-ellipsis whitespace-nowrap" dir={dir}>
+    <span className="min-w-0 truncate" dir={dir}>
       {label.title}
     </span>
   ) : hub ? (
@@ -759,7 +756,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           )
       : null;
   const plainBody = expandedBody ? (
-    <pre className={toolCallExpandedBodyClassName}>{expandedBody}</pre>
+    <pre aria-keyshortcuts="Space Shift+Space" className={toolCallExpandedBodyClassName}>
+      {expandedBody}
+    </pre>
   ) : null;
   const showsPlainToolOutput =
     plainOutput !== undefined &&

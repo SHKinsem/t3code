@@ -4,10 +4,13 @@ import {
   MessageId,
   NonNegativeInt,
   TrimmedNonEmptyString,
-  isDelegatedAppThread,
-  isProviderNativeSubagentThread,
   type EnvironmentId,
   type NodeId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  isDelegatedAppThread,
+  isProviderNativeSubagentThread,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
@@ -17,8 +20,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadWatchdog,
   type OrchestrationV2TurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   backgroundWorkNeedsUserAction,
   monitoredWaitingBackgroundTasks,

@@ -1,5 +1,6 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2DelegatedFrom } from "@t3tools/contracts/orchestrationV2";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef, OrchestrationV2DelegatedFrom } from "@t3tools/contracts";
 import { createContext, type ContextType, type ReactNode } from "react";
 import { HiddenThreadContext } from "../chat/backgroundThread";
 import {

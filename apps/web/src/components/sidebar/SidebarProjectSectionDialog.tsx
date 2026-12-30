@@ -1,8 +1,8 @@
+import type { ProjectIconColor } from "@t3tools/contracts/project";
 import {
   SIDEBAR_PROJECT_SECTION_NAME_MAX_LENGTH,
-  type ProjectIconColor,
   type SidebarProjectSection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { FolderPlusIcon, FolderTreeIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";

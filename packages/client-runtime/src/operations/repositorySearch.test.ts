@@ -3,7 +3,7 @@ import {
   SourceControlRepositoryListInput,
   SourceControlRepositorySearchInput,
   type SourceControlRepositorySummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sourceControl";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 

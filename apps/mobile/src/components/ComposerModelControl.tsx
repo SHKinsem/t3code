@@ -1,6 +1,7 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { SymbolView } from "./ui/AppSymbol";
 import type { mobileProfileHint } from "@t3tools/client-runtime/state/coordinator-profiles";
-import type { ModelSelection, ProviderDriverKind } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import {
   buildTraitsTriggerDisplay,

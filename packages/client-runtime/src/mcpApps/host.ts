@@ -1,11 +1,11 @@
 // oxlint-disable effecttsgo/global-timers -- The bridge runs in the client, outside an Effect runtime.
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   parseShortThreadLinkHref,
   parseThreadLinkHref,
   type ThreadLink,
 } from "@t3tools/shared/threadLinks";
-import type { AtomRegistry } from "effect/reactivity";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { createShortThreadLinks } from "../state/orchestration.ts";
 import { MCP_APP_PROTOCOL_VERSION, type McpAppReference } from "@t3tools/shared/mcpApp";
 import * as Base64 from "effect/encoding/Base64";

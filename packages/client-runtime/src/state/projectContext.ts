@@ -1,12 +1,11 @@
-import {
-  type EnvironmentId,
-  type ProjectContextGetInput,
-  type ProjectId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectContextGetInput } from "@t3tools/contracts/projectContext";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { subscribeDynamicWithSession } from "../rpc/client.ts";

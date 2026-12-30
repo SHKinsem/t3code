@@ -1,10 +1,5 @@
-import {
-  MessageId,
-  ProjectId,
-  ProjectLibraryItemId,
-  ProjectMemoryId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectLibraryItemId, ProjectMemoryId } from "@t3tools/contracts/projectContext";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   findSearchTokenRanges,

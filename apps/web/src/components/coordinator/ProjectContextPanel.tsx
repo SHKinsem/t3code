@@ -1,7 +1,4 @@
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   formatPinnedProjectMemoriesForPrompt,
   PROJECT_INSTRUCTIONS_INJECT_MAX_CHARS,
@@ -9,15 +6,17 @@ import {
   PROJECT_MEMORY_CONTENT_MAX_CHARS,
   PROJECT_MEMORY_PINNED_INJECT_MAX_CHARS,
   PROJECT_MEMORY_TITLE_MAX_CHARS,
-  type EnvironmentId,
   type ProjectContextSnapshot,
-  type ProjectId,
   type ProjectMemoryAuditReport,
   type ProjectMemoryAuditSuggestion,
   type ProjectMemoryCategory,
   type ProjectMemoryEntry,
   type ProjectMemorySourceKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectContext";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { msg, Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,

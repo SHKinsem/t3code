@@ -1,9 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests POSIX file modes (0600/0700), mtime manipulation for TTL, and symlink rejection.
+import { hasOnlyPairedSurrogates } from "@t3tools/contracts/threadMetadataMcp";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { hasOnlyPairedSurrogates } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

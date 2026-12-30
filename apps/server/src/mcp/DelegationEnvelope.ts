@@ -1,25 +1,26 @@
+import { AgentAttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
+import type { EnvironmentId, ProjectId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AgentAttachmentCreateUploadUrlInput,
   type ChatAttachment,
-  OrchestratorMcpPeerEnvelope,
   ChatAttachmentId,
-  type EnvironmentId,
   getProviderAttachmentLimitError,
-  OrchestrationMessageContext,
+} from "@t3tools/contracts/chatAttachment";
+import { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import {
+  OrchestratorMcpPeerEnvelope,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpThreadSendInput,
-  type ProjectId,
-  type MessageId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import { delegationSections } from "@t3tools/shared/delegation";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../assets/AttachmentUpload.ts";
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import {

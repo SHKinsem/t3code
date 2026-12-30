@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   changeCloudEnv,
   cloudEnvDiff,
@@ -9,7 +7,9 @@ import {
   CloudRepository,
   CloudPackages,
   serializeCloudEnv,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cloudProjectEnv";
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   cloudDocker,
   makeDockerRunner,
@@ -19,7 +19,9 @@ import {
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 const decodeRepository = Schema.decodeUnknownSync(Schema.fromJsonString(CloudRepository), {
   onExcessProperty: "error",

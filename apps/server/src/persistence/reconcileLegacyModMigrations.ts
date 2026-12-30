@@ -32,6 +32,22 @@ const LEGACY_MOD_V0_1_18_MIGRATIONS: ReadonlyArray<readonly [id: number, name: s
   [173, "ProjectMemoryLifecycleAndHygiene"],
 ];
 
+const LEGACY_MOD_V0_1_26_MIGRATIONS: ReadonlyArray<readonly [id: number, name: string]> = [
+  [179, "ProjectInstructions"],
+  [180, "ProjectMemories"],
+  [181, "ProjectLibrary"],
+  [182, "CoordinatorRollover"],
+  [183, "ProjectContextDeliveries"],
+  [184, "WorktreeRepositories"],
+  [185, "ProjectionThreadsWatchdogIndex"],
+  [186, "ProgressiveContextInjection"],
+  [187, "ProjectMemoryLifecycleAndHygiene"],
+  [188, "ThreadShortRefs"],
+  [189, "ThreadShortEnvironment"],
+  [190, "PeerHandoffs"],
+  [191, "ProjectHistorySearch"],
+];
+
 const LEGACY_MOD_BANDS: ReadonlyArray<LegacyModMigrationBand> = [
   {
     firstId: FIRST_LEGACY_MOD_MIGRATION_ID,
@@ -41,6 +57,7 @@ const LEGACY_MOD_BANDS: ReadonlyArray<LegacyModMigrationBand> = [
     firstId: 165,
     names: new Map<number, string>(LEGACY_MOD_V0_1_18_MIGRATIONS),
   },
+  { firstId: 179, names: new Map(LEGACY_MOD_V0_1_26_MIGRATIONS) },
 ];
 
 type LegacyModResolution =
@@ -64,11 +81,7 @@ function resolveLegacyModBand(
   return { kind: "none" };
 }
 
-/**
- * The migration history as startup's legacy Mod reconciliation leaves it,
- * or null when legacy Mod ledger rows (v0.1.16 136..141 or v0.1.17/v0.1.18 165..173)
- * are mixed with unexpected migrations.
- */
+// Never clear a suffix containing an unknown or upstream migration.
 export function reconciledLegacyModHistory(
   history: ReadonlyArray<MigrationRow>,
   throughId?: number,
@@ -79,11 +92,7 @@ export function reconciledLegacyModHistory(
   return history.filter((row) => row.id < resolution.firstId);
 }
 
-/**
- * Clears only legacy Mod ledger rows (v0.1.16 136..141 or v0.1.17/v0.1.18 165..173)
- * from `effect_sql_migrations` so upstream migrations through 178 and renumbered idempotent
- * Mod migrations 179..187 can run. Never drops or modifies any Mod business tables or user rows.
- */
+// Clear only the ledger. The original tables and data survive even if startup is interrupted.
 export const reconcileLegacyModMigrations = Effect.fn("reconcileLegacyModMigrations")(function* (
   throughId?: number,
 ) {

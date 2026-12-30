@@ -1,3 +1,5 @@
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -8,7 +10,6 @@ import {
   profileSelectionLocked,
   type CoordinatorProfile,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
-import { AuthSettingsWriteScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { useMessages } from "gt-react";
 import { ChevronUpIcon, FlameIcon, LeafIcon, ScaleIcon, SlidersHorizontalIcon } from "lucide-react";
 import { Fragment, useRef, useState } from "react";

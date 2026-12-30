@@ -1,6 +1,7 @@
+import type { ContextMenuSource } from "@t3tools/contracts/ipc";
+import type { SidebarProjectSection } from "@t3tools/contracts/settings";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { ContextMenuSource, SidebarProjectSection } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
 import {
   ChevronDownIcon,

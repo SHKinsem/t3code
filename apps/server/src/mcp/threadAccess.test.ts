@@ -1,17 +1,17 @@
+import {
+  CommandId,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  NodeId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ThreadShortRefs from "./ThreadShortRefs.ts";
 import { threadCode } from "@t3tools/shared/threadShortId";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  EnvironmentId,
-  NodeId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

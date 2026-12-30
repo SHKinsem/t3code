@@ -1,3 +1,10 @@
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  COORDINATOR_PROFILE_NAME_LIMIT,
+  COORDINATOR_PROMPT_LIMIT,
+} from "@t3tools/contracts/coordinatorProfiles";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -8,14 +15,6 @@ import {
   profileDraft,
   type ProfileDraft,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
-import {
-  AuthSettingsWriteScope,
-  COORDINATOR_PROFILE_NAME_LIMIT,
-  COORDINATOR_PROMPT_LIMIT,
-  isManagedSettingPath,
-  type EnvironmentId,
-  type ProjectId,
-} from "@t3tools/contracts";
 import { useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, TextInput, View } from "react-native";

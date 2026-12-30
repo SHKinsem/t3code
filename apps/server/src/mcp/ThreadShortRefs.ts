@@ -1,14 +1,13 @@
-import {
-  EnvironmentId,
-  type ThreadCodeQuery,
-  type DelegatedTaskIcon,
-  type ThreadCodeResult,
-  type PeerLinkError,
-  type OrchestrationV2RunStatus,
-  type OrchestrationV2Subagent,
-  OrchestratorMcpFailure,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ThreadCodeQuery,
+  DelegatedTaskIcon,
+  ThreadCodeResult,
+  OrchestrationV2RunStatus,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threadLinks";
 import {
   parseShortThreadId,

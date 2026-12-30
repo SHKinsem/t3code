@@ -1,8 +1,8 @@
 import {
   DEFAULT_COORDINATOR_ROLLOVER_SETTINGS,
   type CoordinatorRolloverSettings,
-  type ModelSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/coordinatorRollover";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Equal from "effect/Equal";
 import { T, useGT } from "gt-react";
 

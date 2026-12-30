@@ -1,5 +1,5 @@
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { createProjectContextAtoms } from "@t3tools/client-runtime/state/project-context";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { useMessages } from "gt-react";
 
 import { connectionAtomRuntime } from "../connection/runtime";

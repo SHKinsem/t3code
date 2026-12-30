@@ -1,5 +1,5 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createCoordinatorRolloverAtoms } from "@t3tools/client-runtime/state/coordinator-rollover";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useMessages } from "gt-react";
 
 import { connectionAtomRuntime } from "../connection/runtime";

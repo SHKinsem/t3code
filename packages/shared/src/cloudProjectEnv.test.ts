@@ -1,5 +1,5 @@
+import { decodeCloudEnv, CloudEnvError } from "@t3tools/contracts/cloudProjectEnv";
 import { it, expect } from "@effect/vitest";
-import { decodeCloudEnv, CloudEnvError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { cloudDocker, cloudEnvDigest } from "./cloudProjectEnv.ts";
 const spec = decodeCloudEnv({

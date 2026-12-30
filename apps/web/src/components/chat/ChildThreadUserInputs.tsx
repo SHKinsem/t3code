@@ -1,3 +1,5 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -14,7 +16,6 @@ import {
   type ChildThreadUserInput,
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useState } from "react";

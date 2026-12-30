@@ -1,13 +1,9 @@
+import { AuthAccessReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { t3ToolResultIndicatesFailure } from "@t3tools/client-runtime/t3ToolSummary";
-import {
-  AuthAccessReadScope,
-  EnvironmentId,
-  ThreadId,
-  type PeerLinkSummary,
-  type RunId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as DateTime from "effect/DateTime";
 import { useGT, T } from "gt-react";

@@ -5,7 +5,7 @@ import {
   type ProjectMemoryAuditApplyAction,
   type ProjectMemoryAuditSuggestion,
   type ProjectMemoryEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectContext";
 
 const MS_PER_DAY = 86_400_000;
 

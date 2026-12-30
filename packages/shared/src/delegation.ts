@@ -1,4 +1,4 @@
-import type { OrchestrationMessageContext } from "@t3tools/contracts";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 export type Delegation = NonNullable<OrchestrationMessageContext["delegation"]>;
 type Parts = Partial<Record<Delegation["sections"][number]["kind"], string>>;
 

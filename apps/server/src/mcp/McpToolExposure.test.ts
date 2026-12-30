@@ -1,5 +1,6 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exposure from "./McpToolExposure.ts";
 
@@ -47,22 +48,22 @@ it.effect(
       ]) {
         expect(Exposure.WORKER_DIRECT_TOOLS.has(hidden)).toBe(false);
       }
-      expect(yield* exposure.search(caller.providerSessionId, "read", { caller })).toEqual([
-        tools[0],
-      ]);
-      expect(yield* exposure.search(caller.providerSessionId, "notion", { caller })).toMatchObject([
-        { name: "mcp:notion/find" },
-      ]);
-      expect(yield* exposure.search("other", "notion", { caller })).toEqual([]);
+      expect(yield* exposure.search(caller.providerSessionId, "read", { caller })).toEqual({
+        tools: [tools[0]],
+      });
+      expect(yield* exposure.search(caller.providerSessionId, "notion", { caller })).toMatchObject({
+        tools: [{ name: "mcp:notion/find" }],
+      });
+      expect(yield* exposure.search("other", "notion", { caller })).toEqual({ tools: [] });
       expect(
         yield* exposure.search(caller.providerSessionId, "notion", {
           caller: { ...caller, coordinator: true },
         }),
-      ).toEqual([]);
+      ).toEqual({ tools: [] });
       expect(changes).toBe(0);
-      expect(yield* exposure.search("manual", "read")).toEqual([
-        { name: "t3_thread_read", description: "read" },
-      ]);
+      expect(yield* exposure.search("manual", "read")).toEqual({
+        tools: [{ name: "t3_thread_read", description: "read" }],
+      });
       expect(changes).toBe(1);
       expect(exposure.isListed("manual", "t3_thread_read")).toBe(true);
       expect(exposure.isListed("other", "t3_thread_read")).toBe(false);

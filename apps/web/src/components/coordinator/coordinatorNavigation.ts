@@ -1,10 +1,11 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { resolveCoordinatorDestination } from "@t3tools/client-runtime/state/coordinator-destination";
 import {
   buildProjectGroups,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { resolveCoordinatorRouteProjectKey } from "../sidebar/mainAppLocation";
 import type { AnyRouter, HistoryState, useNavigate } from "@tanstack/react-router";
 

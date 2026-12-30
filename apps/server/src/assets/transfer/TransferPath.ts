@@ -1,4 +1,4 @@
-import type { AuthMcpClientAccess } from "@t3tools/contracts";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

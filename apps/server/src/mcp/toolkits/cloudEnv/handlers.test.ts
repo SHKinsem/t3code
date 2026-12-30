@@ -1,15 +1,11 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { decodeCloudEnv, type CloudEnvApply } from "@t3tools/contracts/cloudProjectEnv";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { it, expect } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProviderInstanceId,
-  ThreadId,
-  decodeCloudEnv,
-  type CloudEnvApply,
-} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { McpSchema } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as CloudProjectEnvService from "../../../project/CloudProjectEnvService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";

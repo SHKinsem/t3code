@@ -1,8 +1,9 @@
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Button as BaseButton } from "@base-ui/react/button";
 import { hasThreadLinks } from "@t3tools/shared/threadLinks";
 import { QuestionText } from "./QuestionText";
 import { Input } from "../ui/input";
-import { type RuntimeRequestId, type ScopedThreadRef } from "@t3tools/contracts";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
 import {
   canAnswerQuestion,
@@ -23,9 +24,10 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Kbd } from "../ui/kbd";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { isEditableFocused } from "~/lib/editableFocus";
-import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
+import { ESCAPE_LAYER_SELECTOR } from "./composerFocusRedirect";
 import ChatMarkdown from "../ChatMarkdown";
 
 export interface PendingInputNavigation {
@@ -36,6 +38,7 @@ export interface PendingInputNavigation {
 
 interface PendingUserInputPanelProps {
   navigation: PendingInputNavigation;
+  embedded?: boolean;
   pendingUserInputs: PendingUserInput[];
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -48,6 +51,7 @@ interface PendingUserInputPanelProps {
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
+  embedded = false,
   pendingUserInputs,
   navigation,
   cwd,
@@ -107,6 +111,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       </ComposerBanner.Row>
       <ComposerPendingUserInputCard
         key={activePrompt.requestId}
+        embedded={embedded}
         prompt={activePrompt}
         cwd={cwd}
         threadRef={threadRef}
@@ -140,8 +145,10 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
   onToggleOption,
   onDismiss,
   customAnswer,
+  embedded = false,
 }: {
   customAnswer?: { onChange: (text: string) => void; onSubmit: () => void };
+  embedded?: boolean;
   prompt: PendingUserInput;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -224,9 +231,9 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
         if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (isEditableFocused(target)) return;
         if (
-          target instanceof HTMLElement &&
+          isElementOfAnyWindow(target) &&
           target.closest(
-            '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
+            '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
           )
         ) {
           return;
@@ -238,6 +245,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
       if (optionIndex >= activeQuestion.options.length) return;
       const option = activeQuestion.options[optionIndex];
       if (!option) return;
+      if (ownerDocument.querySelector(ESCAPE_LAYER_SELECTOR) !== null) return;
       event.preventDefault();
       if (event.repeat) return;
       selectOptionFromShortcut(activeQuestion.id, option.value ?? option.label);
@@ -388,7 +396,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                   <>
                     <span className="pointer-events-none flex h-5 shrink-0 items-center">
                       {activeQuestion.multiSelect ? (
-                        <CheckboxMark checked={isSelected} variant="contrast" />
+                        <CheckboxMark checked={isSelected} />
                       ) : (
                         <OptionRadio checked={isSelected} />
                       )}
@@ -406,7 +414,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                         </span>
                       ) : null}
                     </div>
-                    {index < 9 ? (
+                    {index < 9 && !embedded ? (
                       <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
                         <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
                       </span>
@@ -490,7 +498,7 @@ function OptionRadio({ checked }: { checked: boolean }) {
 
 function isComposerEditorElement(target: EventTarget | null): boolean {
   return (
-    target instanceof Element &&
+    isElementOfAnyWindow(target) &&
     (!isInSideChatPane(target) || target.closest("[data-question-worker]") !== null) &&
     target.closest('[data-testid="composer-editor"], [data-question-answer]') !== null
   );

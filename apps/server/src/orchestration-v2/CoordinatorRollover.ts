@@ -1,33 +1,43 @@
 import {
-  COORDINATOR_ROLLOVER_SEED_MAX_CHARS,
-  COORDINATOR_ROLLOVER_SUMMARY_MAX_CHARS,
-  DEFAULT_MODEL_BY_PROVIDER,
-  DEFAULT_TEXT_GENERATION_MODEL,
-  DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
-  ProviderDriverKind,
-  isProviderAvailable,
-  isProviderTextGenerationCapable,
-  resolveCoordinatorRolloverSettings,
-  resolveProjectProviderInstanceEnabled,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  COORDINATOR_ROLLOVER_SEED_MAX_CHARS,
+  COORDINATOR_ROLLOVER_SUMMARY_MAX_CHARS,
   type CoordinatorCacheState,
   type CoordinatorContextStatus,
   type CoordinatorRollingSummary,
   type CoordinatorRolloverReason,
   type CoordinatorRolloverSettings,
-  type ModelSelection,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  type ProjectMemoryEntry,
+} from "@t3tools/contracts/coordinatorRollover";
+import {
+  DEFAULT_MODEL_BY_PROVIDER,
+  DEFAULT_TEXT_GENERATION_MODEL,
+  DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
+} from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProjectMemoryEntry } from "@t3tools/contracts/projectContext";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import {
+  isProviderAvailable,
+  isProviderTextGenerationCapable,
   type ServerProvider,
+} from "@t3tools/contracts/server";
+import {
+  resolveCoordinatorRolloverSettings,
+  resolveProjectProviderInstanceEnabled,
   type ServerSettings,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import type { CoordinatorSummaryMemoryCandidate } from "@t3tools/provider-core/server/textGeneration";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";

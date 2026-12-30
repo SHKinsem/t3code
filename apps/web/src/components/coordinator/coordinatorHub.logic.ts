@@ -1,4 +1,24 @@
-import type { TopicTask } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  ThreadId,
+  type EnvironmentId,
+  type NodeId,
+  type ProjectId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  delegationAssignment,
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2DelegatedFrom,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import {
+  type TopicTask,
+  isSubagentShellActive,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import { isCoordinatorInstance as isCoordinatorProviderEntry } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -18,25 +38,9 @@ import {
   type EnvironmentThreadShell,
   type ThreadStructure,
 } from "@t3tools/client-runtime/state/models";
-import { isSubagentShellActive } from "@t3tools/client-runtime/state/thread-subagents";
 import { subagentDetailPreview } from "@t3tools/client-runtime/state/subagent-display";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { mSource, msg } from "gt-react";
-import {
-  delegationAssignment,
-  isOrchestrationV2WorkActive,
-  ThreadId,
-  type EnvironmentId,
-  type ModelSelection,
-  type NodeId,
-  type OrchestrationV2DelegatedFrom,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadShell,
-  type ProjectId,
-  type ScopedThreadRef,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {

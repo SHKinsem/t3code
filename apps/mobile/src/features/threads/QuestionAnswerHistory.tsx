@@ -1,8 +1,9 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { UserInputAttachments } from "@t3tools/contracts/providerPolicy";
 import { useMessages } from "gt-react-native";
 import type { NativeMarkdownTextStyle } from "../../native/SelectableMarkdownText";
 import { hasThreadLinks } from "@t3tools/shared/threadLinks";
 import { QuestionText } from "./PendingUserInputCard";
-import type { EnvironmentId, ThreadId, UserInputAttachments } from "@t3tools/contracts";
 import { Image } from "expo-image";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";

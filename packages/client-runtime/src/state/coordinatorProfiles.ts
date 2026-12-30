@@ -1,17 +1,16 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   COORDINATOR_PROFILE_IDS,
   DEFAULT_COORDINATOR_PROMPTS,
   CoordinatorProfiles,
   coordinatorProfileNameKey,
-  isManagedSettingPath,
   isReservedCoordinatorProfileName,
   resolveCoordinatorProfile,
   type CoordinatorBuiltinId,
-  type ProjectId,
-  type ServerConfig,
-  type ServerSettings,
-  type ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/coordinatorProfiles";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import { msg, type M } from "gt-i18n";
 import type { EnvironmentThreadShell } from "./models.ts";

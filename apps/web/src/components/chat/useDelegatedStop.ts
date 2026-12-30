@@ -1,9 +1,9 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthOrchestrationOperateScope,
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { useGT } from "gt-react";
 import type { MouseEvent } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";

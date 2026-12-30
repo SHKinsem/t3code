@@ -1,17 +1,16 @@
+import { EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import {
-  EnvironmentId,
   PROJECT_LIBRARY_PATH_MAX_CHARS,
   PROJECT_LIBRARY_SUMMARY_MAX_CHARS,
   PROJECT_LIBRARY_TITLE_MAX_CHARS,
   PROJECT_LIBRARY_URL_MAX_CHARS,
-  type ProjectId,
   type ProjectLibraryItem,
   type ProjectLibraryItemKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectContext";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,

@@ -8,7 +8,7 @@ import {
   type ProjectMemoryCategory,
   type ProjectMemoryEntry,
   type ProjectMemoryId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectContext";
 import type { ProjectMemoryAuditRawSuggestion } from "@t3tools/provider-core/server/textGeneration";
 
 const MS_PER_DAY = 86_400_000;

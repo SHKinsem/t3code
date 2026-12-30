@@ -1,4 +1,3 @@
-import { sha256 } from "@noble/hashes/sha2";
 import {
   CloudEnvError,
   cloudRepositoryPath,
@@ -7,14 +6,16 @@ import {
   serializeCloudEnv,
   type CloudEnvSnapshot,
   type CloudProjectEnvSpec,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cloudProjectEnv";
+import { sha256 } from "@noble/hashes/sha2";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as Hex from "effect/encoding/Hex";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 type Stage = CloudEnvError["stage"];
 type Run = (

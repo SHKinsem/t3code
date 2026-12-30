@@ -3,14 +3,16 @@ import {
   IsoDateTime,
   MessageId,
   NonNegativeInt,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   OrchestrationV2WakeCheckThreadError,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ThreadWatchdog,
   type OrchestrationV2WakeCheckThreadInput,
   type OrchestrationV2WakeCheckThreadResult,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

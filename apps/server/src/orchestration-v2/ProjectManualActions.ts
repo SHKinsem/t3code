@@ -1,15 +1,17 @@
 import {
   MessageId,
   ProjectId,
-  ProjectContextError,
-  type CloudEnvApply,
   type CommandId,
-  type OrchestrationV2Command,
-  type OrchestrationV2TurnItem,
-  type ProjectManualAction,
-  type ServerSettings,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { CloudEnvApply } from "@t3tools/contracts/cloudProjectEnv";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2TurnItem,
+  ProjectManualAction,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProjectContextError } from "@t3tools/contracts/projectContext";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

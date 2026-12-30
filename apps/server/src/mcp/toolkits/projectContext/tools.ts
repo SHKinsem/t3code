@@ -1,9 +1,18 @@
 import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import {
   CoordinatorContextStatus,
   CoordinatorRolloverTriggerResult,
-  EnvironmentId,
+} from "@t3tools/contracts/coordinatorRollover";
+import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
   PROJECT_CONTEXT_READ_MAX_IDS,
   PROJECT_LIBRARY_PATH_MAX_CHARS,
   PROJECT_LIBRARY_SUMMARY_MAX_CHARS,
@@ -11,18 +20,16 @@ import {
   PROJECT_LIBRARY_URL_MAX_CHARS,
   PROJECT_MEMORY_CONTENT_MAX_CHARS,
   PROJECT_MEMORY_TITLE_MAX_CHARS,
-  ProjectId,
   ProjectLibraryItem,
   ProjectLibraryItemId,
   ProjectLibraryItemKind,
   ProjectMemoryCategory,
   ProjectMemoryEntry,
   ProjectMemoryId,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectContext";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectContextService from "../../../project/ProjectContextService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";

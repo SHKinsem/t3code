@@ -1,4 +1,10 @@
-import { isOrchestrationV2WorkActive } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  isOrchestrationV2WorkActive,
+  type DelegatedTaskIcon,
+  type OrchestrationV2RunStatus,
+  type OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
 import type { Delegation } from "../chat/DelegatedThreadPill";
 import { useDelegatedStop } from "../chat/useDelegatedStop";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -7,12 +13,6 @@ import {
   subagentDetailPreview,
 } from "@t3tools/client-runtime/state/subagent-display";
 import { normalizeSubagentStatus } from "@t3tools/client-runtime/state/thread-subagents";
-import type {
-  DelegatedTaskIcon,
-  OrchestrationV2RunStatus,
-  OrchestrationV2Subagent,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
 import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
 import { formatModelSlugName, getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { formatHostedThreadLink } from "@t3tools/shared/threadLinks";
@@ -212,7 +212,7 @@ function WorkerDetails(
       <div className="flex items-center gap-1.5">
         <span aria-hidden className={cn("size-1.5 rounded-full", dot)} />
         {description}
-        <AgentElapsed agent={timing} compact />
+        <AgentElapsed environmentId={ref.environmentId} agent={timing} compact />
       </div>
       <div className="flex items-center gap-1.5 text-muted-foreground">
         <ServerIcon aria-hidden className="size-3 shrink-0" />

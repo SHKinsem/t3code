@@ -1,14 +1,8 @@
-import {
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  NonNegativeInt,
-  ProjectId,
-  ProjectMemoryId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type CoordinatorRolloverTriggerInput,
-} from "@t3tools/contracts";
+import { EnvironmentId, NonNegativeInt, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CoordinatorRolloverTriggerInput } from "@t3tools/contracts/coordinatorRollover";
+import { ProjectMemoryId } from "@t3tools/contracts/projectContext";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { expect, it } from "@effect/vitest";

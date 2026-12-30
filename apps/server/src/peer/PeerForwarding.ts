@@ -1,17 +1,17 @@
-import { delegationDepth, depthDenied } from "../mcp/delegationPolicy.ts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OrchestratorMcpFailure,
-  type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
-  type PeerLinkError,
-  RuntimeMode,
-} from "@t3tools/contracts";
+  type OrchestratorMcpEnvironmentLinksResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { delegationDepth, depthDenied } from "../mcp/delegationPolicy.ts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -23,6 +23,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -124,6 +125,13 @@ const PASSIVE_PROBE_TOOLS: ReadonlySet<string> = new Set([
 
 /** Passive remote capability/status probes that must never trigger auto-wake commands. */
 export const isPassiveProbeTool = (toolName: string): boolean => PASSIVE_PROBE_TOOLS.has(toolName);
+/**
+ * The next step for an agent whose machine is not in the list: without it, an
+ * empty list reads as a dead end and agents go looking elsewhere, and an agent
+ * looking for the machine it is on takes that one for unlinked.
+ */
+export const notListedHint = (hereLabel: string) =>
+  `This machine, ${JSON.stringify(hereLabel)}, is left out: you are already running on it. Any other machine not listed is not linked yet: call t3_environment_link with a hint from the user's words.`;
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 
@@ -143,9 +151,11 @@ const envelopeRefusal =
 
 // Older peers reject beforePosition during parameter validation.
 const BEFORE_POSITION_REFUSAL =
-  /^Invalid parameters for tool 't3_thread_read': Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: /;
-const refusesBeforePosition = (failure: { readonly code: string; readonly message: string }) =>
-  failure.code === "invalid_request" && BEFORE_POSITION_REFUSAL.test(failure.message);
+  /^Invalid parameters for tool 't3_thread_read': (?:Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: |Expected no excess property\s+at \["beforePosition"\])/;
+export const refusesBeforePosition = (failure: {
+  readonly code: string;
+  readonly message: string;
+}) => failure.code === "invalid_request" && BEFORE_POSITION_REFUSAL.test(failure.message);
 
 /** A newest-page read, retried as the peer always served it when the peer refuses the cursor. */
 const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function* <A>(
@@ -161,6 +171,7 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
 
   /**
    * The caller's own limits and thread, which travel with every forwarded call: the peer sees only the
@@ -418,13 +429,6 @@ const make = Effect.gen(function* () {
       : yield* readNewestOrRetry(forwardTool, newest, params);
   });
 
-  /**
-   * The next step for an agent whose machine is not linked: without it, an
-   * empty list reads as a dead end and agents go looking elsewhere.
-   */
-  const NOT_LISTED =
-    "Not listed: not linked yet. Call t3_environment_link with a hint from the user's words.";
-
   const listLinks: PeerForwarding["Service"]["links"] = Effect.fn("PeerForwarding.listLinks")(
     function* (scope) {
       yield* forwardingCaller(scope);
@@ -441,7 +445,7 @@ const make = Effect.gen(function* () {
           lastError: link.lastError,
           hasWakeCommand: link.hasWakeCommand === true,
         })),
-        notListed: NOT_LISTED,
+        notListed: notListedHint((yield* environment.getDescriptor).label),
       };
     },
   );

@@ -1,12 +1,13 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { useAtomValue } from "@effect/atom-react";
-import { type EnvironmentId, ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
 import { environmentThreadShells } from "./threads";
 import {
   createShortThreadLinks,
   createOrchestrationEnvironmentAtoms,
 } from "@t3tools/client-runtime/state/orchestration";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";

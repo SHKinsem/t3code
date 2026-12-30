@@ -1,9 +1,9 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   CloudEnvError,
   type CloudEnvApply,
   type CloudEnvSnapshot,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cloudProjectEnv";
 import {
   cloudDocker,
   makeDockerRunner,

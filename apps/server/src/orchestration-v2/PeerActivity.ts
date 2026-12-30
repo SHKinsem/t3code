@@ -1,10 +1,5 @@
-import {
-  type EnvironmentId,
-  type ThreadId,
-  type ProjectId,
-  type MessageId,
-  type PeerUpdate,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, ProjectId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { PeerUpdate } from "@t3tools/contracts/orchestratorMcp";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

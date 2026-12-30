@@ -1,3 +1,9 @@
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  COORDINATOR_PROFILE_NAME_LIMIT,
+  COORDINATOR_PROMPT_LIMIT,
+} from "@t3tools/contracts/coordinatorProfiles";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { useSearch } from "@tanstack/react-router";
 import {
   confirmProfileDeletion,
@@ -7,13 +13,6 @@ import {
   profileDraft,
   type ProfileDraft,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
-import {
-  COORDINATOR_PROFILE_NAME_LIMIT,
-  COORDINATOR_PROMPT_LIMIT,
-  type EnvironmentId,
-  type ProjectId,
-  type ServerSettings,
-} from "@t3tools/contracts";
 import { useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";

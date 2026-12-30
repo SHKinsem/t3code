@@ -1,5 +1,5 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { FlameIcon, RefreshCwIcon, SnowflakeIcon } from "lucide-react";
 import { useState } from "react";

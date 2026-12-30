@@ -1,4 +1,5 @@
-import type { DelegatedTaskIcon, OrchestratorMcpTaskRole } from "@t3tools/contracts";
+import type { DelegatedTaskIcon } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/orchestrationV2";
 
 const roleIcons = {
   research: "search",

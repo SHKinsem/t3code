@@ -1,4 +1,4 @@
-import type { DelegatedTaskIcon } from "@t3tools/contracts";
+import type { DelegatedTaskIcon } from "@t3tools/contracts/orchestrationV2";
 import {
   ArrowLeftRightIcon,
   BugIcon,

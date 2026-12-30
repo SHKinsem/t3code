@@ -1,13 +1,10 @@
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isOrchestrationV2WorkActive, topicReviewHead } from "@t3tools/contracts/orchestrationV2";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { topicReview, type TopicTask } from "@t3tools/client-runtime/state/thread-subagents";
-import {
-  AuthFilesystemReadScope,
-  isOrchestrationV2WorkActive,
-  topicReviewHead,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, GitForkIcon } from "lucide-react";
 import { use, useState } from "react";

@@ -1,6 +1,6 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expandShortThreadLinks } from "@t3tools/shared/threadLinksCopy";
 import { messageLinkTarget } from "./messageLinks.ts";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { themeColorContrastRatio } from "@t3tools/shared/mobileTheme";
 import { describe, expect, it } from "vite-plus/test";
 import {

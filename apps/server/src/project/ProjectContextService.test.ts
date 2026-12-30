@@ -1,20 +1,21 @@
 import {
   EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  ProviderThreadId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import {
   extractPreExpandedProjectContextIds,
   formatPinnedProjectMemoriesForPrompt,
   formatProjectContextForPrompt,
   formatProjectMemoriesForPrompt,
-  IsoDateTime,
-  NonNegativeInt,
-  ProjectId,
   ProjectMemoryId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderThreadId,
-  TextGenerationError,
-  ThreadId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectContext";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProjectMemoryAuditGenerationInput } from "@t3tools/provider-core/server/textGeneration";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -26,7 +27,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1280,14 +1281,14 @@ it.effect(
 );
 
 it.effect(
-  "migrates pre-187 databases cleanly and enforces strict 0-token isolation for archived memories",
+  "migrates pre-200 databases cleanly and enforces strict 0-token isolation for archived memories",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 186 });
-      const projectId = ProjectId.make("project-mig-187");
+      yield* runMigrations({ toMigrationInclusive: 199 });
+      const projectId = ProjectId.make("project-mig-200");
 
-      // Seed an active memory and a previously archived+pinned memory under schema 186.
+      // Seed an active memory and a previously archived+pinned memory under schema 199.
       yield* sql`
         INSERT INTO project_memories
           (id, project_id, category, title, content, status, pinned, revision, source_json, updated_by_json, created_at, updated_at)
@@ -1296,8 +1297,8 @@ it.effect(
           ('pmem_legacy_archived', ${projectId}, 'convention', 'Archived legacy', 'SECRET_ARCHIVED_LEGACY', 'archived', 1, 2, '{"kind":"user"}', '{"kind":"user"}', '2026-10-01T00:00:00.000Z', '2026-10-15T00:00:00.000Z')
       `;
 
-      const applied = yield* runMigrations({ toMigrationInclusive: 187 });
-      expect(applied).toEqual([[187, "ProjectMemoryLifecycleAndHygiene"]]);
+      const applied = yield* runMigrations({ toMigrationInclusive: 200 });
+      expect(applied).toEqual([[200, "ProjectMemoryLifecycleAndHygiene"]]);
 
       const service = yield* ProjectContextService.ProjectContextService;
       const snapshot = yield* service.get(projectId);

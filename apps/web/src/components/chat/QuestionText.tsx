@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { hasThreadLinks, threadLinkLabelText, visitThreadLinks } from "@t3tools/shared/threadLinks";
 import { use, type ReactNode } from "react";
 import { DelegationContext } from "./DelegatedThreadPill";

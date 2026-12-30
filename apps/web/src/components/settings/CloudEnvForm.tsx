@@ -1,4 +1,4 @@
-import type { CloudProjectEnvSpec, CloudRepository } from "@t3tools/contracts";
+import type { CloudProjectEnvSpec, CloudRepository } from "@t3tools/contracts/cloudProjectEnv";
 import { useGT } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
 import { useId, useState } from "react";

@@ -1,5 +1,6 @@
-import type { ModelSelection, ServerConfig } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildModelOptions, groupByProvider } from "./modelOptions.ts";

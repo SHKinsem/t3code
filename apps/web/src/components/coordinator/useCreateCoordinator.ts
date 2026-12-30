@@ -1,6 +1,7 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, type ModelSelection } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { create } from "zustand";
 import { newThreadId } from "~/lib/utils";

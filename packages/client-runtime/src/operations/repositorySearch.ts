@@ -1,4 +1,4 @@
-import type { SourceControlRepositorySummary } from "@t3tools/contracts";
+import type { SourceControlRepositorySummary } from "@t3tools/contracts/sourceControl";
 import { cloneUrlRepositoryPath, isScpLikeCloneUrl } from "@t3tools/shared/cloneUrl";
 import {
   foldSearchQuery,

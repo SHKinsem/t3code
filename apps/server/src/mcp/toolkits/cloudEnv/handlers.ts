@@ -1,14 +1,14 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   changeCloudEnv,
   cloudEnvDiff,
   serializeCloudEnv,
-  OrchestratorMcpFailure,
   type CloudEnvError,
   type CloudPackages,
   type CloudProjectEnvSpec,
   type CloudRepository,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/cloudProjectEnv";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { cloudEnvDigest } from "@t3tools/shared/cloudProjectEnv";
 import * as Effect from "effect/Effect";
 import * as CloudProjectEnvService from "../../../project/CloudProjectEnvService.ts";

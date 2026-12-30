@@ -1,5 +1,5 @@
+import { decodeCloudEnv } from "@t3tools/contracts/cloudProjectEnv";
 import "~/index.css";
-import { decodeCloudEnv } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";

@@ -1,6 +1,7 @@
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import { MessageId, ProviderDriverKind, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import {
   compactHandoffItemRef,
   handoffCoverage,

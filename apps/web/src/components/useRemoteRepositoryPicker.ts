@@ -1,3 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  SOURCE_CONTROL_REPOSITORY_LIST_MAX_LIMIT,
+  SOURCE_CONTROL_REPOSITORY_SEARCH_QUERY_MAX_LENGTH,
+  type SourceControlProviderKind,
+  type SourceControlRepositorySummary,
+} from "@t3tools/contracts/sourceControl";
 import {
   deduplicateRepositories,
   isRemoteCloneUrl,
@@ -5,13 +12,6 @@ import {
   rankRepositories,
   type RankedRepositoryMatch,
 } from "@t3tools/client-runtime/operations/projects";
-import {
-  SOURCE_CONTROL_REPOSITORY_LIST_MAX_LIMIT,
-  SOURCE_CONTROL_REPOSITORY_SEARCH_QUERY_MAX_LENGTH,
-  type EnvironmentId,
-  type SourceControlProviderKind,
-  type SourceControlRepositorySummary,
-} from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useMessages } from "gt-react";
 

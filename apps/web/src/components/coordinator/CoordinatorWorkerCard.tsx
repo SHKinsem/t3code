@@ -155,9 +155,13 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
             >
               {card.title}
             </button>
-            {liveElapsedAgent !== null ? (
+            {liveElapsedAgent !== null && card.threadRef ? (
               <span className="shrink-0 text-2xs font-medium tabular-nums text-info">
-                <AgentElapsed agent={liveElapsedAgent} compact />
+                <AgentElapsed
+                  environmentId={card.threadRef.environmentId}
+                  agent={liveElapsedAgent}
+                  compact
+                />
               </span>
             ) : card.updatedAt ? (
               <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">

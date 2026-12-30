@@ -1,3 +1,7 @@
+import type { ProjectId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import { use } from "react";
 import { CoordinatorHubContext } from "./coordinator/CoordinatorHubContext";
 import { CoordinatorThreadPill } from "./coordinator/CoordinatorThreadPill";
@@ -7,13 +11,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type {
-  EnvironmentId,
-  OrchestrationV2RunStatus,
-  ThreadContextRecord,
-  ScopedThreadRef,
-  ProjectId,
-} from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";

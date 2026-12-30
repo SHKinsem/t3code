@@ -1,9 +1,9 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
   DEFAULT_SIDEBAR_PROJECT_SECTIONS,
   type SidebarProjectSectionsConfig,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/settings";
+import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { create, useStore } from "zustand";
 
 import { appAtomRegistry, subscribeAtomChanges } from "../rpc/atomRegistry";

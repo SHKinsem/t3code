@@ -1,9 +1,12 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadCodeResult } from "@t3tools/contracts/orchestrationV2";
 import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ProjectId, ThreadId, type ThreadCodeResult } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -185,8 +188,8 @@ vi.mock(import("../coordinator/coordinatorNavigation"), async (original) => {
     await import("../coordinator/coordinatorHub.logic");
   return {
     ...(await original()),
-    resolveCoordinatorHubRouteFromState: (input) =>
-      resolveCoordinatorHubRouteForThread({
+    resolveCoordinatorHubRouteFromState: (input) => {
+      const match = resolveCoordinatorHubRouteForThread({
         ...input,
         bindings: useCoordinatorHubStore.getState().coordinatorByProjectKey,
         projectGroups: ["project", "other"].map((projectKey) => ({
@@ -195,7 +198,9 @@ vi.mock(import("../coordinator/coordinatorNavigation"), async (original) => {
             { environmentId: HERE.environmentId, projectId: ProjectId.make(projectKey) },
           ],
         })),
-      }),
+      });
+      return match ? { ...match, kind: "coordinator" as const } : null;
+    },
   };
 });
 

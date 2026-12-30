@@ -1,15 +1,14 @@
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import type { ProjectIconColor } from "@t3tools/contracts/project";
+import type {
+  SidebarProjectSection,
+  SidebarProjectSectionsConfig,
+} from "@t3tools/contracts/settings";
 import {
   deriveLogicalProjectKeyFromSettings,
   type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
-import type {
-  EnvironmentId,
-  ProjectIconColor,
-  ProjectId,
-  RepositoryIdentity,
-  SidebarProjectSection,
-  SidebarProjectSectionsConfig,
-} from "@t3tools/contracts";
 
 /** Maximum number of nesting levels allowed in the section tree (depths 0..15). */
 export const SIDEBAR_PROJECT_SECTION_MAX_DEPTH = 16;

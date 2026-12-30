@@ -1,4 +1,4 @@
-import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 
 export function resolveCoordinatorDestination(input: {
   threadRef: ScopedThreadRef;

@@ -1,20 +1,16 @@
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId, NodeId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
-import {
-  AuthFilesystemReadScope,
-  EnvironmentId,
-  ThreadId,
-  ProviderInstanceId,
-  ProviderDriverKind,
-  NodeId,
-  type OrchestrationV2Subagent,
-} from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
 import { Profiler } from "react";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { environmentSession } from "~/state/session";
 import { environmentThreadDetails } from "~/state/threads";
 import { vcsEnvironment } from "~/state/vcs";

@@ -1,9 +1,12 @@
+import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   type AddProjectRemoteSource,
   type NewProjectPublishTarget,
 } from "@t3tools/client-runtime/operations/projects";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import type { SourceControlProviderKind } from "@t3tools/contracts";
+import {
+  sourceControlClients,
+  sourceControlProviderName,
+} from "@t3tools/client-runtime/source-control-clients";
 import { splitSearchText, type SearchRange } from "@t3tools/shared/paletteSearch";
 import { FolderGit2Icon, LinkIcon, LockIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -106,7 +109,7 @@ export function NewProjectPublishHostPicker(props: {
       >
         <SelectTrigger size="xs" variant="ghost" aria-label={gt`Host for the new repository`}>
           <SelectValue>
-            {(kind: SourceControlProviderKind) => sourceControlClients.get(kind).label}
+            {(kind: SourceControlProviderKind) => sourceControlProviderName(kind)}
           </SelectValue>
         </SelectTrigger>
         <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -114,7 +117,7 @@ export function NewProjectPublishHostPicker(props: {
             <SelectItem key={target.definition.kind} hideIndicator value={target.definition.kind}>
               <span className="inline-flex items-center gap-1.5">
                 {sourceControlHostIcon(target.definition, "size-3.5")}
-                {target.definition.label}
+                {sourceControlProviderName(target.definition.kind)}
               </span>
             </SelectItem>
           ))}

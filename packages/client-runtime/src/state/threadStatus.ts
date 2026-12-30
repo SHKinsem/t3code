@@ -1,5 +1,9 @@
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
-import { hasUnseenRunFailure, isUnexpectedlyCancelledRun } from "./threadSettled.ts";
+import {
+  hasUnseenRunFailure,
+  isUnexpectedlyCancelledRun,
+  hasUnseenPermissionDenial,
+} from "./threadSettled.ts";
 
 export type ThreadListStatus =
   | "connecting"
@@ -36,22 +40,27 @@ export type ThreadListStatusInput = Pick<
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
   readonly lastVisitedAt?: string | null | undefined;
   readonly source?:
-    | Pick<EnvironmentThreadShell["source"], "latestRunQuiet" | "latestRunStopRequested">
+    | Pick<
+        EnvironmentThreadShell["source"],
+        "latestRunQuiet" | "lastResultAt" | "latestRunStopRequested"
+      >
     | undefined;
 };
 
-export type ThreadListRowStatusInput = ThreadListStatusInput & ThreadUnseenCompletionInput;
+export type ThreadListRowStatusInput = ThreadListStatusInput &
+  ThreadUnseenCompletionInput &
+  Parameters<typeof hasUnseenPermissionDenial>[0];
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
-  const completedAt = thread.latestRun?.completedAt;
-  if (!completedAt) return false;
+  // A scheduled check that said nothing has no result to mark Done, but the one before it may.
+  const completedAtMs =
+    thread.source?.latestRunQuiet === true
+      ? (thread.source.lastResultAt?.epochMilliseconds ?? NaN)
+      : Date.parse(thread.latestRun?.completedAt ?? "");
+  if (Number.isNaN(completedAtMs)) return false;
   if (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled") {
     return false;
   }
-  // A scheduled check that said nothing has no result to mark Done.
-  if (thread.source?.latestRunQuiet === true) return false;
-  const completedAtMs = Date.parse(completedAt);
-  if (Number.isNaN(completedAtMs)) return false;
   if (!thread.lastVisitedAt) return false;
   const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);
   if (Number.isNaN(lastVisitedAtMs)) return true;
@@ -120,6 +129,8 @@ export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): Th
   if (status === "ready" && isUnexpectedlyCancelledRun(thread)) {
     return hasUnseenRunFailure(thread) ? "failed" : "ready";
   }
+  // To everything but the row, a run that ended on blocked tool calls is a finished one.
+  if (status === "ready" && hasUnseenPermissionDenial(thread)) return "action";
   // A runtime failure without a failed run has nothing to date it, so it stays.
   if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
   return hasUnseenRunFailure(thread) ? status : "ready";

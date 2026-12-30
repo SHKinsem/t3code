@@ -1,7 +1,7 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { localThreadCode } from "@t3tools/client-runtime/state/orchestration";
 import type { Delegation } from "./DelegatedThreadPill";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId } from "@t3tools/contracts";
 import {
   parseShortThreadLinkHref,
   parseThreadLinkHref,

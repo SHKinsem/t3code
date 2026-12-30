@@ -1,7 +1,13 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Deterministic content digest for delivery watermarks, not random bytes.
-import * as NodeCrypto from "node:crypto";
 import {
   EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  ProviderThreadId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   findLegacyShortIdCollisions,
   formatPinnedProjectMemoriesForPrompt,
   formatProgressiveProjectContextForPrompt,
@@ -12,11 +18,8 @@ import {
   isProjectMemoryIdPrefix,
   isShortenedLegacyProjectLibraryId,
   isShortenedLegacyProjectMemoryId,
-  IsoDateTime,
   makeShortProjectLibraryItemId,
   makeShortProjectMemoryId,
-  NonNegativeInt,
-  PositiveInt,
   PROJECT_CONTEXT_REANCHOR_CONTEXT_RATIO,
   PROJECT_CONTEXT_REANCHOR_MAX_TURN_SPAN,
   PROJECT_CONTEXT_REANCHOR_TOKEN_DELTA,
@@ -25,7 +28,6 @@ import {
   PROJECT_MEMORY_PINNED_INJECT_MAX_CHARS,
   PROJECT_REANCHOR_INSTRUCTIONS_MAX_CHARS,
   PROJECT_REANCHOR_PINNED_MAX_CHARS,
-  ProjectId,
   ProjectLibraryItemId,
   ProjectLibraryItemKind,
   ProjectLibraryItemOrigin,
@@ -33,10 +35,7 @@ import {
   ProjectMemoryId,
   ProjectMemorySource,
   ProjectMemoryStatus,
-  ProviderThreadId,
-  resolveCoordinatorRolloverSettings,
   shortenLegacyProjectContextId,
-  ThreadId,
   type ProjectContextApplyMemoryAuditResult,
   type ProjectContextInstructions,
   type ProjectContextPromptHome,
@@ -47,7 +46,10 @@ import {
   type ProjectMemoryAuditFallbackReason,
   type ProjectMemoryAuditReport,
   type ProjectMemoryEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectContext";
+import { resolveCoordinatorRolloverSettings } from "@t3tools/contracts/settings";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Deterministic content digest for delivery watermarks, not random bytes.
+import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";

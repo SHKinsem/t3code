@@ -1,8 +1,10 @@
+import type { NodeId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
 import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import { CoordinatorThreadPill } from "../coordinator/CoordinatorThreadPill";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
-import { isOrchestrationV2WorkActive, type NodeId, type ScopedThreadRef } from "@t3tools/contracts";
 import { formatHostedThreadLink } from "@t3tools/shared/threadLinks";
 import { useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon, SquareIcon } from "lucide-react";
@@ -118,7 +120,13 @@ function ClassicDelegatedThreadPill({ delegation, child, label }: DelegatedThrea
                 className={cn("size-1.5 rounded-full", request ? "bg-warning" : visual.dotClass)}
               />
               {status}
-              {active && <AgentElapsed agent={toSubagentElapsedInput(task)} compact />}
+              {active && (
+                <AgentElapsed
+                  environmentId={ref.environmentId}
+                  agent={toSubagentElapsedInput(task)}
+                  compact
+                />
+              )}
             </span>
           </button>
         }

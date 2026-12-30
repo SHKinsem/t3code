@@ -1,14 +1,17 @@
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   CloudEnvSnapshot,
   CloudPackages,
   CloudRepository,
   CloudProjectEnvSpec,
+} from "@t3tools/contracts/cloudProjectEnv";
+import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-  ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as CloudProjectEnvService from "../../../project/CloudProjectEnvService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";

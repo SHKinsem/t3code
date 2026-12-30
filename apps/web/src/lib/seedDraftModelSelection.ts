@@ -1,5 +1,5 @@
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { classicThreadModels } from "@t3tools/client-runtime/state/unstarted-thread-model";
-import type { ScopedProjectRef } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 

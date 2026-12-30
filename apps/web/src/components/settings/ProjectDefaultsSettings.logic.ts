@@ -1,5 +1,8 @@
-import type { EnvironmentId, ModelSelection, ProjectId, ServerProvider } from "@t3tools/contracts";
+import type { ProjectId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { modelProviderNote } from "@t3tools/client-runtime/settings-models";
 import { mSource, msg } from "gt-react";
 
 import { resolveEffectiveDefaultModelSelection } from "../../modelSelection";
@@ -48,7 +51,10 @@ export function resolveDefaultModelSettingsPresentation(
     !savedEntry.isAvailable ||
     resolved?.instanceId !== saved.instanceId
   ) {
-    return { selection: saved, providerNote: providerNote(savedEntry, resolve) };
+    return {
+      selection: saved,
+      providerNote: modelProviderNote(savedEntry && { ...savedEntry, isAvailable: false }, resolve),
+    };
   }
   return {
     selection: resolveEffectiveDefaultModelSelection(input.settings, input.providers, resolved),

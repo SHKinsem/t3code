@@ -4,6 +4,8 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProjectId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   ProjectMemoryId,
   type ProjectContextApplyMemoryAuditInput,
   type ProjectContextRemoveMemoryInput,
@@ -11,7 +13,7 @@ import {
   type ProjectContextSnapshot,
   type ProjectMemoryAuditReport,
   type ProjectMemoryEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectContext";
 import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";

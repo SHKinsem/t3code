@@ -1,3 +1,14 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationGetTurnDiffResult } from "@t3tools/contracts/checkpointDiff";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ThreadLinkMetadata,
+  type OrchestrationV2GetTurnItemInput,
+  type ThreadCodeQuery,
+  type ThreadCodeResult,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { toolThreadLink } from "../work-log/itemDetail.ts";
 import { replaceThreadLinks, type ShortThreadLink } from "@t3tools/shared/threadLinks";
 import { expandShortThreadLinks } from "@t3tools/shared/threadLinksCopy";
@@ -5,18 +16,6 @@ import { shortThreadLink, threadCode } from "@t3tools/shared/threadShortId";
 import type { createEnvironmentThreadShellAtoms } from "./threadShell.ts";
 import { msg, type M } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
-import {
-  ORCHESTRATION_V2_WS_METHODS,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadCodeQuery,
-  type ThreadCodeResult,
-  type ThreadId,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2ThreadLinkMetadata,
-  type OrchestrationGetTurnDiffResult,
-  type OrchestrationV2GetTurnItemInput,
-} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -26,8 +25,10 @@ import * as RequestResolver from "effect/RequestResolver";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import type { HttpClient } from "effect/http";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import type * as HttpClient from "effect/http/HttpClient";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   applyCommandOutputFrame,

@@ -1,3 +1,5 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   delegationAssignment,
   independentReviewState,
@@ -7,16 +9,16 @@ import {
   isDelegatedAppThread,
   isTopicCoordinator,
   type DelegationAssignment,
-  type EnvironmentId,
   type IndependentReview,
-  type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   type OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
