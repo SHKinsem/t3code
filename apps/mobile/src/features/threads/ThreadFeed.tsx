@@ -1,3 +1,5 @@
+import { isQuestionHistoryItem } from "@t3tools/client-runtime/work-log/user-input";
+import { QuestionAnswerHistory } from "./QuestionAnswerHistory";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkPastedSecretReferences,
@@ -446,6 +448,8 @@ const TURN_FOLD_HEIGHT = 42;
 const REFLOW_ANCHOR_TTL_MS = 1_000;
 const FEED_PADDING_TOP = 12;
 const VIEWED_IMAGE_GAP = 8;
+const USER_BUBBLE_CLASS = "min-w-0 rounded-[20px]";
+const USER_BUBBLE_BODY_CLASS = "gap-2 px-3.5 pb-2.5";
 const USER_BUBBLE_HORIZONTAL_PADDING = 3.5 * 3.5;
 const ASSISTANT_ROW_HORIZONTAL_PADDING = 3.5;
 // Virtualization remounts old rows; only newly created content should replay an entrance.
@@ -1925,7 +1929,7 @@ function ThreadAutomationMessageRow(props: {
   return (
     <View className="mb-2 items-end">
       <View
-        className="min-w-0 rounded-[20px]"
+        className={USER_BUBBLE_CLASS}
         style={{
           backgroundColor: props.bubbleColor,
           maxWidth: props.bubbleMaxWidth,
@@ -2588,6 +2592,31 @@ function renderFeedEntry(
     );
   }
 
+  const bubbleMaxWidth = props.duoColumns ? ("85%" as const) : props.userBubbleMaxWidth;
+  const question =
+    entry.type === "activity-group" ? entry.activities[0]?.projectedItem.item : undefined;
+  if (isQuestionHistoryItem(question) && !question.questionSource) {
+    return (
+      <View className="items-end mb-2">
+        <View
+          className={cn(
+            USER_BUBBLE_CLASS,
+            USER_BUBBLE_BODY_CLASS,
+            "pt-2.5 border-[0.5px] border-user-bubble-foreground/10",
+          )}
+          style={{ backgroundColor: userBubbleColor, maxWidth: bubbleMaxWidth }}
+        >
+          <QuestionAnswerHistory
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+            item={question}
+            bubbleTextStyle={markdownStyles.user.nativeTextStyle}
+          />
+        </View>
+      </View>
+    );
+  }
+
   if (entry.type === "activity-group" && isContextHandoffActivityGroup(entry)) {
     return (
       <ThreadHandoffRow
@@ -2896,10 +2925,7 @@ function renderFeedEntry(
             </View>
           ) : null}
           {fileCards ? (
-            <View
-              className="items-end"
-              style={{ maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth }}
-            >
+            <View className="items-end" style={{ maxWidth: bubbleMaxWidth }}>
               {fileCards.map((file) => {
                 const pendingFile = pendingAttachments.find(
                   (attachment) => attachment.id === file.id,
@@ -2926,10 +2952,10 @@ function renderFeedEntry(
           ) : null}
           {hasBubble ? (
             <View
-              className="min-w-0 rounded-[20px]"
+              className={USER_BUBBLE_CLASS}
               style={{
                 backgroundColor: voiceOnly ? undefined : userBubbleColor,
-                maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
+                maxWidth: bubbleMaxWidth,
                 ...(!bubbleBodyVisible
                   ? null
                   : hasReviewCommentContext
@@ -2979,7 +3005,7 @@ function renderFeedEntry(
               {bubbleBodyVisible ? (
                 <View
                   className={
-                    voiceOnly ? "gap-2" : cn("gap-2 px-3.5 pb-2.5", foldRowId === null && "pt-2.5")
+                    voiceOnly ? "gap-2" : cn(USER_BUBBLE_BODY_CLASS, foldRowId === null && "pt-2.5")
                   }
                 >
                   {pendingBubbleAttachments.map((attachment) =>

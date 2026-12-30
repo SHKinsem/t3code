@@ -91,6 +91,7 @@ export function questionAnswerEntries(
   questions: readonly OrchestrationV2UserInputQuestion[] | undefined,
 ) {
   const ids = new Set([
+    ...(questions?.map((question) => question.id) ?? []),
     ...Object.keys(answer.questionTextById ?? {}),
     ...Object.keys(answer.answers),
     ...Object.keys(answer.attachmentsByQuestionId),
@@ -100,6 +101,7 @@ export function questionAnswerEntries(
     const value = stripAttachmentPathLines(answer.answers[id], answer.attachmentsByQuestionId[id]);
     return {
       id,
+      header: question?.header,
       question: answer.questionTextById?.[id] || question?.question,
       text: getQuestionAnswerText(value, question),
       // Shown as translated copy, not as the answer's own text.

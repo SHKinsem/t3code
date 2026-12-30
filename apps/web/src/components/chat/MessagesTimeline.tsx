@@ -121,6 +121,7 @@ import {
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
+  timelineQuestionBubble,
   liveAnswerPreview,
   type MessagesTimelineRow,
   type TimelineLatestRun,
@@ -156,7 +157,7 @@ import {
   LiveWorkEntryTimelineRow,
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
-import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
+import { QuestionAnswerBubble, ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
   AssistantTimelineRow,
@@ -2202,8 +2203,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     row.kind === "event" &&
     (row.projectedItem.item.type === "subagent" ||
       row.projectedItem.item.type === "run_interrupt_result");
+  const question = timelineQuestionBubble(row);
   const isWorkLogRow =
-    row.kind === "work" ||
+    (row.kind === "work" && !question) ||
     row.kind === "work-live" ||
     row.kind === "work-toggle" ||
     row.kind === "thinking";
@@ -2246,6 +2248,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       }
       data-message-role={row.kind === "message" ? row.message.role : undefined}
     >
+      {question ? <QuestionAnswerBubble item={question} /> : null}
       {isWorkLogRow ? (
         <WorkLogBlock
           continues={row.continuesWorkLog}

@@ -37,3 +37,45 @@ export function getQuestionTextPreview(answer: UserInputAttachmentAnswerPayload)
     .filter(Boolean)
     .join(" · ");
 }
+
+export type QuestionHistoryItem = Extract<
+  OrchestrationV2TurnItem,
+  { type: "user_input_request" }
+> & {
+  readonly decision?: "decline" | "cancel";
+};
+
+export function isQuestionHistoryItem(
+  item: OrchestrationV2TurnItem | undefined,
+): item is QuestionHistoryItem {
+  return (
+    item?.type === "user_input_request" &&
+    (item.questionAnswer !== undefined || item.status === "cancelled")
+  );
+}
+
+export function questionHistorySections(item: QuestionHistoryItem, resolve: M = mSource) {
+  const cancelled = item.status === "cancelled";
+  const answer = (!cancelled && item.questionAnswer) || {
+    requestId: item.requestId,
+    answers: {},
+    attachmentsByQuestionId: {},
+  };
+  return questionAnswerEntries(answer, item.questions).map(
+    ({ id, header, question, text, noneSelected, attachments }) => {
+      const label = cancelled
+        ? item.decision === "decline"
+          ? resolve(msg("Declined"))
+          : resolve(msg("Cancelled"))
+        : noneSelected
+          ? noneSelectedLabel(resolve)
+          : !text && !attachments.length
+            ? resolve(msg("Skipped"))
+            : item.answeredBy || item.questionSource
+              ? resolve(msg("Answered by Coordinator"))
+              : resolve(msg({ context: "heading for a submitted answer" })`Answer`);
+      const heading = [label, header !== question && header, question].filter(Boolean).join(" · ");
+      return { id, heading, text, attachments };
+    },
+  );
+}

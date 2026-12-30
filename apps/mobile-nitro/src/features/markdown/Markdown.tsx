@@ -310,15 +310,16 @@ const MarkdownText = memo(function MarkdownText(props: {
       onBlockSlotsLayout,
     ],
   );
+  const userBubble = props.variant === "userBubble" || props.variant === "userBubbleCaption";
   return (
     <NativeMarkdown
       styleJson={styleJson}
       linksJson={linksJson}
       linkMenusJson={props.linkMenusJson ?? ""}
-      hugsContent={props.variant === "userBubble"}
+      hugsContent={userBubble}
       // apps/mobile's `preserveSoftBreaks`: a line break the user typed stays a line break.
-      preserveSoftBreaks={props.variant === "userBubble"}
-      literalMath={props.variant === "userBubble"}
+      preserveSoftBreaks={userBubble}
+      literalMath={userBubble}
       blockSlotsJson={props.blockSlotsJson ?? ""}
       markdown={preparedText}
       streaming={props.streaming ?? false}

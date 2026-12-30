@@ -40,8 +40,9 @@ import {
   workEntryRowLabel,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
-  getQuestionAnswerHistory,
-  userInputRequestQuestions,
+  questionHistorySections,
+  isQuestionHistoryItem,
+  type QuestionHistoryItem,
 } from "@t3tools/client-runtime/work-log/user-input";
 import {
   resolveWorkEntryToolPresentation,
@@ -1386,44 +1387,8 @@ function WorkRowDetail(props: {
   const { row } = props;
   const m = useMessages();
   const { threadRef, workspaceRoot } = useActions();
-  const theme = useTheme();
-  const answer = row.workEntry.questionAnswer;
-  if (answer) {
-    const questions = userInputRequestQuestions(row.projectedItem.item);
-    const { entries } = getQuestionAnswerHistory(answer, questions, m);
-    return (
-      <View layout={{ paddingLeft: 26, paddingTop: 8, paddingBottom: 4, gap: 8 }}>
-        {entries.map(({ id, question, text, attachments }) => (
-          <View key={id} layout={{ gap: 4 }}>
-            {question ? (
-              hasThreadLinks(question) ? (
-                <MessageMarkdown threadRef={threadRef} text={question} />
-              ) : (
-                <Text fontSize={14} color={theme.muted}>
-                  {question}
-                </Text>
-              )
-            ) : null}
-            {text ? (
-              hasThreadLinks(text) ? (
-                <View layout={{ marginLeft: 12 }}>
-                  <MessageMarkdown threadRef={threadRef} text={text} />
-                </View>
-              ) : (
-                <Text fontSize={14} color={theme.foreground} layout={{ marginLeft: 12 }}>
-                  {text}
-                </Text>
-              )
-            ) : null}
-            {attachments.map((attachment) => (
-              <Text key={attachment.id} fontSize={14} color={theme.foreground}>
-                {attachment.name}
-              </Text>
-            ))}
-          </View>
-        ))}
-      </View>
-    );
+  if (isQuestionHistoryItem(row.projectedItem.item)) {
+    return <QuestionHistory item={row.projectedItem.item} />;
   }
   const fetched = props.fetched ?? AsyncResult.initial();
   const fetchedItem =
@@ -1661,10 +1626,6 @@ const WorkRow = memo(function WorkRow(props: {
   // A finished agent's notice opens that agent's thread instead of expanding.
   const notifiedThreadId =
     item.type === "notification" ? notificationChildThreadId(item.source) : undefined;
-  const answer = workEntry.questionAnswer;
-  const answerPreview = answer
-    ? getQuestionAnswerHistory(answer, userInputRequestQuestions(item), m).preview
-    : null;
   const label = readTitle || (row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, m));
   const commandNotice =
     !expanded && item.type === "notification" && item.summary === label
@@ -1756,26 +1717,9 @@ const WorkRow = memo(function WorkRow(props: {
                 {commandNotice.suffix}
               </Text>
             </View>
-          ) : answer && (hasThreadLinks(label) || hasThreadLinks(answerPreview ?? "")) ? (
+          ) : item.type === "user_input_request" && hasThreadLinks(label) ? (
             <View layout={{ flex: 1 }}>
-              <MessageMarkdown
-                threadRef={threadRef}
-                text={[label, answerPreview].filter(Boolean).join(" · ")}
-              />
-            </View>
-          ) : answerPreview ? (
-            <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Text fontSize={14} color={theme.muted} numberOfLines={1} layout={FLEX_SHRINK}>
-                {label}
-              </Text>
-              <Text
-                fontSize={14}
-                color={expanded ? theme.muted : theme.foreground}
-                numberOfLines={1}
-                layout={{ maxWidth: "50%" }}
-              >
-                {answerPreview}
-              </Text>
+              <MessageMarkdown threadRef={threadRef} text={label} />
             </View>
           ) : (
             <Text
@@ -2046,6 +1990,62 @@ function ContextDivider(props: {
   );
 }
 
+function QuestionHistory({ item }: { readonly item: QuestionHistoryItem }) {
+  const { threadRef } = useActions();
+  const theme = useTheme();
+  const entries = questionHistorySections(item, useMessages());
+  const bubble = !item.questionSource;
+  const foreground = bubble ? theme.userBubbleForeground : theme.foreground;
+  const variant = bubble ? { variant: "userBubble" as const } : {};
+  const content = entries.map(({ id, heading, text, attachments }) => (
+    <View key={id} layout={{ gap: 4 }}>
+      {hasThreadLinks(heading) ? (
+        <MessageMarkdown
+          threadRef={threadRef}
+          text={heading}
+          {...(bubble ? { variant: "userBubbleCaption" as const } : {})}
+        />
+      ) : (
+        <Text
+          fontSize={12}
+          color={bubble ? theme.userBubbleForegroundMuted : theme.muted}
+          numberOfLines={0}
+        >
+          {heading}
+        </Text>
+      )}
+      {text ? (
+        hasThreadLinks(text) ? (
+          <MessageMarkdown threadRef={threadRef} text={text} {...variant} />
+        ) : (
+          <Text fontSize={16} lineHeight={22} color={foreground} numberOfLines={0}>
+            {text}
+          </Text>
+        )
+      ) : null}
+      {attachments.map((attachment) => (
+        <Text key={attachment.id} fontSize={14} color={foreground}>
+          {attachment.name}
+        </Text>
+      ))}
+    </View>
+  ));
+  if (!bubble)
+    return (
+      <View layout={{ paddingLeft: 26, paddingTop: 8, paddingBottom: 4, gap: 8 }}>{content}</View>
+    );
+  return (
+    <View layout={USER_OUTER_LAYOUT}>
+      <View
+        layout={{ ...USER_BUBBLE_LAYOUT, borderWidth: 0.5 }}
+        style={{ ...getTimelineThemeStyles(theme).userBubble, borderColor: theme.borderSubtle }}
+      >
+        {content}
+      </View>
+    </View>
+  );
+}
+
 const ActivityGroup = memo(function ActivityGroup(props: {
   readonly row: TimelineRow;
   readonly entry: Extract<ThreadFeedEntry, { type: "activity-group" }>;
@@ -2057,6 +2057,7 @@ const ActivityGroup = memo(function ActivityGroup(props: {
   if (first === undefined) return null;
   const expanded = new Set(props.row.expandedRowIds);
   const item = first.projectedItem.item;
+  if (isQuestionHistoryItem(item) && !item.questionSource) return <QuestionHistory item={item} />;
   if (isContextHandoffActivityGroup(entry)) {
     return (
       <ThreadHandoffRow

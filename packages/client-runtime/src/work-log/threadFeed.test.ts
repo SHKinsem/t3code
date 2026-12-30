@@ -795,7 +795,7 @@ describe("buildThreadFeed", () => {
     expect(fold).toMatchObject({ label: "Worked for 1s", createdAt: "2026-06-20T00:00:02.000Z" });
   });
 
-  it("keeps async answers in question history instead of user bubbles", () => {
+  it("shows an async answer once, separate from folded tool calls", () => {
     const requestId = RuntimeRequestId.make("question");
     const answer = { requestId, answers: { color: "", sizes: [] }, attachmentsByQuestionId: {} };
     const question: OrchestrationV2TurnItem = {
@@ -822,7 +822,7 @@ describe("buildThreadFeed", () => {
     expect(feed).toHaveLength(1);
     expect(feed[0]).toMatchObject({
       type: "activity-group",
-      activities: [{ workEntry: { questionAnswer: question.questionAnswer } }],
+      activities: [{ prominent: true, workEntry: { questionAnswer: question.questionAnswer } }],
     });
     expect(getQuestionAnswerHistory(answer, question.questions).preview).toBe(
       "Submit empty value · None selected",

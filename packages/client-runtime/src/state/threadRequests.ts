@@ -691,9 +691,14 @@ export function createQuestionHistoryProjector<
   const cache = new WeakMap<Row, { request: Requests[number]; row: Row }>();
   const projectRow = (row: Row): Row => {
     const item = row.item;
-    if (item.type !== "user_input_request" || item.questionAnswer) return row;
+    if (item.type !== "user_input_request") return row;
     const request = byId.get(item.requestId);
-    if (request?.status !== "resolved" || request.answers === undefined) return row;
+    if (request?.status !== "resolved") return row;
+    const cancelled = request.decision === "cancel" || request.decision === "decline";
+    const answeredBy =
+      request.triageState === "answered_by_coordinator" ? request.triageCoordinator : undefined;
+    const needsAnswer = !item.questionAnswer && request.answers !== undefined;
+    if (!cancelled && !needsAnswer && (!answeredBy || item.answeredBy)) return row;
     const cached = cache.get(row);
     const next: Row =
       cached?.request === request
@@ -702,14 +707,20 @@ export function createQuestionHistoryProjector<
             ...row,
             item: {
               ...item,
-              questionAnswer: {
-                requestId: request.id,
-                answers: request.answers,
-                attachmentsByQuestionId: {},
-                questionTextById: Object.fromEntries(
-                  item.questions.map((question) => [question.id, question.question]),
-                ),
-              },
+              ...(cancelled ? { status: "cancelled", decision: request.decision } : {}),
+              ...(answeredBy && !item.answeredBy ? { answeredBy } : {}),
+              ...(needsAnswer
+                ? {
+                    questionAnswer: {
+                      requestId: request.id,
+                      answers: request.answers,
+                      attachmentsByQuestionId: {},
+                      questionTextById: Object.fromEntries(
+                        item.questions.map((question) => [question.id, question.question]),
+                      ),
+                    },
+                  }
+                : {}),
             },
           };
     cache.set(row, { request, row: next });

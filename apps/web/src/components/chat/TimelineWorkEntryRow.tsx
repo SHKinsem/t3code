@@ -1,3 +1,4 @@
+import { UserMessageBubble } from "./TimelineUserMessageRow";
 import { QuestionText } from "./QuestionText";
 import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
 import { shortThreadLinks } from "../../state/orchestration";
@@ -6,9 +7,8 @@ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
-  getQuestionAnswerHistory,
-  getQuestionTextPreview,
-  userInputRequestQuestions,
+  questionHistorySections,
+  type QuestionHistoryItem,
 } from "@t3tools/client-runtime/work-log/user-input";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
@@ -493,15 +493,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     syncLayout();
   };
   const isReasoning = workEntry.itemType === "reasoning";
-  const questionHeading = workEntry.questionAnswer
-    ? getQuestionTextPreview(workEntry.questionAnswer)
-    : "";
   const previewText =
     isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
         ? gt`Thinking`
         : gt`Thought`
-      : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot, m));
+      : (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot, m));
   const thoughtPreview =
     isReasoning && !expanded ? sliceThoughtPreviewSource(workEntry.detail ?? previewText) : null;
   const item = workEntry.projectedItem?.item;
@@ -701,14 +698,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     workEntry.structuredPayload?.type === "user_input_request"
       ? workEntry.structuredPayload.questionSource
       : undefined;
-  const answerPreview =
-    !source && workEntry.questionAnswer
-      ? getQuestionAnswerHistory(
-          workEntry.questionAnswer,
-          userInputRequestQuestions(workEntry.structuredPayload),
-          m,
-        ).preview
-      : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
   const mcpSignIn =
@@ -811,9 +800,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const coordinatorLabel = source
     ? gt`CO answered for ${{ thread: source.title ?? source.threadId }}`
     : undefined;
-  const accessiblePreview = [coordinatorLabel ?? threadLabel?.text ?? previewText, answerPreview]
-    .filter(Boolean)
-    .join(": ");
+  const accessiblePreview = coordinatorLabel ?? threadLabel?.text ?? previewText;
   const accessibleDisplayText = showFailedIndicator
     ? gt`${{ label: accessiblePreview }}, tool call failed`
     : accessiblePreview;
@@ -886,7 +873,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <span
               ref={commandNotice ? undefined : labelRef}
               className={cn(
-                answerPreview || mcpSignIn ? "min-w-0" : "min-w-0 flex-1",
+                mcpSignIn ? "min-w-0" : "min-w-0 flex-1",
                 wrapLabel
                   ? "whitespace-pre-wrap wrap-anywhere"
                   : commandNotice
@@ -918,8 +905,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   </span>
                   <span className="shrink-0">{commandNotice.suffix}</span>
                 </>
-              ) : questionHeading ? (
-                <QuestionText text={questionHeading} threadRef={threadRef} />
               ) : threadLabel ? (
                 <ThreadReadLabel label={threadLabel} linked={canReadThread} />
               ) : (
@@ -928,17 +913,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 )
               )}
             </span>
-            {answerPreview ? (
-              <span
-                dir="auto"
-                className={cn(
-                  "min-w-0 truncate",
-                  expanded ? "text-muted-foreground" : "text-foreground",
-                )}
-              >
-                <QuestionText text={answerPreview} threadRef={threadRef} />
-              </span>
-            ) : null}
             {mcpSignIn}
           </p>
         </div>
@@ -1053,15 +1027,19 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           </button>
         </div>
       ) : null}
-      {(expanded || ctx.findActive) && workEntry.questionAnswer ? (
-        <QuestionAnswerHistory
-          answer={workEntry.questionAnswer}
-          questions={userInputRequestQuestions(workEntry.structuredPayload)}
-          hidden={!expanded}
-          revealRef={findRevealRef(() => {
+      {(expanded || ctx.findActive) &&
+      payload?.type === "user_input_request" &&
+      payload.questionAnswer ? (
+        <div
+          ref={findRevealRef(() => {
             if (!expanded) toggleExpanded();
           })}
-        />
+          hidden={!expanded}
+          className="ms-7.5 mt-2"
+          onClick={stopRowToggle}
+        >
+          <QuestionAnswerHistory item={payload} />
+        </div>
       ) : null}
       {expanded && isReasoning ? <ReasoningTraceContent entries={[workEntry]} /> : null}
       {expanded &&
@@ -1105,71 +1083,72 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   );
 }
 
-function QuestionAnswerHistory({
-  answer,
-  questions,
-  hidden,
-  revealRef,
-}: {
-  answer: import("@t3tools/contracts").UserInputAttachmentAnswerPayload;
-  questions: ReturnType<typeof userInputRequestQuestions>;
-  hidden: boolean;
-  revealRef: ReturnType<typeof findRevealRef>;
-}) {
+export function QuestionAnswerBubble({ item }: { item: QuestionHistoryItem }) {
+  const ctx = use(TimelineRowCtx);
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <UserMessageBubble className="inset-ring inset-ring-message-foreground/10">
+        <QuestionAnswerHistory item={item} />
+      </UserMessageBubble>
+      {item.answeredBy ? (
+        <ThreadNameLink
+          environmentId={ctx.activeThreadEnvironmentId}
+          reference={item.answeredBy}
+          onOpenThread={ctx.onOpenThread}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function QuestionAnswerHistory({ item }: { item: QuestionHistoryItem }) {
   const { activeThreadEnvironmentId, threadRef } = use(TimelineRowCtx);
-  const { entries } = getQuestionAnswerHistory(answer, questions, useMessages());
-  const attachments = Object.values(answer.attachmentsByQuestionId).flat();
+  const entries = questionHistorySections(item, useMessages());
+  const attachments = entries.flatMap((entry) => entry.attachments);
   const resources = attachments.map((attachment) => ({
     _tag: "attachment" as const,
     attachmentId: attachment.id,
   }));
   const urls = useAssetUrls(activeThreadEnvironmentId, resources);
   return (
-    // Mounted while find is open so a collapsed card's matches exist; `beforematch` does not bubble.
-    <div
-      ref={revealRef}
-      hidden={hidden}
-      className="ms-7.5 mt-2 space-y-2"
-      onClick={stopRowToggle}
-      data-thread-find-text="true"
-    >
+    <div className="space-y-3 whitespace-pre-wrap wrap-anywhere" data-thread-find-text="true">
       {entries.map((entry) => {
         return (
           <div key={entry.id} className="space-y-1">
-            {entry.question ? (
-              <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-                <QuestionText text={entry.question} threadRef={threadRef} />
-              </p>
-            ) : null}
+            <p dir={textDirection(entry.heading)} className="text-xs opacity-70">
+              <QuestionText text={entry.heading} threadRef={threadRef} />
+            </p>
             {entry.text ? (
-              <p className="ms-3 whitespace-pre-wrap text-sm text-muted-foreground">
+              <p dir={textDirection(entry.text)} className="text-sm leading-relaxed">
                 <QuestionText text={entry.text} threadRef={threadRef} />
               </p>
             ) : null}
-            <div className="flex flex-wrap gap-2">
-              {entry.attachments.map((attachment) => {
-                const url = urls[attachments.indexOf(attachment)];
-                return (
-                  <a
-                    key={attachment.id}
-                    href={url ?? undefined}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-sm underline"
-                  >
-                    {attachment.type === "image" && url ? (
-                      <img
-                        src={url}
-                        alt={attachment.name}
-                        className="h-20 max-w-32 rounded object-contain"
-                      />
-                    ) : (
-                      attachment.name
-                    )}
-                  </a>
-                );
-              })}
-            </div>
+            {entry.attachments.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {entry.attachments.map((attachment) => {
+                  const url = urls[attachments.indexOf(attachment)];
+                  return (
+                    <a
+                      key={attachment.id}
+                      href={url ?? undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-sm underline"
+                    >
+                      {attachment.type === "image" && url ? (
+                        <img
+                          src={url}
+                          alt={attachment.name}
+                          className="h-20 max-w-32 rounded object-contain"
+                        />
+                      ) : (
+                        attachment.name
+                      )}
+                    </a>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         );
       })}

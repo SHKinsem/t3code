@@ -1,10 +1,15 @@
+import { useMessages } from "gt-react-native";
+import type { NativeMarkdownTextStyle } from "../../native/SelectableMarkdownText";
 import { hasThreadLinks } from "@t3tools/shared/threadLinks";
 import { QuestionText } from "./PendingUserInputCard";
 import type { EnvironmentId, ThreadId, UserInputAttachments } from "@t3tools/contracts";
 import { Image } from "expo-image";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import type { getQuestionAnswerHistory } from "@t3tools/client-runtime/work-log/user-input";
+import {
+  questionHistorySections,
+  type QuestionHistoryItem,
+} from "@t3tools/client-runtime/work-log/user-input";
 import { AppText as Text } from "../../components/ui/AppText";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
@@ -41,38 +46,52 @@ function AnswerFile(props: {
 export function QuestionAnswerHistory(props: {
   environmentId: EnvironmentId;
   threadId: ThreadId;
-  entries: ReturnType<typeof getQuestionAnswerHistory>["entries"];
+  item: QuestionHistoryItem;
+  bubbleTextStyle?: NativeMarkdownTextStyle;
 }) {
+  const entries = questionHistorySections(props.item, useMessages());
+  const style = props.bubbleTextStyle;
+  const context = {
+    environmentId: props.environmentId,
+    threadId: props.threadId,
+    workspaceRoot: null,
+    setDirection: undefined,
+    preserveSoftBreaks: true,
+  };
   return (
-    <View className="ms-8 gap-2 pt-1.5">
-      {props.entries.map(({ id, question, text, attachments }) => (
+    <View className={style ? "gap-3" : "ms-8 gap-2 pt-1.5"}>
+      {entries.map(({ id, heading, text, attachments }) => (
         <View key={id} className="gap-1">
-          {question ? (
-            hasThreadLinks(question) ? (
+          {hasThreadLinks(heading) ? (
+            <View className="opacity-70">
               <QuestionText
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                workspaceRoot={null}
-                setDirection={undefined}
-                markdown={question}
+                {...context}
+                markdown={heading}
+                {...(style ? { textStyle: { ...style, fontSize: 12, lineHeight: 17 } } : {})}
               />
-            ) : (
-              <Text className="text-sm text-foreground-muted">{question}</Text>
-            )
-          ) : null}
+            </View>
+          ) : (
+            <Text
+              className={
+                style
+                  ? "text-xs text-user-bubble-foreground-muted"
+                  : "text-xs text-foreground-muted"
+              }
+            >
+              {heading}
+            </Text>
+          )}
           {text ? (
             hasThreadLinks(text) ? (
-              <View className="ms-3">
-                <QuestionText
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  workspaceRoot={null}
-                  setDirection={undefined}
-                  markdown={text}
-                />
-              </View>
+              <QuestionText {...context} markdown={text} {...(style ? { textStyle: style } : {})} />
             ) : (
-              <Text className="ms-3 text-sm text-foreground">{text}</Text>
+              <Text
+                selectable
+                className={style ? "text-user-bubble-foreground" : "text-sm text-foreground"}
+                style={style && { fontSize: style.fontSize, lineHeight: style.lineHeight }}
+              >
+                {text}
+              </Text>
             )
           ) : null}
           {attachments.map((attachment) => (

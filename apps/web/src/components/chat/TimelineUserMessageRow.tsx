@@ -173,6 +173,33 @@ const FOLDED_BODY_CLIP_CLASS_NAME = "overflow-hidden rounded-b-2xl";
 const BUBBLE_CHIP_CLASS_NAME =
   "[&_[data-slot=context-chip]]:[--context-chip-message-ink:var(--context-chip-message)]";
 
+export function UserMessageBubble({
+  children,
+  className,
+  surface = true,
+  padded = true,
+}: {
+  children: ReactNode;
+  className?: string;
+  surface?: boolean;
+  padded?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        "relative min-w-0 max-w-[80%] rounded-2xl text-message-foreground",
+        BUBBLE_CHIP_CLASS_NAME,
+        surface && "bg-message",
+        padded && "p-3",
+        className,
+      )}
+      data-user-message-bubble=""
+    >
+      {children}
+    </div>
+  );
+}
+
 function UserFileCard({
   file,
   copyMarkdown,
@@ -1195,19 +1222,15 @@ function UserTimelineRow({
           />
         </div>
       ) : null}
-      <div
+      <UserMessageBubble
+        surface={userMessage.attribution !== "guest" && !mediaOnly && !fileCardsOnly && !audioOnly}
+        padded={!folded && !mediaOnly && !fileCardsOnly && !audioOnly}
         className={cn(
-          "relative min-w-0 max-w-[80%] rounded-2xl text-message-foreground",
           (mediaAboveText || filesAboveText || row.groupedWithPrevious) && "rounded-tr-md",
           row.groupedWithNext && "rounded-br-md",
-          BUBBLE_CHIP_CLASS_NAME,
-          userMessage.attribution === "guest"
-            ? guestBubbleClassName(false)
-            : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
-          !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
+          userMessage.attribution === "guest" && guestBubbleClassName(false),
           folded && expanded && "w-full",
         )}
-        data-user-message-bubble=""
       >
         {/* Outside the fold so a collapsed message still has a heading to navigate to. */}
         {mediaAboveText || filesAboveText ? null : (
@@ -1428,7 +1451,7 @@ function UserTimelineRow({
             {messageActions}
           </div>
         ) : null}
-      </div>
+      </UserMessageBubble>
       {note ? (
         <div className="flex w-full max-w-[80%] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
           {footerActions}
