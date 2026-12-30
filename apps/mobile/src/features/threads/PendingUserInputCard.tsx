@@ -33,7 +33,10 @@ import { ControlPill } from "../../components/ui/ControlPill";
 import { ListSection } from "../../components/ui/ListSection";
 import { cn } from "../../lib/cn";
 import { isUnexpandedThreadLink, resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
-import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import {
+  SelectableMarkdownText,
+  type NativeMarkdownTextStyle,
+} from "../../native/SelectableMarkdownText";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import {
@@ -99,6 +102,7 @@ export function QuestionText(props: {
   readonly workspaceRoot: string | null;
   readonly setDirection: TextDirection | undefined;
   readonly preserveSoftBreaks?: boolean;
+  readonly textStyle?: NativeMarkdownTextStyle;
 }) {
   const styles = useMarkdownPreviewStyles();
   const markdown = useLiveThreadLinkLabels(props.markdown, props.environmentId, props.threadId);
@@ -140,7 +144,7 @@ export function QuestionText(props: {
   return (
     <SelectableMarkdownText
       markdown={markdown}
-      textStyle={styles.nativeTextStyle}
+      textStyle={props.textStyle ?? styles.nativeTextStyle}
       writingDirection={markdownProseDirection(markdown)}
       // Android's renderer aligns relative to each paragraph's direction.
       textAlign={

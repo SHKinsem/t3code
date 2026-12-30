@@ -23,7 +23,7 @@ export const THREAD_CHIP_ICON = "context-chip-icons/messages-square.png";
 /** The color of a message's text where it is drawn: on the thread's canvas, or in a user bubble. */
 export function messageTextColor(theme: Theme, variant?: MarkdownStyleVariant): string {
   const v = theme.variables;
-  return variant === "userBubble"
+  return variant === "userBubble" || variant === "userBubbleCaption"
     ? flattenThemeColor(v["--color-user-bubble-foreground"], v["--color-user-bubble"])
     : flattenThemeColor(v["--color-md-body"], v["--color-screen"]);
 }

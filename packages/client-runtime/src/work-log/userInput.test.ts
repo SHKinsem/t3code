@@ -25,13 +25,13 @@ describe("answers to questions whose option values differ from their labels", ()
       getQuestionAnswerHistory(
         {
           requestId: "request-1",
-          answers: { q1: "1" },
+          answers: { q1: ["1", "2", "Other: t3://je7chq\nKeep both changes"] },
           attachmentsByQuestionId: {},
           questionTextById: { q1: "What should happen next?" },
         },
         [numberedQuestion],
-      ).preview,
-    ).toBe("Add focused tests");
+      ).entries[0]?.text,
+    ).toBe("Add focused tests, Refactor the module, Other: t3://je7chq\nKeep both changes");
   });
 });
 

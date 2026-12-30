@@ -19,7 +19,11 @@ import {
   waitingOnSubagentsLabel,
 } from "../state/subagentRuntime.ts";
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
-import { getQuestionAnswerHistory, getQuestionTextPreview } from "./userInput.ts";
+import {
+  getQuestionAnswerHistory,
+  getQuestionTextPreview,
+  isQuestionHistoryItem,
+} from "./userInput.ts";
 import {
   turnItemDetailRevision,
   turnItemHasDetail,
@@ -361,6 +365,12 @@ export function workEntryRowLabel(
     return expanded ? entry.detail || entry.label : entry.label;
   }
   if (entry.questionAnswer) {
+    if (
+      entry.structuredPayload?.type === "user_input_request" &&
+      entry.structuredPayload.questionSource
+    ) {
+      return resolve(msg("Answered by Coordinator"));
+    }
     const heading = getQuestionTextPreview(entry.questionAnswer);
     if (heading) return compactWorkEntryText(heading);
   }
@@ -540,10 +550,6 @@ export function isLinkRequestActivityGroup(entry: ThreadFeedActivityGroup): bool
   );
 }
 
-function isUserInputActivityGroup(entry: ThreadFeedActivityGroup): boolean {
-  return entry.activities.some((activity) => activity.workEntry.questionAnswer !== undefined);
-}
-
 function capitalizePhrase(value: string): string {
   const trimmed = value.trim();
   return trimmed.length === 0 ? value : `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`;
@@ -577,6 +583,7 @@ function itemIsToolLike(item: OrchestrationV2TurnItem): boolean {
 
 function itemIsProminent(item: OrchestrationV2TurnItem): boolean {
   return (
+    isQuestionHistoryItem(item) ||
     item.type === "fork" ||
     item.type === "thread_created" ||
     item.type === "system_notice" ||
@@ -1337,7 +1344,6 @@ function groupAdjacentActivities(
     }
 
     const isStandaloneActivity =
-      entry.activity.workEntry.questionAnswer !== undefined ||
       entry.activity.projectedItem.item.type === "compaction" ||
       entry.activity.projectedItem.item.type === "handoff" ||
       (entry.activity.projectedItem.item.type === "notification" &&
@@ -1576,7 +1582,7 @@ function feedEntryToTurnFoldReplyEntries(entry: ThreadFeedEntry): TurnFoldReplyE
   }
   if (entry.type === "activity-group") {
     return entry.activities.map((activity) =>
-      activity.workEntry.questionAnswer !== undefined
+      isQuestionHistoryItem(activity.projectedItem.item)
         ? { kind: "question-answer" }
         : turnItemFoldReplyEntry(activity.projectedItem.item),
     );
@@ -2013,7 +2019,6 @@ function staysOutOfFold(entry: ThreadFeedEntry): boolean {
       entry.activities.some(
         (activity) =>
           activity.prominent ||
-          activity.workEntry.questionAnswer !== undefined ||
           (activity.projectedItem.item.type === "notification" && entry.activities.length === 1) ||
           activity.projectedItem.item.type === "handoff" ||
           // A child still working outlives its settled launching run;
@@ -2091,7 +2096,6 @@ function zenKeepsActivity(activity: ThreadFeedActivity): boolean {
   const item = activity.projectedItem.item;
   return (
     activity.prominent ||
-    activity.workEntry.questionAnswer !== undefined ||
     item.type === "compaction" ||
     item.type === "handoff" ||
     item.type === "notification" ||
@@ -3009,7 +3013,6 @@ function appendPresentedFeedEntry(
   }
   if (
     isContextHandoffActivityGroup(entry) ||
-    isUserInputActivityGroup(entry) ||
     entry.activities[0]?.projectedItem.item.type === "subagent" ||
     (singleActivity !== undefined &&
       (singleActivity.prominent ||

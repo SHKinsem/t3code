@@ -1411,7 +1411,7 @@ describe("MessagesTimeline work rows", () => {
     expect(onOpenThread).toHaveBeenCalledWith("worker", "linked");
   });
 
-  it("shows empty answers to a question in the row and its details", async () => {
+  it("keeps all submitted answers together, including empty option values and skipped questions", async () => {
     setup();
     await using screen = await renderTimeline(
       deriveTimelineEntriesFromVisibleTurnItems({
@@ -1422,9 +1422,16 @@ describe("MessagesTimeline work rows", () => {
             questions: [
               {
                 id: "target",
-                header: "Target",
+                header: "Target t3://je7chq",
                 question: "Which target?",
                 options: [{ label: "Submit empty value", description: "", value: "" }],
+              },
+              {
+                id: "comment",
+                header: "Notes",
+                question: "What else?",
+                options: [],
+                required: false,
               },
               {
                 id: "extras",
@@ -1436,7 +1443,7 @@ describe("MessagesTimeline work rows", () => {
             ],
             questionAnswer: {
               requestId: "question",
-              answers: { target: "", extras: [] },
+              answers: { extras: [], target: "", comment: "" },
               attachmentsByQuestionId: {},
               questionTextById: { target: "Which target?", extras: "Which extras?" },
             },
@@ -1445,10 +1452,12 @@ describe("MessagesTimeline work rows", () => {
         optimisticMessages: [],
       }),
     );
-    const row = screen.button(/Which target\?/);
-    expect(row.textContent).toContain("Submit empty value · None selected");
-    await click(row);
-    await vi.waitFor(() => expect(screen.text()).toContain("Which extras?None selected"));
+    const bubbles = screen.container.querySelectorAll("[data-user-message-bubble]");
+    expect(bubbles).toHaveLength(1);
+    expect(bubbles[0]?.textContent).toMatch(
+      /Answer · Target.*Which target\?Submit empty value.*Skipped · Notes.*None selected · Extras/,
+    );
+    expect(bubbles[0]?.textContent).not.toContain("t3://");
   });
 });
 

@@ -1,3 +1,4 @@
+import { isQuestionHistoryItem } from "@t3tools/client-runtime/work-log/user-input";
 import { linkedChildKeys, chatThreadLinkKeys, chatThreadLinkOrigins } from "./chatThreadLinks";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { Delegation } from "./DelegatedThreadPill";
@@ -1213,7 +1214,7 @@ function timelineEntryToTurnFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyE
     };
   }
   if (entry.kind === "work") {
-    if (entry.entry.questionAnswer !== undefined) return { kind: "question-answer" };
+    if (isQuestionHistoryItem(entry.entry.projectedItem?.item)) return { kind: "question-answer" };
     if (entry.entry.itemType === "reasoning") return { kind: "reasoning" };
     return turnItemFoldReplyEntry(entry.entry.projectedItem?.item);
   }
@@ -1521,7 +1522,7 @@ function deriveTurnFolds(input: {
       ) {
         continue;
       }
-      if (entry.kind === "work" && entry.entry.questionAnswer !== undefined) continue;
+      if (entry.kind === "work" && isQuestionHistoryItem(entry.entry.projectedItem?.item)) continue;
       hiddenEntryIds.add(entry.id);
     }
     if (hiddenEntryIds.size === 0) {
@@ -1883,7 +1884,7 @@ function workShownAsFinalAnswerOnly(
   return (
     (item?.type === "approval_request" &&
       pendingApprovalRequestIds?.has(item.requestId) === true) ||
-    work.questionAnswer !== undefined ||
+    isQuestionHistoryItem(item) ||
     timelineEntryIsCompaction(entry) ||
     timelineEntryStartsResponse(entry) ||
     work.tone === "error" ||
@@ -2306,7 +2307,7 @@ export function deriveMessagesTimelineRows(
         entry.entry.itemType === "system_notice" ||
         isStandaloneNotification(entry.entry) ||
         entry.entry.itemType === "todo_list" ||
-        entry.entry.questionAnswer !== undefined ||
+        isQuestionHistoryItem(entry.entry.projectedItem?.item) ||
         isPendingApproval(entry.entry) ||
         !runIdIsActiveResponse(entry.entry.runId) ||
         entry.entry.sourceActivityKind === "context-compaction" ||
@@ -2665,7 +2666,7 @@ export function deriveMessagesTimelineRows(
         timelineEntry.entry.itemType === "system_notice" ||
         isStandaloneNotification(timelineEntry.entry) ||
         timelineEntry.entry.itemType === "todo_list" ||
-        timelineEntry.entry.questionAnswer !== undefined
+        isQuestionHistoryItem(timelineEntry.entry.projectedItem?.item)
       ) {
         nextRows.push({
           kind: "work",
@@ -2694,7 +2695,7 @@ export function deriveMessagesTimelineRows(
             nextEntry.entry.itemType === "system_notice" ||
             isStandaloneNotification(nextEntry.entry) ||
             nextEntry.entry.itemType === "todo_list" ||
-            nextEntry.entry.questionAnswer !== undefined ||
+            isQuestionHistoryItem(nextEntry.entry.projectedItem?.item) ||
             isPendingApproval(nextEntry.entry) ||
             activeWorkEntryIds.has(nextEntry.id) ||
             collapsedEntryIds.has(nextEntry.id) ||
@@ -3126,10 +3127,18 @@ function messageIsSteer(message: ChatMessage): boolean {
   return message.inputIntent === "steer" || message.inputIntent === "promoted_queued_to_steer";
 }
 
+export function timelineQuestionBubble(row: MessagesTimelineRow) {
+  const item =
+    row.kind === "work" && row.groupedEntries.length === 1
+      ? row.groupedEntries[0]?.projectedItem?.item
+      : undefined;
+  return isQuestionHistoryItem(item) && !item.questionSource ? item : undefined;
+}
+
 function timelineRowIsWorkLog(row: MessagesTimelineRow | undefined): boolean {
   return (
     row !== undefined &&
-    (row.kind === "work" ||
+    ((row.kind === "work" && !timelineQuestionBubble(row)) ||
       row.kind === "work-toggle" ||
       row.kind === "work-live" ||
       row.kind === "thinking" ||

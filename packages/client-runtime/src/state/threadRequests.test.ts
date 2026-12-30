@@ -1,3 +1,4 @@
+import { isQuestionHistoryItem, questionHistorySections } from "../work-log/userInput.ts";
 import { presentThreadShell } from "./models.ts";
 import { threadKey } from "./entities.ts";
 import {
@@ -413,6 +414,37 @@ describe("question history through exact row replacements", () => {
       occurredAt: v2Now,
       payload: item,
     })!;
+
+  it("distinguishes delegated answers from human decisions when history comes from the request", () => {
+    const project = createQuestionHistoryProjector();
+    const visibleTurnItems = projection.turnItems.map(localRow);
+    const history = (
+      request: Partial<OrchestrationV2ThreadProjection["runtimeRequests"][number]>,
+    ) => {
+      const item = project({
+        visibleTurnItems,
+        runtimeRequests: [{ ...projection.runtimeRequests[0]!, status: "resolved", ...request }],
+      })[0]!.item;
+      return isQuestionHistoryItem(item) ? questionHistorySections(item)[0] : null;
+    };
+    const triageCoordinator = { threadId: ThreadId.make("coordinator") };
+    const answers = { next: "  continue  " };
+    expect(
+      history({ answers, triageCoordinator, triageState: "answered_by_coordinator" }),
+    ).toMatchObject({
+      heading: "Answered by Coordinator · Next · What should happen next?",
+      text: "Continue",
+    });
+    expect(history({ answers, triageCoordinator })?.heading).toMatch(/^Answer · /);
+    expect(history({ decision: "decline" })).toMatchObject({
+      heading: expect.stringMatching(/^Declined · /),
+      text: "",
+    });
+    expect(history({ decision: "cancel" })).toMatchObject({
+      heading: expect.stringMatching(/^Cancelled · /),
+      text: "",
+    });
+  });
 
   it("matches a full projection through streamed rows, request changes and answers", () => {
     const question = projection.turnItems[0] as QuestionItem;

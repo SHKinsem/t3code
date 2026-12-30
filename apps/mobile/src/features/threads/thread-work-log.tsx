@@ -13,10 +13,6 @@ import {
 import { QuestionAnswerHistory } from "./QuestionAnswerHistory";
 import { McpSignInSheet, type McpSignInTarget } from "./McpSignInSheet";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
-import {
-  getQuestionAnswerHistory,
-  userInputRequestQuestions,
-} from "@t3tools/client-runtime/work-log/user-input";
 import * as Haptics from "expo-haptics";
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { Image } from "expo-image";
@@ -1316,17 +1312,12 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       </Text>
     );
   const toolPresentation = resolveWorkEntryToolPresentation(workEntry, undefined, messages);
-  const answer = workEntry.questionAnswer;
   const previewText =
     readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
-  const history = answer
-    ? getQuestionAnswerHistory(answer, userInputRequestQuestions(row.projectedItem.item), messages)
-    : null;
-  const answerPreview = history?.preview;
   const displayText =
     readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
   const expandedRetry = expanded && notice.type === "error" && notice.retry !== undefined;
-  const accessiblePreview = [previewText, expandedRetry ? displayText : answerPreview]
+  const accessiblePreview = [previewText, expandedRetry ? displayText : null]
     .filter(Boolean)
     .join(": ");
   const commandNotice =
@@ -1478,30 +1469,15 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                   {commandNotice.suffix}
                 </Text>
               </View>
-            ) : answer && (hasThreadLinks(displayText) || hasThreadLinks(answerPreview ?? "")) ? (
+            ) : notice.type === "user_input_request" && hasThreadLinks(displayText) ? (
               <View className="min-w-0 flex-1">
                 <QuestionText
                   environmentId={props.environmentId}
                   threadId={row.projectedItem.sourceThreadId}
                   workspaceRoot={props.workspaceRoot ?? null}
                   setDirection={undefined}
-                  markdown={[displayText, answerPreview].filter(Boolean).join(" · ")}
+                  markdown={displayText}
                 />
-              </View>
-            ) : answerPreview ? (
-              <View className="min-w-0 flex-1 flex-row items-baseline gap-1.5">
-                <Text numberOfLines={1} className="shrink text-sm text-foreground-muted">
-                  {displayText}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  className={cn(
-                    "max-w-[50%] text-sm",
-                    expanded ? "text-foreground-muted" : "text-foreground",
-                  )}
-                >
-                  {answerPreview}
-                </Text>
               </View>
             ) : (
               <WorkLogLabel
@@ -1581,11 +1557,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           layout={WORK_LOG_LAYOUT_TRANSITION}
           className={reasoning ? "ml-7 py-1" : "pb-1 pt-0.5"}
         >
-          {history ? (
+          {notice.type === "user_input_request" && notice.questionAnswer ? (
             <QuestionAnswerHistory
               threadId={row.projectedItem.sourceThreadId}
               environmentId={props.environmentId}
-              entries={history.entries}
+              item={notice}
             />
           ) : null}
           {viewedImagePath ? (

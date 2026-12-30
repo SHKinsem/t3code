@@ -89,7 +89,7 @@ function hostLinkVariants(linkColor: string) {
 }
 
 /** `userBubble` is apps/mobile's user message style: every text role in the bubble's foreground. */
-export type MarkdownStyleVariant = "userBubble";
+export type MarkdownStyleVariant = "userBubble" | "userBubbleCaption";
 
 // Keyed by theme, resolver, and typography key so mounting a row costs no serialization.
 const styleJsons = new WeakMap<Theme, WeakMap<MessageResolver, Map<string, string>>>();
@@ -141,10 +141,19 @@ function buildStyleJson(
   const uiBoldFamily = typography?.nativeUiFonts.bold ?? "";
   const monoFamily = typography?.nativeMonoFont ?? MONOSPACE;
   const v = theme.variables;
-  const bubble = variant === "userBubble";
+  const caption = variant === "userBubbleCaption";
+  const bubble = variant === "userBubble" || caption;
   const surface = hex(theme, v[bubble ? "--color-user-bubble" : "--color-screen"]);
   const on = (color: string) => flattenThemeColor(color, surface);
-  const bodyColor = on(v[bubble ? "--color-user-bubble-foreground" : "--color-md-body"]);
+  const bodyColor = on(
+    v[
+      caption
+        ? "--color-user-bubble-foreground-muted"
+        : bubble
+          ? "--color-user-bubble-foreground"
+          : "--color-md-body"
+    ],
+  );
   const strongColor = bubble ? bodyColor : on(v["--color-md-strong"]);
   const linkColor = bubble
     ? themeColorWithContrast(on(v["--color-md-link"]), surface)
@@ -154,13 +163,13 @@ function buildStyleJson(
   const mutedColor = bodyColor;
   const body = {
     // The bubble's plain text is 16/22 at every base size, so its markdown matches it.
-    FontSize: bubble ? 16 : sizes.body,
+    FontSize: caption ? 12 : bubble ? 16 : sizes.body,
     FontFamily: uiFamily,
     FontWeight: "",
     Color: bodyColor,
     MarginTop: 0,
     MarginBottom: 8,
-    LineHeight: bubble ? 22 : sizes.bodyLineHeight,
+    LineHeight: caption ? 17 : bubble ? 22 : sizes.bodyLineHeight,
   };
   const block = {
     MarginTop: 4,
