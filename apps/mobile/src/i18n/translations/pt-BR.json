@@ -7970,6 +7970,8 @@
   "371e4a822142132d": "Conta o histórico de uso e usa a chave Go para verificar os limites.",
   "f4cc28be882ffae9": "Obtém seu uso e seus limites do Grok Build.",
   "03e35fd2806ede07": "Conta o histórico de sessões na sua página Uso.",
+  "5c77c39ac18de9b7": [["count", "plural", { "one": ["Tentou alterar ", ["count"], " arquivo"], "other": ["Tentou alterar ", ["count"], " arquivos"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "one": ["Tentou executar ", ["count"], " comando"], "other": ["Tentou executar ", ["count"], " comandos"] }]],
   "50d8a6c06dd7907e": ["Aguardando ", ["delay"], "ms antes de tentar novamente."],
   "9a4d11b95b014f0e": ["Aguardando ", ["delay"], "s antes de tentar novamente."],
   "5a7a9cc6bf56f8b1": "Os agentes daqui poderão então iniciar threads em cada máquina escolhida, enviar mensagens e aguardá-las. Cada vínculo aparece em Clientes em Compartilhamento e acesso da respectiva máquina, onde pode ser revogado.",

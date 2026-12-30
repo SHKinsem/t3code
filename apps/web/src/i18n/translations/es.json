@@ -12720,6 +12720,8 @@
   "d22ff87215e7cd15": "Resuelve todas las conversaciones antes de fusionar",
   "d9923c1b9b9b32f5": "Mover",
   "75b83f2e72610e07": ["Última versión conocida del host: ", ["version"]],
+  "5c77c39ac18de9b7": [["count", "plural", { "one": ["Se intentó cambiar ", ["count"], " archivo"], "other": ["Se intentó cambiar ", ["count"], " archivos"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "one": ["Se intentó ejecutar ", ["count"], " comando"], "other": ["Se intentó ejecutar ", ["count"], " comandos"] }]],
   "55bc2646699f71dc": "Abre tu T3 Code Wrapped 2026",
   "6f48899fbea9f978": "No se encontró la herramienta de línea de comandos de este proveedor.",
   "9deda1e8c90d6d82": ["Sesión no iniciada · ", ["method"]],

@@ -343,113 +343,127 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
       </CollapsibleTrigger>
       <CollapsiblePanel>
         {/* A new question starts at the top, not at the previous question's scroll offset. */}
-        <ComposerBanner.Scroll key={activeQuestion.id}>
-          <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
-            {recommended ? (
-              <div className="mb-1 flex items-center gap-2 text-xs">
-                <span className="max-w-[45%] truncate text-primary">
-                  <QuestionText
-                    threadRef={threadRef}
-                    text={gt`CO recommends ${{ option: recommended.label }}`}
-                  />
-                </span>
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                  <QuestionText threadRef={threadRef} text={recommended.reason} />
-                </span>
-                <Button
-                  size="micro"
-                  variant="outline"
-                  disabled={
-                    responseDisabled ||
-                    (!customAnswerActive &&
-                      progress.selectedOptionValues.includes(recommended.value))
-                  }
-                  onClick={() => handleOptionSelection(activeQuestion.id, recommended.value)}
-                >{gt`Use recommendation`}</Button>
-              </div>
-            ) : null}
-            <div id={questionTextId}>
-              <ChatMarkdown
-                text={activeQuestion.question}
-                cwd={cwd}
-                threadRef={threadRef}
-                lineBreaks
-                className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
-              />
-            </div>
-            {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
-            <div role="group" aria-labelledby={questionTextId} className="-ms-2 mt-1.5 sm:-ms-1.5">
-              {activeQuestion.options.map((option, index) => {
-                const optionValue = option.value ?? option.label;
-                const isSelected = draftSelectedOptions?.[index] === true;
-                const className = cn(
-                  questionTextAlign,
-                  "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
-                  isSelected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
-                  (disabled || isResponding) && "opacity-50 cursor-not-allowed",
-                  !disabled && !isResponding && "cursor-pointer",
-                );
-                // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
-                const linked =
-                  hasThreadLinks(option.label) || hasThreadLinks(option.description ?? "");
-                const content = (
-                  <>
-                    <span className="pointer-events-none flex h-5 shrink-0 items-center">
-                      {activeQuestion.multiSelect ? (
-                        <CheckboxMark checked={isSelected} />
-                      ) : (
-                        <OptionRadio checked={isSelected} />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                      <span className="text-sm font-medium" dir={textDirection(option.label)}>
-                        <QuestionText threadRef={threadRef} text={option.label} />
+        <ComposerBanner.ScrollGroup key={activeQuestion.id}>
+          {/* The options get their room first. A longer question shrinks to this height, at most half of the group, and scrolls; `basis-[content]` keeps a shorter one at its own. */}
+          <div className="flex h-[min(5rem,20dvh)] shrink-999 basis-[content] flex-col">
+            <ComposerBanner.Scroll className="flex flex-col">
+              <ComposerBanner.Body
+                id={questionTextId}
+                className="ps-6 pe-4 wrap-anywhere sm:ps-5.5"
+              >
+                <ChatMarkdown
+                  text={activeQuestion.question}
+                  cwd={cwd}
+                  threadRef={threadRef}
+                  lineBreaks
+                  className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
+                />
+              </ComposerBanner.Body>
+            </ComposerBanner.Scroll>
+          </div>
+          <ComposerBanner.Scroll className="flex flex-col">
+            <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
+              {recommended ? (
+                <div className="mb-1 flex items-center gap-2 text-xs">
+                  <span className="max-w-[45%] truncate text-primary">
+                    <QuestionText
+                      threadRef={threadRef}
+                      text={gt`CO recommends ${{ option: recommended.label }}`}
+                    />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    <QuestionText threadRef={threadRef} text={recommended.reason} />
+                  </span>
+                  <Button
+                    size="micro"
+                    variant="outline"
+                    disabled={
+                      responseDisabled ||
+                      (!customAnswerActive &&
+                        progress.selectedOptionValues.includes(recommended.value))
+                    }
+                    onClick={() => handleOptionSelection(activeQuestion.id, recommended.value)}
+                  >{gt`Use recommendation`}</Button>
+                </div>
+              ) : null}
+              {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
+              <div
+                role="group"
+                aria-labelledby={questionTextId}
+                className="-ms-2 mt-1.5 sm:-ms-1.5"
+              >
+                {activeQuestion.options.map((option, index) => {
+                  const optionValue = option.value ?? option.label;
+                  const isSelected = draftSelectedOptions?.[index] === true;
+                  const className = cn(
+                    questionTextAlign,
+                    "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
+                    isSelected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
+                    (disabled || isResponding) && "opacity-50 cursor-not-allowed",
+                    !disabled && !isResponding && "cursor-pointer",
+                  );
+                  // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
+                  const linked =
+                    hasThreadLinks(option.label) || hasThreadLinks(option.description ?? "");
+                  const content = (
+                    <>
+                      <span className="pointer-events-none flex h-5 shrink-0 items-center">
+                        {activeQuestion.multiSelect ? (
+                          <CheckboxMark checked={isSelected} />
+                        ) : (
+                          <OptionRadio checked={isSelected} />
+                        )}
                       </span>
-                      {option.description && option.description !== option.label ? (
-                        <span
-                          className="text-secondary-label text-2xs"
-                          dir={textDirection(option.description)}
-                        >
-                          <QuestionText threadRef={threadRef} text={option.description} />
+                      <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                        <span className="text-sm font-medium" dir={textDirection(option.label)}>
+                          <QuestionText threadRef={threadRef} text={option.label} />
+                        </span>
+                        {option.description && option.description !== option.label ? (
+                          <span
+                            className="text-secondary-label text-2xs"
+                            dir={textDirection(option.description)}
+                          >
+                            <QuestionText threadRef={threadRef} text={option.description} />
+                          </span>
+                        ) : null}
+                      </div>
+                      {index < 9 && !embedded ? (
+                        <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
+                          <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
                         </span>
                       ) : null}
+                    </>
+                  );
+                  return (
+                    <div key={`${activeQuestion.id}:${optionValue}`}>
+                      <BaseButton
+                        nativeButton={!linked}
+                        render={linked ? <div /> : <button type="button" />}
+                        aria-pressed={isSelected}
+                        disabled={responseDisabled}
+                        onClick={() => {
+                          handleOptionSelection(activeQuestion.id, optionValue);
+                        }}
+                        className={className}
+                      >
+                        {content}
+                      </BaseButton>
+                      {option.preview ? (
+                        <ChatMarkdown
+                          text={option.preview}
+                          cwd={cwd}
+                          threadRef={threadRef}
+                          lineBreaks
+                          className="ps-9 pe-2 pb-1.5 text-xs text-foreground/70 sm:ps-8"
+                        />
+                      ) : null}
                     </div>
-                    {index < 9 && !embedded ? (
-                      <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
-                        <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
-                      </span>
-                    ) : null}
-                  </>
-                );
-                return (
-                  <div key={`${activeQuestion.id}:${optionValue}`}>
-                    <BaseButton
-                      nativeButton={!linked}
-                      render={linked ? <div /> : <button type="button" />}
-                      aria-pressed={isSelected}
-                      disabled={responseDisabled}
-                      onClick={() => {
-                        handleOptionSelection(activeQuestion.id, optionValue);
-                      }}
-                      className={className}
-                    >
-                      {content}
-                    </BaseButton>
-                    {option.preview ? (
-                      <ChatMarkdown
-                        text={option.preview}
-                        cwd={cwd}
-                        threadRef={threadRef}
-                        lineBreaks
-                        className="ps-9 pe-2 pb-1.5 text-xs text-foreground/70 sm:ps-8"
-                      />
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </ComposerBanner.Body>
-        </ComposerBanner.Scroll>
+                  );
+                })}
+              </div>
+            </ComposerBanner.Body>
+          </ComposerBanner.Scroll>
+        </ComposerBanner.ScrollGroup>
         {customAnswer && activeQuestion.allowCustomAnswer !== false ? (
           <div className="mt-2 flex items-center gap-1.5">
             <div className="min-w-0 flex-1">

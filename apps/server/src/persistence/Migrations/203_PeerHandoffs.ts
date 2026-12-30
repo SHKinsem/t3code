@@ -37,7 +37,9 @@ export default Effect.gen(function* () {
     yield* sql`INSERT OR IGNORE INTO peer_subscriptions(coordinator,environment,target)
     SELECT thread_id, payload_json->>'$.remoteChild.environmentId', payload_json->>'$.remoteChild.threadId'
     FROM orchestration_v2_projection_subagents
-    WHERE payload_json->>'$.remoteChild.threadId' IS NOT NULL`;
+    WHERE json_valid(payload_json)
+      AND payload_json->>'$.remoteChild.environmentId' IS NOT NULL
+      AND payload_json->>'$.remoteChild.threadId' IS NOT NULL`;
   yield* sql`CREATE INDEX IF NOT EXISTS peer_pending ON peer_rounds(pending) WHERE pending = 1`;
   yield* sql`CREATE TABLE IF NOT EXISTS peer_inbox (
     id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, source TEXT NOT NULL,

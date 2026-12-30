@@ -12779,6 +12779,8 @@
   "d22ff87215e7cd15": "Résolvez toutes les discussions avant de fusionner",
   "d9923c1b9b9b32f5": "Déplacer",
   "75b83f2e72610e07": ["Dernière version connue de l’hôte : ", ["version"]],
+  "5c77c39ac18de9b7": [["count", "plural", { "one": ["Tentative de modification de ", ["count"], " fichier"], "other": ["Tentative de modification de ", ["count"], " fichiers"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "one": ["Tentative d’exécution de ", ["count"], " commande"], "other": ["Tentative d’exécution de ", ["count"], " commandes"] }]],
   "55bc2646699f71dc": "Ouvrir votre T3 Code Wrapped 2026",
   "6f48899fbea9f978": "L’outil en ligne de commande de ce fournisseur est introuvable.",
   "9deda1e8c90d6d82": ["Non connecté · ", ["method"]],

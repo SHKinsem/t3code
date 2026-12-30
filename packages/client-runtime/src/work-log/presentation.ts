@@ -784,6 +784,51 @@ function toolGroupActionCount(
   return files.size + entriesWithoutFiles;
 }
 
+/** A command that exits with an error still ran, so only a declined one counts as not happening. */
+function toolGroupStepDidNotHappen(
+  action: "edit" | "command",
+  entry: WorkLogPresentationEntry,
+): boolean {
+  if (entry.toolLifecycleStatus === "declined") return true;
+  if (entry.toolLifecycleStatus !== "failed") return false;
+  // Claude reports a declined call as failed and marks it as never executed.
+  return action === "edit" || entry.structuredPayload?.toolNonExecutionKind !== undefined;
+}
+
+function summarizeToolGroupAction(
+  action: ToolGroupAction,
+  entries: ReadonlyArray<WorkLogPresentationEntry>,
+  resolve: M,
+): string {
+  if (action !== "edit" && action !== "command") {
+    return toolGroupActionLabel(action, toolGroupActionCount(action, entries), resolve);
+  }
+  const happened = entries.filter((entry) => !toolGroupStepDidNotHappen(action, entry));
+  if (happened.length > 0) {
+    return toolGroupActionLabel(action, toolGroupActionCount(action, happened), resolve);
+  }
+  const count = toolGroupActionCount(action, entries);
+  return action === "edit"
+    ? resolve(
+        msg`${plural(
+          { count },
+          {
+            one: part`Tried to change ${{ count }} file`,
+            other: part`Tried to change ${{ count }} files`,
+          },
+        )}`,
+      )
+    : resolve(
+        msg`${plural(
+          { count },
+          {
+            one: part`Tried to run ${{ count }} command`,
+            other: part`Tried to run ${{ count }} commands`,
+          },
+        )}`,
+      );
+}
+
 function toolGroupActionLabel(
   action: ToolGroupAction | "failed-read",
   count: number,
@@ -1088,11 +1133,14 @@ export function summarizeToolGroup(
     ...(group.t3Action
       ? summarizeT3ToolCalls(group.t3Action, group.entries.map(t3ToolSummaryCall), resolve)
       : {
-          label: toolGroupActionLabel(
-            action === "failed-read" ? action : group.action,
-            toolGroupActionCount(group.action, group.entries),
-            resolve,
-          ),
+          label:
+            action === "failed-read"
+              ? toolGroupActionLabel(
+                  action,
+                  toolGroupActionCount(group.action, group.entries),
+                  resolve,
+                )
+              : summarizeToolGroupAction(group.action, group.entries, resolve),
           failedCount: group.entries.filter(workEntryDisplayIndicatesToolFailure).length,
         }),
   }));

@@ -8006,6 +8006,8 @@
   "371e4a822142132d": "Cuenta su historial de uso y usa su clave de Go para ver los límites.",
   "f4cc28be882ffae9": "Obtiene tu uso y tus límites de Grok Build.",
   "03e35fd2806ede07": "Cuenta su historial de sesiones en tu página Uso.",
+  "5c77c39ac18de9b7": [["count", "plural", { "one": ["Se intentó cambiar ", ["count"], " archivo"], "other": ["Se intentó cambiar ", ["count"], " archivos"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "one": ["Se intentó ejecutar ", ["count"], " comando"], "other": ["Se intentó ejecutar ", ["count"], " comandos"] }]],
   "50d8a6c06dd7907e": ["Esperando ", ["delay"], " ms antes de reintentar."],
   "9a4d11b95b014f0e": ["Esperando ", ["delay"], " s antes de reintentar."],
   "5a7a9cc6bf56f8b1": "Así los agentes de aquí podrán iniciar hilos en cada máquina que elijas, enviarles mensajes y esperarlos. Cada vínculo aparece en Clientes, en Compartir y acceso de esa máquina, donde se puede revocar.",

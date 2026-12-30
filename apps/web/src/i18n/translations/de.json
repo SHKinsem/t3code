@@ -12974,6 +12974,8 @@
   "d22ff87215e7cd15": "Löse alle Diskussionen vor dem Mergen",
   "d9923c1b9b9b32f5": "Verschieben",
   "75b83f2e72610e07": ["Zuletzt bekannte Host-Version ", ["version"]],
+  "5c77c39ac18de9b7": [["count", "plural", { "one": ["Versucht, ", ["count"], " Datei zu ändern"], "other": ["Versucht, ", ["count"], " Dateien zu ändern"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "one": ["Versucht, ", ["count"], " Befehl auszuführen"], "other": ["Versucht, ", ["count"], " Befehle auszuführen"] }]],
   "55bc2646699f71dc": "Dein T3 Code Wrapped 2026 öffnen",
   "6f48899fbea9f978": "Das Befehlszeilentool dieses Anbieters wurde nicht gefunden.",
   "9deda1e8c90d6d82": ["Nicht angemeldet · ", ["method"]],

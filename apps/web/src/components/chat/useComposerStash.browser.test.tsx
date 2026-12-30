@@ -38,8 +38,8 @@ vi.mock(import("../../lib/attachmentUploadQueue"), async (importOriginal) => ({
 type StashInput = Parameters<typeof useComposerStash>[0];
 
 function Harness({ input }: { input: StashInput }) {
-  useComposerStash(input);
-  return null;
+  const { isStashMenuOpen } = useComposerStash(input);
+  return isStashMenuOpen ? <div data-stash-menu="" /> : null;
 }
 
 function queuedEditInput(
@@ -441,6 +441,31 @@ it("keeps a stashed thread mention from an unlinked environment in the stash", a
   expect(importContextRecords).not.toHaveBeenCalled();
 });
 
+it("keeps an empty stash closed behind a modal and closes it on thread switch", async () => {
+  const input = queuedEditInput(DraftId.make("stash-menu"), { current: "" });
+  await using screen = await render(<Harness input={input} />);
+  const menu = () => screen.container.querySelector("[data-stash-menu]");
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  screen.container.append(dialog);
+  await act(pressStashShortcut);
+  expect(menu()).toBeNull();
+
+  dialog.remove();
+  await act(pressStashShortcut);
+  expect(menu()).not.toBeNull();
+  await screen.rerender(
+    <Harness
+      input={{
+        ...input,
+        routeThreadRef: { ...input.routeThreadRef, threadId: ThreadId.make("other-thread") },
+      }}
+    />,
+  );
+  expect(menu()).toBeNull();
+});
+
 it("leaves the composer draft alone on Mod+S while a file editor outside the composer has focus", async () => {
   const target = DraftId.make("stash-outside-editor");
   using _draft = {
@@ -711,7 +736,8 @@ function DeleteHarness({ input }: { input: StashInput }) {
   );
 }
 
-it("deletes a stashed voice recording's saved bytes with its stash entry", async () => {
+it("deletes a stashed recording and upload only with the last entry referencing them", async () => {
+  releaseUpload.mockReset();
   const target = DraftId.make("stash-delete-recording");
   using _stash = {
     [Symbol.dispose]: () => {
@@ -742,6 +768,8 @@ it("deletes a stashed voice recording's saved bytes with its stash entry", async
       },
     ],
   });
+  const stash = usePromptStashStore.getState();
+  stash.stashEntry({ ...stash.entries[0]!, id: "second-reference" });
   const promptRef = { current: "" };
   await using screen = await render(
     <ToastProvider timeout={0}>
@@ -753,7 +781,14 @@ it("deletes a stashed voice recording's saved bytes with its stash entry", async
     screen.container.querySelector("button")!.click();
   });
 
+  expect(releaseUpload).not.toHaveBeenCalled();
+  expect(await readVoiceRecording(saved)).not.toBeNull();
+
+  await act(() => {
+    screen.container.querySelector("button")!.click();
+  });
   expect(usePromptStashStore.getState().entries).toEqual([]);
+  expect(releaseUpload).toHaveBeenCalledTimes(1);
   await vi.waitFor(async () => expect(await readVoiceRecording(saved)).toBeNull());
 });
 

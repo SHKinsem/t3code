@@ -272,7 +272,7 @@ it("shows the next question from the top after the previous one was scrolled", a
   const tallQuestion = (index: number) => ({
     id: `tall-${index}`,
     header: `Topic ${index + 1}`,
-    question: `Question ${index + 1} text`,
+    question: `Question ${index + 1} text${"\n\nAdditional context.".repeat(24)}`,
     options: Array.from({ length: 12 }, (_, option) => ({
       label: `Option ${index + 1}.${option + 1}`,
       description: "A description long enough to make the card taller than its scroll area.",
@@ -300,6 +300,15 @@ it("shows the next question from the top after the previous one was scrolled", a
   const optionsViewport = () =>
     screen.getByRole("group").element().closest<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
   const viewport = optionsViewport();
+  const questionViewport = screen
+    .getByText("Question 1 text")
+    .element()
+    .closest<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  expect(questionViewport.scrollHeight).toBeGreaterThan(questionViewport.clientHeight);
+  expect(viewport.clientHeight).toBeGreaterThan(0);
+  questionViewport.scrollTop = questionViewport.scrollHeight;
+  expect(questionViewport.scrollTop).toBeGreaterThan(0);
+  expect(viewport.scrollTop).toBe(0);
   expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
   viewport.scrollTop = viewport.scrollHeight;
   expect(viewport.scrollTop).toBeGreaterThan(0);

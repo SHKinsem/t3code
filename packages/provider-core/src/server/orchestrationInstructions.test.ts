@@ -276,6 +276,9 @@ describe("T3 device instructions", () => {
     assert.isBelow(workerBlock.length, 1_500);
     assert.isAtLeast((parentBlock.length - workerBlock.length) / parentBlock.length, 0.7);
     assert.include(parentBlock, "t3_thread_launch");
+    assert.include(parentBlock, "t3_worktree_handoff");
+    assert.include(parentBlock, "Send async `delegate_task`s before any blocking `Agent`");
+    assert.include(parentBlock, "exact `t3://` link");
     assert.include(parentBlock, "t3_environment_link");
     assert.include(parentBlock, "t3_theme_set");
     assert.include(parentBlock, "t3_mcp_server_update");

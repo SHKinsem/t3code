@@ -1,4 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -156,7 +158,7 @@ const modRows = Effect.gen(function* () {
   );
 });
 
-const seedModV0126 = Effect.gen(function* () {
+const seedModFrom179 = Effect.fnUntraced(function* (through: 189 | 190 | 191) {
   const sql = yield* SqlClient.SqlClient;
   yield* runMigrations({ toMigrationInclusive: 178 });
   yield* Migrator.make({})({
@@ -172,14 +174,15 @@ const seedModV0126 = Effect.gen(function* () {
       "187_ProjectMemoryLifecycleAndHygiene": ProjectMemoryLifecycleAndHygiene,
       "188_ThreadShortRefs": ThreadShortRefs,
       "189_ThreadShortEnvironment": ThreadShortEnvironment,
-      "190_PeerHandoffs": PeerHandoffs,
-      "191_ProjectHistorySearch": ProjectHistorySearch,
+      ...(through >= 190 ? { "190_PeerHandoffs": PeerHandoffs } : {}),
+      ...(through === 191 ? { "191_ProjectHistorySearch": ProjectHistorySearch } : {}),
     }),
   });
   yield* seedLegacyModRows;
   yield* sql`UPDATE project_memories SET pinned = 1, hit_count = 17`;
   yield* sql`INSERT INTO project_memory_audit_state VALUES ('proj-1', '2026-12-29')`;
   yield* sql`INSERT INTO thread_short_refs VALUES ('proj-1', 'cloud', 'worker', 'a1b2')`;
+  if (through === 189) return;
   yield* sql`INSERT INTO peer_channels VALUES ('channel', 'proj-1', 'worker', 'other', 'cloud', 2, 'open', 'coord', 'home', 'summary')`;
   yield* sql`INSERT INTO peer_rounds VALUES ('request', 'channel', 'worker', 'other', 'run', 'warning', 'excerpt', 1)`;
   yield* sql`INSERT INTO peer_subscriptions VALUES ('coord', 'cloud', 'worker', 7)`;
@@ -208,7 +211,7 @@ describe("legacy Mod migration reconciliation", () => {
           Effect.andThen(modSchema),
           Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
         );
-        yield* seedModV0126;
+        yield* seedModFrom179(191);
         const before = yield* modRows;
         assert.isTrue(before.every((rows) => rows.length === 1));
         const hits = Effect.gen(function* () {
@@ -242,6 +245,122 @@ describe("legacy Mod migration reconciliation", () => {
         assert.deepStrictEqual(yield* runMigrations(), []);
         assert.deepStrictEqual(yield* readHistory, migrationManifest);
         assert.deepStrictEqual(yield* modRows, before);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect.each([
+    ["v0.1.23", 189],
+    ["v0.1.25", 190],
+  ] as const)("upgrades Mod %s (179..%i) without replaying existing subscriptions", ([, through]) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedModFrom179(through);
+      assert.strictEqual((yield* readHistory).at(-1)?.[0], through);
+      yield* sql`INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+        VALUES ('prior', 'coord', 'node', 'codex', 'app_owned', 'completed', '2026-12-01',
+          '{"remoteChild":{"environmentId":"cloud","threadId":"worker"}}')`;
+
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 179),
+      );
+      assert.deepStrictEqual(yield* readHistory, migrationManifest);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM thread_short_refs`, [
+        { project_id: "proj-1", environment_id: "cloud", thread_id: "worker", code: "a1b2" },
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM peer_subscriptions`, [
+        {
+          coordinator: "coord",
+          environment: "cloud",
+          target: "worker",
+          cursor: through === 189 ? 0 : 7,
+        },
+      ]);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refreshes Mod v0.1.26 history through the old triggers before replacing them", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedModFrom179(191);
+      // A quote in multiline code needs 188. No escape or stored search_text selects it in 181.
+      const quote = serializeAssistantCitation({
+        version: 1,
+        environmentId: EnvironmentId.make("cloud"),
+        threadId: ThreadId.make("worker"),
+        messageId: MessageId.make("message"),
+        text: "東京",
+        start: 0,
+        end: 2,
+        prefix: "",
+        suffix: "",
+      });
+      const code = "See `before\n" + quote + "\nafter`.";
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES
+          ('escaped', 'worker', 'user', 0, '2026-12-01', '2026-12-01', ${JSON.stringify({ text: "ship\\_now" })}),
+          ('code', 'worker', 'user', 0, '2026-12-01', '2026-12-01', ${JSON.stringify({ text: code })})`;
+
+      const hits = Effect.gen(function* () {
+        // FTS5 can return one rowid for duplicate postings while counting both in its rank.
+        return [
+          yield* sql`SELECT rowid, rank FROM project_history_search WHERE project_history_search MATCH '"ship_now"'`,
+          yield* sql`SELECT rowid, rank FROM project_history_cjk_search WHERE project_history_cjk_search MATCH '東京'`,
+        ] as const;
+      });
+      assert.deepStrictEqual(yield* hits, [[], []]);
+      yield* runMigrations({ toMigrationInclusive: 181 });
+      const [escaped, pending] = yield* hits;
+      assert.deepStrictEqual(
+        escaped.map((row) => row.rowid),
+        [2],
+      );
+      assert.deepStrictEqual(pending, []);
+      yield* runMigrations({ toMigrationInclusive: 188 });
+      const refreshed = yield* hits;
+      assert.deepStrictEqual(
+        refreshed[1].map((row) => row.rowid),
+        [3],
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT search_text FROM orchestration_v2_projection_messages WHERE message_id IN ('escaped', 'code') ORDER BY rowid`,
+        [{ search_text: "ship_now" }, { search_text: "See `before\n東京\nafter`." }],
+      );
+
+      yield* runMigrations();
+      assert.deepStrictEqual(yield* hits, refreshed);
+      yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE message_id IN ('escaped', 'code')`;
+      assert.deepStrictEqual(yield* hits, [[], []]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "continues an official database at 185 and backfills only complete remote children",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 185 });
+        assert.deepStrictEqual((yield* readHistory).at(-1), [185, "FewerEventIndexWrites"]);
+        yield* sql`INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+        VALUES
+          ('broken', 'coord', 'node', 'codex', 'app_owned', 'completed', '2026-12-01', 'not json'),
+          ('partial', 'coord', 'node', 'codex', 'app_owned', 'completed', '2026-12-01',
+            '{"remoteChild":{"threadId":"orphan"}}'),
+          ('valid', 'coord', 'node', 'codex', 'app_owned', 'completed', '2026-12-01',
+            '{"remoteChild":{"environmentId":"cloud","threadId":"worker"}}')`;
+        assert.deepStrictEqual(
+          yield* runMigrations(),
+          migrationManifest.filter(([id]) => id > 185),
+        );
+        assert.deepStrictEqual(yield* readHistory, migrationManifest);
+        assert.deepStrictEqual(yield* sql`SELECT * FROM peer_subscriptions`, [
+          { coordinator: "coord", environment: "cloud", target: "worker", cursor: 0 },
+        ]);
+        assert.deepStrictEqual(yield* runMigrations(), []);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

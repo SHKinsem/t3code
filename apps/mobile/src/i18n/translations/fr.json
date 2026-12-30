@@ -8026,6 +8026,8 @@
   "371e4a822142132d": "Compte l’historique d’utilisation et utilise la clé Go pour vérifier les limites.",
   "f4cc28be882ffae9": "Récupère votre utilisation et vos limites depuis Grok Build.",
   "03e35fd2806ede07": "Compte l’historique des sessions dans votre page Utilisation.",
+  "5c77c39ac18de9b7": [["count", "plural", { "one": ["Tentative de modification de ", ["count"], " fichier"], "other": ["Tentative de modification de ", ["count"], " fichiers"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "one": ["Tentative d’exécution de ", ["count"], " commande"], "other": ["Tentative d’exécution de ", ["count"], " commandes"] }]],
   "50d8a6c06dd7907e": ["Attente de ", ["delay"], " ms avant la nouvelle tentative."],
   "9a4d11b95b014f0e": ["Attente de ", ["delay"], " s avant la nouvelle tentative."],
   "5a7a9cc6bf56f8b1": "Les agents d’ici pourront alors lancer des fils sur chaque machine choisie, leur envoyer des messages et les attendre. Chaque association apparaît sous Clients dans Partage et accès de la machine concernée, où elle peut être révoquée.",

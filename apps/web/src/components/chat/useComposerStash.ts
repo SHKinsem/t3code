@@ -16,11 +16,11 @@ import {
   type ComposerThreadDraftState,
   type PersistedComposerFileAttachment,
   type PersistedComposerImageAttachment,
-  composerFileDedupKey,
   composerFileMatchesReattachMarker,
   composerFileNeedsReattach,
   composerTargetKey,
   hydrateImagesFromPersisted,
+  readStoredComposerDrafts,
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { type ComposerPromptEditorHandle } from "../ComposerPromptEditorTiptap";
@@ -89,13 +89,29 @@ import {
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 import { isInsideRestingComposerControlScope } from "./composerEventScope";
+import { isComposerBehindModal } from "./composerFocusRedirect";
 import { isEditableFocused } from "../../lib/editableFocus";
 import { isSideChatCommandTarget, isSideChatShortcutTarget } from "./useChatShortcuts";
 import { useStableCallback } from "../../hooks/useStableCallback";
 
-const OPEN_MODAL_DIALOG_SELECTOR =
-  ':is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sidebar"][data-mobile="true"]):is([data-open],[data-ending-style])';
-const OPEN_SHEET_SELECTOR = '[data-slot="sheet-popup"]:is([data-open],[data-ending-style])';
+function remainingFileReferences() {
+  const { draftsByThreadKey, sendingDraftsByThreadKey } = useComposerDraftStore.getState();
+  const live = [
+    ...Object.values(draftsByThreadKey),
+    ...Object.values(sendingDraftsByThreadKey),
+  ].flatMap((draft) => draft.files);
+  // Other tabs' drafts reach this tab only through storage. Include cards from every thread.
+  const saved = [...readStoredComposerDrafts(), ...usePromptStashStore.getState().entries].flatMap(
+    (entry) => entry.files ?? [],
+  );
+  return {
+    usedUploadIds: new Set([
+      ...live.map((file) => file.uploadedAttachmentId),
+      ...saved.map((file) => file.attachmentId),
+    ]),
+    usedNames: new Set([...live, ...saved].map((file) => file.name)),
+  };
+}
 
 export interface QueuedMessageStashMove {
   readonly unstash: () => void;
@@ -210,18 +226,20 @@ export function useComposerStash(input: {
   const setComposerDraftEnvironmentContexts = useComposerDraftStore(
     (store) => store.setEnvironmentContexts,
   );
-  const [openMenuAnchor, setOpenMenuAnchor] = useState<{
-    readonly prompt: string;
-    readonly composerMenuOpen: boolean;
-  } | null>(null);
+  const allStashEntries = usePromptStashStore((state) => state.entries);
+  const stashQueue = selectThreadStashEntries(allStashEntries, stashScopeKey);
+  const menuAnchor = { prompt, composerMenuOpen, threadKey: stashScopeKey };
+  const [openMenuAnchor, setOpenMenuAnchor] = useState<typeof menuAnchor | null>(null);
   const closeStashMenu = () => setOpenMenuAnchor(null);
-  const toggleOpen = () =>
-    setOpenMenuAnchor((current) => (current === null ? { prompt, composerMenuOpen } : null));
+  const toggleOpen = () => setOpenMenuAnchor((current) => (current === null ? menuAnchor : null));
   if (openMenuAnchor !== null) {
-    if (openMenuAnchor.prompt !== prompt) {
+    if (
+      openMenuAnchor.prompt !== prompt ||
+      (stashQueue.length === 0 && openMenuAnchor.threadKey !== menuAnchor.threadKey)
+    ) {
       setOpenMenuAnchor(null);
     } else if (openMenuAnchor.composerMenuOpen !== composerMenuOpen) {
-      setOpenMenuAnchor(composerMenuOpen ? null : { prompt, composerMenuOpen });
+      setOpenMenuAnchor(composerMenuOpen ? null : menuAnchor);
     }
   }
   // Each stash bumps the key; the badge replays its one-shot pulse animation per key.
@@ -229,8 +247,6 @@ export function useComposerStash(input: {
   const stashInFlightRef = useRef<Set<string>>(new Set());
   const entryActionInFlightRef = useRef<Set<string>>(new Set());
 
-  const allStashEntries = usePromptStashStore((state) => state.entries);
-  const stashQueue = selectThreadStashEntries(allStashEntries, stashScopeKey);
   const stashEntryToQueue = usePromptStashStore((state) => state.stashEntry);
   const takeStashEntry = usePromptStashStore((state) => state.takeEntry);
   const swapStashEntry = usePromptStashStore((state) => state.swapEntry);
@@ -320,8 +336,12 @@ export function useComposerStash(input: {
     const hasFrontContent =
       normalizedPrompt.trim().length > 0 ||
       images.length > 0 ||
-      files.length > 0 ||
-      stashedRecords.length > 0;
+      stashedRecords.length > 0 ||
+      // A saved file reference can outlive its upload queue entry. With no front
+      // message to swap, restore alongside those files and any reattach markers.
+      (mode === "stash"
+        ? files.length > 0
+        : files.some((file) => file.file !== null || readAttachmentUpload(file.id) !== undefined));
     if (!hasFrontContent) {
       return { status: "empty" };
     }
@@ -763,7 +783,6 @@ export function useComposerStash(input: {
             file.uploadedAttachmentId ? [file.uploadedAttachmentId] : [],
           ),
         );
-        const existingFileKeys = new Set(composerFilesNow.map(composerFileDedupKey));
         const reattachMarkers = composerFilesNow.filter(composerFileNeedsReattach);
         const restoredMarkerIds = new Set<string>();
         const duplicateFiles: PersistedComposerFileAttachment[] = [];
@@ -772,7 +791,6 @@ export function useComposerStash(input: {
         const unrestoredFileIds: string[] = [];
         for (const file of stashedFiles) {
           const expired = expiredAttachmentIds.has(file.attachmentId);
-          const key = composerFileDedupKey(file);
           const restored: ComposerFileAttachment = {
             type: "file",
             id: file.id,
@@ -797,7 +815,6 @@ export function useComposerStash(input: {
           );
           if (reattachMarker) {
             restoredMarkerIds.add(reattachMarker.id);
-            existingFileKeys.add(key);
             if (expired) {
               expiredFileNames.push(file.name);
               unrestoredFileIds.push(file.id);
@@ -808,15 +825,11 @@ export function useComposerStash(input: {
             }
             continue;
           }
-          if (existingFileKeys.has(key)) {
-            if (!expired && !retainedUploadIds.has(file.attachmentId)) {
-              duplicateFiles.push(file);
-            }
+          if (retainedUploadIds.has(file.attachmentId)) {
             unrestoredFileIds.push(file.id);
             continue;
           }
           existingFileIds.add(file.id);
-          existingFileKeys.add(key);
           if (expired) {
             expiredFileNames.push(file.name);
           } else {
@@ -846,30 +859,32 @@ export function useComposerStash(input: {
           setComposerDraftPrompt(composerDraftTarget, chipFreePrompt);
           setComposerCursor(collapseExpandedComposerCursor(chipFreePrompt, chipFreePrompt.length));
         }
+        if (markerReplacements.length > 0) {
+          addComposerDraftFiles(composerDraftTarget, markerReplacements, { appendReference: true });
+        }
+        if (filesToAppend.length > 0) {
+          addComposerDraftFiles(composerDraftTarget, filesToAppend, {
+            allowDuplicates: true,
+            appendReference: true,
+          });
+        }
+        const unrestoredUploads = [
+          ...duplicateFiles.map(({ id, attachmentId }) => ({ id, attachmentId })),
+          ...skippedFiles.flatMap(({ id, uploadedAttachmentId }) =>
+            uploadedAttachmentId ? [{ id, attachmentId: uploadedAttachmentId }] : [],
+          ),
+        ];
         // A non-durable take can resurrect the stash entry after a reload;
         // deleting these uploads would leave it pointing at nothing.
-        if (durable) {
-          for (const file of duplicateFiles) {
-            releasePersistedAttachmentUpload({
-              id: file.id,
-              environmentId,
-              attachmentId: file.attachmentId,
-            });
-          }
-          for (const file of skippedFiles) {
-            forgetVoiceRecording(file.name);
-            if (file.uploadedAttachmentId) {
-              releasePersistedAttachmentUpload({
-                id: file.id,
-                environmentId,
-                attachmentId: file.uploadedAttachmentId,
-              });
-            }
+        // Recordings stay too: their bytes are pruned once no draft or stash names them.
+        if (durable && unrestoredUploads.length > 0) {
+          const { usedUploadIds } = remainingFileReferences();
+          for (const upload of unrestoredUploads) {
+            if (usedUploadIds.has(upload.attachmentId)) continue;
+            releasePersistedAttachmentUpload({ ...upload, environmentId });
           }
         }
-        const restoredFiles = [...markerReplacements, ...filesToAppend];
-        if (restoredFiles.length > 0) {
-          addComposerDraftFiles(composerDraftTarget, restoredFiles, { appendReference: true });
+        if (markerReplacements.length > 0 || filesToAppend.length > 0) {
           const restoredFilePrompt = getComposerDraft(composerDraftTarget)?.prompt;
           if (restoredFilePrompt !== undefined && restoredFilePrompt !== promptRef.current) {
             promptRef.current = restoredFilePrompt;
@@ -1083,9 +1098,11 @@ export function useComposerStash(input: {
     if (!stashQueue.some((candidate) => candidate.id !== entry.id)) {
       closeStashMenu();
     }
-    if (durable && removed) {
-      for (const file of removed.files ?? []) {
-        forgetVoiceRecording(file.name);
+    if (durable && removed?.files?.length) {
+      const { usedUploadIds, usedNames } = remainingFileReferences();
+      for (const file of removed.files) {
+        if (!usedNames.has(file.name)) forgetVoiceRecording(file.name);
+        if (usedUploadIds.has(file.attachmentId)) continue;
         releasePersistedAttachmentUpload({
           id: file.id,
           environmentId: file.environmentId,
@@ -1205,7 +1222,7 @@ export function useComposerStash(input: {
   const toggleStashMenu = () => {
     if (isComposerCollapsedMobile) {
       expandMobileComposer();
-      setOpenMenuAnchor({ prompt, composerMenuOpen });
+      setOpenMenuAnchor(menuAnchor);
       return;
     }
     toggleOpen();
@@ -1222,9 +1239,7 @@ export function useComposerStash(input: {
     event.stopPropagation();
     if (event.repeat) return;
     if (isCommandPaletteOpen(view) || isRevertingCheckpoint()) return;
-    if (isContextMenuOpen() || view.document.querySelector(OPEN_MODAL_DIALOG_SELECTOR) !== null)
-      return;
-    if (!embedded && view.document.querySelector(OPEN_SHEET_SELECTOR) !== null) return;
+    if (isContextMenuOpen() || isComposerBehindModal(view.document, { embedded })) return;
     if (embedded && !isSideChatCommandTarget(event.target)) return;
     if (
       event.target instanceof Element &&

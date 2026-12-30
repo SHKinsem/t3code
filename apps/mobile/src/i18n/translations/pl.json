@@ -8631,6 +8631,8 @@
   "371e4a822142132d": "Zlicza historię użycia i sprawdza limity za pomocą klucza Go.",
   "f4cc28be882ffae9": "Pobiera Twoje użycie i limity z Grok Build.",
   "03e35fd2806ede07": "Zlicza historię sesji na Twojej stronie Użycie.",
+  "5c77c39ac18de9b7": [["count", "plural", { "few": ["Próbowano zmienić ", ["count"], " pliki"], "many": ["Próbowano zmienić ", ["count"], " plików"], "one": ["Próbowano zmienić ", ["count"], " plik"], "other": ["Próbowano zmienić ", ["count"], " plików"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "few": ["Próbowano wykonać ", ["count"], " polecenia"], "many": ["Próbowano wykonać ", ["count"], " poleceń"], "one": ["Próbowano wykonać ", ["count"], " polecenie"], "other": ["Próbowano wykonać ", ["count"], " poleceń"] }]],
   "50d8a6c06dd7907e": ["Oczekiwanie ", ["delay"], "ms przed ponowieniem."],
   "9a4d11b95b014f0e": ["Oczekiwanie ", ["delay"], "s przed ponowieniem."],
   "5a7a9cc6bf56f8b1": "Agenci tutaj będą mogli wtedy uruchamiać, wysyłać wiadomości i czekać na wątki na każdej maszynie, którą wybierzesz. Każdy pojawia się w Klientach w Udostępnianiu i dostępie tej maszyny, gdzie można go cofnąć.",

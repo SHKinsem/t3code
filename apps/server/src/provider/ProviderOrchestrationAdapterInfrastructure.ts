@@ -27,7 +27,7 @@ export const layerIdAllocator = Layer.unwrap(
     const [threadRows, runRows, turnItemRows, nodeRows, messageRows] = yield* Effect.all([
       sql<{ readonly id: string }>`
         SELECT thread_id AS "id" FROM orchestration_v2_projection_threads
-        WHERE thread_id LIKE 'thread:provider:%'
+        WHERE thread_id GLOB 'thread:provider:*'
       `.pipe(
         Effect.catch((cause) =>
           Effect.logWarning("orchestration-v2.legacy-subagent-thread-ids-unavailable", {
@@ -37,7 +37,7 @@ export const layerIdAllocator = Layer.unwrap(
       ),
       sql<{ readonly id: string }>`
         SELECT run_id AS "id" FROM orchestration_v2_projection_runs
-        WHERE run_id LIKE 'run:thread:%'
+        WHERE run_id GLOB 'run:thread:*'
       `.pipe(
         Effect.catch((cause) =>
           Effect.logWarning("orchestration-v2.legacy-run-ids-unavailable", {
@@ -47,7 +47,7 @@ export const layerIdAllocator = Layer.unwrap(
       ),
       sql<{ readonly id: string }>`
         SELECT turn_item_id AS "id" FROM orchestration_v2_projection_turn_items
-        WHERE turn_item_id LIKE 'turn-item:provider:%'
+        WHERE turn_item_id GLOB 'turn-item:provider:*'
           AND status IN ('pending', 'running', 'waiting')
       `.pipe(
         Effect.catch((cause) =>
@@ -58,7 +58,7 @@ export const layerIdAllocator = Layer.unwrap(
       ),
       sql<{ readonly id: string }>`
         SELECT node_id AS "id" FROM orchestration_v2_projection_nodes
-        WHERE node_id LIKE 'node:provider:%'
+        WHERE node_id GLOB 'node:provider:*'
           AND status IN ('pending', 'running', 'waiting')
       `.pipe(
         Effect.catch((cause) =>
@@ -69,7 +69,7 @@ export const layerIdAllocator = Layer.unwrap(
       ),
       sql<{ readonly id: string }>`
         SELECT message_id AS "id" FROM orchestration_v2_projection_messages
-        WHERE message_id LIKE 'message:provider:%'
+        WHERE message_id GLOB 'message:provider:*'
       `.pipe(
         Effect.catch((cause) =>
           Effect.logWarning("orchestration-v2.legacy-message-ids-unavailable", {

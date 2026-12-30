@@ -8166,6 +8166,8 @@
   "371e4a822142132d": "Zählt den Nutzungsverlauf und prüft Limits über den Go-Schlüssel.",
   "f4cc28be882ffae9": "Ruft deine Nutzung und Limits von Grok Build ab.",
   "03e35fd2806ede07": "Zählt den Sitzungsverlauf auf deiner Seite „Nutzung“.",
+  "5c77c39ac18de9b7": [["count", "plural", { "one": ["Versucht, ", ["count"], " Datei zu ändern"], "other": ["Versucht, ", ["count"], " Dateien zu ändern"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "one": ["Versucht, ", ["count"], " Befehl auszuführen"], "other": ["Versucht, ", ["count"], " Befehle auszuführen"] }]],
   "50d8a6c06dd7907e": ["Wartet ", ["delay"], " ms vor dem nächsten Versuch."],
   "9a4d11b95b014f0e": ["Wartet ", ["delay"], " s vor dem nächsten Versuch."],
   "5a7a9cc6bf56f8b1": "Agenten hier können dann auf jedem ausgewählten Rechner Threads starten, ihnen Nachrichten senden und auf sie warten. Jede Verknüpfung erscheint unter „Clients“ in „Freigabe & Zugriff“ des jeweiligen Rechners und kann dort widerrufen werden.",

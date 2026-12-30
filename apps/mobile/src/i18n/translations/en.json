@@ -7520,6 +7520,8 @@
   "371e4a822142132d": "Counts its usage history, and uses its Go key to check limits.",
   "f4cc28be882ffae9": "Gets your usage and limits from Grok Build.",
   "03e35fd2806ede07": "Counts its session history on your Usage page.",
+  "5c77c39ac18de9b7": [["count", "plural", { "one": ["Tried to change ", ["count"], " file"], "other": ["Tried to change ", ["count"], " files"] }]],
+  "8d57cc63381c466a": [["count", "plural", { "one": ["Tried to run ", ["count"], " command"], "other": ["Tried to run ", ["count"], " commands"] }]],
   "50d8a6c06dd7907e": ["Waiting ", ["delay"], "ms before retry."],
   "9a4d11b95b014f0e": ["Waiting ", ["delay"], "s before retry."],
   "5a7a9cc6bf56f8b1": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Clients in that machine's Sharing & access, where it can be revoked.",
