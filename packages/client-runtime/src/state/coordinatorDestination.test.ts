@@ -1,7 +1,7 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { resolveWorkspaceDestination } from "./workspaceMode.ts";
+import { resolveCoordinatorDestination } from "./coordinatorDestination.ts";
 
 const projectId = ProjectId.make("shared-id");
 const threadRef = {
@@ -9,7 +9,6 @@ const threadRef = {
   threadId: ThreadId.make("thread"),
 };
 const input = {
-  mode: "coordinator",
   threadRef,
   projectId,
   coordinatorProjectKey: undefined,
@@ -20,23 +19,19 @@ const input = {
 } as const;
 
 it("routes a worker by both machine and project, falling back to home for missing projects", () => {
-  expect(resolveWorkspaceDestination(input)).toEqual({
+  expect(resolveCoordinatorDestination(input)).toEqual({
     kind: "worker",
     projectKey: "remote",
     threadRef,
   });
-  expect(resolveWorkspaceDestination({ ...input, projectGroups: [] })).toEqual({ kind: "home" });
+  expect(resolveCoordinatorDestination({ ...input, projectGroups: [] })).toEqual({ kind: "home" });
 });
 
-it("opens the project lead only in Coordinator mode", () => {
+it("opens a project lead in its own Hub", () => {
   const lead = { ...input, coordinatorProjectKey: "remote" };
-  expect(resolveWorkspaceDestination(lead)).toEqual({
+  expect(resolveCoordinatorDestination(lead)).toEqual({
     kind: "coordinator",
     projectKey: "remote",
-    threadRef,
-  });
-  expect(resolveWorkspaceDestination({ ...lead, mode: "classic" })).toEqual({
-    kind: "classic",
     threadRef,
   });
 });

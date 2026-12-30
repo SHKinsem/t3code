@@ -10,7 +10,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { Navigate, useNavigate } from "@tanstack/react-router";
+import { Navigate, useNavigate, useRouter } from "@tanstack/react-router";
 import { mSource, msg, useGT } from "gt-react";
 import { ArrowUpRightIcon, MonitorUpIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
@@ -86,6 +86,7 @@ export function useThreadHandoffBannerItem(
 ): ComposerBannerStackItem | null {
   const gt = useGT();
   const navigate = useNavigate();
+  const router = useRouter();
   const cancel = useAtomCommand(threadHandoffEnvironment.cancel, { reportFailure: false });
   const adopt = useAtomCommand(threadHandoffEnvironment.adopt, { reportFailure: false });
   const [adopting, setAdopting] = useState(false);
@@ -198,7 +199,7 @@ export function useThreadHandoffBannerItem(
             onClick={() =>
               // Without a connection to that machine, this one reads the thread over its link.
               void (connected.includes(handoff.environmentId)
-                ? openThreadFromNotification(navigate, there)
+                ? openThreadFromNotification(router, there)
                 : navigate({
                     to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
                     params: linkedThreadRouteParams({

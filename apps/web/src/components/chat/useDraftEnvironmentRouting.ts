@@ -32,6 +32,7 @@ import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { useUiStateStore } from "../../uiStateStore";
 import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { type EnvironmentPresentation, useEnvironmentProviders } from "../../state/environments";
 import { currentClientMetadata } from "../../connection/platform";
@@ -146,9 +147,11 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       (!composerHasAttachments &&
         !draftThread?.promotedTo &&
         environmentById.get(balancedId)?.connection.phase !== "connected"));
+  const excludedIds = useUiStateStore((state) => state.sidebarExcludedEnvironmentIds);
   const eligibleEnvironmentIds = automaticEnvironment
     ? logicalProjectEnvironments
         .filter((candidate) => {
+          if (excludedIds.includes(candidate.environmentId)) return false;
           const environment = environmentById.get(candidate.environmentId);
           return (
             environment?.connection.phase === "connected" &&

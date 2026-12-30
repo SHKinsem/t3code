@@ -1,4 +1,3 @@
-import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -103,26 +102,6 @@ function makeProject(title: string): Project {
 }
 
 describe("CommandPalette open intents", () => {
-  it("switches workspaces and opens a searched project without starting a classic draft", async () => {
-    const previous = useCoordinatorHubStore.getState();
-    using _restore = { [Symbol.dispose]: () => useCoordinatorHubStore.setState(previous) };
-    setup({ projects: [makeProject("acme")] });
-    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
-    openCommandPalette({ query: "Switch to Coordinator mode" });
-    await page.getByRole("option", { name: /Switch to Coordinator mode/ }).click();
-    await vi.waitFor(() =>
-      expect(useCoordinatorHubStore.getState().workspaceMode).toBe("coordinator"),
-    );
-    openCommandPalette({ query: "acme" });
-    await page.getByRole("option", { name: /acme/ }).first().click();
-    await vi.waitFor(() =>
-      expect(screen.router?.state.location.pathname).toMatch(/^\/coordinator\//),
-    );
-    expect(entities.handleNewThread).not.toHaveBeenCalled();
-    openCommandPalette({ query: "Switch to classic mode" });
-    await page.getByRole("option", { name: /Switch to classic mode/ }).click();
-    await vi.waitFor(() => expect(useCoordinatorHubStore.getState().workspaceMode).toBe("classic"));
-  });
   it("opens a searched project's latest listed thread, not a newer subagent, delegated task, or parked thread", async () => {
     const environmentId = EnvironmentId.make("local");
     const projectId = ProjectId.make("acme");

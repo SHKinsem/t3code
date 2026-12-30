@@ -1,5 +1,3 @@
-import { Navigate, useLocation, useRouterState } from "@tanstack/react-router";
-import { useCoordinatorMode } from "../components/coordinator/coordinatorHubStore";
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 
 import { ThreadRouteView } from "../components/ThreadRouteView";
@@ -10,34 +8,19 @@ import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
-import { useWorkspaceSwitching } from "../hooks/useWorkspaceSwitch";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 
 function ChatRouteLayout() {
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, shownCoordinatorProjectKey, modalOpen } = useShownThreadRouteTarget();
-  const coordinator = useCoordinatorMode();
-  const pathname = useLocation({ select: (location) => location.pathname });
-  const loading = useRouterState({ select: (state) => state.isLoading });
-  // A mode switch commits its destination before enabling that workspace's route guards.
-  if (useWorkspaceSwitching()) return null;
-  if (
-    !modalOpen &&
-    coordinator &&
-    !shownCoordinatorProjectKey &&
-    !shownTarget &&
-    pathname !== "/"
-  ) {
-    return loading ? null : <Navigate to="/" replace />;
-  }
   return (
     <>
-      {!coordinator && shownTarget?.kind === "server" && !modalOpen ? (
+      {shownTarget?.kind === "server" && !modalOpen ? (
         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
       ) : null}
       {shownTarget ? (
         <ThreadRouteView target={shownTarget} background={modalOpen} />
-      ) : coordinator && shownCoordinatorProjectKey !== null ? (
+      ) : shownCoordinatorProjectKey !== null ? (
         <ProjectCoordinatorHubPage
           key={shownCoordinatorProjectKey}
           projectKey={shownCoordinatorProjectKey}

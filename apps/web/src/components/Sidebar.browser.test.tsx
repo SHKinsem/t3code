@@ -28,7 +28,6 @@ import {
   type SidebarProjectSectionsConfig,
 } from "@t3tools/contracts";
 import { create } from "zustand";
-import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { AsyncResult } from "effect/reactivity";
@@ -122,8 +121,10 @@ function project(id: string): Project {
 
 describe("sidebar header new thread", () => {
   it.each([
-    { mode: "normal", count: 2, shift: false, picker: true },
-    { mode: "boring", count: 1, shift: false, picker: false },
+    { mode: "normal", count: 2, shift: false, hidden: false, picker: true },
+    { mode: "normal", count: 2, shift: true, hidden: false, picker: false },
+    { mode: "normal", count: 2, shift: true, hidden: true, picker: true },
+    { mode: "boring", count: 1, shift: false, hidden: false, picker: false },
   ] as const)("$mode sidebar, $count projects, shift=$shift: picker=$picker", async (scenario) => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
@@ -137,11 +138,17 @@ describe("sidebar header new thread", () => {
       environmentId: projects[0]!.environmentId,
       projectId: projects[0]!.id,
     };
+    const ui = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(ui, true));
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: [],
+      sidebarExcludedEnvironmentIds: scenario.hidden ? [currentProjectRef.environmentId] : [],
+    });
     const startThread = vi.fn().mockResolvedValue(null);
     vi.mocked(useProjects).mockReturnValue(projects);
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
-      activeThread: null,
+      activeThread: threadShell(currentProjectRef.projectId, 0),
       defaultProjectRef: currentProjectRef,
       defaultProjectFallbackReady: true,
       handleNewThread: startThread,
@@ -2058,7 +2065,7 @@ describe("sidebar project sections", () => {
     ).toBe("false");
   });
 
-  it("handles flat-mode sectioned projects without dead chevrons, toggles scope on click, and aggregates collapsed status dots", async () => {
+  it("handles flat-mode sectioned projects without dead chevrons, opens the Coordinator on click, and aggregates collapsed status dots", async () => {
     using stack = new DisposableStack();
     const style = document.createElement("style");
     style.textContent = appCss;
@@ -2132,11 +2139,10 @@ describe("sidebar project sections", () => {
     expect(alphaButton.hasAttribute("aria-expanded")).toBe(false);
     expect(alphaButton.querySelector("svg.lucide-chevron-down")).toBeNull();
 
-    // Clicking toggles project scope filter on and off.
     await userEvent.click(alphaButton);
-    expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual(["local:/projects/alpha"]);
-    expect(alphaButton.getAttribute("aria-pressed")).toBe("true");
-    await userEvent.click(alphaButton);
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toMatch(/^\/coordinator\//),
+    );
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
 
     // Collapsing Robotics aggregates flat-mode working thread status dot.
@@ -2343,10 +2349,6 @@ describe("sidebar project sections", () => {
         .querySelector(`button[data-project-folder="local:/projects/alpha"]`)
         ?.querySelector('[data-testid="sidebar-project-folder-status-dot"]');
 
-    const hub = useCoordinatorHubStore.getState();
-    stack.defer(() => useCoordinatorHubStore.setState(hub));
-    expect(alphaDot()).toBeNull();
-    await act(async () => hub.setWorkspaceMode("coordinator"));
     // 1. Expanded project folder shows unread Coordinator dot.
     expect(alphaDot()?.getAttribute("data-status-dot")).toBe("unread");
 
@@ -2413,16 +2415,6 @@ describe("sidebar project sections", () => {
     ];
     await screen.rerender(renderTree());
     expect(alphaDot()).toBeNull();
-
-    const search = screen.getByRole("combobox", { name: "Search projects" });
-    await search.fill("missing-project");
-    await expect.element(screen.getByText("No results found.")).toBeVisible();
-    expect(screen.container.querySelector('[data-testid="sidebar-project-section"]')).toBeNull();
-    await search.fill("alpha");
-    await expect.element(screen.getByText("No results found.")).not.toBeInTheDocument();
-    expect(
-      screen.container.querySelector('[data-project-folder="local:/projects/alpha"]'),
-    ).not.toBeNull();
   });
 
   it("shows Coordinator unread and working dots in flat mode and aggregates them into collapsed sections", async () => {
@@ -2474,16 +2466,8 @@ describe("sidebar project sections", () => {
         },
         ...overrides,
       });
-    const beta = project("beta");
-    let flatThreads: EnvironmentThreadShell[] = [
-      makeFlatCoordinator(),
-      makeFlatCoordinator({
-        id: ThreadId.make("beta-coordinator"),
-        projectId: beta.id,
-        title: "[Coordinator] beta",
-      }),
-    ];
-    vi.mocked(useProjects).mockReturnValue([alpha, beta]);
+    let flatThreads: EnvironmentThreadShell[] = [makeFlatCoordinator()];
+    vi.mocked(useProjects).mockReturnValue([alpha]);
     vi.mocked(useQuietThreadShells).mockImplementation(() => flatThreads);
     vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set());
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
@@ -2506,17 +2490,6 @@ describe("sidebar project sections", () => {
     );
 
     await using screen = await render(renderTree());
-
-    const hub = useCoordinatorHubStore.getState();
-    stack.defer(() => useCoordinatorHubStore.setState(hub));
-    const betaFolder = () =>
-      screen.container.querySelector('[data-project-folder="local:/projects/beta"]');
-    expect(betaFolder()).toBeNull();
-    expect(
-      screen.container.querySelector('[data-testid="sidebar-project-folder-status-dot"]'),
-    ).toBeNull();
-    await act(async () => hub.setWorkspaceMode("coordinator"));
-    expect(betaFolder()).not.toBeNull();
 
     const alphaButton = screen.container.querySelector<HTMLButtonElement>(
       `button[data-project-folder="local:/projects/alpha"]`,

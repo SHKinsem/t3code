@@ -160,6 +160,7 @@ const CACHE_RESUME_MAX_AGE_MILLIS = 12 * 60 * 60 * 1000;
  * reloading. Bounds stalls where the socket's ping/pong stays alive while `subscribeShell` hangs.
  */
 const SHELL_SYNC_COMPLETION_TIMEOUT = "30 seconds";
+const SHELL_EOF_BACKOFF_RESET_MS = 30_000;
 
 type ShellOriginIdentity = Omit<Persistence.ShellCacheOrigin, "snapshotAt">;
 
@@ -307,6 +308,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const origin = yield* Ref.make(cachedOrigin);
   const reloadRequests = yield* Queue.unbounded<void>();
   let defectRetries = 0;
+  // A stream can synchronize before every EOF. Only a new session or a stable retry resets it.
+  const liveEofBackoff = new WeakMap<RpcSession, { retries: number; resetAt: number }>();
   const latestLive = yield* Ref.make<Option.Option<LiveShell>>(Option.none());
   const persistence = yield* Queue.sliding<OrchestrationV2ShellSnapshot>(1);
 
@@ -1246,10 +1249,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             Effect.andThen(Queue.offer(reloadRequests, undefined)),
           ),
         onExpectedFailure: (cause) => setStreamError(Cause.squash(cause)),
-        // A clean EOF before `synchronized` (without `snapshot-required` replacing it) would park
-        // the shell in `synchronizing` while the socket stays connected.
+        // EOF parks the subscription even with a healthy socket. Resume live rows from the
+        // committed cursor, but reload an incomplete snapshot from scratch.
         onComplete: Effect.fn("EnvironmentShellState.onComplete")(function* (completedSession) {
-          yield* Effect.sleep(subscriptionRetryDelay("250 millis", defectRetries));
+          const backoff = liveEofBackoff.get(completedSession);
+          const retries =
+            backoff && (yield* Clock.currentTimeMillis) < backoff.resetAt ? backoff.retries : 0;
+          yield* Effect.sleep(
+            subscriptionRetryDelay("250 millis", Math.max(retries, defectRetries)),
+          );
           const shouldReload = yield* snapshotWriteLock.withPermit(
             Effect.gen(function* () {
               const [waiting, active, readySession] = yield* Effect.all([
@@ -1258,19 +1266,29 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
                 SubscriptionRef.get(supervisor.session),
               ]);
               if (
-                !waiting ||
                 active?.session !== completedSession ||
                 active.attemptId !== syncAttemptId ||
                 Option.getOrNull(readySession) !== completedSession
               ) {
                 return false;
               }
-              defectRetries += 1;
+              if (waiting) {
+                defectRetries += 1;
+              } else {
+                liveEofBackoff.set(completedSession, {
+                  retries: retries + 1,
+                  resetAt: (yield* Clock.currentTimeMillis) + SHELL_EOF_BACKOFF_RESET_MS,
+                });
+              }
               yield* replaceActiveSubscription(null);
               yield* cancelSyncWatchdog(active.attemptId);
-              yield* Ref.set(origin, undefined);
+              if (waiting) yield* Ref.set(origin, undefined);
               yield* setStreamErrorState(
-                new Error("Environment shell subscription ended before synchronizing."),
+                new Error(
+                  waiting
+                    ? "Environment shell subscription ended before synchronizing."
+                    : "Environment shell subscription ended.",
+                ),
               );
               return true;
             }),

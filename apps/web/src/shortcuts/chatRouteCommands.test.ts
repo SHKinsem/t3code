@@ -9,6 +9,7 @@ import * as storage from "../hooks/useLocalStorage";
 import * as threadActions from "../lib/chatThreadActions";
 import * as entities from "../state/entities";
 import * as projectsState from "../state/projects";
+import { makeThreadFixture } from "../test-fixtures";
 import { useUiStateStore } from "../uiStateStore";
 import { Atom } from "effect/reactivity";
 import type { Project } from "../types";
@@ -51,7 +52,13 @@ describe("new thread commands", () => {
     using openPicker = vi.spyOn(commandPalette, "openCommandPalette").mockImplementation(() => {});
     using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
-    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    const thread = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      projectId: ProjectId.make("active"),
+    });
+    using _thread = vi.spyOn(entities, "readThreadShell").mockReturnValue(thread);
+    const params = { environmentId: thread.environmentId, threadId: thread.id };
+    const router = { state: { matches: [{ params }] } } as unknown as AnyRouter;
     using stack = new DisposableStack();
     stack.defer(installChatRouteCommands(router));
     const commands = register.mock.calls[0]![0];
@@ -89,7 +96,8 @@ describe("new thread commands", () => {
       .spyOn(newThread, "createNewThreadHandler")
       .mockReturnValue(handleNewThread as never);
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
-    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    const matches: Array<{ routeId: string; params: { projectKey: string } }> = [];
+    const router = { state: { matches } } as unknown as AnyRouter;
     using stack = new DisposableStack();
     stack.defer(installChatRouteCommands(router));
     const idleKey = buildSidebarProjectSnapshots({
@@ -112,6 +120,13 @@ describe("new thread commands", () => {
     start();
     expect(openPicker).not.toHaveBeenCalled();
     expect(handleNewThread).toHaveBeenCalledWith({ environmentId: "local", projectId: "idle" });
+
+    useUiStateStore.setState({ sidebarProjectScopeKeys: [] });
+    matches.push({ routeId: "/_chat/coordinator/$projectKey", params: { projectKey: idleKey } });
+    handleNewThread.mockClear();
+    start();
+    expect(handleNewThread).toHaveBeenCalledWith({ environmentId: "local", projectId: "idle" });
+    matches.pop();
 
     const remote = { ...project("remote"), environmentId: EnvironmentId.make("studio") };
     _projects.mockReturnValue([project("idle"), remote]);

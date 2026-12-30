@@ -1,9 +1,3 @@
-import { Navigate } from "@tanstack/react-router";
-import {
-  useCoordinatorHubStore,
-  useCoordinatorMode,
-} from "../components/coordinator/coordinatorHubStore";
-import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -39,7 +33,6 @@ import { expectsPrimaryEnvironment, useEnvironmentShellHasSnapshot } from "../st
 const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
 
 function ChatIndexRouteView() {
-  const coordinator = useCoordinatorMode();
   const { authGateState } = Route.useRouteContext();
   const { environments, isReady } = useEnvironments();
 
@@ -48,20 +41,7 @@ function ChatIndexRouteView() {
     if (environments.length === 0) return <HostedEmptyState />;
   }
 
-  return coordinator ? <CoordinatorLanding /> : <IndexDraftLanding />;
-}
-
-function CoordinatorLanding() {
-  const groups = useSidebarProjectGroups().filter((group) => !group.archived && !group.isScratch);
-  const last = useCoordinatorHubStore((state) => state.lastHubProjectKey);
-  const bootstrapped = useAllEnvironmentShellsBootstrapped();
-  const recent = groups.find((group) => group.projectKey === last);
-  if (!recent && last && !bootstrapped) return null;
-  const group = recent ?? groups[0];
-  if (!group) return bootstrapped ? <NoProjectsHero /> : null;
-  return (
-    <Navigate to="/coordinator/$projectKey" params={{ projectKey: group.projectKey }} replace />
-  );
+  return <IndexDraftLanding />;
 }
 
 function IndexDraftLanding() {

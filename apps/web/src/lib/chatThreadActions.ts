@@ -102,10 +102,10 @@ export function resolveThreadActionProjectRef(
 }
 
 export async function startNewThreadFromContext(
-  context: ChatThreadActionContext,
+  context: ChatThreadActionContext & { readonly excludedEnvironmentIds?: readonly EnvironmentId[] },
 ): Promise<boolean> {
   const projectRef = resolveThreadActionProjectRef(context);
-  if (!projectRef) {
+  if (!projectRef || context.excludedEnvironmentIds?.includes(projectRef.environmentId)) {
     return false;
   }
 

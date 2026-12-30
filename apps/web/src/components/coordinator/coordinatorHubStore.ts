@@ -1,4 +1,3 @@
-import type { WorkspaceMode } from "@t3tools/client-runtime/state/workspace-mode";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -13,10 +12,6 @@ export interface StoredCoordinatorBinding {
 }
 
 interface CoordinatorHubStoreState {
-  workspaceMode: WorkspaceMode;
-  lastHubProjectKey: string | null;
-  setWorkspaceMode: (mode: WorkspaceMode) => void;
-  rememberProject: (projectKey: string) => void;
   coordinatorByProjectKey: Record<string, StoredCoordinatorBinding>;
   preferredProviderInstanceId: string | null;
   boardOpenByProjectKey: Record<string, boolean>;
@@ -43,10 +38,6 @@ export function clampCoordinatorBoardWidth(widthPx: number): number {
 export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
   persist(
     (set) => ({
-      workspaceMode: "classic",
-      lastHubProjectKey: null,
-      setWorkspaceMode: (workspaceMode) => set({ workspaceMode }),
-      rememberProject: (lastHubProjectKey) => set({ lastHubProjectKey }),
       coordinatorByProjectKey: {},
       preferredProviderInstanceId: null,
       boardOpenByProjectKey: {},
@@ -95,11 +86,3 @@ export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
     },
   ),
 );
-
-export function useCoordinatorMode() {
-  return useCoordinatorHubStore((state) => state.workspaceMode === "coordinator");
-}
-
-export function inCoordinatorMode() {
-  return useCoordinatorHubStore.getState().workspaceMode === "coordinator";
-}

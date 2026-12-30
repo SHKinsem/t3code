@@ -610,22 +610,35 @@ describe("Spec: Environment Shell Synchronization", () => {
   );
 
   it.effect(
-    "retries premature clean EOF after 250ms and reloads after snapshotless synchronized",
+    "recovers clean EOF before and after sync and reloads after snapshotless synchronized",
     () => {
       const box = Shell.box("env-shell-eof");
+      const delays = [250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
       return Story.make({ name: "shell-premature-eof-and-empty-sync", hosts: [box] })(
         Shell.open(box, {
           onSub: (sub, index) => {
             if (index === 0) sub.endClean();
             else if (index === 1) sub.send(Shell.synced());
-            else sub.send(Shell.snapshot(21), Shell.synced());
+            else if (index < 2 + delays.length) {
+              if (index === 2) sub.send(Shell.snapshot(21), Shell.synced());
+              else sub.send(Shell.synced());
+              sub.endClean();
+            }
           },
         }),
         Shell.acceptSub(box),
         Story.advance("250 millis"),
         Shell.acceptSub(box),
         Shell.acceptSub(box),
-        Shell.expectLive(box, { sequence: 21 }),
+        ...delays.flatMap((delay, index) => [
+          Shell.expectLive(box, { sequence: 21 }),
+          Story.advance(`${delay - 1} millis`),
+          Shell.expectCounts(box, { subs: 3 + index }),
+          Story.advance("1 millis"),
+          Shell.acceptSub(box, { match: { afterSequence: 21 } }),
+        ]),
+        Shell.push(box, Shell.threadUpdated(22, { status: "running" }), Shell.synced()),
+        Shell.expectLive(box, { sequence: 22, threadStatus: "running", noError: true }),
       );
     },
   );

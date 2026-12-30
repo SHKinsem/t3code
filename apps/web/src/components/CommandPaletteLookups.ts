@@ -137,9 +137,11 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
       legacyProjectCwdPreferenceKey(project.workspaceRoot),
     ],
   });
+  const excludedIds = useUiStateStore((store) => store.sidebarExcludedEnvironmentIds);
   const unsortedProjectGroups = buildSidebarProjectSnapshots(
     {
       projects: clientSettings.sidebarProjectSortOrder === "manual" ? orderedProjects : projects,
+      excludedEnvironmentIds: new Set(excludedIds),
       settings: projectGroupingSettings,
       primaryEnvironmentId,
       resolveEnvironmentLabel: (environmentId) => environmentLabelById.get(environmentId) ?? null,

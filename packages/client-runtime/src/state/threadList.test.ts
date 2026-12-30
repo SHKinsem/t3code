@@ -2,7 +2,12 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentThreadShell } from "./models.ts";
-import { partitionThreadList } from "./threadList.ts";
+import { threadKey } from "./entities.ts";
+import {
+  delegatedUnderVisibleParents,
+  filterVisibleThreadListThreads,
+  partitionThreadList,
+} from "./threadList.ts";
 
 function shell(id: string, snoozedUntil: string | null): EnvironmentThreadShell {
   const thread: Partial<EnvironmentThreadShell> = {
@@ -17,6 +22,22 @@ function shell(id: string, snoozedUntil: string | null): EnvironmentThreadShell 
   };
   return thread as EnvironmentThreadShell;
 }
+
+it("lists a remote task independently only while its parent machine is hidden", () => {
+  const parent = {
+    environmentId: EnvironmentId.make("env-b"),
+    threadId: ThreadId.make("parent"),
+    title: "parent",
+  };
+  const child = { ...shell("task", null), delegatedFrom: parent };
+  const grouped = new Set([threadKey({ environmentId: child.environmentId, threadId: child.id })]);
+  const listed = (excluded: EnvironmentId[]) =>
+    filterVisibleThreadListThreads([child], {
+      delegatedUnderParent: delegatedUnderVisibleParents([child], grouped, new Set(excluded)),
+    });
+  expect(listed([parent.environmentId])).toEqual([child]);
+  expect(listed([])).toEqual([]);
+});
 
 describe("partitionThreadList", () => {
   it("orders snoozed threads by wake time, missing or invalid wakes first, ties in input order", () => {

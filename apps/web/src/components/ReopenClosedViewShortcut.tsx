@@ -1,4 +1,3 @@
-import { inCoordinatorMode } from "./coordinator/coordinatorHubStore";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -357,7 +356,6 @@ export function ReopenClosedViewShortcut() {
   });
 
   const enqueueReopen = useEffectEvent(() => {
-    if (inCoordinatorMode()) return;
     const location = router.history.location;
     const previous = reopenNavigation.current;
     const request = previous?.location === location ? previous : { location };

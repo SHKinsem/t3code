@@ -107,6 +107,22 @@ export type ThreadListSectionSorters<T extends PartitionableThread> = ReturnType
   typeof createMemoizedSectionThreadSorters<T>
 >;
 
+/** A linked task can only fold into its parent while that machine is in the list. */
+export function delegatedUnderVisibleParents(
+  threads: readonly Pick<EnvironmentThreadShell, "id" | "environmentId" | "delegatedFrom">[],
+  delegatedUnderParent: ReadonlySet<string>,
+  excludedEnvironmentIds: ReadonlySet<EnvironmentId>,
+): ReadonlySet<string> {
+  if (!excludedEnvironmentIds.size || !delegatedUnderParent.size) return delegatedUnderParent;
+  const visible = new Set(delegatedUnderParent);
+  for (const thread of threads) {
+    if (thread.delegatedFrom && excludedEnvironmentIds.has(thread.delegatedFrom.environmentId)) {
+      visible.delete(threadEntityKey({ environmentId: thread.environmentId, threadId: thread.id }));
+    }
+  }
+  return visible;
+}
+
 /**
  * Visible threads for a thread list: unarchived, not shown under a listed parent
  * (subagents, side chats, or delegated tasks in `delegatedUnderParent`), within

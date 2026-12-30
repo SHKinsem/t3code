@@ -307,10 +307,15 @@ describe("buildProjectGroups", () => {
       slashCommands: [],
       skills: [],
     };
-    const opensOn = (localProvider: ServerProvider, remoteConnected = true) =>
+    const opensOn = (
+      localProvider: ServerProvider,
+      remoteConnected = true,
+      excludedEnvironmentIds = new Set<EnvironmentId>(),
+    ) =>
       resolveNewThreadProject({
         project: local,
         projects: [local, remote],
+        excludedEnvironmentIds,
         settings: settings("repository"),
         hasReadyProvider: (project) =>
           project === local
@@ -322,6 +327,7 @@ describe("buildProjectGroups", () => {
     expect(opensOn(provider)).toBe("local");
     expect(opensOn(disabled)).toBe("remote");
     expect(opensOn(disabled, false)).toBe("local");
+    expect(opensOn(disabled, true, new Set([remote.environmentId]))).toBe("local");
     // A restarted server reports this until its first check finishes.
     const unchecked = { installed: false, status: "warning", auth: { status: "unknown" } } as const;
     expect(opensOn({ ...provider, ...unchecked })).toBe("local");

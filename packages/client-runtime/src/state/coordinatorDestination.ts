@@ -1,15 +1,11 @@
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts";
 
-export type WorkspaceMode = "classic" | "coordinator";
-
-export function resolveWorkspaceDestination(input: {
-  mode: WorkspaceMode;
+export function resolveCoordinatorDestination(input: {
   threadRef: ScopedThreadRef;
   projectId: ScopedProjectRef["projectId"] | undefined;
   coordinatorProjectKey: string | undefined;
   projectGroups: readonly { projectKey: string; memberProjectRefs: readonly ScopedProjectRef[] }[];
 }) {
-  if (input.mode === "classic") return { kind: "classic", threadRef: input.threadRef } as const;
   if (input.coordinatorProjectKey)
     return {
       kind: "coordinator",

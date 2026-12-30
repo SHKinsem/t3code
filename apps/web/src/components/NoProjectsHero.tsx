@@ -1,4 +1,3 @@
-import { useCoordinatorMode } from "./coordinator/coordinatorHubStore";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { T, useGT } from "gt-react";
 import { MessageSquareDashedIcon, PlusIcon } from "lucide-react";
@@ -17,9 +16,7 @@ export function NoProjectsHero() {
   const contentArea = workspaceAreaProps("home", 1, gt`Home`);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { scratchEnvironmentId, startScratchThread } = useScratchProject();
-  const scratchTargetEnvironmentId = useCoordinatorMode()
-    ? null
-    : scratchEnvironmentId(primaryEnvironmentId);
+  const scratchTargetEnvironmentId = scratchEnvironmentId(primaryEnvironmentId);
 
   return (
     <SidebarInset

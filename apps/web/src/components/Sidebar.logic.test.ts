@@ -1086,6 +1086,30 @@ describe("resolveScopedNewThreadProjectRef", () => {
     ).toBe(local);
   });
 
+  it("keeps the picker for multiple open projects even with a visible thread open", () => {
+    const web = { environmentId: "env-local", id: "web", memberProjectRefs: [viewedWeb] };
+    for (const scopedProjectGroups of [[], [api, web]]) {
+      expect(
+        resolveScopedNewThreadProjectRef({
+          shiftKey: false,
+          scopedProjectGroups,
+          viewed: remote,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("uses the visible member when the viewed environment is hidden", () => {
+    const visible = { ...api, memberProjectRefs: [local] };
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [visible],
+        viewed: remote,
+      }),
+    ).toBe(local);
+  });
+
   it("keeps the viewed thread's environment when that thread is in the scoped project", () => {
     expect(
       resolveScopedNewThreadProjectRef({

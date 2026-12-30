@@ -240,7 +240,7 @@ export function startThreadNotifications(
     const threadRef = { environmentId, threadId: thread.id };
     const open = () => {
       const current = watched.get(environmentId)?.previous.get(threadRef.threadId);
-      if (current) openThreadFromNotification(router.navigate, threadRef, current.thread, registry);
+      if (current) openThreadFromNotification(router, threadRef, current.thread, registry);
     };
     // A thread watched in its own focused window needs no toast or OS notification.
     if (isThreadPopoutFocused(threadRef)) return;
@@ -543,10 +543,7 @@ export function startThreadNotifications(
     );
     const scope = resolveSidebarProjectScope({
       groups,
-      keys:
-        useCoordinatorHubStore.getState().workspaceMode === "coordinator"
-          ? []
-          : useUiStateStore.getState().sidebarProjectScopeKeys,
+      keys: useUiStateStore.getState().sidebarProjectScopeKeys,
       settings,
     });
     scopedProjectKeys = scope.scopedProjectKeys;
@@ -557,7 +554,6 @@ export function startThreadNotifications(
   });
   const unsubscribeProjects = [
     useCoordinatorHubStore.subscribe((state, previous) => {
-      if (state.workspaceMode !== previous.workspaceMode) syncProjectScope();
       if (state.coordinatorByProjectKey !== previous.coordinatorByProjectKey)
         closeOpenedThreadToasts();
     }),
