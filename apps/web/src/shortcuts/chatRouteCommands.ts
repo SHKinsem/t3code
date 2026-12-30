@@ -100,6 +100,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         : drafts.getDraftSession(target.draftId)
       : null;
     return {
+      excludedEnvironmentIds: useUiStateStore.getState().sidebarExcludedEnvironmentIds,
       activeDraftThread,
       activeThread: activeThread ?? undefined,
       defaultProjectRef: resolveDefaultProjectRef(
@@ -180,7 +181,6 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         const hub = visibleGroups.find((group) => group.projectKey === hubKey);
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
-          visibleProjectGroups: visibleGroups,
           scopedProjectGroups: hub
             ? [hub]
             : hasEnvironmentFilter && visibleGroups.length === 1

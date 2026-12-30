@@ -34,6 +34,7 @@ export function useCreateCoordinator() {
     usePendingCoordinators.setState((keys) => new Set(keys).add(key), true);
     const run = async () => {
       const threadId = newThreadId();
+      const previous = useCoordinatorHubStore.getState().coordinatorByProjectKey[key];
       const result = await createThreadCommand({
         environmentId: primaryProject.environmentId,
         input: {
@@ -56,7 +57,9 @@ export function useCreateCoordinator() {
           });
           return false;
         }
-        useCoordinatorHubStore.getState().setProjectCoordinator(key, nextRef);
+        const store = useCoordinatorHubStore.getState();
+        if (store.coordinatorByProjectKey[key] !== previous) return false;
+        store.setProjectCoordinator(key, nextRef);
         return true;
       }
       const error = squashAtomCommandFailure(result);

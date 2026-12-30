@@ -121,8 +121,10 @@ function project(id: string): Project {
 
 describe("sidebar header new thread", () => {
   it.each([
-    { mode: "normal", count: 2, shift: false, picker: true },
-    { mode: "boring", count: 1, shift: false, picker: false },
+    { mode: "normal", count: 2, shift: false, hidden: false, picker: true },
+    { mode: "normal", count: 2, shift: true, hidden: false, picker: false },
+    { mode: "normal", count: 2, shift: true, hidden: true, picker: true },
+    { mode: "boring", count: 1, shift: false, hidden: false, picker: false },
   ] as const)("$mode sidebar, $count projects, shift=$shift: picker=$picker", async (scenario) => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
@@ -136,11 +138,17 @@ describe("sidebar header new thread", () => {
       environmentId: projects[0]!.environmentId,
       projectId: projects[0]!.id,
     };
+    const ui = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(ui, true));
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: [],
+      sidebarExcludedEnvironmentIds: scenario.hidden ? [currentProjectRef.environmentId] : [],
+    });
     const startThread = vi.fn().mockResolvedValue(null);
     vi.mocked(useProjects).mockReturnValue(projects);
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
-      activeThread: null,
+      activeThread: threadShell(currentProjectRef.projectId, 0),
       defaultProjectRef: currentProjectRef,
       defaultProjectFallbackReady: true,
       handleNewThread: startThread,

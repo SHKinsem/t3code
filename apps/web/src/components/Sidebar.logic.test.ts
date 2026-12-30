@@ -1073,7 +1073,6 @@ describe("resolveScopedNewThreadProjectRef", () => {
     expect(
       resolveScopedNewThreadProjectRef({
         shiftKey: false,
-        visibleProjectGroups: [api],
         scopedProjectGroups: [api],
         viewed: viewedWeb,
       }),
@@ -1081,31 +1080,40 @@ describe("resolveScopedNewThreadProjectRef", () => {
     expect(
       resolveScopedNewThreadProjectRef({
         shiftKey: false,
-        visibleProjectGroups: [api],
         scopedProjectGroups: [api],
         viewed: null,
       }),
     ).toBe(local);
   });
 
-  it("starts in the viewed project only when its machine is visible", () => {
-    const input = { shiftKey: false, scopedProjectGroups: [], viewed: remote };
-    expect(resolveScopedNewThreadProjectRef({ ...input, visibleProjectGroups: [api] })).toBe(
-      remote,
-    );
+  it("keeps the picker for multiple open projects even with a visible thread open", () => {
+    const web = { environmentId: "env-local", id: "web", memberProjectRefs: [viewedWeb] };
+    for (const scopedProjectGroups of [[], [api, web]]) {
+      expect(
+        resolveScopedNewThreadProjectRef({
+          shiftKey: false,
+          scopedProjectGroups,
+          viewed: remote,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("uses the visible member when the viewed environment is hidden", () => {
+    const visible = { ...api, memberProjectRefs: [local] };
     expect(
       resolveScopedNewThreadProjectRef({
-        ...input,
-        visibleProjectGroups: [{ memberProjectRefs: [local] }],
+        shiftKey: false,
+        scopedProjectGroups: [visible],
+        viewed: remote,
       }),
-    ).toBeNull();
+    ).toBe(local);
   });
 
   it("keeps the viewed thread's environment when that thread is in the scoped project", () => {
     expect(
       resolveScopedNewThreadProjectRef({
         shiftKey: false,
-        visibleProjectGroups: [api],
         scopedProjectGroups: [api],
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),

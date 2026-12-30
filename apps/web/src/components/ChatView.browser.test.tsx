@@ -1245,14 +1245,16 @@ it.each([true, false])(
   },
 );
 
-it.each(["late", "timeout"])(
+it.each(["late", "timeout", "switched"])(
   "keeps the previous lead until a new Coordinator syncs (%s)",
   async (outcome) => {
     using _hub = restoreCoordinatorStore();
     const lead = { ...threadWithHistory("previous", 1), title: "[Coordinator] Previous" };
     const key = `${ENVIRONMENT_ID}:/workspace/render`;
     const binding = () => useCoordinatorHubStore.getState().coordinatorByProjectKey[key]?.threadId;
-    using _environment = installFakeEnvironment([lead], { acceptCommands: true });
+    const other = { ...threadWithHistory("other", 1), title: "[Coordinator] Other" };
+    const threads = outcome === "switched" ? [lead, other] : [lead];
+    using _environment = installFakeEnvironment(threads, { acceptCommands: true });
     await page.viewport(1400, 900);
     await using _app = await openApp(`/coordinator/${encodeURIComponent(key)}`);
     await expect.element(page.getByText("previous: question 0")).toBeVisible();
@@ -1269,7 +1271,17 @@ it.each(["late", "timeout"])(
     }
     const created = dispatchedCommands().find((command) => command.type === "thread.create")!;
     const next = { ...threadWithHistory(created.threadId, 1), title: created.title };
-    using _synced = installFakeEnvironment([lead, next], { acceptCommands: true });
+    if (outcome === "switched") {
+      await page.getByRole("button", { name: "Previous", exact: true }).click();
+      await page.getByRole("menuitem", { name: /Other/ }).click();
+      expect(binding()).toBe(other.id);
+    }
+    using _synced = installFakeEnvironment([...threads, next], { acceptCommands: true });
+    if (outcome === "switched") {
+      await expect(wait.mock.results[0]!.value).resolves.toBe(true);
+      expect(binding()).toBe(other.id);
+      return;
+    }
     await expect.element(page.getByText(`${next.id}: question 0`)).toBeVisible();
     expect(binding()).toBe(next.id);
   },
