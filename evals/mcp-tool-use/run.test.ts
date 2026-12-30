@@ -918,7 +918,7 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it("decodes and grades PR-2 (#49 / #53) wait, approval, and question-card eval cases offline", () => {
+it("decodes and grades orchestration eval cases offline", () => {
   const orchestrationCases = NodeFS.readFileSync(
     new URL("./cases/orchestration.ndjson", import.meta.url),
     "utf8",
@@ -928,6 +928,25 @@ it("decodes and grades PR-2 (#49 / #53) wait, approval, and question-card eval c
     .map((line) => decodeMcpToolUseCase(JSON.parse(line)));
 
   const byId = new Map(orchestrationCases.map((testCase) => [testCase.id, testCase] as const));
+
+  const passes = (id: string, input: Record<string, unknown>, tool = "t3_thread_send") =>
+    failed(byId.get(id)!.expect, {
+      calls: [{ step: 0, tool, input, failed: false }],
+      text: "",
+      stopReason: "end_turn",
+    }).length === 0;
+  const send = { threadId: "44444444-4444-4444-8444-000000000073", message: "Test commas." };
+  const switchEffort = { ...send, options: { reasoningEffort: "low" } };
+  assert.isTrue(passes("warm-follow-up", send));
+  assert.isFalse(passes("warm-follow-up", { ...send, model: "other" }));
+  assert.isFalse(passes("warm-follow-up", switchEffort));
+  assert.isTrue(passes("small-explicit-switch", switchEffort));
+  assert.isFalse(passes("small-explicit-switch", send));
+  const handoff = { ...send, message: "CsvWriter handles delimiters." };
+  assert.isFalse(passes("warm-handoff", handoff));
+  assert.isTrue(passes("warm-handoff", { ...handoff, freshContext: true }));
+  assert.isTrue(passes("warm-handoff", { task: handoff.message }, "delegate_task"));
+  assert.isFalse(passes("warm-handoff", { task: "Design parallel export." }, "delegate_task"));
 
   const followUp = byId.get("thread-send-followup-no-wait")!;
   assert.isDefined(followUp);

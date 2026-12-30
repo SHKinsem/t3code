@@ -8032,7 +8032,7 @@ describe("OrchestratorMcpService thread stop", () => {
   );
 
   it.effect(
-    "t3_thread_send pins model changes to new turns and reuses the provider conversation",
+    "t3_thread_send pins model changes to new turns and protects large warm provider sessions",
     () =>
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace("mcp-switch");
@@ -8112,7 +8112,7 @@ describe("OrchestratorMcpService thread stop", () => {
               (event) =>
                 event.type === "provider-turn.updated" && event.payload.status === "running",
             );
-          const finish = Effect.fn("finish")(function* () {
+          const finish = Effect.fn("finish")(function* (usedTokens: number) {
             const { turn, events } = turns.at(-1)!;
             const providerTurn = (yield* projection()).providerTurns.find(
               (entry) => entry.runAttemptId === turn.attemptId,
@@ -8128,6 +8128,7 @@ describe("OrchestratorMcpService thread stop", () => {
               driver,
               providerTurn: {
                 ...providerTurn,
+                tokenUsage: { usedTokens, updatedAt: DateTime.formatIso(yield* DateTime.now) },
                 status: "completed",
                 completedAt: yield* DateTime.now,
               },
@@ -8165,7 +8166,7 @@ describe("OrchestratorMcpService thread stop", () => {
           yield* service.sendToThread(client, { threadId, message: "Start" });
           yield* worker.drain();
           yield* Fiber.join(first);
-          yield* finish();
+          yield* finish(119_999);
           const upgrade = {
             threadId,
             message: "Think harder",
@@ -8203,7 +8204,7 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.equal(queued.delivery, "queued");
           assert.deepEqual((yield* projection()).thread.modelSelection, high);
           const third = yield* running();
-          yield* finish();
+          yield* finish(119_999);
           yield* orchestrator.resumeQueuedRuns;
           yield* worker.drain();
           yield* Fiber.join(third);
@@ -8216,24 +8217,79 @@ describe("OrchestratorMcpService thread stop", () => {
             .sendToThread(client, { ...upgrade, options: effort("low") })
             .pipe(Effect.flip);
           assert.equal(conflict.code, "invalid_request");
-          yield* finish();
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* finish(120_000);
+          const before = yield* projection();
+          for (const change of [
+            { model: modelSelection.model },
+            { options: effort("high") },
+            { options: [] },
+          ]) {
+            const refusal = yield* Effect.flip(
+              service.sendToThread(client, {
+                threadId,
+                message: "Change",
+                ...change,
+              }),
+            );
+            assert.equal(refusal.code, "invalid_request");
+            assert.include(refusal.message, "120000");
+            assert.include(refusal.message, "cacheBreakReason");
+            assert.include(refusal.message, "freshContext");
+          }
+          const after = yield* projection();
+          assert.deepEqual(after.thread.modelSelection, before.thread.modelSelection);
+          assert.equal(after.runs.length, before.runs.length);
+          assert.equal(after.messages.length, before.messages.length);
           const continued = yield* running();
           yield* service.sendToThread(client, { threadId, message: "Continue" });
           yield* worker.drain();
           yield* Fiber.join(continued);
           assert.deepEqual(turns[3]?.turn.modelSelection, next);
-          const resumed = yield* running();
-          const restart = yield* service.sendToThread(client, {
+          const change = {
             threadId,
+            clientRequestId: "restart",
             message: "Restart with more effort",
-            mode: "restart",
+            mode: "restart" as const,
             options: effort("high"),
-          });
+          };
+          yield* Effect.flip(service.sendToThread(client, change));
+          assert.equal((yield* projection()).runs.at(-1)?.status, "running");
+          const resumed = yield* running();
+          const confirmed = yield* service.prepareRemoteSend(
+            client,
+            {
+              ...change,
+              cacheBreakReason: "New constraints require deeper reasoning on this live trace.",
+            },
+            EnvironmentId.make("environment:peer"),
+          );
+          const restart = yield* service.sendToThread(client, confirmed);
           assert.equal(restart.delivery, "restarted");
           yield* worker.drain();
           yield* Fiber.join(resumed);
           assert.deepEqual(turns[4]?.turn.modelSelection, { ...next, options: effort("high") });
-          yield* finish();
+          yield* finish(120_000);
+          const same = yield* running();
+          yield* service.sendToThread(client, {
+            threadId,
+            message: "Keep the inherited effort",
+            model: next.model,
+          });
+          yield* worker.drain();
+          yield* Fiber.join(same);
+          yield* finish(120_000);
+          yield* TestClock.adjust(Duration.minutes(11));
+          const cold = yield* running();
+          const switched = yield* service.sendToThread(client, {
+            threadId,
+            message: "Switch after expiry",
+            model: modelSelection.model,
+          });
+          assert.equal(switched.modelSelection?.model, modelSelection.model);
+          yield* worker.drain();
+          yield* Fiber.join(cold);
+          yield* finish(120_000);
           const fresh = yield* service.sendToThread(client, {
             threadId,
             message: "Handoff",

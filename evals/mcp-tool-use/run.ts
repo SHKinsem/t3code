@@ -59,6 +59,11 @@ import {
 } from "@t3tools/shared/sidebarRowLayout";
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import {
+  COORDINATOR_SESSION_PROMPT,
+  splitCoordinatorPromptSections,
+} from "@t3tools/provider-core/server/coordinatorReadOnly";
+import { prepareCoordinatorPrompt } from "../../apps/server/src/orchestration-v2/CoordinatorPrompt.ts";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -395,6 +400,7 @@ export const McpToolUseCase = Schema.Struct({
     forge: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
+    coordinatorProfile: Schema.optional(Schema.Literals(Contracts.COORDINATOR_PROFILE_IDS)),
     context: Schema.optional(Schema.String),
     precedingScheduledResponse: Schema.optional(Schema.String),
     remoteQuestion: Schema.optional(
@@ -1154,7 +1160,32 @@ type Sample = {
 
 const SHELL_TOOLS = new Set(["Bash", "Read", "Edit", "Write", "WebFetch"]);
 
+function withCoordinatorProfile(base: Base, profile: Contracts.CoordinatorBuiltinId): Base {
+  const strategy = prepareCoordinatorPrompt({
+    strategy: Contracts.DEFAULT_COORDINATOR_PROMPTS[profile],
+    guide: null,
+    prior: undefined,
+    rebuilt: false,
+    recentTurnsToKeep: 0,
+  }).text;
+  const reminders = [...base.reminders, reminder(strategy)];
+  if (!base.codex) {
+    return { ...base, reminders, system: [...base.system, text(COORDINATOR_SESSION_PROMPT)] };
+  }
+  const sections = splitCoordinatorPromptSections().map((section) => ({
+    type: "message",
+    role: "developer",
+    content: [{ type: "input_text", text: section }],
+  }));
+  return {
+    ...base,
+    reminders,
+    codex: { ...base.codex, input: [...base.codex.input, ...sections] },
+  };
+}
+
 export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
+  const profile = testCase.setup.coordinatorProfile;
   const prior = testCase.setup.priorTurns ?? [];
   const priorCalls = prior.flatMap((turn) => turn.toolCalls ?? []);
   const repo = testCase.setup.world?.repo ?? "acme/app";
@@ -1182,7 +1213,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     .map(({ tool, input, result }) => ({ tool, input, output: valueText(result) }));
   return {
     testCase,
-    base,
+    base: profile ? withCoordinatorProfile(base, profile) : base,
     tools: [...base.nativeTools],
     repo: testCase.setup.world?.repo ?? "acme/app",
     shell,

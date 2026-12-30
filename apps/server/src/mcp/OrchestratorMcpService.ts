@@ -100,7 +100,11 @@ import {
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import {
+  getProviderOptionCurrentValue,
+  modelSelectionsEqual,
+  withLegacyUltracodeEffort,
+} from "@t3tools/shared/model";
 import { foldSearchText, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -143,6 +147,7 @@ import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isCoordinatorThread } from "../orchestration-v2/CoordinatorRollover.ts";
 import {
   evaluateThreadContextSignal,
+  LARGE_CONTEXT_TOKENS_THRESHOLD,
   shouldSurfaceThreadContextSignal,
 } from "../orchestration-v2/ThreadContextGuard.ts";
 import {
@@ -2458,6 +2463,24 @@ const make = Effect.gen(function* () {
       requireCatalog: true,
     });
     yield* resolveRuntimeMode(target.thread.runtimeMode, target.thread.runtimeMode, resolved);
+    if (
+      !input.freshContext &&
+      !input.cacheBreakReason?.trim() &&
+      !modelSelectionsEqual(target.thread.modelSelection, resolved.modelSelection)
+    ) {
+      const signal = yield* computeThreadContextSignal({ thread: target.thread });
+      if (
+        signal?.cacheState === "warm" &&
+        signal.usedTokens !== null &&
+        signal.usedTokens >= LARGE_CONTEXT_TOKENS_THRESHOLD
+      ) {
+        return yield* failure(
+          "invalid_request",
+          `Nothing sent. Changing model or options may invalidate the warm prefix cache and recompute ${signal.usedTokens} tokens, increasing cost and latency. ` +
+            "Omit model and options to continue unchanged, hand off a summary with freshContext: true or delegate_task, or retry with cacheBreakReason explaining why an in-place switch is essential.",
+        );
+      }
+    }
     return resolved.modelSelection;
   });
 
@@ -3228,6 +3251,7 @@ const make = Effect.gen(function* () {
       providerInstanceId: input.providerInstanceId,
       model: input.model,
       options: input.options,
+      cacheBreakReason: input.cacheBreakReason,
       freshContext: input.freshContext,
       outputSchema: envelope.outputSchema,
       peerEnvelope: envelope.peerEnvelope,
