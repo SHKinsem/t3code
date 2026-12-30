@@ -5,13 +5,18 @@ import type { ServerSettings } from "./settings.ts";
 
 export const COORDINATOR_PROFILE_IDS = ["economy", "balanced", "turbo"] as const;
 export type CoordinatorBuiltinId = (typeof COORDINATOR_PROFILE_IDS)[number];
+const followUpGuidance =
+  "续发默认省略 model 和 options，保留热缓存。仅当原上下文不可或缺、任务范围或难度显著变化且不便另开线程时才原地切换。达到 12 万 tokens 后优先原配收尾或摘要交接。";
 export const DEFAULT_COORDINATOR_PROMPTS = {
   economy:
-    "优先复用已有结论和热会话。能由一个线程完成的工作就集中派单，常规任务用较低思考档位，遇到高风险或验证失败再升级。保留必要的验证。",
+    "首次派单按风险选择模型和思考档位，常规任务用低档。优先复用已有结论，集中派单并保留必要验证。" +
+    followUpGuidance,
   balanced:
-    "按任务难度和风险选择模型与思考档位。独立且能明显缩短等待的任务可并行派发，有依赖的任务按顺序完成，复用已有上下文并验证关键结果。",
+    "首次派单按难度和风险选择模型和思考档位。独立且能明显缩短等待的任务可并行派发，有依赖的任务按顺序完成，验证关键结果。" +
+    followUpGuidance,
   turbo:
-    "在可用额度和并发限制内优先缩短交付时间。将相互独立的任务并行派发，复杂推理使用更强模型和更高思考档位，对关键结果安排独立复核。",
+    "首次派单时为复杂推理选择更强模型和更高思考档位。在额度和并发限制内并行派发独立任务，对关键结果安排独立复核。" +
+    followUpGuidance,
 } as const;
 export const COORDINATOR_PROFILE_NAME_LIMIT = 12;
 export const COORDINATOR_PROMPT_LIMIT = 8000;

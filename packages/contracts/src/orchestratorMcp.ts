@@ -768,8 +768,18 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({ description: "Changing instances requires freshContext: true." }),
   ),
-  model: OrchestratorMcpTarget.fields.model,
-  options: OrchestratorMcpTarget.fields.options,
+  model: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Choose at delegate_task. Omit on follow-ups to keep the warm prefix cache. Switch only in exceptional cases.",
+  }),
+  options: Schema.optional(OrchestratorMcpTargetOptions).annotate({
+    description:
+      "Set effort at delegate_task. Omit on follow-ups to preserve cache. Exceptional overrides merge by id (see orchestrator_capabilities). [] or {} clears.",
+  }),
+  cacheBreakReason: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Only after a warm-cache warning, explain why switching in place is essential and confirm the cold recomputation cost.",
+  }),
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
