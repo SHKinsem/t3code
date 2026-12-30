@@ -1246,8 +1246,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             Effect.andThen(Queue.offer(reloadRequests, undefined)),
           ),
         onExpectedFailure: (cause) => setStreamError(Cause.squash(cause)),
-        // A clean EOF before `synchronized` (without `snapshot-required` replacing it) would park
-        // the shell in `synchronizing` while the socket stays connected.
+        // EOF parks the subscription even with a healthy socket. Resume live rows from the
+        // committed cursor, but reload an incomplete snapshot from scratch.
         onComplete: Effect.fn("EnvironmentShellState.onComplete")(function* (completedSession) {
           yield* Effect.sleep(subscriptionRetryDelay("250 millis", defectRetries));
           const shouldReload = yield* snapshotWriteLock.withPermit(
@@ -1258,7 +1258,6 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
                 SubscriptionRef.get(supervisor.session),
               ]);
               if (
-                !waiting ||
                 active?.session !== completedSession ||
                 active.attemptId !== syncAttemptId ||
                 Option.getOrNull(readySession) !== completedSession
@@ -1268,9 +1267,13 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
               defectRetries += 1;
               yield* replaceActiveSubscription(null);
               yield* cancelSyncWatchdog(active.attemptId);
-              yield* Ref.set(origin, undefined);
+              if (waiting) yield* Ref.set(origin, undefined);
               yield* setStreamErrorState(
-                new Error("Environment shell subscription ended before synchronizing."),
+                new Error(
+                  waiting
+                    ? "Environment shell subscription ended before synchronizing."
+                    : "Environment shell subscription ended.",
+                ),
               );
               return true;
             }),

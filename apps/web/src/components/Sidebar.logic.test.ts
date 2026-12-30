@@ -1073,6 +1073,7 @@ describe("resolveScopedNewThreadProjectRef", () => {
     expect(
       resolveScopedNewThreadProjectRef({
         shiftKey: false,
+        visibleProjectGroups: [api],
         scopedProjectGroups: [api],
         viewed: viewedWeb,
       }),
@@ -1080,16 +1081,31 @@ describe("resolveScopedNewThreadProjectRef", () => {
     expect(
       resolveScopedNewThreadProjectRef({
         shiftKey: false,
+        visibleProjectGroups: [api],
         scopedProjectGroups: [api],
         viewed: null,
       }),
     ).toBe(local);
   });
 
+  it("starts in the viewed project only when its machine is visible", () => {
+    const input = { shiftKey: false, scopedProjectGroups: [], viewed: remote };
+    expect(resolveScopedNewThreadProjectRef({ ...input, visibleProjectGroups: [api] })).toBe(
+      remote,
+    );
+    expect(
+      resolveScopedNewThreadProjectRef({
+        ...input,
+        visibleProjectGroups: [{ memberProjectRefs: [local] }],
+      }),
+    ).toBeNull();
+  });
+
   it("keeps the viewed thread's environment when that thread is in the scoped project", () => {
     expect(
       resolveScopedNewThreadProjectRef({
         shiftKey: false,
+        visibleProjectGroups: [api],
         scopedProjectGroups: [api],
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),

@@ -1,8 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type ModelSelection } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { create } from "zustand";
@@ -52,18 +49,22 @@ export function useCreateCoordinator() {
       });
       if (result._tag === "Success") {
         const nextRef = scopeThreadRef(primaryProject.environmentId, threadId);
-        useCoordinatorHubStore.getState().setProjectCoordinator(projectGroup.projectKey, nextRef);
-        await waitForThreadShell(nextRef, 4_000);
+        if (!(await waitForThreadShell(nextRef, 4_000))) {
+          toastManager.add({
+            type: "warning",
+            title: gt`Coordinator created. Sync is taking longer than expected. Select it from Coordinator threads once it appears.`,
+          });
+          return false;
+        }
+        useCoordinatorHubStore.getState().setProjectCoordinator(key, nextRef);
         return true;
       }
-      if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: gt`Could not start Coordinator thread`,
-          ...(error instanceof Error ? { description: error.message } : {}),
-        });
-      }
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not start Coordinator thread. Check your connection and try again.`,
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
       return false;
     };
     return run().finally(() => {

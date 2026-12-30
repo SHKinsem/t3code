@@ -303,7 +303,6 @@ function setup() {
 
 it("opens the notifying Coordinator in its project Hub from a system notification", async () => {
   await using app = setup();
-  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
   app.start();
   state.shells.set("one", shell({ title: "[Coordinator] Lead", hasPendingApprovals: true }));
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
@@ -323,7 +322,6 @@ it("opens the notifying Coordinator in its project Hub from a system notificatio
 it("suppresses the active Coordinator toast but still announces a different environment", async () => {
   await using app = setup();
   focused = true;
-  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
   useCoordinatorHubStore.getState().setProjectCoordinator("one:/repo/project", {
     environmentId: EnvironmentId.make("one"),
     threadId: ThreadId.make("thread"),
@@ -394,7 +392,6 @@ it("quiets the open worker and Coordinator while still notifying for another env
 
 it("reveals the desktop window and opens a renamed, bound Coordinator", async () => {
   await using app = setup();
-  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
   const revealWindow = vi.fn(() => Promise.resolve());
   using _bridge = stubGlobal("desktopBridge", {
     revealWindow,
@@ -419,7 +416,6 @@ it("reveals the desktop window and opens a renamed, bound Coordinator", async ()
 
 it("opens the remote Coordinator for a child approval toast despite colliding local IDs", async () => {
   await using app = setup();
-  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
   focused = true;
   state.inApp = true;
   const projects = registry.get(projectsAtom);
@@ -444,10 +440,10 @@ it("opens the remote Coordinator for a child approval toast despite colliding lo
 
 it("opens ordinary notifications in the owning project's worker pane without rebinding its lead", async () => {
   await using app = setup();
-  useCoordinatorHubStore.getState().setWorkspaceMode("coordinator");
   app.start();
   state.shells.set("one", shell({ hasPendingUserInput: true }));
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  app.openCoordinator("one:/repo/project");
   TestNotification.sent[0]!.dispatchEvent(new Event("click"));
   expect(state.navigate).toHaveBeenCalledWith(
     expect.objectContaining({

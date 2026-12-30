@@ -20,7 +20,7 @@ import {
   type HostPressureKind,
   hostPressureRanking,
 } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { useRouter } from "@tanstack/react-router";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 import { CalendarClockIcon, CircleCheckIcon, ClockIcon, TriangleAlertIcon } from "lucide-react";
 import { memo, useId } from "react";
@@ -243,7 +243,7 @@ function HostPressureAgentRow(props: {
   readonly rankedBy: "memory" | "cpu";
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
+  const router = useRouter();
   const threadId = props.agent.threadId;
   const threadRef = threadId === null ? null : scopeThreadRef(props.environmentId, threadId);
   const thread = useQuietThreadShell(threadRef);
@@ -265,7 +265,7 @@ function HostPressureAgentRow(props: {
         </span>
       ) : (
         <span className="min-w-0 flex-1 truncate *:max-w-full">
-          <InlineButton onClick={() => openThreadFromNotification(navigate, threadRef)}>
+          <InlineButton onClick={() => openThreadFromNotification(router, threadRef)}>
             <span dir={textDirection(name)} className="truncate">
               {name}
             </span>

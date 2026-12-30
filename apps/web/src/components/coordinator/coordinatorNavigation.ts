@@ -1,11 +1,12 @@
-import { resolveWorkspaceDestination } from "@t3tools/client-runtime/state/workspace-mode";
+import { resolveCoordinatorDestination } from "@t3tools/client-runtime/state/coordinator-destination";
 import {
   buildProjectGroups,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
-import type { HistoryState, useNavigate } from "@tanstack/react-router";
+import { resolveCoordinatorRouteProjectKey } from "../sidebar/mainAppLocation";
+import type { AnyRouter, HistoryState, useNavigate } from "@tanstack/react-router";
 
 import { getClientSettings } from "../../hooks/useSettings";
 import { deriveProviderEntriesByEnvironment } from "../../providerInstances";
@@ -384,8 +385,6 @@ export function workspaceDestinationFromState(
   input: CoordinatorThreadRouteInput,
   registry = appAtomRegistry,
 ) {
-  if (useCoordinatorHubStore.getState().workspaceMode === "classic")
-    return { kind: "classic", threadRef: input.threadRef } as const;
   const projects = registry.get(environmentProjects.projectsAtom);
   const groupingSettings = selectProjectGroupingSettings(getClientSettings());
   const primaryEnvironmentId = registry.get(primaryEnvironmentIdAtom);
@@ -411,8 +410,7 @@ export function workspaceDestinationFromState(
     projectGroups,
     bindings,
   });
-  return resolveWorkspaceDestination({
-    mode: useCoordinatorHubStore.getState().workspaceMode,
+  return resolveCoordinatorDestination({
     threadRef: input.threadRef,
     projectId: input.threadShell?.projectId ?? input.delegatedFrom?.projectId,
     coordinatorProjectKey: coordinator?.projectKey,
@@ -450,18 +448,23 @@ export function bindAndOpenCoordinatorHub(
 }
 
 export function openThreadFromNotification(
-  navigate: ReturnType<typeof useNavigate>,
+  router: AnyRouter,
   threadRef: ScopedThreadRef,
   threadShell = readThreadShell(threadRef),
   registry = appAtomRegistry,
 ) {
+  const { navigate } = router;
   const destination = workspaceDestinationFromState({ threadRef, threadShell }, registry);
   if (destination.kind === "coordinator") {
     bindAndOpenCoordinatorHub(navigate, destination);
     return;
   }
-  if (destination.kind === "worker") {
-    openWorkspaceWorker(navigate, destination);
+  const hubKey = resolveCoordinatorRouteProjectKey(router.state.matches);
+  if (hubKey) {
+    openWorkspaceWorker(
+      navigate,
+      destination.kind === "worker" ? destination : { projectKey: hubKey, threadRef },
+    );
     return;
   }
   void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });

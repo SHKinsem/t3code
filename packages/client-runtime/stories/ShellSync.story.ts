@@ -610,7 +610,7 @@ describe("Spec: Environment Shell Synchronization", () => {
   );
 
   it.effect(
-    "retries premature clean EOF after 250ms and reloads after snapshotless synchronized",
+    "recovers clean EOF before and after sync and reloads after snapshotless synchronized",
     () => {
       const box = Shell.box("env-shell-eof");
       return Story.make({ name: "shell-premature-eof-and-empty-sync", hosts: [box] })(
@@ -618,7 +618,10 @@ describe("Spec: Environment Shell Synchronization", () => {
           onSub: (sub, index) => {
             if (index === 0) sub.endClean();
             else if (index === 1) sub.send(Shell.synced());
-            else sub.send(Shell.snapshot(21), Shell.synced());
+            else if (index === 2) {
+              sub.send(Shell.snapshot(21), Shell.synced());
+              sub.endClean();
+            }
           },
         }),
         Shell.acceptSub(box),
@@ -626,6 +629,10 @@ describe("Spec: Environment Shell Synchronization", () => {
         Shell.acceptSub(box),
         Shell.acceptSub(box),
         Shell.expectLive(box, { sequence: 21 }),
+        Story.advance("250 millis"),
+        Shell.acceptSub(box, { match: { afterSequence: 21 } }),
+        Shell.push(box, Shell.threadUpdated(22, { status: "running" }), Shell.synced()),
+        Shell.expectLive(box, { sequence: 22, threadStatus: "running", noError: true }),
       );
     },
   );

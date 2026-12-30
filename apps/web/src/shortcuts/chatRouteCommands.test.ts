@@ -89,7 +89,8 @@ describe("new thread commands", () => {
       .spyOn(newThread, "createNewThreadHandler")
       .mockReturnValue(handleNewThread as never);
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
-    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    const matches: Array<{ routeId: string; params: { projectKey: string } }> = [];
+    const router = { state: { matches } } as unknown as AnyRouter;
     using stack = new DisposableStack();
     stack.defer(installChatRouteCommands(router));
     const idleKey = buildSidebarProjectSnapshots({
@@ -112,6 +113,13 @@ describe("new thread commands", () => {
     start();
     expect(openPicker).not.toHaveBeenCalled();
     expect(handleNewThread).toHaveBeenCalledWith({ environmentId: "local", projectId: "idle" });
+
+    useUiStateStore.setState({ sidebarProjectScopeKeys: [] });
+    matches.push({ routeId: "/_chat/coordinator/$projectKey", params: { projectKey: idleKey } });
+    handleNewThread.mockClear();
+    start();
+    expect(handleNewThread).toHaveBeenCalledWith({ environmentId: "local", projectId: "idle" });
+    matches.pop();
 
     const remote = { ...project("remote"), environmentId: EnvironmentId.make("studio") };
     _projects.mockReturnValue([project("idle"), remote]);

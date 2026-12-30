@@ -1,9 +1,3 @@
-import { useCoordinatorMode } from "./coordinator/coordinatorHubStore";
-import {
-  bindAndOpenCoordinatorHub,
-  openWorkspaceWorker,
-  workspaceDestinationFromState,
-} from "./coordinator/coordinatorNavigation";
 import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
@@ -201,46 +195,6 @@ export function ThreadRouteView({
     }
   }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
 
-  const coordinator = useCoordinatorMode();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolve deep links after the shell or off-list family arrives, before mounting a classic editor
-  useEffect(() => {
-    if (
-      !coordinator ||
-      navigating ||
-      background ||
-      target.kind !== "server" ||
-      hiddenByTagFilter ||
-      offShellBlocked
-    )
-      return;
-    const threadShell = serverThreadShell ?? unlistedThread;
-    if (!threadShell) return;
-    const destination = workspaceDestinationFromState({ threadRef: target.threadRef, threadShell });
-    if (destination.kind === "coordinator") bindAndOpenCoordinatorHub(navigate, destination, true);
-    else if (destination.kind === "worker") openWorkspaceWorker(navigate, destination, true);
-    else if (bootstrapComplete) void navigate({ to: "/", replace: true });
-  }, [
-    coordinator,
-    navigating,
-    background,
-    target,
-    hiddenByTagFilter,
-    offShellBlocked,
-    serverThreadShell,
-    unlistedThread,
-    bootstrapComplete,
-    navigate,
-  ]);
-  if (coordinator) {
-    if (navigating || background) return null;
-    return target.kind === "draft" ||
-      hiddenByTagFilter ||
-      renderState === "unreachable" ||
-      loadFailure ||
-      (offShellBlocked && bootstrapComplete && unlistedThread) ? (
-      <Navigate to="/" replace />
-    ) : null;
-  }
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
   if (target.kind === "draft") {

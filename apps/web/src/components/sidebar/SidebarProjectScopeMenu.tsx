@@ -15,6 +15,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
+  LayoutDashboardIcon,
   ListFilterIcon,
   MoreHorizontalIcon,
   SettingsIcon,
@@ -109,6 +110,7 @@ export interface SidebarProjectScopeMenuProps {
   readonly onSetProjectScopeKeys: (keys: readonly string[]) => void;
   readonly onToggleProjectScopeKey: (key: string) => void;
   readonly onOpenProjectSettings: (projectGroup: SidebarProjectSnapshot) => void;
+  readonly onOpenProjectCoordinatorHub?: (projectGroup: SidebarProjectSnapshot) => void;
   readonly onOpenAddProject: () => void;
   readonly projectSectionsConfig?: SidebarProjectSectionsConfig;
   readonly getProjectSectionLookupKeys?: (
@@ -148,6 +150,7 @@ export function SidebarProjectScopeMenu({
   onSetProjectScopeKeys,
   onToggleProjectScopeKey,
   onOpenProjectSettings,
+  onOpenProjectCoordinatorHub,
   onOpenAddProject,
   projectSectionsConfig,
   getProjectSectionLookupKeys,
@@ -337,6 +340,18 @@ export function SidebarProjectScopeMenu({
     combobox.clearHighlight();
     dispatchMenu({ type: "project-settings-opened" });
     onOpenProjectSettings(projectGroup);
+  };
+
+  const handleProjectCoordinatorHub = (
+    event: ReactMouseEvent<HTMLElement>,
+    projectGroup: SidebarProjectSnapshot,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    suppressNextScopeChangeRef.current = true;
+    combobox.clearHighlight();
+    dispatchMenu({ type: "open-changed", open: false });
+    onOpenProjectCoordinatorHub?.(projectGroup);
   };
 
   const closePopupBeforeModal = () => {
@@ -767,19 +782,36 @@ export function SidebarProjectScopeMenu({
                       ) : null
                     }
                     settings={
-                      <Button
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        tabIndex={-1}
-                        aria-hidden="true"
-                        title={gt`Project settings for ${{ project: project.displayName }}`}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                          handleProjectSettings(event, project);
-                        }}
-                      >
-                        <SettingsIcon className="size-3.5" />
-                      </Button>
+                      <span className="flex items-center">
+                        {onOpenProjectCoordinatorHub && !project.isScratch ? (
+                          <Button
+                            size="icon-xs"
+                            variant="ghost-muted"
+                            tabIndex={-1}
+                            aria-hidden="true"
+                            title={gt`Open Coordinator Hub for ${{ project: project.displayName }}`}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              handleProjectCoordinatorHub(event, project);
+                            }}
+                          >
+                            <LayoutDashboardIcon className="size-3.5" />
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          tabIndex={-1}
+                          aria-hidden="true"
+                          title={gt`Project settings for ${{ project: project.displayName }}`}
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={(event) => {
+                            handleProjectSettings(event, project);
+                          }}
+                        >
+                          <SettingsIcon className="size-3.5" />
+                        </Button>
+                      </span>
                     }
                   />
                 ) : (

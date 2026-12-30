@@ -2,6 +2,7 @@ import {
   isManagedDriverAllowed,
   isProviderDriverKind,
   resolveReportedProviderEnabled,
+  type EnvironmentId,
   type ProjectId,
   type ServerConfig,
   type ServerProvider,
@@ -85,6 +86,7 @@ export function selectProjectWithProvider<TProject extends EnvironmentProject>(
 export function resolveNewThreadProject<TProject extends EnvironmentProject>(input: {
   readonly project: TProject;
   readonly projects: ReadonlyArray<TProject>;
+  readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly settings: ProjectGroupingSettings;
   readonly hasReadyProvider: (project: TProject) => boolean | null;
 }): TProject {
@@ -94,7 +96,9 @@ export function resolveNewThreadProject<TProject extends EnvironmentProject>(inp
   return selectProjectWithProvider(
     project,
     projects.filter(
-      (candidate) => deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey,
+      (candidate) =>
+        !input.excludedEnvironmentIds?.has(candidate.environmentId) &&
+        deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey,
     ),
     hasReadyProvider,
   );

@@ -1,4 +1,3 @@
-import { useCoordinatorHubStore } from "../components/coordinator/coordinatorHubStore";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import type { AnyRouter } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -153,7 +152,6 @@ describe("chat route commands", () => {
       { routeId: "/_chat/draft/$draftId", pathname: "/draft/d1", params: { draftId: "d1" } },
     ]);
     const keybindings = compileResolvedKeybindingsConfig([
-      { key: "mod+n", command: "chat.new" },
       { key: "mod+j", command: "chat.newLocal", when: "draftThreadRoute" },
     ]);
     const get = appAtomRegistry.get.bind(appAtomRegistry);
@@ -168,13 +166,6 @@ describe("chat route commands", () => {
     stack.defer(installChatRouteCommands(router));
     (document.activeElement as HTMLElement | null)?.blur();
 
-    const hub = useCoordinatorHubStore.getState();
-    stack.defer(() => useCoordinatorHubStore.setState(hub));
-    hub.setWorkspaceMode("coordinator");
-    expect(pressMod("n").defaultPrevented).toBe(true);
-    expect(pressMod("j").defaultPrevented).toBe(true);
-    expect(startNewThread).not.toHaveBeenCalled();
-    hub.setWorkspaceMode("classic");
     expect(pressMod("j").defaultPrevented).toBe(true);
     expect(startNewThread).toHaveBeenCalledOnce();
 

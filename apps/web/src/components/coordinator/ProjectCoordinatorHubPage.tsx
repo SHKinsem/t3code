@@ -398,18 +398,13 @@ export function ProjectCoordinatorHubPage(props: {
   const coordinatorRef = coordinatorThread
     ? scopeThreadRef(coordinatorThread.environmentId, coordinatorThread.id)
     : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize the visible project and automatically resolved lead with home and notification routing
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publish the initial lead for notification routing, never persist a temporary fallback over an explicit binding
   useEffect(() => {
-    if (background || !currentProjectKey) return;
+    if (background || !currentProjectKey || !coordinatorRef || creatingCoordinator) return;
     const store = useCoordinatorHubStore.getState();
-    if (store.lastHubProjectKey !== currentProjectKey) store.rememberProject(currentProjectKey);
-    if (
-      coordinatorRef &&
-      (storedBinding?.environmentId !== coordinatorRef.environmentId ||
-        storedBinding.threadId !== coordinatorRef.threadId)
-    )
+    if (!store.coordinatorByProjectKey[currentProjectKey])
       store.setProjectCoordinator(currentProjectKey, coordinatorRef);
-  }, [background, currentProjectKey, coordinatorRef, storedBinding]);
+  }, [background, currentProjectKey, coordinatorRef, creatingCoordinator]);
   const openRightBoard = () => {
     if (boardFits) {
       if (projectGroup) {

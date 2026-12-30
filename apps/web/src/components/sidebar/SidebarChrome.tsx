@@ -1,5 +1,3 @@
-import { useWorkspaceSwitch } from "../../hooks/useWorkspaceSwitch";
-import { PanelsTopLeftIcon, MessageSquareIcon } from "lucide-react";
 import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
@@ -238,7 +236,6 @@ function SidebarUtilityItem({
 }
 
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
-  const workspace = useWorkspaceSwitch();
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
@@ -312,24 +309,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label={gt`Settings`}
             onClick={handleSettingsClick}
           />
-          <SidebarUtilityItem
-            icon={workspace.coordinator ? <PanelsTopLeftIcon /> : <MessageSquareIcon />}
-            label={`${workspace.mode} · ${workspace.label}`}
-            onClick={() => {
-              closeMobileSidebar();
-              void workspace.toggle();
-            }}
-          />
-          {!workspace.coordinator &&
-          pullRequestsSupported &&
-          !hiddenEntries.includes("pullRequests") ? (
+          {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
               label={gt`Pull requests`}
               onClick={handlePullRequestsClick}
             />
           ) : null}
-          {!workspace.coordinator && issuesSupported && !hiddenEntries.includes("issues") ? (
+          {issuesSupported && !hiddenEntries.includes("issues") ? (
             <SidebarUtilityItem
               icon={<IssueGlyph.issue />}
               label={gt({ context: "sidebar link to the list of issues" })`Issues`}
@@ -345,7 +332,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           ) : null}
         </>
       )}
-      {!workspace.coordinator ? <SidebarThreadUndoNotice /> : null}
+      <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
       <SidebarHostPressureWarning />
     </SidebarMenu>

@@ -7,6 +7,7 @@ import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/pro
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope, type ScopedProjectRef } from "@t3tools/contracts";
 
+import { useUiStateStore } from "../uiStateStore";
 import { getClientSettings } from "../hooks/useSettings";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProject, readProjects } from "../state/entities";
@@ -21,6 +22,7 @@ export function readNewThreadProject(project: EnvironmentProject): EnvironmentPr
   return resolveNewThreadProject({
     project,
     projects: readProjects(),
+    excludedEnvironmentIds: new Set(useUiStateStore.getState().sidebarExcludedEnvironmentIds),
     settings: selectProjectGroupingSettings(getClientSettings()),
     hasReadyProvider: ({ environmentId, id }) =>
       projectHasReadyProvider(

@@ -1,4 +1,3 @@
-import { inCoordinatorMode } from "../components/coordinator/coordinatorHubStore";
 import {
   AuthPreviewOperateScope,
   type EnvironmentId,
@@ -12,7 +11,10 @@ import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
-import { isAppModalPage } from "../components/sidebar/mainAppLocation";
+import {
+  isAppModalPage,
+  resolveCoordinatorRouteProjectKey,
+} from "../components/sidebar/mainAppLocation";
 import { isBrowserSurfaceFocused, isPanelFindAvailable } from "../lib/previewFocus";
 import {
   resolveScopedNewThreadProjectRef,
@@ -132,7 +134,6 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
   };
 
   const startNewLocal: CommandHandler = (event) => {
-    if (inCoordinatorMode()) return claim(event);
     claim(event);
     // With no current or open project, such as when every project is archived, pick one.
     void startNewThreadFromContext(readThreadContext()).then((started) => {
@@ -153,7 +154,6 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     {
       "chat.newLocal": startNewLocal,
       "chat.newWithoutProject": (event) => {
-        if (inCoordinatorMode()) return claim(event);
         const { activeThread, activeDraftThread } = readThreadContext();
         const environmentId = scratch.scratchEnvironmentId(
           activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
@@ -163,7 +163,6 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
-        if (inCoordinatorMode()) return claim(event);
         const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } =
           useUiStateStore.getState();
         const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
@@ -177,10 +176,14 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         const { activeThread, activeDraftThread } = readThreadContext();
         const visibleGroups = pickableProjectGroups(groups);
         const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
+        const hubKey = resolveCoordinatorRouteProjectKey(router.state.matches);
+        const hub = visibleGroups.find((group) => group.projectKey === hubKey);
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
-          scopedProjectGroups:
-            hasEnvironmentFilter && visibleGroups.length === 1
+          visibleProjectGroups: visibleGroups,
+          scopedProjectGroups: hub
+            ? [hub]
+            : hasEnvironmentFilter && visibleGroups.length === 1
               ? visibleGroups
               : settings.boringSidebarEnabled
                 ? []

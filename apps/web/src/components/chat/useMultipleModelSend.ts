@@ -10,7 +10,7 @@ import {
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { newMessageId } from "~/lib/utils";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import {
@@ -83,6 +83,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     setThreadError,
   } = input;
   const navigate = useNavigate();
+  const router = useRouter();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -232,7 +233,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
               });
             },
             openThread: (threadId) =>
-              openThreadFromNotification(navigate, scopeThreadRef(environmentId, threadId)),
+              openThreadFromNotification(router, scopeThreadRef(environmentId, threadId)),
           });
           if (started) startedCount += 1;
           else failedSelections.push(target.selection);
