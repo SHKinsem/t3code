@@ -42,7 +42,7 @@ describe("coordinatorReadOnly", () => {
     expect(COORDINATOR_SESSION_PROMPT).toContain("[Project Coordinator Mode - Hard Read-Only]");
     expect(COORDINATOR_SESSION_PROMPT).toContain('delegate_task(role="research")');
     expect(COORDINATOR_SESSION_PROMPT).toMatch(
-      /16\..*`delegate_task`.*`t3_thread_send`.*only when/,
+      /14\..*`delegate_task`.*`t3_thread_send`.*only when/,
     );
     expect(COORDINATOR_SESSION_PROMPT).toMatch(
       /Prefer `forwardUserRequest`.*`userRequest` if needed/,
@@ -56,6 +56,11 @@ describe("coordinatorReadOnly", () => {
     expect(COORDINATOR_SESSION_PROMPT).toContain("escalate");
     expect(COORDINATOR_SESSION_PROMPT).not.toContain("request_user_input");
     expect(COORDINATOR_SESSION_PROMPT).toContain("请选一下：");
+    // P0-2 / P1-1 single-source & deduplication guards.
+    expect(COORDINATOR_SESSION_PROMPT).toContain("active dispatch strategy");
+    expect(COORDINATOR_SESSION_PROMPT).not.toContain("120k+");
+    expect(COORDINATOR_SESSION_PROMPT).not.toContain("派单后继续其他工作");
+    expect(COORDINATOR_SESSION_PROMPT.match(/workspace\.folders/g)?.length).toBe(2);
     expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).not.toContain("ask_question");
     expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).not.toContain("AskUserQuestion");
     expect(COORDINATOR_BRIDGE_DIGEST_ANCHOR).not.toContain("request_user_input");
@@ -104,6 +109,8 @@ describe("coordinatorReadOnly", () => {
       const reason = coordinatorDeniedToolReason(toolName);
       expect(reason).toContain("orchestrator_capabilities.defaultDelegateTarget");
       expect(reason).not.toMatch(VENDOR_OR_PROVIDER_PREFERENCE_PATTERN);
+      // Layer 1 deny suffixes stay strictly English (no CJK characters).
+      expect(reason).not.toMatch(/[\u4e00-\u9fff]/u);
     }
     expect(CLAUDE_COORDINATOR_DISALLOWED_TOOLS).toContain("Workflow");
     expect(coordinatorDeniedToolReason("search_web")).toContain('delegate_task(role="research")');

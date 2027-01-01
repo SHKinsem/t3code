@@ -38,7 +38,9 @@ import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as LaunchNotices from "../mcp/LaunchNotices.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import { WORKER_DIRECT_TOOLS } from "../mcp/McpToolExposure.ts";
+import { splitCoordinatorPromptSections } from "@t3tools/provider-core/server/coordinatorReadOnly";
 import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { DELEGATED_ROLE_INSTRUCTIONS, taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
@@ -329,7 +331,7 @@ const layerAdvertisedTools = Layer.merge(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-const claudeSystemAppend = () => {
+const claudeSystemAppend = (extra: Partial<Parameters<typeof makeClaudeQueryOptions>[0]> = {}) => {
   const { systemPrompt } = makeClaudeQueryOptions({
     modelSelection: {
       instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
@@ -339,19 +341,41 @@ const claudeSystemAppend = () => {
     resume: false,
     cwd: null,
     mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+    ...extra,
   });
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
 };
 
-const codexAdditionalContext = () =>
+const codexAdditionalContext = (
+  availability: Parameters<typeof buildCodexAdditionalContext>[1] = {
+    browser: true,
+    device: true,
+  },
+) =>
   Object.values(
     buildCodexAdditionalContext(
       { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
-      { browser: true, device: true },
+      availability,
     ),
   )
     .map((entry) => entry.value)
     .join("");
+
+const coordinatorReadOnlyAcpContext = () =>
+  t3AcpPromptWithInstructions({
+    prompt: "Coordinate.",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasBrowserTools: true,
+      hasDeviceTools: true,
+      coordinatorReadOnly: true,
+      toolExposure: "deferred-proxy",
+      directMcpConnected: true,
+    },
+  }) +
+  "\n" +
+  buildRuntimeInstructions({ harness: "Antigravity", coordinatorPrompt: true });
 
 const delegatedWorkerProtocolPrefixBytes = () => {
   // Measure the real worst-case injected worker protocol + role instruction + `\n\n` separators
@@ -457,6 +481,33 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         coordinatorWorkerAcpBytes: utf8Bytes(acpBlock(true)),
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
         codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
+        coordinatorReadOnlyClaudeBytes: utf8Bytes(
+          claudeSystemAppend({
+            coordinatorReadOnly: true,
+            browserToolsAvailable: true,
+            deviceToolsAvailable: true,
+          }),
+        ),
+        coordinatorReadOnlyCodexBytes: utf8Bytes(
+          codexAdditionalContext({
+            browser: true,
+            device: true,
+            nativeSubagents: false,
+            coordinatorReadOnly: true,
+          }) + splitCoordinatorPromptSections().join(""),
+        ),
+        coordinatorReadOnlyAcpBytes: utf8Bytes(coordinatorReadOnlyAcpContext()),
+        researchWorkerClaudeBytes: utf8Bytes(
+          claudeSystemAppend({
+            modelSelection: {
+              instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
+              model: "claude-sonnet-5-5",
+            },
+            isDelegatedWorker: true,
+            coordinatorWorker: true,
+            delegatedRole: "research",
+          }),
+        ),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(

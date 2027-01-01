@@ -1,7 +1,13 @@
+import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/orchestrationV2";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 
 import { COORDINATOR_SESSION_PROMPT } from "./coordinatorReadOnly.ts";
 import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";
+
+/** Read-only research/design workers do not open or push PRs, so skip PR-linking instructions. */
+export function isReadOnlyWorkerRole(role: OrchestratorMcpTaskRole | undefined): boolean {
+  return role === "research" || role === "design";
+}
 
 /** Omit feedback instructions when the tool is disabled. */
 export const AGENT_FEEDBACK_INSTRUCTIONS = {
@@ -23,7 +29,7 @@ export function buildRuntimeInstructions(runtime: {
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
-  /** False when the session's system prompt already carries the linking instructions. */
+  /** False when the session's system prompt already carries the linking instructions or the role skips them. */
   readonly pullRequestLinking?: boolean;
   /** True when the session's system prompt does not carry the Coordinator protocol natively. */
   readonly coordinatorPrompt?: boolean;
@@ -46,8 +52,9 @@ export function buildRuntimeInstructions(runtime: {
         : harness === "Antigravity"
           ? "ask_question"
           : undefined;
+  // Single Layer 1 source of truth for user-decision cards & coordinator technical-help routing.
   const questionRule = questionTool
-    ? ` For user decisions call ${questionTool} in this turn if available. For technical help message your coordinator instead.`
+    ? ` For user decisions call ${questionTool} this turn (plain text if absent); for technical help message your coordinator.`
     : "";
   const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.${questionRule}</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];

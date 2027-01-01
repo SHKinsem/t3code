@@ -6,6 +6,7 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationSections,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
@@ -385,5 +386,55 @@ describe("T3 device instructions", () => {
     assert.include(workerSystem, "## T3 Code delegated worker");
     assert.notInclude(workerSystem, "## T3 Code browser");
     assert.notInclude(workerSystem, "t3_thread_launch");
+  });
+
+  it("strips conflicting write/native-subagent/browser/device rules for read-only Coordinator sessions", () => {
+    const sections = t3CodeOrchestrationSections(true, { coordinatorReadOnly: true });
+    assert.equal(sections.length, 1);
+    const section = sections[0]!;
+    assert.include(section, "## T3 Code orchestration (read-only Coordinator)");
+    assert.include(section, "delegate_task");
+    assert.include(section, "task_cancel");
+    assert.include(section, "t3_thread_read");
+    assert.include(section, "request_secret");
+    assert.include(section, "html_render");
+    assert.notInclude(section, "Fix small findings yourself");
+    assert.notInclude(section, "use your native tool");
+    assert.notInclude(section, "spawn_agent");
+    assert.notInclude(section, "preview_*");
+    assert.notInclude(section, "User choices:");
+    assert.notInclude(section, "Don't wait on or poll");
+    assert.isBelow(new TextEncoder().encode(section).length, 4_000);
+
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: true,
+      hasBrowserTools: true,
+      coordinatorReadOnly: true,
+      toolExposure: "deferred-proxy",
+      directMcpConnected: true,
+    } as const;
+    const acp = t3AcpPromptWithInstructions({ prompt: "Plan.", state });
+    assert.include(acp, "## T3 Code orchestration (read-only Coordinator)");
+    assert.include(acp, "t3_project_context_read");
+    assert.notInclude(acp, "## T3 Code browser");
+    assert.notInclude(acp, "## T3 Code devices");
+    assert.notInclude(acp, "Fix small findings yourself");
+    assert.notInclude(acp, "use your native tool");
+    assert.equal(
+      t3AcpPromptWithInstructions({
+        prompt: "Next.",
+        state: { ...state, hasBrowserTools: false, hasDeviceTools: false },
+        previousState: state,
+      }),
+      "Next.",
+    );
+
+    const system = t3OrchestrationSystemPrompt(true, true, true, false, false, true);
+    assert.isDefined(system);
+    assert.include(system, "## T3 Code orchestration (read-only Coordinator)");
+    assert.notInclude(system, "## T3 Code browser");
+    assert.notInclude(system, "## T3 Code devices");
   });
 });

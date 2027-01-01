@@ -29,6 +29,7 @@ import {
   type OrchestrationV2UserInputQuestion,
   type OrchestrationV2WebSearchResult,
   parseGoalCommand,
+  delegatedAppThreadRole,
   isDelegatedAppThread,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -178,7 +179,10 @@ import {
   coordinatorDeniedToolReason,
   parseCoordinatorPolicyDenialText,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isReadOnlyWorkerRole,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -13299,6 +13303,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const thoughtLevel = (yield* runtime.getConfigOptions).find(
             (option) => option.type === "select" && option.category === "thought_level",
           );
+          const delegatedRole = isDelegatedWorker
+            ? (delegatedAppThreadRole(turnInput.appThread) ?? turnInput.runtimePolicy.delegatedRole)
+            : undefined;
+          const skipPullRequestLinking = isReadOnlyWorkerRole(delegatedRole);
           const runtimeInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
@@ -13307,8 +13315,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               thoughtLevel?.type === "select" ? thoughtLevel.currentValue : undefined,
             runtimePolicy: turnInput.runtimePolicy,
             pullRequestLinking:
-              sessionSetup === null ||
-              flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+              !skipPullRequestLinking &&
+              (sessionSetup === null ||
+                flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true),
             coordinatorPrompt:
               !turnInput.runtimePolicy.independentReview &&
               turnInput.runtimePolicy.coordinatorReadOnly === true &&

@@ -17,6 +17,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  delegatedAppThreadRole,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   type OrchestrationV2ConversationMessage,
@@ -72,7 +73,10 @@ import {
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isReadOnlyWorkerRole,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
@@ -3116,6 +3120,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           if (rawText.trim() === "/compress" && turnInput.message.attachments.length === 0) {
             return { message: "/compress", prompt: undefined, runtimeInstructions: undefined };
           }
+          const coordinatorReadOnly = turnInput.runtimePolicy.coordinatorReadOnly === true;
+          const isDelegatedWorker =
+            !coordinatorReadOnly && isDelegatedAppThread(turnInput.appThread);
+          const delegatedRole = isDelegatedWorker
+            ? (delegatedAppThreadRole(turnInput.appThread) ?? turnInput.runtimePolicy.delegatedRole)
+            : undefined;
           const newText = t3OrchestrationPrompt({
             prompt: yield* providerMessageTextWithAttachmentPaths({
               text: yield* resolveCursorSkillText(
@@ -3133,10 +3143,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             browserInstructionsDelivered: delivered.browser,
-            coordinatorWorker: turnInput.runtimePolicy.coordinatorWorker === true,
-            isDelegatedWorker:
-              turnInput.runtimePolicy.coordinatorReadOnly !== true &&
-              isDelegatedAppThread(turnInput.appThread),
+            coordinatorWorker:
+              !coordinatorReadOnly && turnInput.runtimePolicy.coordinatorWorker === true,
+            coordinatorReadOnly,
+            isDelegatedWorker,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
           });
@@ -3187,6 +3197,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               cursorSdkModelSelection(turnInput.modelSelection, adapterOptions.getModels?.() ?? []),
             ),
             runtimePolicy: turnInput.runtimePolicy,
+            ...(isReadOnlyWorkerRole(delegatedRole) ? { pullRequestLinking: false } : {}),
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;

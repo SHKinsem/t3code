@@ -950,6 +950,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
             ? opened.options.systemPrompt.append
             : undefined;
         assert.include(append, COORDINATOR_SESSION_PROMPT);
+        assert.notInclude(append, "Manually backgrounded by user");
         const sentContent = h.claude.offers().at(-1)?.message.content;
         const sentText = Array.isArray(sentContent)
           ? sentContent.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
@@ -1033,6 +1034,63 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       /delegate_task|task_status|orchestrator_capabilities/u,
     );
     assert.deepEqual(Object.keys(options.mcpServers ?? {}).sort(), ["notion", "t3-code"]);
+
+    const research = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "research-worker",
+      resume: false,
+      cwd: "/workspace",
+      isDelegatedWorker: true,
+      coordinatorWorker: true,
+      delegatedRole: "research",
+      mcpServers: T3_MCP_SERVERS,
+    });
+    const design = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "design-worker",
+      resume: false,
+      cwd: "/workspace",
+      isDelegatedWorker: true,
+      coordinatorWorker: true,
+      delegatedRole: "design",
+      mcpServers: T3_MCP_SERVERS,
+    });
+    const implementation = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "impl-worker",
+      resume: false,
+      cwd: "/workspace",
+      isDelegatedWorker: true,
+      coordinatorWorker: true,
+      delegatedRole: "implementation",
+      mcpServers: T3_MCP_SERVERS,
+    });
+    assert.notInclude(JSON.stringify(research.systemPrompt), "<pull_request_linking>");
+    assert.notInclude(JSON.stringify(design.systemPrompt), "<pull_request_linking>");
+    assert.include(JSON.stringify(implementation.systemPrompt), "<pull_request_linking>");
+
+    const coordinator = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "coordinator-readonly",
+      resume: false,
+      cwd: "/workspace",
+      coordinatorReadOnly: true,
+      browserToolsAvailable: true,
+      deviceToolsAvailable: true,
+      mcpServers: T3_MCP_SERVERS,
+    });
+    const coordinatorAppend =
+      typeof coordinator.systemPrompt === "object" && "append" in coordinator.systemPrompt
+        ? coordinator.systemPrompt.append
+        : "";
+    assert.include(coordinatorAppend, COORDINATOR_SESSION_PROMPT);
+    assert.include(coordinatorAppend, "## T3 Code orchestration (read-only Coordinator)");
+    assert.include(coordinatorAppend, "send_to_user");
+    assert.notInclude(coordinatorAppend, "Fix small findings yourself");
+    assert.notInclude(coordinatorAppend, "use your native tool");
+    assert.notInclude(coordinatorAppend, "t3_background_wait");
+    assert.notInclude(coordinatorAppend, "## T3 Code browser");
+    assert.notInclude(coordinatorAppend, "## T3 Code devices");
   });
   it("strips --mcp-config and strict-MCP override launchArgs and keeps strictMcpConfig even when managedMcpConfig is present", () => {
     const options = ClaudeAdapter.makeClaudeQueryOptions({

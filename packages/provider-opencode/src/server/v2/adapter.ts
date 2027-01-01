@@ -28,6 +28,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type OrchestrationV2UserInputQuestion,
+  delegatedAppThreadRole,
   isDelegatedAppThread,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -80,7 +81,10 @@ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import { isServerFault } from "../requestFailure.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isReadOnlyWorkerRole,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   splitsSurrogatePair,
@@ -6142,19 +6146,25 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               environment: connection.environment,
             }),
       );
+      const coordinatorReadOnly = turnInput.runtimePolicy.coordinatorReadOnly === true;
+      const isDelegatedWorker = !coordinatorReadOnly && isDelegatedAppThread(turnInput.appThread);
+      const delegatedRole = isDelegatedWorker
+        ? (delegatedAppThreadRole(turnInput.appThread) ?? turnInput.runtimePolicy.delegatedRole)
+        : undefined;
       const runtime = {
         agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
         harness: "OpenCode",
         runtimePolicy: turnInput.runtimePolicy,
+        ...(isReadOnlyWorkerRole(delegatedRole) ? { pullRequestLinking: false } : {}),
       };
       const guidance = [
         t3OrchestrationSystemPrompt(
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.capabilities?.has("preview") === true,
-          turnInput.runtimePolicy.coordinatorReadOnly !== true &&
-            isDelegatedAppThread(turnInput.appThread),
+          isDelegatedWorker,
           mcpSession?.coordinatorWorker === true,
+          coordinatorReadOnly,
         ),
         mcpAvailable
           ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'

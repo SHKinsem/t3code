@@ -26,7 +26,10 @@ import {
   type CoordinatorHookDenialRecord,
   parseCoordinatorHookDenialLine,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  isReadOnlyWorkerRole,
+  PULL_REQUEST_LINKING_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import {
   resolveAntigravityCoordinatorProfileDirectory,
@@ -314,11 +317,15 @@ export function makeAntigravityAcpAdapterFlavor(
               "log",
               `acp-server-t3-${yield* options.random.uuidV4()}.log`,
             );
+      const skipPullRequestLinking =
+        !coordinatorReadOnly && isReadOnlyWorkerRole(input.runtimePolicy?.delegatedRole);
       const sessionSystemPromptAppend = input.runtimePolicy?.independentReview
         ? ""
         : coordinatorReadOnly
           ? `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${COORDINATOR_SESSION_PROMPT}`
-          : PULL_REQUEST_LINKING_INSTRUCTIONS;
+          : skipPullRequestLinking
+            ? ""
+            : PULL_REQUEST_LINKING_INSTRUCTIONS;
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
       const guarded = coordinatorReadOnly && options.authMethod !== "oauth-business";

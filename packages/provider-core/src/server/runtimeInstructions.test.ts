@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   buildRuntimeInstructions,
+  isReadOnlyWorkerRole,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "./runtimeInstructions.ts";
 
@@ -19,7 +20,20 @@ describe("buildRuntimeInstructions", () => {
         [tool],
       );
       assert.include(text, "technical help");
+      assert.include(text, "plain text if absent");
     }
+  });
+
+  it("identifies read-only worker roles that skip pull-request linking instructions", () => {
+    assert.isTrue(isReadOnlyWorkerRole("research"));
+    assert.isTrue(isReadOnlyWorkerRole("design"));
+    assert.isFalse(isReadOnlyWorkerRole("implementation"));
+    assert.isFalse(isReadOnlyWorkerRole("review"));
+    assert.isFalse(isReadOnlyWorkerRole("test"));
+    assert.isFalse(isReadOnlyWorkerRole("general"));
+    assert.isFalse(isReadOnlyWorkerRole(undefined));
+    const skipped = buildRuntimeInstructions({ harness: "Codex", pullRequestLinking: false });
+    assert.notInclude(skipped, PULL_REQUEST_LINKING_INSTRUCTIONS);
   });
 
   it("lists a multi-folder thread's folders and leaves single-folder text unchanged", () => {

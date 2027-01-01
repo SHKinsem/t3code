@@ -52,4 +52,36 @@ describe("buildCodexAdditionalContext", () => {
       `expected >= 70% reduction from ${parentOrchestrationBytes} to ${workerOrchestrationBytes}`,
     );
   });
+
+  it("uses the trimmed read-only orchestration section for Coordinator threads and skips PR linking for research/design workers", () => {
+    const coord = buildCodexAdditionalContext(
+      { model: "gpt-5.4", reasoningEffort: "high" },
+      { browser: true, device: true, nativeSubagents: false, coordinatorReadOnly: true },
+    );
+    NodeAssert.equal(coord["t3_code_tools"], undefined);
+    NodeAssert.equal(coord["t3_code_orchestration_02"], undefined);
+    const coordSection = coord["t3_code_orchestration_01"]?.value ?? "";
+    NodeAssert.ok(coordSection.includes("## T3 Code orchestration (read-only Coordinator)"));
+    NodeAssert.ok(!coordSection.includes("Fix small findings yourself"));
+    NodeAssert.ok(!coordSection.includes("use your native tool"));
+    NodeAssert.ok(
+      Buffer.byteLength(coordSection, "utf8") <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+    );
+
+    const research = buildCodexAdditionalContext(
+      { model: "gpt-5.4", reasoningEffort: "high" },
+      { browser: false, device: false, isDelegatedWorker: true, delegatedRole: "research" },
+    );
+    const design = buildCodexAdditionalContext(
+      { model: "gpt-5.4", reasoningEffort: "high" },
+      { browser: false, device: false, isDelegatedWorker: true, delegatedRole: "design" },
+    );
+    const impl = buildCodexAdditionalContext(
+      { model: "gpt-5.4", reasoningEffort: "high" },
+      { browser: false, device: false, isDelegatedWorker: true, delegatedRole: "implementation" },
+    );
+    NodeAssert.ok(!research["t3_code_runtime"]?.value.includes("<pull_request_linking>"));
+    NodeAssert.ok(!design["t3_code_runtime"]?.value.includes("<pull_request_linking>"));
+    NodeAssert.ok(impl["t3_code_runtime"]?.value.includes("<pull_request_linking>"));
+  });
 });

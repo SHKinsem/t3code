@@ -1,6 +1,10 @@
+import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/orchestrationV2";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import type { V2AdditionalContextEntry } from "effect-codex-app-server/schema";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isReadOnlyWorkerRole,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
@@ -18,6 +22,8 @@ export interface T3CodeToolAvailability {
   readonly homeWidgets?: boolean;
   readonly isDelegatedWorker?: boolean;
   readonly coordinatorWorker?: boolean;
+  readonly coordinatorReadOnly?: boolean;
+  readonly delegatedRole?: OrchestratorMcpTaskRole;
 }
 
 const normalizeAvailability = (
@@ -47,15 +53,22 @@ export function buildCodexAdditionalContext(
   toolsAvailable: boolean | T3CodeToolAvailability = true,
 ): Record<string, V2AdditionalContextEntry> {
   const availability = normalizeAvailability(toolsAvailable);
-  const tools = availability.coordinatorWorker ? "" : toolInstructions(availability);
+  const coordinatorReadOnly = availability.coordinatorReadOnly === true;
+  const tools =
+    availability.coordinatorWorker || coordinatorReadOnly ? "" : toolInstructions(availability);
+  const skipPullRequestLinking =
+    !coordinatorReadOnly &&
+    availability.isDelegatedWorker === true &&
+    isReadOnlyWorkerRole(availability.delegatedRole);
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
       t3CodeOrchestrationSections(availability.nativeSubagents, {
         themeRouting: true,
         widgetRouting: availability.homeWidgets === true,
-        isDelegatedWorker: availability.isDelegatedWorker === true,
-        coordinatorWorker: availability.coordinatorWorker === true,
+        isDelegatedWorker: !coordinatorReadOnly && availability.isDelegatedWorker === true,
+        coordinatorWorker: !coordinatorReadOnly && availability.coordinatorWorker === true,
+        coordinatorReadOnly,
       }).map((section, index) => [
         `t3_code_orchestration_${String(index + 1).padStart(2, "0")}`,
         { kind: "application" as const, value: section },
@@ -63,7 +76,11 @@ export function buildCodexAdditionalContext(
     ),
     t3_code_runtime: {
       kind: "application",
-      value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
+      value: buildRuntimeInstructions({
+        harness: "Codex",
+        ...runtime,
+        ...(skipPullRequestLinking ? { pullRequestLinking: false } : {}),
+      }),
     },
     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
   };
