@@ -335,8 +335,18 @@ export function SidebarSettings() {
       environment.connection.phase === "connected" &&
       environment.serverConfig?.environment.capabilities.sidebarLayoutSync === true,
   );
-  const showSyncAnchorSection =
-    syncEnvironments.length > 1 || sidebarLayout.preferredAnchorEnvironmentId !== null;
+  const preferredAnchorId = sidebarLayout.preferredAnchorEnvironmentId;
+  const pinnedOfflineAnchor =
+    preferredAnchorId !== null &&
+    !syncEnvironments.some((environment) => environment.environmentId === preferredAnchorId)
+      ? {
+          environmentId: preferredAnchorId,
+          label:
+            environments.find((environment) => environment.environmentId === preferredAnchorId)
+              ?.label ?? String(preferredAnchorId),
+        }
+      : null;
+  const showSyncAnchorSection = syncEnvironments.length > 1 || preferredAnchorId !== null;
 
   return (
     <View className="gap-3">
@@ -398,13 +408,25 @@ export function SidebarSettings() {
               <SettingsChoiceRow
                 key={environment.environmentId}
                 label={environment.label}
-                selected={sidebarLayout.preferredAnchorEnvironmentId === environment.environmentId}
+                selected={preferredAnchorId === environment.environmentId}
                 separated
                 onPress={() => {
                   setMobileSidebarSyncAnchor(environment.environmentId);
                 }}
               />
             ))}
+            {pinnedOfflineAnchor ? (
+              <SettingsChoiceRow
+                key={pinnedOfflineAnchor.environmentId}
+                label={pinnedOfflineAnchor.label}
+                description={gt`Offline`}
+                selected
+                separated
+                onPress={() => {
+                  setMobileSidebarSyncAnchor(pinnedOfflineAnchor.environmentId);
+                }}
+              />
+            ) : null}
           </SettingsSection>
           <Text className="px-2 text-sm text-foreground-muted">
             {gt`Choose which environment stores your synced sidebar layout on this device.`}

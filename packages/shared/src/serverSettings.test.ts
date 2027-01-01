@@ -152,6 +152,44 @@ describe("fallbackTextGenerationModelSelection", () => {
       },
     });
     expect(pruned.sidebarLayout.collapsedSections).toEqual({ "sec-1": true });
+
+    // Bundling migrateSidebarLayout + sidebarLayout atomically preserves migrated fields on an
+    // uninitialized server while ignoring migrateSidebarLayout once already initialized.
+    const atomicOnFresh = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      migrateSidebarLayout: {
+        projectSortOrder: "manual",
+        projectOrder: ["github.com/org/alpha", "github.com/org/beta"],
+        collapsedProjects: { "github.com/org/beta": true },
+      },
+      sidebarLayout: {
+        boringSidebarEnabled: true,
+        updatedAt: "2026-08-03T10:00:00.000Z",
+      },
+    });
+    expect(atomicOnFresh.sidebarLayout).toMatchObject({
+      initialized: true,
+      boringSidebarEnabled: true,
+      projectSortOrder: "manual",
+      projectOrder: ["github.com/org/alpha", "github.com/org/beta"],
+      collapsedProjects: { "github.com/org/beta": true },
+    });
+
+    const atomicOnInitialized = applyServerSettingsPatch(atomicOnFresh, {
+      migrateSidebarLayout: {
+        projectSortOrder: "created_at",
+        projectOrder: ["github.com/org/stale"],
+      },
+      sidebarLayout: {
+        boringSidebarEnabled: false,
+        updatedAt: "2026-08-03T11:00:00.000Z",
+      },
+    });
+    expect(atomicOnInitialized.sidebarLayout).toMatchObject({
+      initialized: true,
+      boringSidebarEnabled: false,
+      projectSortOrder: "manual",
+      projectOrder: ["github.com/org/alpha", "github.com/org/beta"],
+    });
   });
   it.each(["claude_work"])("uses the configured driver's text model for %s", (id) => {
     const configured = ProviderInstanceId.make(id);

@@ -270,6 +270,8 @@ type Rows = {
     readonly dot: ProjectFolderDot | null;
     readonly newThreadProjectKey?: string;
     readonly orderedScopes: ReadonlyArray<HomeProjectScope>;
+    readonly prevSiblingFolderKey: string | null;
+    readonly nextSiblingFolderKey: string | null;
     readonly sectionsConfig: SidebarProjectSectionsConfig;
     readonly canEditSections: boolean;
     readonly onSaveSectionsConfig: (next: SidebarProjectSectionsConfig) => void;
@@ -484,6 +486,8 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.dot === right.data.dot &&
     left.data.newThreadProjectKey === right.data.newThreadProjectKey &&
     left.data.orderedScopes === right.data.orderedScopes &&
+    left.data.prevSiblingFolderKey === right.data.prevSiblingFolderKey &&
+    left.data.nextSiblingFolderKey === right.data.nextSiblingFolderKey &&
     left.data.sectionsConfig === right.data.sectionsConfig &&
     left.data.canEditSections === right.data.canEditSections &&
     left.data.manualProjectOrder === right.data.manualProjectOrder &&
@@ -1740,6 +1744,8 @@ function ChatsContent() {
             hiddenCount: entry.hiddenCount,
             dot: entry.dot,
             orderedScopes: orderedFolderScopes,
+            prevSiblingFolderKey: entry.prevSiblingFolderKey ?? null,
+            nextSiblingFolderKey: entry.nextSiblingFolderKey ?? null,
             sectionsConfig,
             canEditSections,
             onSaveSectionsConfig: saveNitroSidebarProjectSections,

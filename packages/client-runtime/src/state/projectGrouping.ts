@@ -220,7 +220,8 @@ export function deriveStableProjectGroupingOverrideKey(
 
 /**
  * Ordered override lookup keys for a project checkout: explicit checkout/legacy physical key first,
- * then stable repository+subpath key, then repository-wide key.
+ * then its stable repository+subpath key (repo root uses canonical repo key; subdirs stay scoped
+ * so a repo-root override never hijacks a subdirectory checkout or snaps it back from "inherit").
  */
 function projectGroupingOverrideLookupKeys(
   project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot" | "repositoryIdentity">,
@@ -230,8 +231,7 @@ function projectGroupingOverrideLookupKeys(
     if (value && value.length > 0 && !keys.includes(value)) keys.push(value);
   };
   add(derivePhysicalProjectKey(project));
-  add(deriveRepositoryScopedKey(project, "repository_path"));
-  add(deriveRepositoryScopedKey(project, "repository"));
+  add(deriveStableProjectGroupingOverrideKey(project));
   return keys;
 }
 

@@ -915,6 +915,18 @@ export function GeneralSettingsPanel() {
       environment.connection.phase === "connected" &&
       environment.serverConfig?.environment.capabilities.sidebarLayoutSync === true,
   );
+  const pinnedAnchorId = settings.sidebarSyncAnchorEnvironmentId;
+  const pinnedOfflineAnchor =
+    pinnedAnchorId !== null &&
+    !capableSyncEnvironments.some((environment) => environment.environmentId === pinnedAnchorId)
+      ? {
+          environmentId: pinnedAnchorId,
+          label: `${
+            allEnvironments.find((environment) => environment.environmentId === pinnedAnchorId)
+              ?.label ?? pinnedAnchorId
+          } (${gt`Offline`})`,
+        }
+      : null;
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -1102,7 +1114,7 @@ export function GeneralSettingsPanel() {
             />
           }
         />
-        {capableSyncEnvironments.length > 1 ? (
+        {capableSyncEnvironments.length > 1 || pinnedAnchorId !== null ? (
           <SettingsRow
             {...setting("sidebar-sync-anchor")}
             devicePreference
@@ -1114,7 +1126,7 @@ export function GeneralSettingsPanel() {
             }
             control={
               <Select
-                value={settings.sidebarSyncAnchorEnvironmentId ?? "__auto__"}
+                value={pinnedAnchorId ?? "__auto__"}
                 onValueChange={(value) => {
                   setSidebarSyncAnchorPreference(
                     value === "__auto__" || !value ? null : EnvironmentId.make(value),
@@ -1127,12 +1139,13 @@ export function GeneralSettingsPanel() {
                   aria-label={gt`Sidebar sync environment`}
                 >
                   <SelectValue>
-                    {settings.sidebarSyncAnchorEnvironmentId === null
+                    {pinnedAnchorId === null
                       ? gt`Automatic`
                       : (capableSyncEnvironments.find(
-                          (environment) =>
-                            environment.environmentId === settings.sidebarSyncAnchorEnvironmentId,
-                        )?.label ?? gt`Automatic`)}
+                          (environment) => environment.environmentId === pinnedAnchorId,
+                        )?.label ??
+                        pinnedOfflineAnchor?.label ??
+                        gt`Automatic`)}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -1148,6 +1161,15 @@ export function GeneralSettingsPanel() {
                       {environment.label}
                     </SelectItem>
                   ))}
+                  {pinnedOfflineAnchor ? (
+                    <SelectItem
+                      hideIndicator
+                      key={pinnedOfflineAnchor.environmentId}
+                      value={pinnedOfflineAnchor.environmentId}
+                    >
+                      {pinnedOfflineAnchor.label}
+                    </SelectItem>
+                  ) : null}
                 </SelectPopup>
               </Select>
             }

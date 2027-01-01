@@ -778,6 +778,8 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
   readonly pane?: "screen" | "sidebar";
   readonly otherStorageKeys?: ReadonlySet<string> | undefined;
   readonly orderedScopes?: ReadonlyArray<HomeProjectScope> | undefined;
+  readonly prevSiblingFolderKey?: string | null | undefined;
+  readonly nextSiblingFolderKey?: string | null | undefined;
   readonly sectionsConfig?: SidebarProjectSectionsConfig | undefined;
   readonly canEditSections?: boolean | undefined;
   readonly onSaveSectionsConfig?: ((next: SidebarProjectSectionsConfig) => void) | undefined;
@@ -818,10 +820,20 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
     sectionLookupKeys,
     sectionPeers,
     scopeIndex,
+    prevTargetIndex,
+    nextTargetIndex,
   } = useMemo(() => {
     const actions: MenuAction[] = [];
     const scopesList = orderedScopes ?? [];
     const index = scopesList.findIndex((candidate) => candidate.key === scope.key);
+    const prevIndex =
+      props.prevSiblingFolderKey != null
+        ? scopesList.findIndex((candidate) => candidate.key === props.prevSiblingFolderKey)
+        : -1;
+    const nextIndex =
+      props.nextSiblingFolderKey != null
+        ? scopesList.findIndex((candidate) => candidate.key === props.nextSiblingFolderKey)
+        : -1;
     const storageKey = homeProjectScopeSectionStorageKey(scope);
     const allSectionKeys = new Set(scopesList.map(homeProjectScopeSectionStorageKey));
     const otherSectionKeys = new Set(allSectionKeys);
@@ -868,15 +880,15 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
       });
     }
 
-    if (props.manualProjectOrder && props.onReorderProjectFolders && scopesList.length > 1) {
-      if (index > 0) {
+    if (props.manualProjectOrder && props.onReorderProjectFolders && index >= 0) {
+      if (prevIndex >= 0 && prevIndex !== index) {
         actions.push({
           id: "project:move-up",
           title: gt`Move up`,
           image: "arrow.up",
         });
       }
-      if (index >= 0 && index < scopesList.length - 1) {
+      if (nextIndex >= 0 && nextIndex !== index) {
         actions.push({
           id: "project:move-down",
           title: gt`Move down`,
@@ -892,14 +904,18 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
       sectionLookupKeys: lookupKeys,
       sectionPeers: peers,
       scopeIndex: index,
+      prevTargetIndex: prevIndex,
+      nextTargetIndex: nextIndex,
     };
   }, [
     gt,
     orderedScopes,
     props.canEditSections,
     props.manualProjectOrder,
+    props.nextSiblingFolderKey,
     props.onReorderProjectFolders,
     props.onSaveSectionsConfig,
+    props.prevSiblingFolderKey,
     scope,
     sectionsConfig,
   ]);
@@ -910,9 +926,11 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
       actionId === "project:move-up" &&
       orderedScopes &&
       props.onReorderProjectFolders &&
-      scopeIndex > 0
+      scopeIndex >= 0 &&
+      prevTargetIndex >= 0 &&
+      prevTargetIndex !== scopeIndex
     ) {
-      props.onReorderProjectFolders(orderedScopes, scopeIndex, scopeIndex - 1);
+      props.onReorderProjectFolders(orderedScopes, scopeIndex, prevTargetIndex);
       return;
     }
     if (
@@ -920,9 +938,10 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
       orderedScopes &&
       props.onReorderProjectFolders &&
       scopeIndex >= 0 &&
-      scopeIndex < orderedScopes.length - 1
+      nextTargetIndex >= 0 &&
+      nextTargetIndex !== scopeIndex
     ) {
-      props.onReorderProjectFolders(orderedScopes, scopeIndex, scopeIndex + 1);
+      props.onReorderProjectFolders(orderedScopes, scopeIndex, nextTargetIndex);
       return;
     }
     if (!sectionsConfig || !props.onSaveSectionsConfig) return;
@@ -1546,6 +1565,8 @@ export function renderThreadListProjectFolderRow(input: {
       disabled={input.item.disabled}
       otherStorageKeys={otherStorageKeys}
       orderedScopes={input.orderedScopes}
+      prevSiblingFolderKey={input.item.prevSiblingFolderKey}
+      nextSiblingFolderKey={input.item.nextSiblingFolderKey}
       sectionsConfig={input.sectionsConfig}
       canEditSections={input.canEditSections}
       onSaveSectionsConfig={input.onSaveSectionsConfig}

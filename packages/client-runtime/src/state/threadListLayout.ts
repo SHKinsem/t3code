@@ -1002,6 +1002,8 @@ export interface ThreadListProjectFolderListItem {
   readonly disabled: boolean;
   readonly depth?: number;
   readonly sectionId?: string | null;
+  readonly prevSiblingFolderKey?: string | null;
+  readonly nextSiblingFolderKey?: string | null;
 }
 
 export interface ThreadListProjectFolderMoreListItem {
@@ -1042,6 +1044,26 @@ function spliceProjectFolderListItems<Item>(
   > = threadItems.slice(0, folders[0]?.startIndex ?? activeEnd);
   const rows: ReadonlyArray<ThreadListProjectFolderLayoutRow> =
     folderRows ?? folders.map((folder) => ({ kind: "folder", folder }));
+  const visibleSiblingsBySection = new Map<string | null, string[]>();
+  for (const row of rows) {
+    if (row.kind !== "folder") continue;
+    const sectionKey = row.folder.sectionId ?? null;
+    const bucket = visibleSiblingsBySection.get(sectionKey);
+    if (bucket) bucket.push(row.folder.key);
+    else visibleSiblingsBySection.set(sectionKey, [row.folder.key]);
+  }
+  const siblingBoundsByFolderKey = new Map<
+    string,
+    { readonly prev: string | null; readonly next: string | null }
+  >();
+  for (const siblings of visibleSiblingsBySection.values()) {
+    for (let index = 0; index < siblings.length; index += 1) {
+      siblingBoundsByFolderKey.set(siblings[index]!, {
+        prev: siblings[index - 1] ?? null,
+        next: siblings[index + 1] ?? null,
+      });
+    }
+  }
   for (const row of rows) {
     if (row.kind === "section") {
       out.push({
@@ -1057,6 +1079,7 @@ function spliceProjectFolderListItems<Item>(
       continue;
     }
     const { folder } = row;
+    const siblingBounds = siblingBoundsByFolderKey.get(folder.key);
     out.push({
       type: "list-project-folder",
       key: `list-project-folder:${folder.key}`,
@@ -1067,6 +1090,8 @@ function spliceProjectFolderListItems<Item>(
       disabled: shelfDisabled,
       ...(folder.depth !== undefined ? { depth: folder.depth } : {}),
       ...(folder.sectionId !== undefined ? { sectionId: folder.sectionId } : {}),
+      prevSiblingFolderKey: siblingBounds?.prev ?? null,
+      nextSiblingFolderKey: siblingBounds?.next ?? null,
     });
     out.push(...threadItems.slice(folder.startIndex, folder.startIndex + folder.rowCount));
     if ((!folder.collapsed && folder.hiddenCount > 0) || folder.canShowLess) {
@@ -1115,7 +1140,9 @@ function projectFolderListItemsAreEqual(
       prev.dot === item.dot &&
       prev.disabled === item.disabled &&
       prev.depth === item.depth &&
-      prev.sectionId === item.sectionId
+      prev.sectionId === item.sectionId &&
+      prev.prevSiblingFolderKey === item.prevSiblingFolderKey &&
+      prev.nextSiblingFolderKey === item.nextSiblingFolderKey
     );
   }
   const prev = previous as ThreadListProjectFolderMoreListItem;

@@ -5,15 +5,19 @@ import {
   type HomeProjectScope,
 } from "@t3tools/client-runtime/state/home-project-scopes";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { sessionDeniesScope } from "@t3tools/client-runtime/state/session";
 import {
   buildProjectCollapsePatch,
   buildSidebarLayoutMigrationPatch,
+  canAutoMigrateSidebarLayout,
   collapsedArrayToRecord,
   collapsedRecordToArray,
   createDebouncedCollapseSync,
+  createSidebarLayoutMigrationCoordinator,
   createSidebarLayoutOptimisticOverlay,
   createSidebarSectionsOptimisticController,
+  isEnvironmentCandidateSettling,
+  nextSidebarLayoutTimestamp,
+  prepareSidebarLayoutUpdatePatch,
   reorderProjectOrder,
   resolveEffectiveSidebarLayout,
   resolveProjectCollapsed,
@@ -42,8 +46,8 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import { onAppStateChange } from "../platform/deviceSignals.ts";
-import { environmentCatalog, environmentSnapshotAtom } from "./environments.ts";
-import type { Preferences } from "./preferences.logic.ts";
+import { environmentCatalog, environmentShell, environmentSnapshotAtom } from "./environments.ts";
+import { DEFAULT_PREFERENCES, type Preferences } from "./preferences.logic.ts";
 import {
   preferencesAtom,
   preferencesLoadedAtom,
@@ -54,9 +58,14 @@ import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
 import { environmentProjects } from "./threads.ts";
 
-const DEFAULT_NITRO_BORING_SIDEBAR_ENABLED = false;
+const NITRO_SIDEBAR_LAYOUT_DEFAULTS = {
+  boringSidebarEnabled: DEFAULT_PREFERENCES.boringSidebarEnabled,
+  projectGroupingMode: DEFAULT_PREFERENCES.projectGroupingMode,
+  projectSortOrder: DEFAULT_PREFERENCES.projectSortOrder,
+} as const;
 
 const layoutOverlay = createSidebarLayoutOptimisticOverlay();
+const migrationCoordinator = createSidebarLayoutMigrationCoordinator();
 const layoutOverlayRevisionAtom = Atom.make(0).pipe(
   Atom.keepAlive,
   Atom.withLabel("nitro:sidebar-layout-overlay-revision"),
@@ -68,32 +77,47 @@ layoutOverlay.subscribe(() => {
   );
 });
 
-export const nitroSidebarSyncAnchorAtom = Atom.make((get): SidebarSyncAnchorSelection => {
+const nitroSidebarSyncAnchorCandidatesAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
-  const preferredAnchor = get(preferencesAtom).sidebarSyncAnchorEnvironmentId;
   const candidates: SidebarSyncEnvironmentCandidate[] = [];
   for (const [environmentId, entry] of catalog.entries) {
+    if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
     const rawState = Option.getOrUndefined(
       AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))),
     );
     const connection =
-      entry.unsupportedReason !== undefined
-        ? { phase: "unsupported" as const }
-        : rawState !== undefined
-          ? presentConnectionState(rawState)
-          : { phase: "idle" as const };
+      rawState !== undefined ? presentConnectionState(rawState) : { phase: "idle" as const };
+    const configProjection = AsyncResult.getOrElse(
+      get(serverEnvironment.configProjection({ environmentId, input: {} })),
+      () => null,
+    );
     const config = get(serverEnvironment.configValueAtom(environmentId));
+    const hasLiveConfig = configProjection?.source === "live";
     const sessionState = get(environmentSession.sessionStateAtom(environmentId));
     candidates.push({
       environmentId,
       connected: connection.phase === "connected",
       hasConfig: config !== null,
+      hasLiveConfig,
+      settling: isEnvironmentCandidateSettling({
+        unsupported: false,
+        rawPhase: rawState?.phase,
+        desired: rawState?.desired,
+        attempt: rawState?.attempt,
+        hasLiveConfig,
+      }),
       supportsSidebarLayoutSync: config?.environment.capabilities.sidebarLayoutSync === true,
-      canWriteSettings: !sessionDeniesScope(sessionState, AuthSettingsWriteScope),
+      canWriteSettings: sessionHasScope(sessionState, AuthSettingsWriteScope),
       alwaysOn: config?.environment.alwaysOn,
       settings: config?.settings ?? null,
     });
   }
+  return { catalogReady: catalog.isReady, candidates };
+}).pipe(Atom.withLabel("nitro:sidebar-sync-anchor-candidates"));
+
+export const nitroSidebarSyncAnchorAtom = Atom.make((get): SidebarSyncAnchorSelection => {
+  const { candidates } = get(nitroSidebarSyncAnchorCandidatesAtom);
+  const preferredAnchor = get(preferencesAtom).sidebarSyncAnchorEnvironmentId;
   return selectSidebarSyncAnchor({
     candidates,
     preferredAnchorEnvironmentId: preferredAnchor,
@@ -154,10 +178,34 @@ sectionsOptimisticController.subscribe(() => {
   );
 });
 
+function readServerLayoutForEnvironment(environmentId: EnvironmentId): SidebarLayoutSettings {
+  return (
+    appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))?.sidebarLayout ??
+    DEFAULT_SIDEBAR_LAYOUT_SETTINGS
+  );
+}
+
+function canWriteLayoutToEnvironment(environmentId: EnvironmentId): boolean {
+  const { candidates } = appAtomRegistry.get(nitroSidebarSyncAnchorCandidatesAtom);
+  const candidate = candidates.find((entry) => entry.environmentId === environmentId);
+  return (
+    candidate !== undefined &&
+    candidate.connected &&
+    candidate.hasLiveConfig === true &&
+    candidate.supportsSidebarLayoutSync &&
+    candidate.canWriteSettings === true
+  );
+}
+
 function canWriteAnchorLayout(
   anchor: SidebarSyncAnchorSelection,
 ): anchor is SidebarSyncAnchorSelection & { readonly environmentId: EnvironmentId } {
-  if (anchor.environmentId === null || !anchor.supportsSidebarLayoutSync || !anchor.writable) {
+  if (
+    anchor.environmentId === null ||
+    !anchor.supportsSidebarLayoutSync ||
+    !anchor.live ||
+    !anchor.writable
+  ) {
     return false;
   }
   const sessionState = appAtomRegistry.get(
@@ -168,47 +216,68 @@ function canWriteAnchorLayout(
 
 function sendLayoutPatchToAnchor(
   patch: SidebarLayoutSettingsPatch,
-  options?: { readonly overlayId?: number | undefined },
+  options?: { readonly targetEnvironmentId?: EnvironmentId | undefined },
 ): void {
-  const anchor = appAtomRegistry.get(nitroSidebarSyncAnchorAtom);
-  if (!canWriteAnchorLayout(anchor)) {
-    if (options?.overlayId !== undefined) layoutOverlay.fail(options.overlayId);
-    return;
+  let targetEnvironmentId: EnvironmentId;
+  if (options?.targetEnvironmentId !== undefined) {
+    if (!canWriteLayoutToEnvironment(options.targetEnvironmentId)) return;
+    targetEnvironmentId = options.targetEnvironmentId;
+  } else {
+    const anchor = appAtomRegistry.get(nitroSidebarSyncAnchorAtom);
+    if (!canWriteAnchorLayout(anchor)) return;
+    targetEnvironmentId = anchor.environmentId;
   }
-  const overlayId = options?.overlayId ?? layoutOverlay.begin(patch);
-  const stampedPatch: SidebarLayoutSettingsPatch = {
-    ...patch,
-    updatedAt: patch.updatedAt ?? new Date().toISOString(),
-  };
+
+  const currentServer = readServerLayoutForEnvironment(targetEnvironmentId);
+  const loaded = appAtomRegistry.get(preferencesLoadedAtom);
+  const prepared = prepareSidebarLayoutUpdatePatch({
+    serverLayout: currentServer,
+    patch,
+    local: localSnapshotFromPreferences(readPreferences()),
+    defaults: NITRO_SIDEBAR_LAYOUT_DEFAULTS,
+    projects: appAtomRegistry.get(environmentProjects.projectsAtom),
+    localHydrated: loaded,
+  });
+  const overlayId = layoutOverlay.begin(prepared.overlayPatch, {
+    environmentId: targetEnvironmentId,
+    baseServer: currentServer,
+  });
   void runAtomCommand(
     appAtomRegistry,
     serverEnvironment.updateSettings,
     {
-      environmentId: anchor.environmentId,
-      input: { patch: { sidebarLayout: stampedPatch } },
+      environmentId: targetEnvironmentId,
+      input: { patch: prepared.serverSettingsPatch },
     },
     { reportFailure: false },
   ).then((result) => {
     if (AsyncResult.isSuccess(result)) {
-      layoutOverlay.settle(overlayId, appAtomRegistry.get(nitroSidebarSyncAnchorLayoutAtom));
+      layoutOverlay.settle(overlayId, readServerLayoutForEnvironment(targetEnvironmentId));
     } else {
       layoutOverlay.fail(overlayId);
     }
   });
 }
 
-let pendingCollapseOverlayIds: number[] = [];
+const pendingCollapseOverlayIdsByEnv = new Map<EnvironmentId, number[]>();
+
+function takePendingCollapseOverlayIds(environmentId: EnvironmentId): number[] {
+  const ids = pendingCollapseOverlayIdsByEnv.get(environmentId) ?? [];
+  pendingCollapseOverlayIdsByEnv.delete(environmentId);
+  return ids;
+}
+
 const debouncedCollapseSync = createDebouncedCollapseSync({
-  onFlush: (delta) => {
+  onFlush: (targetEnvironmentId, delta) => {
+    const oldIds = takePendingCollapseOverlayIds(targetEnvironmentId);
     const patch: SidebarLayoutSettingsPatch = {
       ...(delta.collapsedSections ? { collapsedSections: delta.collapsedSections } : {}),
       ...(delta.collapsedProjects ? { collapsedProjects: delta.collapsedProjects } : {}),
     };
-    const mergedOverlayId = layoutOverlay.begin(patch);
-    const oldIds = pendingCollapseOverlayIds;
-    pendingCollapseOverlayIds = [];
+    if (canWriteLayoutToEnvironment(targetEnvironmentId)) {
+      sendLayoutPatchToAnchor(patch, { targetEnvironmentId });
+    }
     for (const id of oldIds) layoutOverlay.fail(id);
-    sendLayoutPatchToAnchor(patch, { overlayId: mergedOverlayId });
   },
 });
 
@@ -216,7 +285,7 @@ function localSnapshotFromPreferences(preferences: Preferences) {
   return {
     boringSidebarEnabled: preferences.boringSidebarEnabled,
     explicitBoringSidebarEnabled:
-      preferences.boringSidebarEnabled !== DEFAULT_NITRO_BORING_SIDEBAR_ENABLED,
+      preferences.boringSidebarEnabled !== DEFAULT_PREFERENCES.boringSidebarEnabled,
     projectGroupingMode: preferences.projectGroupingMode,
     projectGroupingOverrides: preferences.projectGroupingOverrides,
     projectSortOrder: preferences.projectSortOrder,
@@ -247,13 +316,14 @@ export const nitroSidebarLayoutAtom = Atom.make((get): NitroSidebarLayoutState =
   void get(layoutOverlayRevisionAtom);
   const pendingSections = get(pendingSectionsAtom);
   const syncCollapseState = preferences.sidebarSyncCollapseState;
-  const effectiveServerLayout = layoutOverlay.apply(rawServerLayout);
+  const effectiveServerLayout = layoutOverlay.apply(rawServerLayout, anchor.environmentId);
   const resolved = resolveEffectiveSidebarLayout({
     serverLayout: effectiveServerLayout,
     anchorSupportsSync: anchor.supportsSidebarLayoutSync,
+    serverAuthoritative: anchor.live && anchor.writable,
     syncCollapseState,
     local: localSnapshotFromPreferences(preferences),
-    defaultBoringSidebarEnabled: DEFAULT_NITRO_BORING_SIDEBAR_ENABLED,
+    defaultBoringSidebarEnabled: DEFAULT_PREFERENCES.boringSidebarEnabled,
   });
   const sectionsConfig = pendingSections ?? normalizeSidebarProjectSections(rawServerSections);
   return {
@@ -262,7 +332,7 @@ export const nitroSidebarLayoutAtom = Atom.make((get): NitroSidebarLayoutState =
     anchor,
     preferredAnchorEnvironmentId: preferences.sidebarSyncAnchorEnvironmentId,
     syncCollapseState,
-    canEditSections: anchor.environmentId !== null && anchor.writable,
+    canEditSections: anchor.environmentId !== null && anchor.live && anchor.writable,
     sectionsConfig,
     collapsedSectionIdSet: new Set(collapsedRecordToArray(resolved.collapsedSections)),
     collapsedProjectKeySet: new Set(collapsedRecordToArray(resolved.collapsedProjects)),
@@ -321,9 +391,17 @@ export function toggleNitroSyncedSection(sectionId: string): void {
   else next.delete(sectionId);
   void savePreferences({ threadListCollapsedSections: [...next] });
   if (!current.syncCollapseState || !canWriteAnchorLayout(current.anchor)) return;
+  const anchorEnvId = current.anchor.environmentId;
+  debouncedCollapseSync.syncAnchor(anchorEnvId);
   const delta = { [sectionId]: nextCollapsed ? true : null };
-  pendingCollapseOverlayIds.push(layoutOverlay.begin({ collapsedSections: delta }));
-  debouncedCollapseSync.enqueue({ collapsedSections: delta });
+  const overlayId = layoutOverlay.begin(
+    { collapsedSections: delta },
+    { environmentId: anchorEnvId, baseServer: readServerLayoutForEnvironment(anchorEnvId) },
+  );
+  const ids = pendingCollapseOverlayIdsByEnv.get(anchorEnvId) ?? [];
+  ids.push(overlayId);
+  pendingCollapseOverlayIdsByEnv.set(anchorEnvId, ids);
+  debouncedCollapseSync.enqueue(anchorEnvId, { collapsedSections: delta });
 }
 
 export function toggleNitroSyncedProjectFolder(
@@ -345,6 +423,8 @@ export function toggleNitroSyncedProjectFolder(
   }
   void savePreferences({ threadListCollapsedProjectFolders: [...next] });
   if (!current.syncCollapseState || !canWriteAnchorLayout(current.anchor)) return;
+  const anchorEnvId = current.anchor.environmentId;
+  debouncedCollapseSync.syncAnchor(anchorEnvId);
   const delta = buildProjectCollapsePatch({
     storageKey,
     lookupKeys,
@@ -352,13 +432,19 @@ export function toggleNitroSyncedProjectFolder(
     collapsed: nextCollapsed,
     currentCollapsedProjects: current.collapsedProjects,
   });
-  pendingCollapseOverlayIds.push(layoutOverlay.begin({ collapsedProjects: delta }));
-  debouncedCollapseSync.enqueue({ collapsedProjects: delta });
+  const overlayId = layoutOverlay.begin(
+    { collapsedProjects: delta },
+    { environmentId: anchorEnvId, baseServer: readServerLayoutForEnvironment(anchorEnvId) },
+  );
+  const ids = pendingCollapseOverlayIdsByEnv.get(anchorEnvId) ?? [];
+  ids.push(overlayId);
+  pendingCollapseOverlayIdsByEnv.set(anchorEnvId, ids);
+  debouncedCollapseSync.enqueue(anchorEnvId, { collapsedProjects: delta });
 }
 
 export function saveNitroSidebarProjectSections(next: SidebarProjectSectionsConfig): void {
   const anchor = appAtomRegistry.get(nitroSidebarSyncAnchorAtom);
-  if (anchor.environmentId === null || !anchor.writable) return;
+  if (anchor.environmentId === null || !anchor.live || !anchor.writable) return;
   const sessionState = appAtomRegistry.get(
     environmentSession.sessionStateAtom(anchor.environmentId),
   );
@@ -383,28 +469,32 @@ export function setNitroSidebarSyncCollapseState(enabled: boolean): void {
 }
 
 export function setNitroSidebarSyncAnchor(environmentId: EnvironmentId | null): void {
+  debouncedCollapseSync.syncAnchor(environmentId);
   void savePreferences({ sidebarSyncAnchorEnvironmentId: environmentId });
 }
 
-const attemptedMigrationGenerations = new Map<EnvironmentId, number>();
-
 const nitroSidebarSyncTriggerAtom = Atom.make((get) => {
+  const { catalogReady, candidates } = get(nitroSidebarSyncAnchorCandidatesAtom);
   const anchor = get(nitroSidebarSyncAnchorAtom);
   const layout = get(nitroSidebarSyncAnchorLayoutAtom);
   const loaded = get(preferencesLoadedAtom);
   const preferences = get(preferencesAtom);
+  void get(layoutOverlayRevisionAtom);
   if (anchor.environmentId === null) {
     return {
+      catalogReady,
+      candidates,
       anchor,
       layout,
       loaded,
       preferences,
       sessionReady: false,
-      snapshotReady: false,
+      shellLive: false,
       generation: null,
     };
   }
   const sessionState = get(environmentSession.sessionStateAtom(anchor.environmentId));
+  const shellStatus = get(environmentShell.statusAtom(anchor.environmentId));
   const snapshot = get(environmentSnapshotAtom(anchor.environmentId));
   const generation = Option.match(
     AsyncResult.value(get(environmentCatalog.stateAtom(anchor.environmentId))),
@@ -414,12 +504,14 @@ const nitroSidebarSyncTriggerAtom = Atom.make((get) => {
     },
   );
   return {
+    catalogReady,
+    candidates,
     anchor,
     layout,
     loaded,
     preferences,
     sessionReady: sessionHasScope(sessionState, AuthSettingsWriteScope),
-    snapshotReady: snapshot !== null,
+    shellLive: shellStatus === "live" && snapshot !== null,
     generation,
   };
 }).pipe(Atom.withLabel("nitro:sidebar-sync-trigger"));
@@ -428,23 +520,44 @@ function sameStringList(left: readonly string[], right: readonly string[]): bool
   return left.length === right.length && left.every((entry, index) => entry === right[index]);
 }
 
+let lastMirroredAnchorId: EnvironmentId | null = null;
+let lastMirroredLayout: SidebarLayoutSettings | null = null;
+let lastMirroredSyncCollapseState: boolean | null = null;
+let lastObservedAnchorId: EnvironmentId | null = null;
+
 function mirrorServerLayoutToNitroPreferences(
+  environmentId: EnvironmentId,
   serverLayout: SidebarLayoutSettings,
   preferences: Preferences,
 ): void {
   if (!serverLayout.initialized) return;
-  const patch: Record<string, unknown> = {};
+  const hasPendingOverlay = layoutOverlay
+    .getEntries()
+    .some((entry) => entry.environmentId === environmentId);
+  if (hasPendingOverlay) return;
+
   if (
-    serverLayout.boringSidebarEnabled !== null &&
-    serverLayout.boringSidebarEnabled !== preferences.boringSidebarEnabled
+    lastMirroredAnchorId === environmentId &&
+    lastMirroredLayout !== null &&
+    sameSidebarLayoutSettings(lastMirroredLayout, serverLayout) &&
+    lastMirroredSyncCollapseState === preferences.sidebarSyncCollapseState
   ) {
-    patch.boringSidebarEnabled = serverLayout.boringSidebarEnabled;
+    return;
   }
-  if (
-    serverLayout.projectGroupingMode !== null &&
-    serverLayout.projectGroupingMode !== preferences.projectGroupingMode
-  ) {
-    patch.projectGroupingMode = serverLayout.projectGroupingMode;
+  lastMirroredAnchorId = environmentId;
+  lastMirroredLayout = serverLayout;
+  lastMirroredSyncCollapseState = preferences.sidebarSyncCollapseState;
+
+  const patch: Record<string, unknown> = {};
+  const effectiveBoring =
+    serverLayout.boringSidebarEnabled ?? DEFAULT_PREFERENCES.boringSidebarEnabled;
+  if (effectiveBoring !== preferences.boringSidebarEnabled) {
+    patch.boringSidebarEnabled = effectiveBoring;
+  }
+  const effectiveGroupingMode =
+    serverLayout.projectGroupingMode ?? DEFAULT_PREFERENCES.projectGroupingMode;
+  if (effectiveGroupingMode !== preferences.projectGroupingMode) {
+    patch.projectGroupingMode = effectiveGroupingMode;
   }
   const overridesChanged =
     Object.keys(serverLayout.projectGroupingOverrides).length !==
@@ -455,11 +568,9 @@ function mirrorServerLayoutToNitroPreferences(
   if (overridesChanged) {
     patch.projectGroupingOverrides = { ...serverLayout.projectGroupingOverrides };
   }
-  if (
-    serverLayout.projectSortOrder !== null &&
-    serverLayout.projectSortOrder !== preferences.projectSortOrder
-  ) {
-    patch.projectSortOrder = serverLayout.projectSortOrder;
+  const effectiveSortOrder = serverLayout.projectSortOrder ?? DEFAULT_PREFERENCES.projectSortOrder;
+  if (effectiveSortOrder !== preferences.projectSortOrder) {
+    patch.projectSortOrder = effectiveSortOrder;
   }
   if (!sameStringList(preferences.projectOrder, serverLayout.projectOrder)) {
     patch.projectOrder = [...serverLayout.projectOrder];
@@ -481,51 +592,67 @@ function mirrorServerLayoutToNitroPreferences(
 
 function reconcileNitroSidebarLayout(): void {
   const {
+    catalogReady,
+    candidates,
     anchor,
     layout: serverLayout,
     loaded,
     preferences,
     sessionReady,
-    snapshotReady,
+    shellLive,
     generation,
   } = appAtomRegistry.get(nitroSidebarSyncTriggerAtom);
-  if (anchor.environmentId === null || !anchor.supportsSidebarLayoutSync) return;
-  layoutOverlay.onServerUpdate(serverLayout);
+
+  if (anchor.environmentId !== lastObservedAnchorId) {
+    debouncedCollapseSync.syncAnchor(anchor.environmentId);
+    lastObservedAnchorId = anchor.environmentId;
+  }
+
+  if (anchor.environmentId === null || !anchor.supportsSidebarLayoutSync || !anchor.live) return;
+  layoutOverlay.onServerUpdate(serverLayout, anchor.environmentId);
   if (!loaded) return;
+  if (!anchor.writable || !sessionReady) return;
 
   if (serverLayout.initialized) {
-    mirrorServerLayoutToNitroPreferences(serverLayout, preferences);
+    mirrorServerLayoutToNitroPreferences(anchor.environmentId, serverLayout, preferences);
     return;
   }
 
-  if (!anchor.writable || !sessionReady || !snapshotReady || generation === null) return;
-  if (attemptedMigrationGenerations.get(anchor.environmentId) === generation) return;
+  if (!shellLive || generation === null) return;
+  if (!canAutoMigrateSidebarLayout({ anchor, candidates, catalogReady })) return;
+  if (!migrationCoordinator.shouldAttempt(anchor.environmentId, generation)) return;
 
+  const targetEnvironmentId = anchor.environmentId;
   const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
   const migrationPatch = buildSidebarLayoutMigrationPatch({
     serverLayout,
     anchorSupportsSync: true,
     local: localSnapshotFromPreferences(preferences),
-    defaults: {
-      boringSidebarEnabled: DEFAULT_NITRO_BORING_SIDEBAR_ENABLED,
-      projectGroupingMode: "repository",
-      projectSortOrder: "updated_at",
-    },
+    defaults: NITRO_SIDEBAR_LAYOUT_DEFAULTS,
     projects,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nextSidebarLayoutTimestamp(serverLayout.updatedAt),
   });
-  attemptedMigrationGenerations.set(anchor.environmentId, generation);
-  if (migrationPatch === null) return;
+  if (migrationPatch === null) {
+    migrationCoordinator.markNoOp(targetEnvironmentId, generation);
+    return;
+  }
 
+  migrationCoordinator.begin(targetEnvironmentId, generation);
   void runAtomCommand(
     appAtomRegistry,
     serverEnvironment.updateSettings,
     {
-      environmentId: anchor.environmentId,
+      environmentId: targetEnvironmentId,
       input: { patch: { migrateSidebarLayout: migrationPatch } },
     },
     { reportFailure: false },
-  );
+  ).then((result) => {
+    if (AsyncResult.isSuccess(result)) {
+      migrationCoordinator.markSucceeded(targetEnvironmentId, generation);
+    } else {
+      migrationCoordinator.markFailed(targetEnvironmentId, generation, reconcileNitroSidebarLayout);
+    }
+  });
 }
 
 /**
@@ -546,5 +673,6 @@ export function installNitroSidebarLayoutSync(): () => void {
   return () => {
     unsubscribeAtom();
     stopAppState();
+    migrationCoordinator.dispose();
   };
 }

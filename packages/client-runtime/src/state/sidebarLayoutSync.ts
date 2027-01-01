@@ -1,9 +1,10 @@
-// oxlint-disable effecttsgo/global-timers -- UI debounce and optimistic fallback timers run outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- UI debounce, monotonic sync timestamps, and optimistic fallback timers run outside an Effect runtime.
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import {
   DEFAULT_SIDEBAR_LAYOUT_SETTINGS,
   DEFAULT_SIDEBAR_PROJECT_SECTIONS,
+  SIDEBAR_PROJECT_GROUPING_OVERRIDES_MAX_COUNT,
   SIDEBAR_PROJECT_ORDER_MAX_COUNT,
   type ServerSettings,
   type SidebarLayoutSettings,
@@ -14,6 +15,7 @@ import {
 } from "@t3tools/contracts/settings";
 import { applySidebarLayoutPatch } from "@t3tools/shared/serverSettings";
 
+import type { SupervisorConnectionPhase } from "../connection/model.ts";
 import type { EnvironmentProject } from "./models.ts";
 import {
   derivePhysicalProjectKey,
@@ -27,6 +29,37 @@ const LEGACY_PROJECT_CWD_PREFERENCE_PREFIX = "legacy-project-cwd:";
 const SCRATCH_PROJECT_STORAGE_KEY = "\0no-project";
 const DEFAULT_COLLAPSE_SYNC_DEBOUNCE_MS = 500;
 const OPTIMISTIC_SYNC_TIMEOUT_MS = 4_000;
+const DEFAULT_MIGRATION_MAX_RETRIES = 3;
+const DEFAULT_MIGRATION_RETRY_DELAY_MS = 1_500;
+
+let lastIssuedTimestampMs = 0;
+
+/**
+ * Generates a strictly monotonic ISO timestamp for sidebar layout writes so rapid local edits
+ * and server updates can be ordered reliably even within the same millisecond.
+ */
+export function nextSidebarLayoutTimestamp(minTimestamp?: string | null): string {
+  const minMs = minTimestamp ? Date.parse(minTimestamp) : Number.NaN;
+  const baseline = Math.max(
+    Date.now(),
+    lastIssuedTimestampMs + 1,
+    Number.isFinite(minMs) ? minMs + 1 : 0,
+  );
+  lastIssuedTimestampMs = baseline;
+  return new Date(baseline).toISOString();
+}
+
+function compareLayoutTimestamps(left: string, right: string): number {
+  if (left === right) return 0;
+  if (left.length === 0) return -1;
+  if (right.length === 0) return 1;
+  const leftMs = Date.parse(left);
+  const rightMs = Date.parse(right);
+  if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
+    return leftMs < rightMs ? -1 : 1;
+  }
+  return left.localeCompare(right);
+}
 
 export function legacyProjectCwdKey(cwd: string): string {
   return `${LEGACY_PROJECT_CWD_PREFERENCE_PREFIX}${normalizeProjectPathForComparison(cwd)}`;
@@ -36,6 +69,10 @@ export interface SidebarSyncEnvironmentCandidate {
   readonly environmentId: EnvironmentId;
   readonly connected: boolean;
   readonly hasConfig: boolean;
+  /** True only when `ServerConfigProjection.source === "live"` (not cold-start disk cache). */
+  readonly hasLiveConfig?: boolean | undefined;
+  /** True while this paired environment is still connecting or waiting for its live config. */
+  readonly settling?: boolean | undefined;
   readonly supportsSidebarLayoutSync: boolean;
   readonly canWriteSettings?: boolean;
   readonly alwaysOn?: boolean | undefined;
@@ -45,36 +82,66 @@ export interface SidebarSyncEnvironmentCandidate {
 export interface SidebarSyncAnchorSelection {
   readonly environmentId: EnvironmentId | null;
   readonly supportsSidebarLayoutSync: boolean;
+  readonly live: boolean;
   readonly writable: boolean;
   readonly explicit: boolean;
+}
+
+function hasCustomSidebarSections(
+  settings: Pick<ServerSettings, "sidebarLayout" | "sidebarProjectSections"> | null,
+): boolean {
+  if (settings === null) return false;
+  return (
+    settings.sidebarProjectSections.sections.length > 0 ||
+    Object.keys(settings.sidebarProjectSections.projectSectionByKey).length > 0
+  );
 }
 
 function hasPersistedSidebarSyncData(
   settings: Pick<ServerSettings, "sidebarLayout" | "sidebarProjectSections"> | null,
 ): boolean {
   if (settings === null) return false;
-  return (
-    settings.sidebarLayout.initialized ||
-    settings.sidebarProjectSections.sections.length > 0 ||
-    Object.keys(settings.sidebarProjectSections.projectSectionByKey).length > 0
-  );
+  return settings.sidebarLayout.initialized || hasCustomSidebarSections(settings);
+}
+
+function isCandidateLive(candidate: SidebarSyncEnvironmentCandidate): boolean {
+  return candidate.connected && (candidate.hasLiveConfig ?? candidate.hasConfig);
+}
+
+export function isEnvironmentCandidateSettling(input: {
+  readonly unsupported?: boolean | undefined;
+  readonly rawPhase?: SupervisorConnectionPhase | undefined;
+  readonly desired?: boolean | undefined;
+  readonly attempt?: number | undefined;
+  readonly hasLiveConfig: boolean;
+}): boolean {
+  if (input.unsupported === true) return false;
+  if (input.rawPhase === undefined) return true;
+  if (input.rawPhase === "available" || input.rawPhase === "connecting") return true;
+  if (input.rawPhase === "connected") return !input.hasLiveConfig;
+  if (input.rawPhase === "backoff") {
+    return input.desired === true && (input.attempt ?? 0) <= 2;
+  }
+  return false;
 }
 
 function compareAnchorPriority(
   left: SidebarSyncEnvironmentCandidate,
   right: SidebarSyncEnvironmentCandidate,
 ): number {
+  // Hosts with custom sidebar sections outrank empty machines regardless of a newer migrated updatedAt.
+  const leftSections = hasCustomSidebarSections(left.settings) ? 1 : 0;
+  const rightSections = hasCustomSidebarSections(right.settings) ? 1 : 0;
+  if (leftSections !== rightSections) return rightSections - leftSections;
+
   const leftInit = left.settings?.sidebarLayout.initialized === true ? 1 : 0;
   const rightInit = right.settings?.sidebarLayout.initialized === true ? 1 : 0;
   if (leftInit !== rightInit) return rightInit - leftInit;
 
   const leftUpdated = left.settings?.sidebarLayout.updatedAt ?? "";
   const rightUpdated = right.settings?.sidebarLayout.updatedAt ?? "";
-  if (leftUpdated !== rightUpdated) return rightUpdated.localeCompare(leftUpdated);
-
-  const leftSections = (left.settings?.sidebarProjectSections.sections.length ?? 0) > 0 ? 1 : 0;
-  const rightSections = (right.settings?.sidebarProjectSections.sections.length ?? 0) > 0 ? 1 : 0;
-  if (leftSections !== rightSections) return rightSections - leftSections;
+  const updatedDiff = compareLayoutTimestamps(rightUpdated, leftUpdated);
+  if (updatedDiff !== 0) return updatedDiff;
 
   const leftWritable = left.canWriteSettings !== false ? 1 : 0;
   const rightWritable = right.canWriteSettings !== false ? 1 : 0;
@@ -89,9 +156,9 @@ function compareAnchorPriority(
 
 /**
  * Picks one deterministic authoritative environment for cross-device sidebar sync.
- * Priority: explicit preference -> primary -> local host -> connected capable server
- * (preferring initialized / latest updatedAt / writable / alwaysOn / deterministic ID)
- * -> connected legacy server -> cached offline fallback.
+ * Priority: explicit preference -> primary -> local host -> live connected capable server
+ * (preferring custom sections / initialized / latest updatedAt / writable / alwaysOn / deterministic ID)
+ * -> live connected legacy server -> connected cached server -> cached offline fallback.
  */
 export function sameSidebarSyncAnchor(
   left: SidebarSyncAnchorSelection,
@@ -100,6 +167,7 @@ export function sameSidebarSyncAnchor(
   return (
     left.environmentId === right.environmentId &&
     left.supportsSidebarLayoutSync === right.supportsSidebarLayoutSync &&
+    left.live === right.live &&
     left.writable === right.writable &&
     left.explicit === right.explicit
   );
@@ -117,12 +185,16 @@ export function selectSidebarSyncAnchor(input: {
   const toSelection = (
     candidate: SidebarSyncEnvironmentCandidate,
     explicit: boolean,
-  ): SidebarSyncAnchorSelection => ({
-    environmentId: candidate.environmentId,
-    supportsSidebarLayoutSync: candidate.supportsSidebarLayoutSync,
-    writable: candidate.connected && candidate.hasConfig && candidate.canWriteSettings !== false,
-    explicit,
-  });
+  ): SidebarSyncAnchorSelection => {
+    const live = isCandidateLive(candidate);
+    return {
+      environmentId: candidate.environmentId,
+      supportsSidebarLayoutSync: candidate.supportsSidebarLayoutSync,
+      live,
+      writable: live && candidate.canWriteSettings !== false,
+      explicit,
+    };
+  };
 
   if (input.preferredAnchorEnvironmentId) {
     const preferred = byId.get(input.preferredAnchorEnvironmentId);
@@ -145,20 +217,26 @@ export function selectSidebarSyncAnchor(input: {
     }
   }
 
-  const connectedCapable = input.candidates.filter(
-    (candidate) =>
-      candidate.connected && candidate.hasConfig && candidate.supportsSidebarLayoutSync,
+  const liveCapable = input.candidates.filter(
+    (candidate) => isCandidateLive(candidate) && candidate.supportsSidebarLayoutSync,
   );
-  if (connectedCapable.length > 0) {
-    const sorted = [...connectedCapable].sort(compareAnchorPriority);
+  if (liveCapable.length > 0) {
+    const sorted = [...liveCapable].sort(compareAnchorPriority);
     return toSelection(sorted[0]!, false);
   }
 
-  const connectedLegacy = input.candidates.filter(
-    (candidate) => candidate.connected && candidate.hasConfig,
+  const liveLegacy = input.candidates.filter((candidate) => isCandidateLive(candidate));
+  if (liveLegacy.length > 0) {
+    const sorted = [...liveLegacy].sort(compareAnchorPriority);
+    return toSelection(sorted[0]!, false);
+  }
+
+  const connectedCachedCapable = input.candidates.filter(
+    (candidate) =>
+      candidate.connected && candidate.hasConfig && candidate.supportsSidebarLayoutSync,
   );
-  if (connectedLegacy.length > 0) {
-    const sorted = [...connectedLegacy].sort(compareAnchorPriority);
+  if (connectedCachedCapable.length > 0) {
+    const sorted = [...connectedCachedCapable].sort(compareAnchorPriority);
     return toSelection(sorted[0]!, false);
   }
 
@@ -182,9 +260,54 @@ export function selectSidebarSyncAnchor(input: {
   return {
     environmentId: null,
     supportsSidebarLayoutSync: false,
+    live: false,
     writable: false,
     explicit: false,
   };
+}
+
+/**
+ * Guards automatic one-time migration so clients without a fixed primary/local/explicit host
+ * do not migrate mirrored local cache onto an empty secondary machine while another paired
+ * environment holds persisted sections/layout or has not finished settling its live config.
+ */
+export function canAutoMigrateSidebarLayout(input: {
+  readonly anchor: SidebarSyncAnchorSelection;
+  readonly candidates: ReadonlyArray<SidebarSyncEnvironmentCandidate>;
+  readonly primaryEnvironmentId?: EnvironmentId | null | undefined;
+  readonly localEnvironmentId?: EnvironmentId | null | undefined;
+  readonly catalogReady?: boolean | undefined;
+}): boolean {
+  if (input.catalogReady === false) return false;
+  if (
+    input.anchor.environmentId === null ||
+    !input.anchor.supportsSidebarLayoutSync ||
+    !input.anchor.live ||
+    !input.anchor.writable
+  ) {
+    return false;
+  }
+  if (
+    input.anchor.explicit ||
+    input.anchor.environmentId === input.primaryEnvironmentId ||
+    input.anchor.environmentId === input.localEnvironmentId
+  ) {
+    return true;
+  }
+  const anchorCandidate = input.candidates.find(
+    (candidate) => candidate.environmentId === input.anchor.environmentId,
+  );
+  const anchorHasSections = hasCustomSidebarSections(anchorCandidate?.settings ?? null);
+  for (const other of input.candidates) {
+    if (other.environmentId === input.anchor.environmentId) continue;
+    if (other.settling === true) return false;
+    if (hasCustomSidebarSections(other.settings)) return false;
+    if (!anchorHasSections) {
+      if (hasPersistedSidebarSyncData(other.settings)) return false;
+      if (!other.hasConfig && !other.connected) return false;
+    }
+  }
+  return true;
 }
 
 function sameStringArray(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
@@ -481,21 +604,11 @@ export function buildProjectGroupingOverridePatch(input: {
 }): Record<string, SidebarProjectGroupingMode | null> {
   const stableKey = deriveStableProjectGroupingOverrideKey(input.member);
   const physicalKey = derivePhysicalProjectKey(input.member);
-  const repoKey = deriveRepositoryScopedKey(input.member, "repository");
   const patch: Record<string, SidebarProjectGroupingMode | null> = {
     [stableKey]: input.selection === "inherit" ? null : input.selection,
   };
   if (physicalKey !== stableKey && Object.hasOwn(input.currentOverrides, physicalKey)) {
     patch[physicalKey] = null;
-  }
-  if (
-    input.selection === "inherit" &&
-    repoKey !== null &&
-    repoKey !== stableKey &&
-    Object.hasOwn(input.currentOverrides, repoKey)
-  ) {
-    // Only clear repo-wide fallback when this checkout is itself the repo root.
-    if (stableKey === repoKey) patch[repoKey] = null;
   }
   return patch;
 }
@@ -532,6 +645,8 @@ export interface ResolvedSidebarLayout {
 export function resolveEffectiveSidebarLayout(input: {
   readonly serverLayout: SidebarLayoutSettings | null | undefined;
   readonly anchorSupportsSync: boolean;
+  /** False when offline or read-only so local edits remain authoritative and are never reverted by cache. */
+  readonly serverAuthoritative?: boolean | undefined;
   readonly syncCollapseState: boolean;
   readonly local: LocalSidebarLayoutSnapshot;
   readonly defaultBoringSidebarEnabled: boolean;
@@ -539,11 +654,12 @@ export function resolveEffectiveSidebarLayout(input: {
   const {
     serverLayout,
     anchorSupportsSync,
+    serverAuthoritative,
     syncCollapseState,
     local,
     defaultBoringSidebarEnabled,
   } = input;
-  if (anchorSupportsSync && serverLayout?.initialized === true) {
+  if (anchorSupportsSync && serverAuthoritative !== false && serverLayout?.initialized === true) {
     return {
       source: "server",
       boringSidebarEnabled: serverLayout.boringSidebarEnabled ?? defaultBoringSidebarEnabled,
@@ -708,26 +824,222 @@ export function buildSidebarLayoutMigrationPatch(input: {
   };
 }
 
+/**
+ * Prepares an atomic settings update patch for a user-initiated layout edit.
+ * When the server is still uninitialized, bundles `migrateSidebarLayout` alongside `sidebarLayout`
+ * (mirroring `prepareModelPreferencesPatch`) so a single-field write never blocks first migration
+ * or wipes the remaining local preferences.
+ */
+export function prepareSidebarLayoutUpdatePatch(input: {
+  readonly serverLayout: SidebarLayoutSettings;
+  readonly patch: SidebarLayoutSettingsPatch;
+  readonly local: LocalSidebarLayoutSnapshot;
+  readonly defaults: {
+    readonly boringSidebarEnabled: boolean;
+    readonly projectGroupingMode: SidebarProjectGroupingMode;
+    readonly projectSortOrder: SidebarProjectSortOrder;
+  };
+  readonly projects?: ReadonlyArray<
+    Pick<
+      EnvironmentProject,
+      "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
+    >
+  >;
+  readonly localHydrated?: boolean | undefined;
+  readonly updatedAt?: string | undefined;
+}): {
+  readonly stampedPatch: SidebarLayoutSettingsPatch;
+  readonly migrateSidebarLayout: SidebarLayoutSettingsPatch | null;
+  readonly serverSettingsPatch: {
+    readonly migrateSidebarLayout?: SidebarLayoutSettingsPatch;
+    readonly sidebarLayout: SidebarLayoutSettingsPatch;
+  };
+  readonly overlayPatch: SidebarLayoutSettingsPatch;
+} {
+  const updatedAt =
+    input.updatedAt ??
+    input.patch.updatedAt ??
+    nextSidebarLayoutTimestamp(input.serverLayout.updatedAt);
+  const stampedPatch: SidebarLayoutSettingsPatch = {
+    ...input.patch,
+    updatedAt,
+  };
+  const migrateSidebarLayout =
+    !input.serverLayout.initialized && input.localHydrated !== false
+      ? buildSidebarLayoutMigrationPatch({
+          serverLayout: input.serverLayout,
+          anchorSupportsSync: true,
+          local: input.local,
+          defaults: input.defaults,
+          ...(input.projects !== undefined ? { projects: input.projects } : {}),
+          updatedAt,
+        })
+      : null;
+
+  const overlayPatch: SidebarLayoutSettingsPatch =
+    migrateSidebarLayout === null
+      ? stampedPatch
+      : {
+          ...migrateSidebarLayout,
+          ...stampedPatch,
+          ...(migrateSidebarLayout.projectGroupingOverrides !== undefined ||
+          stampedPatch.projectGroupingOverrides !== undefined
+            ? {
+                projectGroupingOverrides: {
+                  ...migrateSidebarLayout.projectGroupingOverrides,
+                  ...stampedPatch.projectGroupingOverrides,
+                },
+              }
+            : {}),
+          ...(migrateSidebarLayout.collapsedSections !== undefined ||
+          stampedPatch.collapsedSections !== undefined
+            ? {
+                collapsedSections: {
+                  ...migrateSidebarLayout.collapsedSections,
+                  ...stampedPatch.collapsedSections,
+                },
+              }
+            : {}),
+          ...(migrateSidebarLayout.collapsedProjects !== undefined ||
+          stampedPatch.collapsedProjects !== undefined
+            ? {
+                collapsedProjects: {
+                  ...migrateSidebarLayout.collapsedProjects,
+                  ...stampedPatch.collapsedProjects,
+                },
+              }
+            : {}),
+        };
+
+  return {
+    stampedPatch,
+    migrateSidebarLayout,
+    serverSettingsPatch: {
+      ...(migrateSidebarLayout !== null ? { migrateSidebarLayout } : {}),
+      sidebarLayout: stampedPatch,
+    },
+    overlayPatch,
+  };
+}
+
+/**
+ * Tracks per-environment one-time migration attempts without permanently locking out a generation
+ * when a transient RPC/network error occurs. Bounded backoff retries failed attempts while keeping
+ * already-succeeded generations idempotent.
+ */
+export function createSidebarLayoutMigrationCoordinator(options?: {
+  readonly maxRetriesPerGeneration?: number;
+  readonly retryDelayMs?: number;
+}) {
+  const maxRetries = options?.maxRetriesPerGeneration ?? DEFAULT_MIGRATION_MAX_RETRIES;
+  const retryDelayMs = options?.retryDelayMs ?? DEFAULT_MIGRATION_RETRY_DELAY_MS;
+  const completedGenerations = new Map<EnvironmentId, number>();
+  const inFlight = new Set<EnvironmentId>();
+  const failures = new Map<
+    EnvironmentId,
+    { readonly generation: number; readonly count: number }
+  >();
+  const retryTimers = new Map<EnvironmentId, ReturnType<typeof setTimeout>>();
+
+  const clearTimer = (environmentId: EnvironmentId) => {
+    const timer = retryTimers.get(environmentId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      retryTimers.delete(environmentId);
+    }
+  };
+
+  const shouldAttempt = (environmentId: EnvironmentId, generation: number): boolean => {
+    if (inFlight.has(environmentId)) return false;
+    if (completedGenerations.get(environmentId) === generation) return false;
+    if (retryTimers.has(environmentId)) return false;
+    const failure = failures.get(environmentId);
+    if (failure !== undefined && failure.generation === generation && failure.count >= maxRetries) {
+      return false;
+    }
+    return true;
+  };
+
+  const markNoOp = (environmentId: EnvironmentId, generation: number) => {
+    clearTimer(environmentId);
+    failures.delete(environmentId);
+    completedGenerations.set(environmentId, generation);
+  };
+
+  const begin = (environmentId: EnvironmentId, generation: number) => {
+    clearTimer(environmentId);
+    const existing = failures.get(environmentId);
+    if (existing !== undefined && existing.generation !== generation) {
+      failures.delete(environmentId);
+    }
+    inFlight.add(environmentId);
+  };
+
+  const markSucceeded = (environmentId: EnvironmentId, generation: number) => {
+    inFlight.delete(environmentId);
+    clearTimer(environmentId);
+    failures.delete(environmentId);
+    completedGenerations.set(environmentId, generation);
+  };
+
+  const markFailed = (environmentId: EnvironmentId, generation: number, onRetry?: () => void) => {
+    inFlight.delete(environmentId);
+    const prev = failures.get(environmentId);
+    const count = prev !== undefined && prev.generation === generation ? prev.count + 1 : 1;
+    failures.set(environmentId, { generation, count });
+    clearTimer(environmentId);
+    if (count < maxRetries && onRetry !== undefined) {
+      retryTimers.set(
+        environmentId,
+        setTimeout(() => {
+          retryTimers.delete(environmentId);
+          onRetry();
+        }, retryDelayMs * count),
+      );
+    }
+  };
+
+  const dispose = () => {
+    for (const timer of retryTimers.values()) clearTimeout(timer);
+    retryTimers.clear();
+    inFlight.clear();
+    failures.clear();
+    completedGenerations.clear();
+  };
+
+  return {
+    shouldAttempt,
+    markNoOp,
+    begin,
+    markSucceeded,
+    markFailed,
+    dispose,
+  };
+}
+
 export interface CollapseSyncDelta {
   readonly collapsedSections?: Readonly<Record<string, boolean | null>>;
   readonly collapsedProjects?: Readonly<Record<string, boolean | null>>;
 }
 
 /**
- * Coalesces rapid collapse/expand toggles into one sparse per-key patch over a short debounce window.
- * Supports immediate `flush()` on unload/backgrounding and never triggers from remote stream echoes.
+ * Coalesces rapid collapse/expand toggles into one sparse per-key patch over a short debounce window,
+ * bound strictly to the originating anchor `environmentId` so switching anchors flushes/isolates
+ * pending edits and never cross-writes to a different host.
  */
 export function createDebouncedCollapseSync(options: {
   readonly debounceMs?: number;
-  readonly onFlush: (delta: CollapseSyncDelta) => void;
+  readonly onFlush: (environmentId: EnvironmentId, delta: CollapseSyncDelta) => void;
 }) {
   const debounceMs = options.debounceMs ?? DEFAULT_COLLAPSE_SYNC_DEBOUNCE_MS;
+  let pendingEnvironmentId: EnvironmentId | null = null;
   let pendingSections: Record<string, boolean | null> = {};
   let pendingProjects: Record<string, boolean | null> = {};
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const hasPending = () =>
-    Object.keys(pendingSections).length > 0 || Object.keys(pendingProjects).length > 0;
+    pendingEnvironmentId !== null &&
+    (Object.keys(pendingSections).length > 0 || Object.keys(pendingProjects).length > 0);
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -736,42 +1048,70 @@ export function createDebouncedCollapseSync(options: {
     }
   };
 
-  const flush = () => {
+  const flush = (onlyEnvironmentId?: EnvironmentId) => {
+    if (onlyEnvironmentId !== undefined && pendingEnvironmentId !== onlyEnvironmentId) {
+      return;
+    }
     clearTimer();
-    if (!hasPending()) return;
+    if (!hasPending() || pendingEnvironmentId === null) {
+      pendingEnvironmentId = null;
+      return;
+    }
+    const environmentId = pendingEnvironmentId;
     const sections = pendingSections;
     const projects = pendingProjects;
+    pendingEnvironmentId = null;
     pendingSections = {};
     pendingProjects = {};
-    options.onFlush({
+    options.onFlush(environmentId, {
       ...(Object.keys(sections).length > 0 ? { collapsedSections: sections } : {}),
       ...(Object.keys(projects).length > 0 ? { collapsedProjects: projects } : {}),
     });
   };
 
-  const enqueue = (delta: CollapseSyncDelta) => {
+  const enqueue = (environmentId: EnvironmentId, delta: CollapseSyncDelta) => {
+    if (pendingEnvironmentId !== null && pendingEnvironmentId !== environmentId && hasPending()) {
+      flush();
+    }
     if (delta.collapsedSections) {
       Object.assign(pendingSections, delta.collapsedSections);
     }
     if (delta.collapsedProjects) {
       Object.assign(pendingProjects, delta.collapsedProjects);
     }
-    if (!hasPending()) return;
+    const hasDelta =
+      Object.keys(pendingSections).length > 0 || Object.keys(pendingProjects).length > 0;
+    if (!hasDelta) return;
+    pendingEnvironmentId = environmentId;
     clearTimer();
-    timer = setTimeout(flush, debounceMs);
+    timer = setTimeout(() => flush(), debounceMs);
   };
 
-  const clear = () => {
+  const syncAnchor = (nextEnvironmentId: EnvironmentId | null) => {
+    if (pendingEnvironmentId !== null && pendingEnvironmentId !== nextEnvironmentId) {
+      flush();
+    }
+  };
+
+  const clear = (onlyEnvironmentId?: EnvironmentId) => {
+    if (onlyEnvironmentId !== undefined && pendingEnvironmentId !== onlyEnvironmentId) {
+      return;
+    }
     clearTimer();
+    pendingEnvironmentId = null;
     pendingSections = {};
     pendingProjects = {};
   };
 
+  const getPendingEnvironmentId = () => pendingEnvironmentId;
+
   return {
     enqueue,
     flush,
+    syncAnchor,
     clear,
     hasPending,
+    getPendingEnvironmentId,
   };
 }
 
@@ -953,13 +1293,205 @@ export function createSidebarSectionsOptimisticController(deps: {
 
 export interface PendingSidebarLayoutMutation {
   readonly id: number;
+  readonly environmentId: EnvironmentId | null;
   readonly patch: SidebarLayoutSettingsPatch;
+  readonly baseServer: SidebarLayoutSettings | null;
+  readonly settled: boolean;
   readonly settledAtServer: SidebarLayoutSettings | null;
+}
+
+function normalizeProjectOrderForComparison(order: ReadonlyArray<string>): string[] {
+  return [...new Set(order.map((entry) => entry.trim()).filter((entry) => entry.length > 0))].slice(
+    0,
+    SIDEBAR_PROJECT_ORDER_MAX_COUNT,
+  );
+}
+
+function normalizeOverridesReplacementForComparison(
+  overrides: Readonly<Record<string, SidebarProjectGroupingMode>>,
+): Record<string, SidebarProjectGroupingMode> {
+  return Object.fromEntries(
+    Object.entries(overrides)
+      .map(([key, value]) => [key.trim(), value] as const)
+      .filter(([key]) => key.length > 0)
+      .slice(0, SIDEBAR_PROJECT_GROUPING_OVERRIDES_MAX_COUNT),
+  );
+}
+
+function patchFieldsMatchServer(
+  patch: SidebarLayoutSettingsPatch,
+  server: SidebarLayoutSettings,
+): boolean {
+  if (server.initialized !== (patch.initialized ?? true)) return false;
+  if (
+    patch.boringSidebarEnabled !== undefined &&
+    server.boringSidebarEnabled !== patch.boringSidebarEnabled
+  ) {
+    return false;
+  }
+  if (
+    patch.projectGroupingMode !== undefined &&
+    server.projectGroupingMode !== patch.projectGroupingMode
+  ) {
+    return false;
+  }
+  if (patch.projectSortOrder !== undefined && server.projectSortOrder !== patch.projectSortOrder) {
+    return false;
+  }
+  if (
+    patch.projectOrder !== undefined &&
+    !sameStringArray(normalizeProjectOrderForComparison(patch.projectOrder), server.projectOrder)
+  ) {
+    return false;
+  }
+  if (
+    patch.replaceProjectGroupingOverrides !== undefined &&
+    !sameFlatRecord(
+      normalizeOverridesReplacementForComparison(patch.replaceProjectGroupingOverrides),
+      server.projectGroupingOverrides,
+    )
+  ) {
+    return false;
+  }
+  if (patch.projectGroupingOverrides !== undefined) {
+    for (const [rawKey, value] of Object.entries(patch.projectGroupingOverrides)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      if (value === null) {
+        if (Object.hasOwn(server.projectGroupingOverrides, key)) return false;
+      } else if (server.projectGroupingOverrides[key] !== value) {
+        return false;
+      }
+    }
+  }
+  if (patch.collapsedSections !== undefined) {
+    for (const [rawKey, collapsed] of Object.entries(patch.collapsedSections)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      if ((server.collapsedSections[key] === true) !== (collapsed === true)) return false;
+    }
+  }
+  if (patch.collapsedProjects !== undefined) {
+    for (const [rawKey, collapsed] of Object.entries(patch.collapsedProjects)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      if ((server.collapsedProjects[key] === true) !== (collapsed === true)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns true if any field touched by `patch` changed in `server` relative to `reference`
+ * to a third value distinct from what `patch` intended (indicating a remote overwrite).
+ */
+function touchedFieldOverwrittenRemotely(
+  patch: SidebarLayoutSettingsPatch,
+  reference: SidebarLayoutSettings | null,
+  server: SidebarLayoutSettings,
+): boolean {
+  if (reference === null) return false;
+  if (
+    patch.boringSidebarEnabled !== undefined &&
+    server.boringSidebarEnabled !== reference.boringSidebarEnabled &&
+    server.boringSidebarEnabled !== patch.boringSidebarEnabled
+  ) {
+    return true;
+  }
+  if (
+    patch.projectGroupingMode !== undefined &&
+    server.projectGroupingMode !== reference.projectGroupingMode &&
+    server.projectGroupingMode !== patch.projectGroupingMode
+  ) {
+    return true;
+  }
+  if (
+    patch.projectSortOrder !== undefined &&
+    server.projectSortOrder !== reference.projectSortOrder &&
+    server.projectSortOrder !== patch.projectSortOrder
+  ) {
+    return true;
+  }
+  if (patch.projectOrder !== undefined) {
+    const expectedOrder = normalizeProjectOrderForComparison(patch.projectOrder);
+    if (
+      !sameStringArray(server.projectOrder, reference.projectOrder) &&
+      !sameStringArray(server.projectOrder, expectedOrder)
+    ) {
+      return true;
+    }
+  }
+  if (patch.replaceProjectGroupingOverrides !== undefined) {
+    const expectedOverrides = normalizeOverridesReplacementForComparison(
+      patch.replaceProjectGroupingOverrides,
+    );
+    if (
+      !sameFlatRecord(server.projectGroupingOverrides, reference.projectGroupingOverrides) &&
+      !sameFlatRecord(server.projectGroupingOverrides, expectedOverrides)
+    ) {
+      return true;
+    }
+  }
+  if (patch.projectGroupingOverrides !== undefined) {
+    for (const [rawKey, value] of Object.entries(patch.projectGroupingOverrides)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      const serverVal = server.projectGroupingOverrides[key];
+      const refVal = reference.projectGroupingOverrides[key];
+      const expectedVal = value === null ? undefined : value;
+      if (serverVal !== refVal && serverVal !== expectedVal) return true;
+    }
+  }
+  if (patch.collapsedSections !== undefined) {
+    for (const [rawKey, value] of Object.entries(patch.collapsedSections)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      const serverVal = server.collapsedSections[key] === true;
+      const refVal = reference.collapsedSections[key] === true;
+      const expectedVal = value === true;
+      if (serverVal !== refVal && serverVal !== expectedVal) return true;
+    }
+  }
+  if (patch.collapsedProjects !== undefined) {
+    for (const [rawKey, value] of Object.entries(patch.collapsedProjects)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      const serverVal = server.collapsedProjects[key] === true;
+      const refVal = reference.collapsedProjects[key] === true;
+      const expectedVal = value === true;
+      if (serverVal !== refVal && serverVal !== expectedVal) return true;
+    }
+  }
+  return false;
+}
+
+function isSettledEntryResolved(
+  entry: PendingSidebarLayoutMutation,
+  serverLayout: SidebarLayoutSettings,
+  ownPatchTimestamps: ReadonlySet<string>,
+): boolean {
+  const reference = entry.baseServer ?? entry.settledAtServer;
+  const patchUpdatedAt = entry.patch.updatedAt ?? "";
+  if (patchUpdatedAt.length > 0) {
+    if (
+      serverLayout.updatedAt.length > 0 &&
+      compareLayoutTimestamps(serverLayout.updatedAt, patchUpdatedAt) >= 0
+    ) {
+      return true;
+    }
+    if (serverLayout.updatedAt.length > 0 && ownPatchTimestamps.has(serverLayout.updatedAt)) {
+      return false;
+    }
+    return touchedFieldOverwrittenRemotely(entry.patch, reference, serverLayout);
+  }
+  if (patchFieldsMatchServer(entry.patch, serverLayout)) return true;
+  return touchedFieldOverwrittenRemotely(entry.patch, reference, serverLayout);
 }
 
 /**
  * Lightweight optimistic patch overlay for `SidebarLayoutSettings` so local toggles, ordering,
- * and debounced collapse edits apply instantaneously without flickering back to stale server state.
+ * and debounced collapse edits apply instantaneously without flickering back to stale server state,
+ * while removing each settled entry precisely once absorbed or superseded by `serverLayout`.
  */
 export function createSidebarLayoutOptimisticOverlay(options?: { readonly timeoutMs?: number }) {
   const timeoutMs = options?.timeoutMs ?? OPTIMISTIC_SYNC_TIMEOUT_MS;
@@ -967,17 +1499,31 @@ export function createSidebarLayoutOptimisticOverlay(options?: { readonly timeou
   let entries: readonly PendingSidebarLayoutMutation[] = [];
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
   const listeners = new Set<() => void>();
+  const ownPatchTimestamps = new Set<string>();
+
+  const recordOwnTimestamp = (timestamp: string | undefined) => {
+    if (!timestamp) return;
+    ownPatchTimestamps.add(timestamp);
+    if (ownPatchTimestamps.size > 64) {
+      const oldest = ownPatchTimestamps.values().next().value;
+      if (oldest !== undefined) ownPatchTimestamps.delete(oldest);
+    }
+  };
 
   const emit = () => {
     for (const listener of listeners) listener();
   };
 
-  const remove = (id: number) => {
+  const clearEntryTimer = (id: number) => {
     const timer = timers.get(id);
     if (timer !== undefined) {
       clearTimeout(timer);
       timers.delete(id);
     }
+  };
+
+  const remove = (id: number) => {
+    clearEntryTimer(id);
     const filtered = entries.filter((entry) => entry.id !== id);
     if (filtered.length !== entries.length) {
       entries = filtered;
@@ -985,9 +1531,26 @@ export function createSidebarLayoutOptimisticOverlay(options?: { readonly timeou
     }
   };
 
-  const begin = (patch: SidebarLayoutSettingsPatch): number => {
+  const begin = (
+    patch: SidebarLayoutSettingsPatch,
+    beginOptions?: {
+      readonly environmentId?: EnvironmentId | null | undefined;
+      readonly baseServer?: SidebarLayoutSettings | null | undefined;
+    },
+  ): number => {
     const id = nextId++;
-    entries = [...entries, { id, patch, settledAtServer: null }];
+    recordOwnTimestamp(patch.updatedAt);
+    entries = [
+      ...entries,
+      {
+        id,
+        environmentId: beginOptions?.environmentId ?? null,
+        patch,
+        baseServer: beginOptions?.baseServer ?? null,
+        settled: false,
+        settledAtServer: null,
+      },
+    ];
     emit();
     return id;
   };
@@ -996,16 +1559,17 @@ export function createSidebarLayoutOptimisticOverlay(options?: { readonly timeou
     const index = entries.findIndex((entry) => entry.id === id);
     if (index < 0) return;
     const entry = entries[index]!;
-    const expected = applySidebarLayoutPatch(currentServer, entry.patch);
-    if (sameSidebarLayoutSettings(currentServer, expected)) {
+    const settledEntry: PendingSidebarLayoutMutation = {
+      ...entry,
+      settled: true,
+      settledAtServer: currentServer,
+    };
+    if (isSettledEntryResolved(settledEntry, currentServer, ownPatchTimestamps)) {
       remove(id);
       return;
     }
-    entries = entries.map((candidate) =>
-      candidate.id === id ? { ...candidate, settledAtServer: currentServer } : candidate,
-    );
-    const existingTimer = timers.get(id);
-    if (existingTimer !== undefined) clearTimeout(existingTimer);
+    entries = entries.map((candidate) => (candidate.id === id ? settledEntry : candidate));
+    clearEntryTimer(id);
     timers.set(
       id,
       setTimeout(() => remove(id), timeoutMs),
@@ -1013,18 +1577,24 @@ export function createSidebarLayoutOptimisticOverlay(options?: { readonly timeou
     emit();
   };
 
-  const onServerUpdate = (serverLayout: SidebarLayoutSettings) => {
+  const onServerUpdate = (
+    serverLayout: SidebarLayoutSettings,
+    environmentId?: EnvironmentId | null,
+  ) => {
     const remaining = entries.filter((entry) => {
-      if (entry.settledAtServer === null) return true;
-      const unchanged = sameSidebarLayoutSettings(entry.settledAtServer, serverLayout);
-      if (!unchanged) {
-        const timer = timers.get(entry.id);
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          timers.delete(entry.id);
-        }
+      if (!entry.settled) return true;
+      if (
+        environmentId !== undefined &&
+        entry.environmentId !== null &&
+        entry.environmentId !== environmentId
+      ) {
+        return true;
       }
-      return unchanged;
+      if (isSettledEntryResolved(entry, serverLayout, ownPatchTimestamps)) {
+        clearEntryTimer(entry.id);
+        return false;
+      }
+      return true;
     });
     if (remaining.length !== entries.length) {
       entries = remaining;
@@ -1032,10 +1602,33 @@ export function createSidebarLayoutOptimisticOverlay(options?: { readonly timeou
     }
   };
 
-  const apply = (serverLayout: SidebarLayoutSettings | null | undefined): SidebarLayoutSettings => {
+  const clearForEnvironment = (environmentId: EnvironmentId | null) => {
+    const remaining = entries.filter((entry) => {
+      if (entry.environmentId === environmentId) {
+        clearEntryTimer(entry.id);
+        return false;
+      }
+      return true;
+    });
+    if (remaining.length !== entries.length) {
+      entries = remaining;
+      emit();
+    }
+  };
+
+  const apply = (
+    serverLayout: SidebarLayoutSettings | null | undefined,
+    environmentId?: EnvironmentId | null,
+  ): SidebarLayoutSettings => {
     const base = serverLayout ?? DEFAULT_SIDEBAR_LAYOUT_SETTINGS;
-    if (entries.length === 0) return base;
-    return entries.reduce((current, entry) => applySidebarLayoutPatch(current, entry.patch), base);
+    const matching =
+      environmentId === undefined
+        ? entries
+        : entries.filter(
+            (entry) => entry.environmentId === null || entry.environmentId === environmentId,
+          );
+    if (matching.length === 0) return base;
+    return matching.reduce((current, entry) => applySidebarLayoutPatch(current, entry.patch), base);
   };
 
   const getEntries = () => entries;
@@ -1050,6 +1643,7 @@ export function createSidebarLayoutOptimisticOverlay(options?: { readonly timeou
   const dispose = () => {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
+    ownPatchTimestamps.clear();
     entries = [];
     emit();
   };
@@ -1059,6 +1653,7 @@ export function createSidebarLayoutOptimisticOverlay(options?: { readonly timeou
     settle,
     fail: remove,
     onServerUpdate,
+    clearForEnvironment,
     apply,
     getEntries,
     subscribe,

@@ -426,6 +426,20 @@ interface UiStateStore extends UiState {
 // can change the stored snapshot at any point during the debounce.
 const pendingVisits = new Map<string, "visit" | "unread">();
 let pendingPreferences: Partial<UiState> = {};
+let pendingProjectExpandedChanges: Record<string, boolean | null> = {};
+let pendingSectionExpandedChanges: Record<string, boolean | null> = {};
+
+function applyPendingExpandedChanges(
+  base: Readonly<Record<string, boolean>>,
+  changes: Readonly<Record<string, boolean | null>>,
+): Record<string, boolean> {
+  const next = { ...base };
+  for (const [id, expanded] of Object.entries(changes)) {
+    if (expanded === null) delete next[id];
+    else next[id] = expanded;
+  }
+  return next;
+}
 
 const debouncedPersistState = new Debouncer(
   (state: UiState) => {
@@ -442,17 +456,19 @@ const debouncedPersistState = new Debouncer(
       ...latest,
       ...pendingPreferences,
       threadLastVisitedAtById,
-      projectExpandedById: {
-        ...latest.projectExpandedById,
-        ...pendingPreferences.projectExpandedById,
-      },
-      sidebarSectionExpandedById: {
-        ...latest.sidebarSectionExpandedById,
-        ...pendingPreferences.sidebarSectionExpandedById,
-      },
+      projectExpandedById: applyPendingExpandedChanges(
+        latest.projectExpandedById,
+        pendingProjectExpandedChanges,
+      ),
+      sidebarSectionExpandedById: applyPendingExpandedChanges(
+        latest.sidebarSectionExpandedById,
+        pendingSectionExpandedChanges,
+      ),
     };
     if (persistState(merged)) {
       pendingPreferences = {};
+      pendingProjectExpandedChanges = {};
+      pendingSectionExpandedChanges = {};
       pendingVisits.clear();
     }
   },
@@ -487,15 +503,27 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
 
 useUiStateStore.subscribe((state, previous) => {
   if (state.projectExpandedById !== previous.projectExpandedById) {
-    const changes: Record<string, boolean> = (pendingPreferences.projectExpandedById ??= {});
     for (const [id, expanded] of Object.entries(state.projectExpandedById)) {
-      if (expanded !== previous.projectExpandedById[id]) changes[id] = expanded;
+      if (expanded !== previous.projectExpandedById[id]) {
+        pendingProjectExpandedChanges[id] = expanded;
+      }
+    }
+    for (const id of Object.keys(previous.projectExpandedById)) {
+      if (!Object.hasOwn(state.projectExpandedById, id)) {
+        pendingProjectExpandedChanges[id] = null;
+      }
     }
   }
   if (state.sidebarSectionExpandedById !== previous.sidebarSectionExpandedById) {
-    const changes: Record<string, boolean> = (pendingPreferences.sidebarSectionExpandedById ??= {});
     for (const [id, expanded] of Object.entries(state.sidebarSectionExpandedById)) {
-      if (expanded !== previous.sidebarSectionExpandedById[id]) changes[id] = expanded;
+      if (expanded !== previous.sidebarSectionExpandedById[id]) {
+        pendingSectionExpandedChanges[id] = expanded;
+      }
+    }
+    for (const id of Object.keys(previous.sidebarSectionExpandedById)) {
+      if (!Object.hasOwn(state.sidebarSectionExpandedById, id)) {
+        pendingSectionExpandedChanges[id] = null;
+      }
     }
   }
   if (state.projectOrder !== previous.projectOrder) {

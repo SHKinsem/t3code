@@ -214,7 +214,33 @@ vi.mock("react", () => ({
   useMemo: <T>(factory: () => T) => factory(),
 }));
 vi.mock("../components/Sidebar.logic", () => ({
-  orderItemsByPreferredIds: ({ items }: { items: unknown[] }) => items,
+  orderItemsByPreferredIds: <TItem, TId>({
+    items,
+    preferredIds,
+    getId,
+    getPreferenceIds,
+  }: {
+    items: readonly TItem[];
+    preferredIds: readonly TId[];
+    getId: (item: TItem) => TId;
+    getPreferenceIds?: (item: TItem) => readonly TId[];
+  }) => {
+    if (preferredIds.length === 0) return [...items];
+    const used = new Set<number>();
+    const ordered: TItem[] = [];
+    for (const id of preferredIds) {
+      const idx = items.findIndex((item, index) => {
+        if (used.has(index)) return false;
+        const keys = getPreferenceIds ? getPreferenceIds(item) : [getId(item)];
+        return keys.includes(id);
+      });
+      if (idx >= 0) {
+        used.add(idx);
+        ordered.push(items[idx]!);
+      }
+    }
+    return [...ordered, ...items.filter((_, index) => !used.has(index))];
+  },
 }));
 vi.mock("../composerDraftStore", () => {
   const useComposerDraftStore = Object.assign(() => null, {
@@ -242,7 +268,8 @@ vi.mock("../lib/utils", () => ({
   newDraftId: () => "draft-delayed",
   newThreadId: () => "thread-delayed",
 }));
-vi.mock("@t3tools/client-runtime/state/project-grouping", () => ({
+vi.mock("@t3tools/client-runtime/state/project-grouping", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@t3tools/client-runtime/state/project-grouping")>()),
   deriveLogicalProjectKeyFromSettings: () => "remote-project",
   getProjectOrderKey: () => "remote-project",
   selectProjectGroupingSettings: () => ({}),
@@ -280,6 +307,20 @@ vi.mock("../uiStateStore", () => ({
   useUiStateStore: () => [],
 }));
 vi.mock("./useSettings", () => ({ getClientSettings: () => ({}) }));
+vi.mock("./useSidebarLayoutSync", () => ({
+  readSidebarLayoutState: () => ({
+    projectGroupingMode: "repository",
+    projectGroupingOverrides: {},
+    projectOrder: [],
+    boringSidebarEnabled: false,
+  }),
+  useSidebarLayout: () => ({
+    projectGroupingMode: "repository",
+    projectGroupingOverrides: {},
+    projectOrder: [],
+    boringSidebarEnabled: false,
+  }),
+}));
 
 import {
   addPreparingComposerImages,
@@ -454,5 +495,41 @@ describe("default project selection", () => {
         "last-used:project",
       ),
     ).toEqual({ environmentId: "first", projectId: "project" });
+
+    // Canonical repository keys in synced projectOrder select the matching project across environments.
+    const repoProjects = [
+      {
+        ...projects[0]!,
+        id: "alpha" as ProjectId,
+        workspaceRoot: "/work/alpha",
+        repositoryIdentity: {
+          canonicalKey: "github.com/org/alpha",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "https://github.com/org/alpha.git",
+          },
+          rootPath: "/work/alpha",
+        },
+      },
+      {
+        ...projects[1]!,
+        id: "beta" as ProjectId,
+        workspaceRoot: "/work/beta",
+        repositoryIdentity: {
+          canonicalKey: "github.com/org/beta",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "https://github.com/org/beta.git",
+          },
+          rootPath: "/work/beta",
+        },
+      },
+    ];
+    expect(resolveDefaultProjectRef(repoProjects, ["github.com/org/beta"], null)).toEqual({
+      environmentId: "last-used",
+      projectId: "beta",
+    });
   });
 });

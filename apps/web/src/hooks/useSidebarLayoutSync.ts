@@ -4,10 +4,15 @@ import {
   buildProjectCollapsePatch,
   buildProjectGroupingOverridePatch,
   buildSidebarLayoutMigrationPatch,
+  canAutoMigrateSidebarLayout,
   collapsedRecordToExpandedRecord,
   createDebouncedCollapseSync,
+  createSidebarLayoutMigrationCoordinator,
   createSidebarLayoutOptimisticOverlay,
   expandedRecordToCollapsedRecord,
+  isEnvironmentCandidateSettling,
+  nextSidebarLayoutTimestamp,
+  prepareSidebarLayoutUpdatePatch,
   reorderProjectOrder,
   resolveEffectiveSidebarLayout,
   sameSidebarLayoutSettings,
@@ -23,7 +28,6 @@ import {
 } from "@t3tools/client-runtime/state/sidebar-layout-sync";
 import type { ProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { sessionDeniesScope } from "@t3tools/client-runtime/state/session";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -45,11 +49,12 @@ import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry, subscribeAtomChanges } from "../rpc/atomRegistry";
 import { localEnvironmentIdAtom, primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentProjects } from "../state/projects";
-import { environmentSnapshotAtom } from "../state/shell";
+import { environmentShell, environmentSnapshotAtom } from "../state/shell";
 import { serverEnvironment } from "../state/server";
 import { environmentSession, sessionHasScope } from "../state/session";
 import { useUiStateStore } from "../uiStateStore";
 import {
+  ensureClientSettingsHydrated,
   getClientSettings,
   isClientSettingsHydrated,
   persistClientSettingsPatch,
@@ -62,37 +67,59 @@ import {
 const LEGACY_PROJECT_EXPANSION_DEFAULT_KEY = "legacy-project-expansion-default";
 const IGNORED_LEGACY_EXPANSION_KEYS = new Set([LEGACY_PROJECT_EXPANSION_DEFAULT_KEY]);
 
+const WEB_SIDEBAR_LAYOUT_DEFAULTS = {
+  boringSidebarEnabled: DEFAULT_CLIENT_SETTINGS.boringSidebarEnabled,
+  projectGroupingMode: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingMode,
+  projectSortOrder: DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder,
+} as const;
+
 const preferredAnchorEnvironmentIdAtom = Atom.make<EnvironmentId | null>(
   getClientSettings().sidebarSyncAnchorEnvironmentId,
 ).pipe(Atom.keepAlive, Atom.withLabel("web-sidebar-sync-anchor-preference"));
 
 const sidebarLayoutOverlay = createSidebarLayoutOptimisticOverlay();
+const migrationCoordinator = createSidebarLayoutMigrationCoordinator();
 
-export const sidebarSyncAnchorAtom = Atom.make((get): SidebarSyncAnchorSelection => {
+const sidebarSyncAnchorCandidatesAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   const candidates: SidebarSyncEnvironmentCandidate[] = [];
   for (const [environmentId, entry] of catalog.entries) {
+    if (!entry.enabled || entry.unsupportedReason !== undefined) continue;
     const rawState = Option.getOrUndefined(
       AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))),
     );
     const connection =
-      entry.unsupportedReason !== undefined
-        ? { phase: "unsupported" as const }
-        : rawState !== undefined
-          ? presentConnectionState(rawState)
-          : { phase: "idle" as const };
+      rawState !== undefined ? presentConnectionState(rawState) : { phase: "idle" as const };
+    const configProjection = AsyncResult.getOrElse(
+      get(serverEnvironment.configProjection({ environmentId, input: {} })),
+      () => null,
+    );
     const config = get(serverEnvironment.configValueAtom(environmentId));
+    const hasLiveConfig = configProjection?.source === "live";
     const sessionState = get(environmentSession.sessionStateAtom(environmentId));
     candidates.push({
       environmentId,
       connected: connection.phase === "connected",
       hasConfig: config !== null,
+      hasLiveConfig,
+      settling: isEnvironmentCandidateSettling({
+        unsupported: false,
+        rawPhase: rawState?.phase,
+        desired: rawState?.desired,
+        attempt: rawState?.attempt,
+        hasLiveConfig,
+      }),
       supportsSidebarLayoutSync: config?.environment.capabilities.sidebarLayoutSync === true,
-      canWriteSettings: !sessionDeniesScope(sessionState, AuthSettingsWriteScope),
+      canWriteSettings: sessionHasScope(sessionState, AuthSettingsWriteScope),
       alwaysOn: config?.environment.alwaysOn,
       settings: config?.settings ?? null,
     });
   }
+  return { catalogReady: catalog.isReady, candidates };
+}).pipe(Atom.withLabel("web-sidebar-sync-anchor-candidates"));
+
+export const sidebarSyncAnchorAtom = Atom.make((get): SidebarSyncAnchorSelection => {
+  const { candidates } = get(sidebarSyncAnchorCandidatesAtom);
   return selectSidebarSyncAnchor({
     candidates,
     primaryEnvironmentId: get(primaryEnvironmentIdAtom),
@@ -125,12 +152,36 @@ const sidebarSyncAnchorLayoutAtom = Atom.make((get): SidebarLayoutSettings => {
   Atom.withEquality(sameSidebarLayoutSettings),
 );
 
+function readServerLayoutForEnvironment(environmentId: EnvironmentId): SidebarLayoutSettings {
+  return (
+    appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))?.sidebarLayout ??
+    DEFAULT_SIDEBAR_LAYOUT_SETTINGS
+  );
+}
+
+function canWriteSidebarLayoutToEnvironment(environmentId: EnvironmentId): boolean {
+  const { candidates } = appAtomRegistry.get(sidebarSyncAnchorCandidatesAtom);
+  const candidate = candidates.find((entry) => entry.environmentId === environmentId);
+  return (
+    candidate !== undefined &&
+    candidate.connected &&
+    candidate.hasLiveConfig === true &&
+    candidate.supportsSidebarLayoutSync &&
+    candidate.canWriteSettings === true
+  );
+}
+
 function canSendSidebarLayoutWrite(
   anchor: SidebarSyncAnchorSelection,
 ): anchor is SidebarSyncAnchorSelection & {
   readonly environmentId: EnvironmentId;
 } {
-  if (anchor.environmentId === null || !anchor.supportsSidebarLayoutSync || !anchor.writable) {
+  if (
+    anchor.environmentId === null ||
+    !anchor.supportsSidebarLayoutSync ||
+    !anchor.live ||
+    !anchor.writable
+  ) {
     return false;
   }
   const sessionState = appAtomRegistry.get(
@@ -139,50 +190,102 @@ function canSendSidebarLayoutWrite(
   return sessionHasScope(sessionState, AuthSettingsWriteScope);
 }
 
-function sendSidebarLayoutPatchToAnchor(
+function dispatchSidebarLayoutPatch(
+  environmentId: EnvironmentId,
   patch: SidebarLayoutSettingsPatch,
-  options?: { readonly overlayId?: number | undefined },
+  existingOverlayId?: number,
 ): void {
-  const anchor = appAtomRegistry.get(sidebarSyncAnchorAtom);
-  if (!canSendSidebarLayoutWrite(anchor)) {
-    if (options?.overlayId !== undefined) sidebarLayoutOverlay.fail(options.overlayId);
+  if (!canWriteSidebarLayoutToEnvironment(environmentId)) {
+    if (existingOverlayId !== undefined) sidebarLayoutOverlay.fail(existingOverlayId);
     return;
   }
-  const overlayId = options?.overlayId ?? sidebarLayoutOverlay.begin(patch);
-  const stampedPatch: SidebarLayoutSettingsPatch = {
-    ...patch,
-    updatedAt: patch.updatedAt ?? new Date().toISOString(),
-  };
+  const currentServer = readServerLayoutForEnvironment(environmentId);
+  const prepared = prepareSidebarLayoutUpdatePatch({
+    serverLayout: currentServer,
+    patch,
+    local: readLocalSidebarLayoutSnapshot(),
+    defaults: WEB_SIDEBAR_LAYOUT_DEFAULTS,
+    projects: appAtomRegistry.get(environmentProjects.projectsAtom),
+    localHydrated: isClientSettingsHydrated(),
+  });
+  const overlayId = sidebarLayoutOverlay.begin(prepared.overlayPatch, {
+    environmentId,
+    baseServer: currentServer,
+  });
+  if (existingOverlayId !== undefined) {
+    sidebarLayoutOverlay.fail(existingOverlayId);
+  }
   void runAtomCommand(
     appAtomRegistry,
     serverEnvironment.updateSettings,
     {
-      environmentId: anchor.environmentId,
-      input: { patch: { sidebarLayout: stampedPatch } },
+      environmentId,
+      input: { patch: prepared.serverSettingsPatch },
     },
     { reportFailure: false },
   ).then((result) => {
     if (AsyncResult.isSuccess(result)) {
-      sidebarLayoutOverlay.settle(overlayId, appAtomRegistry.get(sidebarSyncAnchorLayoutAtom));
+      sidebarLayoutOverlay.settle(overlayId, readServerLayoutForEnvironment(environmentId));
     } else {
       sidebarLayoutOverlay.fail(overlayId);
     }
   });
 }
 
-// Coalesce rapid collapse clicks per key into one sparse server patch while keeping UI instant.
-let pendingCollapseOverlayIds: number[] = [];
+function sendSidebarLayoutPatchToAnchor(
+  patch: SidebarLayoutSettingsPatch,
+  options?: { readonly targetEnvironmentId?: EnvironmentId | undefined },
+): void {
+  let targetEnvironmentId: EnvironmentId;
+  if (options?.targetEnvironmentId !== undefined) {
+    if (!canWriteSidebarLayoutToEnvironment(options.targetEnvironmentId)) return;
+    targetEnvironmentId = options.targetEnvironmentId;
+  } else {
+    const anchor = appAtomRegistry.get(sidebarSyncAnchorAtom);
+    if (!canSendSidebarLayoutWrite(anchor)) return;
+    targetEnvironmentId = anchor.environmentId;
+  }
+
+  const currentServer = readServerLayoutForEnvironment(targetEnvironmentId);
+  if (!currentServer.initialized && !isClientSettingsHydrated()) {
+    const placeholderOverlayId = sidebarLayoutOverlay.begin(patch, {
+      environmentId: targetEnvironmentId,
+      baseServer: currentServer,
+    });
+    void ensureClientSettingsHydrated().then(
+      () => {
+        dispatchSidebarLayoutPatch(targetEnvironmentId, patch, placeholderOverlayId);
+      },
+      () => {
+        sidebarLayoutOverlay.fail(placeholderOverlayId);
+      },
+    );
+    return;
+  }
+
+  dispatchSidebarLayoutPatch(targetEnvironmentId, patch);
+}
+
+// Coalesce rapid collapse clicks per anchor into one sparse server patch while keeping UI instant.
+const pendingCollapseOverlayIdsByEnv = new Map<EnvironmentId, number[]>();
+
+function takePendingCollapseOverlayIds(environmentId: EnvironmentId): number[] {
+  const ids = pendingCollapseOverlayIdsByEnv.get(environmentId) ?? [];
+  pendingCollapseOverlayIdsByEnv.delete(environmentId);
+  return ids;
+}
+
 const debouncedCollapseSync = createDebouncedCollapseSync({
-  onFlush: (delta) => {
+  onFlush: (targetEnvironmentId, delta) => {
+    const oldOverlayIds = takePendingCollapseOverlayIds(targetEnvironmentId);
     const patch: SidebarLayoutSettingsPatch = {
       ...(delta.collapsedSections ? { collapsedSections: delta.collapsedSections } : {}),
       ...(delta.collapsedProjects ? { collapsedProjects: delta.collapsedProjects } : {}),
     };
-    const mergedOverlayId = sidebarLayoutOverlay.begin(patch);
-    const oldOverlayIds = pendingCollapseOverlayIds;
-    pendingCollapseOverlayIds = [];
+    if (canWriteSidebarLayoutToEnvironment(targetEnvironmentId)) {
+      sendSidebarLayoutPatchToAnchor(patch, { targetEnvironmentId });
+    }
     for (const id of oldOverlayIds) sidebarLayoutOverlay.fail(id);
-    sendSidebarLayoutPatchToAnchor(patch, { overlayId: mergedOverlayId });
   },
 });
 
@@ -219,16 +322,17 @@ function readLocalSidebarLayoutSnapshot() {
   };
 }
 
-function readSidebarLayoutState(): WebSidebarLayoutState {
+export function readSidebarLayoutState(): WebSidebarLayoutState {
   const anchor = appAtomRegistry.get(sidebarSyncAnchorAtom);
   const rawServerLayout = appAtomRegistry.get(sidebarSyncAnchorLayoutAtom);
-  const effectiveServerLayout = sidebarLayoutOverlay.apply(rawServerLayout);
+  const effectiveServerLayout = sidebarLayoutOverlay.apply(rawServerLayout, anchor.environmentId);
   const client = getClientSettings();
   const ui = useUiStateStore.getState();
   const local = readLocalSidebarLayoutSnapshot();
   const resolved = resolveEffectiveSidebarLayout({
     serverLayout: effectiveServerLayout,
     anchorSupportsSync: anchor.supportsSidebarLayoutSync,
+    serverAuthoritative: anchor.live && anchor.writable,
     syncCollapseState: client.sidebarSyncCollapseState,
     local,
     defaultBoringSidebarEnabled: DEFAULT_CLIENT_SETTINGS.boringSidebarEnabled,
@@ -267,10 +371,11 @@ export function useSidebarLayout(): WebSidebarLayoutState {
   const sidebarSectionExpandedById = useUiStateStore((store) => store.sidebarSectionExpandedById);
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
 
-  const effectiveServerLayout = sidebarLayoutOverlay.apply(rawServerLayout);
+  const effectiveServerLayout = sidebarLayoutOverlay.apply(rawServerLayout, anchor.environmentId);
   const resolved = resolveEffectiveSidebarLayout({
     serverLayout: effectiveServerLayout,
     anchorSupportsSync: anchor.supportsSidebarLayoutSync,
+    serverAuthoritative: anchor.live && anchor.writable,
     syncCollapseState,
     local: {
       boringSidebarEnabled,
@@ -329,9 +434,10 @@ export function useSidebarProjectGroupingSettings(): ProjectGroupingSettings {
   return stableProjectGroupingSettings(layout.projectGroupingMode, layout.projectGroupingOverrides);
 }
 
-export function setSyncedBoringSidebarEnabled(enabled: boolean): void {
-  void persistClientSettingsPatch({ boringSidebarEnabled: enabled });
+export function setSyncedBoringSidebarEnabled(enabled: boolean): Promise<void> {
+  const persisted = persistClientSettingsPatch({ boringSidebarEnabled: enabled });
   sendSidebarLayoutPatchToAnchor({ boringSidebarEnabled: enabled });
+  return persisted;
 }
 
 export function setSyncedProjectGroupingMode(mode: SidebarProjectGroupingMode): void {
@@ -415,9 +521,19 @@ export function setSyncedSectionExpanded(sectionId: string, expanded: boolean): 
   if (!getClientSettings().sidebarSyncCollapseState || !canSendSidebarLayoutWrite(anchor)) {
     return;
   }
+  debouncedCollapseSync.syncAnchor(anchor.environmentId);
   const delta = { [sectionId]: expanded ? null : true };
-  pendingCollapseOverlayIds.push(sidebarLayoutOverlay.begin({ collapsedSections: delta }));
-  debouncedCollapseSync.enqueue({ collapsedSections: delta });
+  const overlayId = sidebarLayoutOverlay.begin(
+    { collapsedSections: delta },
+    {
+      environmentId: anchor.environmentId,
+      baseServer: readServerLayoutForEnvironment(anchor.environmentId),
+    },
+  );
+  const ids = pendingCollapseOverlayIdsByEnv.get(anchor.environmentId) ?? [];
+  ids.push(overlayId);
+  pendingCollapseOverlayIdsByEnv.set(anchor.environmentId, ids);
+  debouncedCollapseSync.enqueue(anchor.environmentId, { collapsedSections: delta });
 }
 
 export function setSyncedProjectExpanded(input: {
@@ -435,6 +551,7 @@ export function setSyncedProjectExpanded(input: {
   if (!getClientSettings().sidebarSyncCollapseState || !canSendSidebarLayoutWrite(anchor)) {
     return;
   }
+  debouncedCollapseSync.syncAnchor(anchor.environmentId);
   const storageKey = sidebarProjectStorageKey({
     key: input.group.projectKey,
     isScratch: input.group.isScratch,
@@ -453,38 +570,68 @@ export function setSyncedProjectExpanded(input: {
     collapsed: !input.expanded,
     currentCollapsedProjects: currentLayout.collapsedProjects,
   });
-  pendingCollapseOverlayIds.push(sidebarLayoutOverlay.begin({ collapsedProjects: delta }));
-  debouncedCollapseSync.enqueue({ collapsedProjects: delta });
+  const overlayId = sidebarLayoutOverlay.begin(
+    { collapsedProjects: delta },
+    {
+      environmentId: anchor.environmentId,
+      baseServer: readServerLayoutForEnvironment(anchor.environmentId),
+    },
+  );
+  const ids = pendingCollapseOverlayIdsByEnv.get(anchor.environmentId) ?? [];
+  ids.push(overlayId);
+  pendingCollapseOverlayIdsByEnv.set(anchor.environmentId, ids);
+  debouncedCollapseSync.enqueue(anchor.environmentId, { collapsedProjects: delta });
 }
 
 export function setSidebarSyncAnchorPreference(environmentId: EnvironmentId | null): void {
+  debouncedCollapseSync.syncAnchor(environmentId);
   appAtomRegistry.set(preferredAnchorEnvironmentIdAtom, environmentId);
   void persistClientSettingsPatch({ sidebarSyncAnchorEnvironmentId: environmentId });
 }
 
-const attemptedMigrationGenerations = new Map<EnvironmentId, number>();
+let lastMirroredAnchorId: EnvironmentId | null = null;
+let lastMirroredLayout: SidebarLayoutSettings | null = null;
+let lastMirroredSyncCollapseState: boolean | null = null;
+let lastObservedAnchorId: EnvironmentId | null = null;
 
-function mirrorServerLayoutToLocalCache(serverLayout: SidebarLayoutSettings): void {
+function mirrorServerLayoutToLocalCache(
+  environmentId: EnvironmentId,
+  serverLayout: SidebarLayoutSettings,
+): void {
   if (!serverLayout.initialized || !isClientSettingsHydrated()) return;
+  const hasPendingOverlay = sidebarLayoutOverlay
+    .getEntries()
+    .some((entry) => entry.environmentId === environmentId);
+  if (hasPendingOverlay) return;
+
   const client = getClientSettings();
+  if (
+    lastMirroredAnchorId === environmentId &&
+    lastMirroredLayout !== null &&
+    sameSidebarLayoutSettings(lastMirroredLayout, serverLayout) &&
+    lastMirroredSyncCollapseState === client.sidebarSyncCollapseState
+  ) {
+    return;
+  }
+  lastMirroredAnchorId = environmentId;
+  lastMirroredLayout = serverLayout;
+  lastMirroredSyncCollapseState = client.sidebarSyncCollapseState;
+
   const clientPatch: { -readonly [K in keyof typeof client]?: (typeof client)[K] } = {};
-  if (
-    serverLayout.boringSidebarEnabled !== null &&
-    serverLayout.boringSidebarEnabled !== client.boringSidebarEnabled
-  ) {
-    clientPatch.boringSidebarEnabled = serverLayout.boringSidebarEnabled;
+  const effectiveBoring =
+    serverLayout.boringSidebarEnabled ?? DEFAULT_CLIENT_SETTINGS.boringSidebarEnabled;
+  if (effectiveBoring !== client.boringSidebarEnabled) {
+    clientPatch.boringSidebarEnabled = effectiveBoring;
   }
-  if (
-    serverLayout.projectGroupingMode !== null &&
-    serverLayout.projectGroupingMode !== client.sidebarProjectGroupingMode
-  ) {
-    clientPatch.sidebarProjectGroupingMode = serverLayout.projectGroupingMode;
+  const effectiveGroupingMode =
+    serverLayout.projectGroupingMode ?? DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingMode;
+  if (effectiveGroupingMode !== client.sidebarProjectGroupingMode) {
+    clientPatch.sidebarProjectGroupingMode = effectiveGroupingMode;
   }
-  if (
-    serverLayout.projectSortOrder !== null &&
-    serverLayout.projectSortOrder !== client.sidebarProjectSortOrder
-  ) {
-    clientPatch.sidebarProjectSortOrder = serverLayout.projectSortOrder;
+  const effectiveSortOrder =
+    serverLayout.projectSortOrder ?? DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder;
+  if (effectiveSortOrder !== client.sidebarProjectSortOrder) {
+    clientPatch.sidebarProjectSortOrder = effectiveSortOrder;
   }
   const overridesChanged =
     Object.keys(serverLayout.projectGroupingOverrides).length !==
@@ -534,12 +681,26 @@ function mirrorServerLayoutToLocalCache(serverLayout: SidebarLayoutSettings): vo
 }
 
 const sidebarSyncMigrationTriggerAtom = Atom.make((get) => {
+  const { catalogReady, candidates } = get(sidebarSyncAnchorCandidatesAtom);
   const anchor = get(sidebarSyncAnchorAtom);
   const layout = get(sidebarSyncAnchorLayoutAtom);
+  const primaryEnvironmentId = get(primaryEnvironmentIdAtom);
+  const localEnvironmentId = get(localEnvironmentIdAtom);
   if (anchor.environmentId === null) {
-    return { anchor, layout, sessionReady: false, snapshotReady: false, generation: null };
+    return {
+      catalogReady,
+      candidates,
+      anchor,
+      layout,
+      primaryEnvironmentId,
+      localEnvironmentId,
+      sessionReady: false,
+      shellLive: false,
+      generation: null,
+    };
   }
   const sessionState = get(environmentSession.sessionStateAtom(anchor.environmentId));
+  const shellStatus = get(environmentShell.statusAtom(anchor.environmentId));
   const snapshot = get(environmentSnapshotAtom(anchor.environmentId));
   const generation = Option.match(
     AsyncResult.value(get(environmentCatalog.stateAtom(anchor.environmentId))),
@@ -549,10 +710,14 @@ const sidebarSyncMigrationTriggerAtom = Atom.make((get) => {
     },
   );
   return {
+    catalogReady,
+    candidates,
     anchor,
     layout,
+    primaryEnvironmentId,
+    localEnvironmentId,
     sessionReady: sessionHasScope(sessionState, AuthSettingsWriteScope),
-    snapshotReady: snapshot !== null,
+    shellLive: shellStatus === "live" && snapshot !== null,
     generation,
   };
 }).pipe(Atom.withLabel("web-sidebar-sync-migration-trigger"));
@@ -565,49 +730,86 @@ function reconcileSidebarLayoutWithAnchor(): void {
     appAtomRegistry.set(preferredAnchorEnvironmentIdAtom, client.sidebarSyncAnchorEnvironmentId);
   }
   const {
+    catalogReady,
+    candidates,
     anchor,
     layout: serverLayout,
+    primaryEnvironmentId,
+    localEnvironmentId,
     sessionReady,
-    snapshotReady,
+    shellLive,
     generation,
   } = appAtomRegistry.get(sidebarSyncMigrationTriggerAtom);
-  if (anchor.environmentId === null || !anchor.supportsSidebarLayoutSync) return;
-  sidebarLayoutOverlay.onServerUpdate(serverLayout);
 
-  if (serverLayout.initialized) {
-    mirrorServerLayoutToLocalCache(serverLayout);
+  if (anchor.environmentId !== lastObservedAnchorId) {
+    debouncedCollapseSync.syncAnchor(anchor.environmentId);
+    lastObservedAnchorId = anchor.environmentId;
+  }
+
+  if (anchor.environmentId === null || !anchor.supportsSidebarLayoutSync || !anchor.live) {
     return;
   }
 
-  if (!isClientSettingsHydrated() || !anchor.writable || !sessionReady || !snapshotReady) return;
-  if (generation === null) return;
-  if (attemptedMigrationGenerations.get(anchor.environmentId) === generation) return;
+  sidebarLayoutOverlay.onServerUpdate(serverLayout, anchor.environmentId);
 
+  if (!anchor.writable || !sessionReady) {
+    return;
+  }
+
+  if (serverLayout.initialized) {
+    mirrorServerLayoutToLocalCache(anchor.environmentId, serverLayout);
+    return;
+  }
+
+  if (!isClientSettingsHydrated() || !shellLive || generation === null) return;
+  if (
+    !canAutoMigrateSidebarLayout({
+      anchor,
+      candidates,
+      primaryEnvironmentId,
+      localEnvironmentId,
+      catalogReady,
+    })
+  ) {
+    return;
+  }
+  if (!migrationCoordinator.shouldAttempt(anchor.environmentId, generation)) return;
+
+  const targetEnvironmentId = anchor.environmentId;
   const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
   const migrationPatch = buildSidebarLayoutMigrationPatch({
     serverLayout,
     anchorSupportsSync: true,
     local: readLocalSidebarLayoutSnapshot(),
-    defaults: {
-      boringSidebarEnabled: DEFAULT_CLIENT_SETTINGS.boringSidebarEnabled,
-      projectGroupingMode: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingMode,
-      projectSortOrder: DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder,
-    },
+    defaults: WEB_SIDEBAR_LAYOUT_DEFAULTS,
     projects,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nextSidebarLayoutTimestamp(serverLayout.updatedAt),
   });
-  attemptedMigrationGenerations.set(anchor.environmentId, generation);
-  if (migrationPatch === null) return;
+  if (migrationPatch === null) {
+    migrationCoordinator.markNoOp(targetEnvironmentId, generation);
+    return;
+  }
 
+  migrationCoordinator.begin(targetEnvironmentId, generation);
   void runAtomCommand(
     appAtomRegistry,
     serverEnvironment.updateSettings,
     {
-      environmentId: anchor.environmentId,
+      environmentId: targetEnvironmentId,
       input: { patch: { migrateSidebarLayout: migrationPatch } },
     },
     { reportFailure: false },
-  );
+  ).then((result) => {
+    if (AsyncResult.isSuccess(result)) {
+      migrationCoordinator.markSucceeded(targetEnvironmentId, generation);
+    } else {
+      migrationCoordinator.markFailed(
+        targetEnvironmentId,
+        generation,
+        reconcileSidebarLayoutWithAnchor,
+      );
+    }
+  });
 }
 
 /**
@@ -620,9 +822,11 @@ export function startSidebarLayoutSync(): () => void {
     subscribeAtomChanges(sidebarSyncMigrationTriggerAtom, reconcileSidebarLayoutWithAnchor),
     subscribeClientSettings(reconcileSidebarLayoutWithAnchor),
     subscribeClientSettingsHydration(reconcileSidebarLayoutWithAnchor),
+    sidebarLayoutOverlay.subscribe(reconcileSidebarLayoutWithAnchor),
   ];
   reconcileSidebarLayoutWithAnchor();
   return () => {
     for (const unsubscribe of unsubscribes) unsubscribe();
+    migrationCoordinator.dispose();
   };
 }

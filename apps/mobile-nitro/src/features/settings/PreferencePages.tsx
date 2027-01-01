@@ -11,6 +11,7 @@ import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 
 import { SUPPORTED_LOCALES, useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import {
   preferencesAtom,
   preferencesLoadedAtom,
@@ -145,11 +146,23 @@ export function GeneralScreen() {
   const preferences = useAtomValue(preferencesAtom);
   const sidebarLayout = useAtomValue(nitroSidebarLayoutAtom);
   const availableTargets = useAtomValue(settingsTargetsAtom);
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const syncEnvironments = availableTargets.filter(
     (target) => target.serverConfig.environment.capabilities.sidebarLayoutSync === true,
   );
-  const showSyncAnchorSection =
-    syncEnvironments.length > 1 || sidebarLayout.preferredAnchorEnvironmentId !== null;
+  const preferredAnchorId = sidebarLayout.preferredAnchorEnvironmentId;
+  const pinnedOfflineAnchor =
+    preferredAnchorId !== null &&
+    !syncEnvironments.some((target) => target.environmentId === preferredAnchorId)
+      ? {
+          id: String(preferredAnchorId),
+          title: `${
+            presentations.get(preferredAnchorId)?.entry.target.label ?? String(preferredAnchorId)
+          } (${m(msg("Offline"))})`,
+          description: msg("Offline"),
+        }
+      : null;
+  const showSyncAnchorSection = syncEnvironments.length > 1 || preferredAnchorId !== null;
   const syncAnchorOptions = [
     {
       id: AUTO_SYNC_ANCHOR_ID,
@@ -160,14 +173,10 @@ export function GeneralScreen() {
       id: String(target.environmentId),
       title: target.label,
     })),
+    ...(pinnedOfflineAnchor !== null ? [pinnedOfflineAnchor] : []),
   ];
   const selectedSyncAnchorId =
-    sidebarLayout.preferredAnchorEnvironmentId !== null &&
-    syncEnvironments.some(
-      (target) => target.environmentId === sidebarLayout.preferredAnchorEnvironmentId,
-    )
-      ? String(sidebarLayout.preferredAnchorEnvironmentId)
-      : AUTO_SYNC_ANCHOR_ID;
+    preferredAnchorId !== null ? String(preferredAnchorId) : AUTO_SYNC_ANCHOR_ID;
 
   return (
     <SettingsPage>

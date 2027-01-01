@@ -605,6 +605,8 @@ export function ProjectFolderHeader(props: {
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly orderedScopes?: ReadonlyArray<HomeProjectScope> | undefined;
+  readonly prevSiblingFolderKey?: string | null | undefined;
+  readonly nextSiblingFolderKey?: string | null | undefined;
   readonly sectionsConfig?: SidebarProjectSectionsConfig | undefined;
   readonly canEditSections?: boolean | undefined;
   readonly onSaveSectionsConfig?: ((next: SidebarProjectSectionsConfig) => void) | undefined;
@@ -626,16 +628,31 @@ export function ProjectFolderHeader(props: {
 
   const scopesList = props.orderedScopes ?? [];
   const scopeIndex = scopesList.findIndex((candidate) => candidate.key === props.scope.key);
+  const prevTargetIndex =
+    props.prevSiblingFolderKey != null
+      ? scopesList.findIndex((candidate) => candidate.key === props.prevSiblingFolderKey)
+      : -1;
+  const nextTargetIndex =
+    props.nextSiblingFolderKey != null
+      ? scopesList.findIndex((candidate) => candidate.key === props.nextSiblingFolderKey)
+      : -1;
   const canEditSections =
     props.canEditSections === true &&
     props.sectionsConfig !== undefined &&
     props.onSaveSectionsConfig !== undefined;
-  const canReorder =
+  const canMoveUp =
     props.manualProjectOrder === true &&
     props.onReorderProjectFolders !== undefined &&
-    scopesList.length > 1 &&
-    scopeIndex >= 0;
-  const hasMenu = canEditSections || canReorder;
+    scopeIndex >= 0 &&
+    prevTargetIndex >= 0 &&
+    prevTargetIndex !== scopeIndex;
+  const canMoveDown =
+    props.manualProjectOrder === true &&
+    props.onReorderProjectFolders !== undefined &&
+    scopeIndex >= 0 &&
+    nextTargetIndex >= 0 &&
+    nextTargetIndex !== scopeIndex;
+  const hasMenu = canEditSections || canMoveUp || canMoveDown;
 
   const buildSectionKeys = () => {
     const storageKey = homeProjectScopeSectionStorageKey(props.scope);
@@ -688,37 +705,30 @@ export function ProjectFolderHeader(props: {
         children: sectionChildren,
       });
     }
-    if (canReorder) {
-      if (scopeIndex > 0) {
-        entries.push({
-          id: "project:move-up",
-          title: m(msg("Move up")),
-          systemImage: "arrow.up",
-        });
-      }
-      if (scopeIndex < scopesList.length - 1) {
-        entries.push({
-          id: "project:move-down",
-          title: m(msg("Move down")),
-          systemImage: "arrow.down",
-        });
-      }
+    if (canMoveUp) {
+      entries.push({
+        id: "project:move-up",
+        title: m(msg("Move up")),
+        systemImage: "arrow.up",
+      });
+    }
+    if (canMoveDown) {
+      entries.push({
+        id: "project:move-down",
+        title: m(msg("Move down")),
+        systemImage: "arrow.down",
+      });
     }
     return entries;
   };
 
   const handleMenuAction = (id: string) => {
-    if (id === "project:move-up" && props.onReorderProjectFolders && scopeIndex > 0) {
-      props.onReorderProjectFolders(scopesList, scopeIndex, scopeIndex - 1);
+    if (id === "project:move-up" && props.onReorderProjectFolders && canMoveUp) {
+      props.onReorderProjectFolders(scopesList, scopeIndex, prevTargetIndex);
       return;
     }
-    if (
-      id === "project:move-down" &&
-      props.onReorderProjectFolders &&
-      scopeIndex >= 0 &&
-      scopeIndex < scopesList.length - 1
-    ) {
-      props.onReorderProjectFolders(scopesList, scopeIndex, scopeIndex + 1);
+    if (id === "project:move-down" && props.onReorderProjectFolders && canMoveDown) {
+      props.onReorderProjectFolders(scopesList, scopeIndex, nextTargetIndex);
       return;
     }
     const config = props.sectionsConfig;
