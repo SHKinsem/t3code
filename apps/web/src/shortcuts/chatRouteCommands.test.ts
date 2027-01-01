@@ -85,9 +85,10 @@ describe("new thread commands", () => {
   });
 
   it("starts in the project the sidebar is filtered to without opening the picker", () => {
-    using _settings = vi
-      .spyOn(settings, "getClientSettings")
-      .mockReturnValue(DEFAULT_CLIENT_SETTINGS);
+    using _settings = vi.spyOn(settings, "getClientSettings").mockReturnValue({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: false,
+    });
     using _projects = vi
       .spyOn(entities, "readProjects")
       .mockReturnValue([project("active"), project("idle")]);

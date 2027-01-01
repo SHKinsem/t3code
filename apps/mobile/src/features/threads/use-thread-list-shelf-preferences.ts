@@ -4,6 +4,7 @@ import type { ThreadListGroupHeading } from "@t3tools/client-runtime/state/threa
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMemo } from "react";
 
+import { resolveBoringSidebarEnabled } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -18,7 +19,7 @@ export function useThreadListShelfPreferences() {
   const workingShelfEnabled = loaded && preferencesResult.value.workingShelfEnabled !== false;
   const workingShelfExpanded =
     loaded && preferencesResult.value.threadListWorkingShelfExpanded === true;
-  const boringSidebarEnabled = loaded && preferencesResult.value.boringSidebarEnabled === true;
+  const boringSidebarEnabled = loaded && resolveBoringSidebarEnabled(preferencesResult.value);
   const collapsedFolders = loaded
     ? preferencesResult.value.threadListCollapsedProjectFolders
     : null;
