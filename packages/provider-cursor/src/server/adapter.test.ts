@@ -616,6 +616,39 @@ describe("CursorAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
+  it.effect(
+    "skips background wait and browser/device instructions for read-only Coordinator sessions",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("cursor-coordinator-readonly-thread");
+        yield* seedMcpSession(threadId, { capabilities: ["device", "preview"] });
+        const sentMessages: Array<string> = [];
+        const { thread } = yield* openCursorHarness({
+          threadId,
+          runtimePolicy: { coordinatorReadOnly: true },
+          onSend: ({ input, agentId }) =>
+            Effect.sync(() => {
+              sentMessages.push(
+                typeof input.message === "string" ? input.message : input.message.text,
+              );
+              return {
+                agentId,
+                runId: "native-cursor-co-run",
+                wait: Effect.succeed(cursorRunResult("finished")),
+                cancel: Effect.void,
+              };
+            }),
+        });
+        yield* thread.turn("Coordinate.");
+        const sent = sentMessages[0] ?? "";
+        assert.include(sent, "## T3 Code orchestration (read-only Coordinator)");
+        assert.notInclude(sent, "t3_background_wait");
+        assert.notInclude(sent, "## T3 Code browser");
+        assert.notInclude(sent, "## T3 Code devices");
+        assert.include(sent, "technical help: message coordinator, no question card");
+      }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect("sends T3 instructions to each Cursor conversation that lacks them", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("cursor-device-thread");

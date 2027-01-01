@@ -19,8 +19,22 @@ describe("buildRuntimeInstructions", () => {
         Object.values(tools).filter((name) => text.includes(name)),
         [tool],
       );
-      assert.include(text, "technical help");
       assert.include(text, "plain text if absent");
+      assert.include(text, "technical help: message coordinator, no question card");
+    }
+  });
+
+  it("includes generic question-tool and coordinator technical-help routing for other harnesses", () => {
+    const nativeTools = ["request_user_input", "AskUserQuestion", "ask_question"];
+    for (const harness of ["OpenCode", "Cursor", "Copilot", "Muse", "ACP"]) {
+      const text = buildRuntimeInstructions({ harness, pullRequestLinking: false });
+      assert.deepEqual(
+        nativeTools.filter((name) => text.includes(name)),
+        [],
+      );
+      assert.include(text, "use your question tool");
+      assert.include(text, "plain text if absent");
+      assert.include(text, "technical help: message coordinator, no question card");
     }
   });
 

@@ -3147,8 +3147,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               !coordinatorReadOnly && turnInput.runtimePolicy.coordinatorWorker === true,
             coordinatorReadOnly,
             isDelegatedWorker,
-            providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
-            providerInstructionsDelivered: delivered.backgroundWait,
+            ...(coordinatorReadOnly
+              ? {}
+              : {
+                  providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
+                  providerInstructionsDelivered: delivered.backgroundWait,
+                }),
           });
           const userText =
             interrupted === undefined
@@ -3417,7 +3421,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 device: !compacted && hasDeviceTools,
                 browser: !compacted && hasBrowserTools,
                 backgroundWait:
-                  !compacted && (delivered.backgroundWait || mcpServers !== undefined),
+                  !compacted &&
+                  (delivered.backgroundWait ||
+                    (mcpServers !== undefined &&
+                      turnInput.runtimePolicy.coordinatorReadOnly !== true)),
                 runtime: compacted ? undefined : delivered.runtime,
               });
             }

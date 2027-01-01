@@ -54,8 +54,8 @@ export function buildRuntimeInstructions(runtime: {
           : undefined;
   // Single Layer 1 source of truth for user-decision cards & coordinator technical-help routing.
   const questionRule = questionTool
-    ? ` For user decisions call ${questionTool} this turn (plain text if absent); for technical help message your coordinator.`
-    : "";
+    ? ` For user decisions call ${questionTool} (plain text if absent); technical help: message coordinator, no question card.`
+    : " For user decisions use your question tool (plain text if absent); technical help: message coordinator, no question card.";
   const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.${questionRule}</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
