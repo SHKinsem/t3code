@@ -1319,6 +1319,23 @@ export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWork
 const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
 
 /**
+ * Surfaced when the delegating host's follower has continuously failed to reach a
+ * remote peer past the offline alert threshold (default 3 minutes). Cleared on recovery
+ * or task completion.
+ */
+export const OrchestrationV2RemotePeerAlert = Schema.Struct({
+  /** When consecutive unreachable/backoff failures began on the delegating host. */
+  unreachableSince: IsoDateTime,
+  /** When the offline alert threshold was crossed and surfaced to projections. */
+  alertedAt: IsoDateTime,
+  /** Number of consecutive transient follow failures recorded before alerting. */
+  failureCount: NonNegativeInt,
+  /** Short bounded transport category (e.g. "unreachable", "sessionNotStarted", "replyLost", "gateway"). */
+  reason: Schema.optional(TrimmedNonEmptyString),
+});
+export type OrchestrationV2RemotePeerAlert = typeof OrchestrationV2RemotePeerAlert.Type;
+
+/**
  * Where an app-owned task runs when it runs in a linked environment instead
  * of in a child thread here: that environment and the ordinary thread it runs
  * as there. Such a task has no `childThreadId`.
@@ -1345,6 +1362,8 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
    * one owed, so each reaches the thread there once however often it is sent.
    */
   stopCount: Schema.optional(NonNegativeInt),
+  /** Set while the remote peer is continuously unreachable past the alert threshold; cleared on recovery. */
+  peerOfflineAlert: Schema.optional(OrchestrationV2RemotePeerAlert),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
@@ -4813,6 +4832,26 @@ const OrchestrationV2InternalCommand = Schema.Union([
     parentThreadId: ThreadId,
     taskId: NodeId,
     watchdog: Schema.NullOr(OrchestrationV2ThreadWatchdog),
+  }),
+  /**
+   * Synchronizes remote child metadata (renamed title and/or peer offline alert state)
+   * onto the local parent's remote subagent record(s) without waking the parent.
+   */
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.remote.metadata"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    /** Updates only this remote task when set; otherwise updates all tasks matching `remoteChild`. */
+    taskId: Schema.optional(NodeId),
+    remoteChild: Schema.optional(
+      Schema.Struct({
+        environmentId: EnvironmentId,
+        threadId: ThreadId,
+      }),
+    ),
+    title: Schema.optional(TrimmedNonEmptyString),
+    /** `null` clears any active offline alert; omitted leaves the current alert unchanged. */
+    peerOfflineAlert: Schema.optional(Schema.NullOr(OrchestrationV2RemotePeerAlert)),
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),

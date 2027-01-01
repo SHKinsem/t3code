@@ -1,5 +1,9 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -17,16 +21,21 @@ import {
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { T, useGT } from "gt-react";
-import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
 
 import { ComposerPendingUserInputCard } from "./ComposerPendingUserInputPanel";
 import { derivePendingUserInputProgress } from "~/pendingUserInput";
+import { peerLinkEnvironment } from "~/state/peerLinks";
+import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
+
+const FALSE_PERMISSION_ATOM = Atom.make(false);
+const NULL_SERVER_CONFIG_ATOM = Atom.make<ServerConfig | null>(null);
 
 export interface ChildPendingThreadSource {
   readonly thread: ScopedThreadRef;
@@ -40,16 +49,49 @@ export interface ChildPendingThreadSource {
   };
 }
 
+export interface LinkedQuestionProxyTarget {
+  readonly viaEnvironmentId: EnvironmentId;
+  readonly coordinatorThreadId: ThreadId;
+  readonly label: string;
+}
+
 export function ChildUserInputCard({
   entry,
   active,
+  linkedProxy,
+  onProxyError,
+  onProxyFallbackConnect,
 }: {
   readonly entry: ChildThreadUserInput;
   readonly active: boolean;
+  readonly linkedProxy?: LinkedQuestionProxyTarget | undefined;
+  readonly onProxyError?: ((error: unknown) => void) | undefined;
+  readonly onProxyFallbackConnect?: (() => void) | undefined;
 }) {
   const gt = useGT();
-  const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
-  const respond = useAtomCommand(threadEnvironment.respondToUserInput, { reportFailure: false });
+  const usingProxy = linkedProxy !== undefined;
+  const canRespondDirect = useEnvironmentScope(
+    usingProxy ? null : entry.thread.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const proxyPermitted = useAtomValue(
+    usingProxy
+      ? peerLinkEnvironment.answerPendingQuestion.permissionAtom(linkedProxy.viaEnvironmentId)
+      : FALSE_PERMISSION_ATOM,
+  );
+  const proxyHostConfig = useAtomValue(
+    usingProxy
+      ? serverEnvironment.configValueAtom(linkedProxy.viaEnvironmentId)
+      : NULL_SERVER_CONFIG_ATOM,
+  );
+  const proxySupported =
+    usingProxy && proxyHostConfig?.environment.capabilities.linkPendingQuestionProxy === true;
+  const respondDirect = useAtomCommand(threadEnvironment.respondToUserInput, {
+    reportFailure: false,
+  });
+  const respondProxy = useAtomCommand(peerLinkEnvironment.answerPendingQuestion, {
+    reportFailure: false,
+  });
   const dismiss = useAtomCommand(threadEnvironment.dismissUserInput, { reportFailure: false });
   const { userInput } = entry;
 
@@ -58,15 +100,18 @@ export function ChildUserInputCard({
   );
   const [questionIndex, setQuestionIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [submittedProxy, setSubmittedProxy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const progress = derivePendingUserInputProgress(userInput.questions, answers, questionIndex);
   const activeQuestion = progress.activeQuestion;
-  if (!activeQuestion) return null;
+  if (!activeQuestion || submittedProxy) return null;
 
+  const canRespond = usingProxy ? proxyPermitted && proxySupported : canRespondDirect;
   const isAnswerable = canAnswerQuestion(userInput);
   const disabled = !canRespond || !isAnswerable || submitting;
   const totalQuestions = userInput.questions.length;
   const isLastQuestion = progress.questionIndex >= totalQuestions - 1;
+  const displayPrompt = usingProxy ? { ...userInput, dismissible: false } : userInput;
 
   const submitAnswers = async (drafts: Record<string, PendingUserInputDraftAnswer>) => {
     if (disabled) return;
@@ -74,23 +119,39 @@ export function ChildUserInputCard({
     if (!resolved) return;
     setSubmitting(true);
     setError(null);
-    const result = await respond({
-      environmentId: entry.thread.environmentId,
-      input: {
-        threadId: entry.thread.threadId,
-        requestId: userInput.requestId,
-        answers: resolved,
-      },
-    });
+    const result = usingProxy
+      ? await respondProxy({
+          environmentId: linkedProxy.viaEnvironmentId,
+          input: {
+            coordinatorThreadId: linkedProxy.coordinatorThreadId,
+            environmentId: entry.thread.environmentId,
+            threadId: entry.thread.threadId,
+            requestId: userInput.requestId,
+            answers: resolved,
+          },
+        })
+      : await respondDirect({
+          environmentId: entry.thread.environmentId,
+          input: {
+            threadId: entry.thread.threadId,
+            requestId: userInput.requestId,
+            answers: resolved,
+          },
+        });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
       setError(failure instanceof Error ? failure.message : gt`Failed to submit user input.`);
+      if (usingProxy) onProxyError?.(failure);
+    }
+    if (result._tag === "Success" && usingProxy) {
+      setSubmittedProxy(true);
+      return;
     }
     if (result._tag === "Failure") setSubmitting(false);
   };
 
   const handleDismiss = async () => {
-    if (!canRespond || submitting) return;
+    if (usingProxy || !canRespond || submitting) return;
     setSubmitting(true);
     setError(null);
     const result = await dismiss({
@@ -139,7 +200,7 @@ export function ChildUserInputCard({
       className="px-3 pb-3 text-xs"
     >
       <ComposerPendingUserInputCard
-        prompt={userInput}
+        prompt={displayPrompt}
         threadRef={entry.thread}
         cwd={undefined}
         disabled={!canRespond || !active}
@@ -169,6 +230,11 @@ export function ChildUserInputCard({
       {!isAnswerable ? (
         <p className="mt-2 text-2xs text-warning-foreground">
           <T>Provider process is gone. Open the worker thread to continue.</T>
+        </p>
+      ) : null}
+      {usingProxy && !proxySupported ? (
+        <p className="mt-2 text-2xs text-muted-foreground">
+          <T>Update the host environment or connect directly to answer this question.</T>
         </p>
       ) : null}
       <div className="mt-2.5 flex items-center justify-between gap-2">
@@ -203,9 +269,18 @@ export function ChildUserInputCard({
       </div>
 
       {error !== null ? (
-        <p role="alert" className="mt-2 text-2xs text-destructive">
-          {error}
-        </p>
+        <div
+          role="alert"
+          className="mt-2 flex flex-wrap items-center justify-between gap-2 text-2xs text-destructive"
+        >
+          <p className="min-w-0 flex-1">{error}</p>
+          {usingProxy && onProxyFallbackConnect !== undefined ? (
+            <Button size="micro" variant="outline" onClick={onProxyFallbackConnect}>
+              <PlugIcon aria-hidden />
+              <T>Connect to respond</T>
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </section>
   );

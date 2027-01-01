@@ -91,6 +91,13 @@ export const QUESTION_TRIAGE_HEADER = "t3-question-triage";
 export const QUESTION_CURSOR_HEADER = "t3-question-cursor";
 /** A header because older peers reject unknown tool arguments. */
 export const APPROVAL_CURSOR_HEADER = "t3-approval-cursor";
+/**
+ * `T3-Proxy-Responder: user`: sent only by a linking environment's authenticated user RPC
+ * when proxying a human answer to an escalated remote question, so the receiving peer records
+ * it as a user answer (keeping #74 user bubbles) rather than a Coordinator agent answer.
+ * Older peers ignore unknown headers cleanly.
+ */
+export const PROXY_RESPONDER_HEADER = "t3-proxy-responder";
 
 /**
  * `T3-Link-Label: <URI-encoded name>`: a linked environment's current name. The
@@ -172,6 +179,8 @@ export interface McpInvocationScope {
   readonly afterResponseSent?: (work: Effect.Effect<void>) => Effect.Effect<void>;
   readonly questionCursor?: string | undefined;
   readonly approvalCursor?: string | undefined;
+  /** True when a linked environment is proxying a human user's answer via `T3-Proxy-Responder: user`. */
+  readonly proxyUserResponder?: boolean | undefined;
   readonly environmentId: EnvironmentId;
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;

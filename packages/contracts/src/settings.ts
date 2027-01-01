@@ -1470,6 +1470,15 @@ export const ProjectProviderInstanceOverride = Schema.Struct({
 });
 export type ProjectProviderInstanceOverride = typeof ProjectProviderInstanceOverride.Type;
 
+/** Active Coordinator thread bound to a project and synced across clients via server settings. */
+export const ProjectCoordinatorBinding = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  /** When the binding was saved; used to pick the newest binding across multi-machine project groups. */
+  updatedAt: Schema.optionalKey(IsoDateTime),
+});
+export type ProjectCoordinatorBinding = typeof ProjectCoordinatorBinding.Type;
+
 /** Absent keys inherit; null is a value for nullable settings.
  * providerInstances overrides fields per instance; other keys replace the whole setting. */
 export const ProjectSettingsOverrides = Schema.Struct({
@@ -1505,13 +1514,17 @@ export const ProjectSettingsOverrides = Schema.Struct({
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   coordinatorRollover: Schema.optionalKey(CoordinatorRolloverSettings),
   coordinatorProfileId: ForwardCompatibleOptional(Schema.String),
+  activeCoordinator: ForwardCompatibleOptional(ProjectCoordinatorBinding),
   providerInstances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
-} satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
+} satisfies Record<
+  ProjectScopedServerSettingKey | "providerInstances" | "activeCoordinator",
+  unknown
+>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
 // Whole-entry writers must round-trip unknown keys; keep the type closed to catch misspellings.
@@ -2758,6 +2771,13 @@ export const ServerSettingsPatch = Schema.Struct({
   /** Save just this server, as above. */
   setProjectMcpServer: Schema.optionalKey(
     Schema.Struct({ projectId: ProjectId, name: McpServerName, server: McpServerProjectOverride }),
+  ),
+  /** Save or clear a project's active Coordinator binding under the settings write lock. */
+  setProjectCoordinator: Schema.optionalKey(
+    Schema.Struct({
+      projectId: ProjectId,
+      binding: Schema.NullOr(ProjectCoordinatorBinding),
+    }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
   sidebarProjectSections: Schema.optionalKey(SidebarProjectSectionsConfig),

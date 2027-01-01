@@ -68,7 +68,7 @@ import {
   TerminalSquareIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { useComposerDraftModelState } from "~/composerDraftStore";
 import { isElectron } from "~/env";
@@ -154,6 +154,14 @@ import {
   type RemoteCoordinatorDestination,
 } from "./coordinatorHub.logic";
 import {
+  hasAllMemberServerConfigsLoaded,
+  resolveServerCoordinatorBinding,
+} from "@t3tools/client-runtime/state/coordinator-binding";
+import {
+  persistProjectCoordinatorBinding,
+  useResolvedCoordinatorBindings,
+} from "./coordinatorBindingSync";
+import {
   clampCoordinatorBoardWidth,
   DEFAULT_COORDINATOR_BOARD_WIDTH_PX,
   useCoordinatorHubStore,
@@ -238,10 +246,16 @@ export function ProjectCoordinatorHubPage(props: {
   const providersByEnvironment = useEnvironmentProviders();
   const serverConfigs = useServerConfigs();
 
-  const coordinatorBindings = useCoordinatorHubStore((state) => state.coordinatorByProjectKey);
+  const coordinatorBindings = useResolvedCoordinatorBindings(projectGroups);
   const storedBinding = projectGroup
     ? (coordinatorBindings[projectGroup.projectKey] ?? null)
     : null;
+  const serverBinding = projectGroup
+    ? resolveServerCoordinatorBinding(projectGroup.memberProjectRefs, serverConfigs)
+    : null;
+  const memberServerConfigsLoaded = projectGroup
+    ? hasAllMemberServerConfigsLoaded(projectGroup.memberProjectRefs, serverConfigs)
+    : false;
   const preferredProviderInstanceId = useCoordinatorHubStore(
     (state) => state.preferredProviderInstanceId,
   );
@@ -395,13 +409,48 @@ export function ProjectCoordinatorHubPage(props: {
   const coordinatorRef = coordinatorThread
     ? scopeThreadRef(coordinatorThread.environmentId, coordinatorThread.id)
     : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publish the initial lead for notification routing, never persist a temporary fallback over an explicit binding
+  const serverBackfillAttemptedRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep local cache aligned with server binding and backfill pre-upgrade or initial bindings once member configs have loaded
   useEffect(() => {
-    if (background || !currentProjectKey || !coordinatorRef || creatingCoordinator) return;
+    if (background || !currentProjectKey || !projectGroup || creatingCoordinator) return;
     const store = useCoordinatorHubStore.getState();
-    if (!store.coordinatorByProjectKey[currentProjectKey])
+    if (serverBinding !== null) {
+      serverBackfillAttemptedRef.current = null;
+      if (Object.hasOwn(store.pendingCoordinatorByProjectKey, currentProjectKey)) return;
+      const local = store.coordinatorByProjectKey[currentProjectKey];
+      if (
+        local?.environmentId !== serverBinding.environmentId ||
+        local.threadId !== serverBinding.threadId
+      ) {
+        store.setProjectCoordinator(currentProjectKey, serverBinding);
+      }
+      return;
+    }
+    if (!coordinatorRef) return;
+    if (memberServerConfigsLoaded) {
+      if (Object.hasOwn(store.pendingCoordinatorByProjectKey, currentProjectKey)) return;
+      const attemptKey = `${currentProjectKey}:${coordinatorRef.environmentId}:${coordinatorRef.threadId}`;
+      if (serverBackfillAttemptedRef.current === attemptKey) return;
+      serverBackfillAttemptedRef.current = attemptKey;
+      persistProjectCoordinatorBinding({
+        projectKey: currentProjectKey,
+        memberProjectRefs: projectGroup.memberProjectRefs,
+        threadRef: coordinatorRef,
+      });
+      return;
+    }
+    if (!store.coordinatorByProjectKey[currentProjectKey]) {
       store.setProjectCoordinator(currentProjectKey, coordinatorRef);
-  }, [background, currentProjectKey, coordinatorRef, creatingCoordinator]);
+    }
+  }, [
+    background,
+    currentProjectKey,
+    projectGroup,
+    serverBinding,
+    memberServerConfigsLoaded,
+    coordinatorRef,
+    creatingCoordinator,
+  ]);
   const openRightBoard = () => {
     if (boardFits) {
       if (projectGroup) {
@@ -952,12 +1001,11 @@ export function ProjectCoordinatorHubPage(props: {
   const handleBindExistingThread = (matched: EnvironmentThreadShell) => {
     if (!projectGroup) return;
     setSetupChoice(null);
-    useCoordinatorHubStore
-      .getState()
-      .setProjectCoordinator(
-        projectGroup.projectKey,
-        scopeThreadRef(matched.environmentId, matched.id),
-      );
+    persistProjectCoordinatorBinding({
+      projectKey: projectGroup.projectKey,
+      memberProjectRefs: projectGroup.memberProjectRefs,
+      threadRef: scopeThreadRef(matched.environmentId, matched.id),
+    });
     setRightPaneMode({ kind: "board" });
   };
 

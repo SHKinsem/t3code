@@ -6111,6 +6111,7 @@ const make = Effect.gen(function* () {
             : undefined;
         return {
           threadId: input.threadId,
+          ...(target.thread.title.trim().length > 0 ? { threadTitle: target.thread.title } : {}),
           link: threadLinkFor(scope, input.threadId, target.thread.title),
           messageId,
           runId: result.run.id,
@@ -6414,6 +6415,9 @@ const make = Effect.gen(function* () {
       }
       return {
         threadId: input.threadId,
+        ...(result.threadTitle !== undefined && result.threadTitle.trim().length > 0
+          ? { threadTitle: result.threadTitle }
+          : {}),
         ...(reviewStatus ? { reviewStatus } : {}),
         runId: result.run?.id ?? null,
         status,

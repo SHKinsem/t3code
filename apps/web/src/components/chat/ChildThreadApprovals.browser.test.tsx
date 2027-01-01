@@ -13,16 +13,48 @@ import { render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   respond: vi.fn(),
+  respondProxy: vi.fn(),
+  connect: vi.fn(),
+  proxyPermittedAtom: null as unknown,
+  proxyHostConfigAtom: null as unknown,
   approvalsAtom: null as unknown,
   questionsAtom: null as unknown,
   detailsAtom: null as unknown,
+}));
+
+const PROXY_COMMAND = vi.hoisted(() => ({
+  kind: "answerPendingQuestion",
+  permissionAtom: () => state.proxyPermittedAtom,
 }));
 
 vi.mock("../../state/session", async (original) => ({
   ...(await original<typeof import("../../state/session")>()),
   useEnvironmentScope: () => true,
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.respond }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (command: unknown) =>
+    command === PROXY_COMMAND ? state.respondProxy : state.respond,
+}));
+vi.mock("~/state/peerLinks", async (original) => ({
+  ...(await original<typeof import("~/state/peerLinks")>()),
+  peerLinkEnvironment: {
+    answerPendingQuestion: PROXY_COMMAND,
+  },
+}));
+vi.mock("~/state/server", async (original) => ({
+  ...(await original<typeof import("~/state/server")>()),
+  serverEnvironment: {
+    configValueAtom: () => state.proxyHostConfigAtom,
+  },
+}));
+vi.mock("~/state/linkedThreadView", async (original) => ({
+  ...(await original<typeof import("~/state/linkedThreadView")>()),
+  useConnectLinkedEnvironment: () => ({
+    state: { phase: "idle" as const },
+    connect: state.connect,
+    addWithCode: vi.fn(),
+  }),
+}));
 vi.mock(import("../ChatMarkdown"), () => ({
   default: (({ text }: { text: string }) => <p>{text}</p>) as never,
 }));
@@ -31,13 +63,19 @@ vi.mock("../../state/threads", async (original) => ({
   childThreadApprovalsAtom: () => state.approvalsAtom,
   childThreadUserInputsAtom: () => state.questionsAtom,
   environmentThreadDetails: { pendingRequestsAtom: () => state.detailsAtom },
-  threadEnvironment: { respondToApproval: {} },
+  threadEnvironment: { respondToApproval: {}, respondToUserInput: {}, dismissUserInput: {} },
 }));
 
 import { ChildThreadRequests } from "./ChildThreadApprovals";
 
 function setup() {
   state.respond.mockReset();
+  state.respondProxy.mockReset().mockResolvedValue(AsyncResult.success({ sequence: 1 }));
+  state.connect.mockReset().mockResolvedValue({ type: "idle" });
+  state.proxyPermittedAtom = Atom.make(true);
+  state.proxyHostConfigAtom = Atom.make({
+    environment: { capabilities: { linkPendingQuestionProxy: true } },
+  });
   state.respond
     .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Child environment offline"))))
     .mockResolvedValueOnce(AsyncResult.success(undefined));
@@ -202,4 +240,96 @@ it("keeps review silent and exposes one source and one recommendation for the or
   await expect
     .element(screen.getByRole("button", { name: /Release/ }))
     .toHaveAttribute("aria-pressed", "true");
+});
+
+it("answers an escalated pure PeerLink remote question through the coordinator host and degrades on legacy hosts", async () => {
+  setup();
+  const hostEnv = EnvironmentId.make("env-host");
+  const coordinatorRef = {
+    environmentId: hostEnv,
+    threadId: ThreadId.make("coord-main"),
+  };
+  const remoteThread = {
+    environmentId: EnvironmentId.make("env-remote"),
+    threadId: ThreadId.make("remote-worker"),
+  };
+  const escalatedQuestion: ChildThreadUserInput["userInput"] = {
+    requestId: RuntimeRequestId.make("req-remote-q"),
+    createdAt: "2026-12-21T10:00:00.000Z",
+    responseCapability: "live",
+    dismissible: false,
+    triageState: "escalated_to_user",
+    coordinatorRecommendation: { optionIndex: 0, reason: "Fastest path" },
+    questions: [
+      {
+        id: "target",
+        header: "Deploy",
+        question: "Ship to staging or prod?",
+        multiSelect: false,
+        options: [
+          { label: "Staging", description: "Safe rollout" },
+          { label: "Prod", description: "Immediate release" },
+        ],
+      },
+    ],
+  };
+  state.approvalsAtom = Atom.make([]);
+  state.questionsAtom = Atom.make([]);
+
+  const extraPending = [
+    {
+      thread: remoteThread,
+      title: "Remote Worker",
+      hasPendingApprovals: false,
+      hasPendingUserInput: true,
+      linked: {
+        via: hostEnv,
+        label: "GCP-DevBox",
+        pending: { approvals: [], userInputs: [escalatedQuestion] },
+      },
+    },
+  ];
+
+  await using screen = await render(
+    <ChildThreadRequests threadRef={coordinatorRef} extraPendingThreads={extraPending} />,
+  );
+
+  await expect.element(screen.getByText("Needs your attention · 1")).toBeVisible();
+  // Capable host lets the user answer directly without showing Connect to respond.
+  await expect
+    .element(screen.getByRole("button", { name: "Connect to respond" }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("button", { name: /Staging/ }).click();
+  await screen.getByRole("button", { name: "Submit answer" }).click();
+
+  expect(state.respondProxy).toHaveBeenCalledExactlyOnceWith({
+    environmentId: hostEnv,
+    input: {
+      coordinatorThreadId: coordinatorRef.threadId,
+      environmentId: remoteThread.environmentId,
+      threadId: remoteThread.threadId,
+      requestId: escalatedQuestion.requestId,
+      answers: { target: "Staging" },
+    },
+  });
+  expect(state.respond).not.toHaveBeenCalled();
+
+  // Legacy host without linkPendingQuestionProxy degrades gracefully and offers Connect to respond.
+  state.proxyHostConfigAtom = Atom.make({
+    environment: { capabilities: {} },
+  });
+  await using legacyScreen = await render(
+    <ChildThreadRequests threadRef={coordinatorRef} extraPendingThreads={extraPending} />,
+  );
+  await expect
+    .element(
+      legacyScreen.getByText(
+        "Update the host environment or connect directly to answer this question.",
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(legacyScreen.getByRole("button", { name: "Connect to respond" }))
+    .toBeVisible();
+  await expect.element(legacyScreen.getByRole("button", { name: "Submit answer" })).toBeDisabled();
 });

@@ -33,12 +33,12 @@ import {
   type CoordinatorWorkerCardModel,
 } from "./coordinatorHub.logic";
 
-function useWatchdogSilentMinutes(silentSince: string | null): number | null {
+function useElapsedMinutesSince(sinceIso: string | null): number | null {
   const subscribe = (onChange: () => void) => {
-    if (silentSince === null) return () => {};
+    if (sinceIso === null) return () => {};
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
-      const sinceMs = Date.parse(silentSince);
+      const sinceMs = Date.parse(sinceIso);
       if (!Number.isFinite(sinceMs)) return;
       const elapsedMs = Math.max(0, Date.now() - sinceMs);
       const remainderMs = elapsedMs % 60_000;
@@ -52,7 +52,7 @@ function useWatchdogSilentMinutes(silentSince: string | null): number | null {
     return () => clearTimeout(timer);
   };
   const getSnapshot = () =>
-    silentSince === null ? null : formatWatchdogSilentMinutes(silentSince, Date.now());
+    sinceIso === null ? null : formatWatchdogSilentMinutes(sinceIso, Date.now());
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
@@ -76,18 +76,27 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
   const waking = props.waking === true;
   const canWakeCheck = props.canWakeCheck ?? canOperate;
   const gt = useGT();
-  const silentMinutes = useWatchdogSilentMinutes(card.watchdogAlert?.silentSince ?? null);
+  const silentMinutes = useElapsedMinutesSince(card.watchdogAlert?.silentSince ?? null);
+  const peerOfflineMinutes = useElapsedMinutesSince(
+    card.peerOfflineAlert?.unreachableSince ?? null,
+  );
   const modelLabel = card.modelSlug ? formatModelSlugName(card.modelSlug) : null;
   const canInspect = card.threadRef !== null;
   const remoteOffline = card.isRemote && card.remoteConnectionState === "offline";
+  const hasPeerOfflineAlert = card.peerOfflineAlert !== null;
   const hasWatchdogAlert = card.watchdogAlert !== null;
   const wakeCheckDisabled =
-    remoteOffline || !canWakeCheck || waking || props.onWakeCheck === undefined;
-  const wakeCheckTooltip = remoteOffline
-    ? gt`Environment is offline`
-    : !canWakeCheck
-      ? gt`No permission to wake check`
-      : gt`Send a non-destructive wake check without stopping background processes`;
+    remoteOffline ||
+    hasPeerOfflineAlert ||
+    !canWakeCheck ||
+    waking ||
+    props.onWakeCheck === undefined;
+  const wakeCheckTooltip =
+    remoteOffline || hasPeerOfflineAlert
+      ? gt`Environment is offline`
+      : !canWakeCheck
+        ? gt`No permission to wake check`
+        : gt`Send a non-destructive wake check without stopping background processes`;
   const liveElapsedAgent =
     card.active && !remoteOffline && card.startedAt !== null
       ? {
@@ -99,7 +108,7 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
 
   const statusDotClass = remoteOffline
     ? "bg-muted-foreground"
-    : card.column === "needs_attention" || hasWatchdogAlert
+    : card.column === "needs_attention" || hasWatchdogAlert || hasPeerOfflineAlert
       ? "bg-warning"
       : card.column === "running"
         ? "bg-info animate-status-pulse"
@@ -112,11 +121,12 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
       data-testid="coordinator-worker-card"
       data-worker-column={card.column}
       data-watchdog-alert={hasWatchdogAlert ? "true" : undefined}
+      data-peer-offline-alert={hasPeerOfflineAlert ? "true" : undefined}
       className={cn(
         "group/worker-card relative flex flex-col gap-2 rounded-lg border bg-card/95 p-3 transition-[border-color,background-color]",
         selected
           ? "border-foreground/25 bg-card ring-1 ring-inset ring-foreground/10"
-          : card.column === "needs_attention" || hasWatchdogAlert
+          : card.column === "needs_attention" || hasWatchdogAlert || hasPeerOfflineAlert
             ? "border-warning/45 bg-warning/4 hover:border-warning/70 hover:bg-warning/7"
             : card.column === "failed"
               ? "border-destructive/35 bg-destructive/4 hover:border-destructive/60"
@@ -176,12 +186,14 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
                 data-testid="worker-remote-env-badge"
                 className={cn(
                   "inline-flex max-w-full items-center gap-1 rounded-full px-1.5 py-0.5 text-3xs font-medium",
-                  remoteOffline
-                    ? "bg-muted text-muted-foreground ring-1 ring-inset ring-border/70"
-                    : "bg-info/10 text-info-foreground ring-1 ring-inset ring-info/25",
+                  hasPeerOfflineAlert
+                    ? "bg-warning/15 text-warning-foreground ring-1 ring-inset ring-warning/35"
+                    : remoteOffline
+                      ? "bg-muted text-muted-foreground ring-1 ring-inset ring-border/70"
+                      : "bg-info/10 text-info-foreground ring-1 ring-inset ring-info/25",
                 )}
               >
-                {remoteOffline ? (
+                {remoteOffline || hasPeerOfflineAlert ? (
                   <WifiOffIcon aria-hidden className="size-2.5 shrink-0" />
                 ) : (
                   <ServerIcon aria-hidden className="size-2.5 shrink-0" />
@@ -221,6 +233,20 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
               <span className="inline-flex shrink-0 items-center gap-0.5 text-3xs opacity-90">
                 <T>Respond</T>
                 <ArrowRightIcon aria-hidden className="size-2.5" />
+              </span>
+            </div>
+          ) : null}
+
+          {hasPeerOfflineAlert && peerOfflineMinutes !== null ? (
+            <div
+              data-testid="worker-peer-offline-alert"
+              className="mt-1.5 flex items-center gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2 py-1 text-2xs font-medium text-warning-foreground"
+            >
+              <WifiOffIcon aria-hidden className="size-3 shrink-0" />
+              <span className="truncate">
+                <T>
+                  Remote offline / awaiting wake (<Var>{peerOfflineMinutes}</Var>m)
+                </T>
               </span>
             </div>
           ) : null}

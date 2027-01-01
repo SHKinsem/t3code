@@ -2148,4 +2148,96 @@ describe("watchdog alert derivation", () => {
       1,
     );
   });
+
+  it("reflects synced peer title and peerOfflineAlert on pure PeerLink cards without a childShell", () => {
+    const REMOTE_ENV = EnvironmentId.make("env-peer-only");
+    const createdAt = DateTime.makeUnsafe("2026-12-21T10:00:00.000Z");
+    const coordinator = makeShell({
+      id: "coord-peer",
+      title: "[Coordinator] Demo",
+    });
+    const peerOfflineAlert = {
+      unreachableSince: "2026-12-21T10:00:00.000Z" as never,
+      alertedAt: "2026-12-21T10:03:00.000Z" as never,
+      failureCount: 4 as never,
+      reason: "unreachable" as never,
+    };
+    const runningRemote: OrchestrationV2Subagent = {
+      id: NodeId.make("task-peer-running"),
+      threadId: coordinator.id,
+      runId: null,
+      parentNodeId: NodeId.make("node-1"),
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: ProviderDriverKind.make("remote"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerThreadId: null,
+      childThreadId: null,
+      remoteChild: {
+        environmentId: REMOTE_ENV,
+        threadId: ThreadId.make("worker-peer-1"),
+        label: "GCP-DevBox",
+        title: "Synced Remote Title",
+        peerOfflineAlert,
+      },
+      nativeTaskRef: null,
+      prompt: "Run checks",
+      title: "Synced Remote Title",
+      model: "gpt-5.4",
+      status: "running",
+      result: null,
+      startedAt: createdAt,
+      completedAt: null,
+      updatedAt: createdAt,
+    };
+    const completedRemote: OrchestrationV2Subagent = {
+      ...runningRemote,
+      id: NodeId.make("task-peer-done"),
+      remoteChild: {
+        ...runningRemote.remoteChild!,
+        threadId: ThreadId.make("worker-peer-2"),
+        title: "Finished Peer Worker",
+      },
+      title: "Finished Peer Worker",
+      status: "completed",
+      result: "Done",
+      completedAt: createdAt,
+    };
+
+    const cards = deriveProjectWorkerCards({
+      scope: "project",
+      coordinatorThread: coordinator,
+      coordinatorProjection: {
+        thread: coordinator,
+        runs: [],
+        nodes: [],
+        subagents: [runningRemote, completedRemote],
+        runtimeRequests: [],
+        plans: [],
+        checkpoints: [],
+      } as unknown as ThreadStructure,
+      descendantSubagents: [],
+      projectThreads: [coordinator],
+      allThreadShellByKey: new Map(),
+      hostEnvironmentId: ENV,
+      ownEnvironmentsById: new Map([[ENV, { label: "Local", connected: true }]]),
+      linkedEnvironmentLabels: new Map([[REMOTE_ENV, "GCP-DevBox"]]),
+    });
+
+    const runningCard = cards.find((card) => card.id === `${REMOTE_ENV}:worker-peer-1`);
+    expect(runningCard?.childShell).toBeNull();
+    expect(runningCard?.remoteConnectionState).toBe("linked");
+    expect(runningCard?.title).toBe("Synced Remote Title");
+    expect(runningCard?.peerOfflineAlert).toEqual({
+      unreachableSince: "2026-12-21T10:00:00.000Z",
+      alertedAt: "2026-12-21T10:03:00.000Z",
+      failureCount: 4,
+      reason: "unreachable",
+    });
+
+    const completedCard = cards.find((card) => card.id === `${REMOTE_ENV}:worker-peer-2`);
+    expect(completedCard?.active).toBe(false);
+    expect(completedCard?.title).toBe("Finished Peer Worker");
+    expect(completedCard?.peerOfflineAlert).toBeNull();
+  });
 });

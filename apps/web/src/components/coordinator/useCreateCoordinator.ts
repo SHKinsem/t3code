@@ -12,6 +12,7 @@ import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { toastManager } from "../ui/toast";
 import { buildCoordinatorThreadTitle } from "./coordinatorHub.logic";
+import { persistProjectCoordinatorBinding } from "./coordinatorBindingSync";
 import { useCoordinatorHubStore } from "./coordinatorHubStore";
 
 const usePendingCoordinators = create<ReadonlySet<string>>(() => new Set());
@@ -60,7 +61,11 @@ export function useCreateCoordinator() {
         }
         const store = useCoordinatorHubStore.getState();
         if (store.coordinatorByProjectKey[key] !== previous) return false;
-        store.setProjectCoordinator(key, nextRef);
+        persistProjectCoordinatorBinding({
+          projectKey: key,
+          memberProjectRefs: projectGroup.memberProjectRefs,
+          threadRef: nextRef,
+        });
         return true;
       }
       const error = squashAtomCommandFailure(result);

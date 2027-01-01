@@ -187,6 +187,16 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
       },
       onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
     }),
+    // User's answer to an escalated remote child question, forwarded via the coordinator's link.
+    answerPendingQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:peer-links:answer-pending-question",
+      tag: WS_METHODS.peerLinksAnswerPendingQuestion,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.environmentId, input.threadId, input.requestId]),
+      },
+    }),
   };
 }
 

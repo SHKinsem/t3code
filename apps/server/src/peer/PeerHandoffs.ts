@@ -5,6 +5,7 @@ import {
   type ProjectId,
   type RunId,
   type ThreadId,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
@@ -18,6 +19,7 @@ import {
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -67,6 +69,7 @@ export const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const random = yield* SecureRandom.SecureRandom;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const lifetime = yield* Scope.Scope;
   const locks = yield* KeyedLock.make<string>();
@@ -330,6 +333,40 @@ export const make = Effect.gen(function* () {
       result.thread.delegatedFrom.projectId !== owner.projectId
     )
       return yield* unsubscribe;
+    const remoteTitle = result.thread.title.trim();
+    if (remoteTitle.length > 0) {
+      yield* threads
+        .getThreadRecords(coordinator, ["subagents"], {
+          subagentRemoteChild: { environmentId: environment, threadId: target },
+        })
+        .pipe(
+          Effect.flatMap(({ subagents }) => {
+            const stale = subagents.some(
+              (task) =>
+                task.origin === "app_owned" &&
+                task.remoteChild?.environmentId === environment &&
+                task.remoteChild.threadId === target &&
+                (task.title !== remoteTitle || task.remoteChild.title !== remoteTitle),
+            );
+            if (!stale) return Effect.void;
+            return random.uuidV4().pipe(
+              Effect.flatMap((attempt) =>
+                threads.dispatch({
+                  type: "delegated_task.remote.metadata",
+                  commandId: CommandId.make(
+                    `server:peer-title:${encodeURIComponent(coordinator)}:${encodeURIComponent(target)}:${attempt}`,
+                  ),
+                  parentThreadId: coordinator,
+                  remoteChild: { environmentId: environment, threadId: target },
+                  title: TrimmedNonEmptyString.make(remoteTitle),
+                }),
+              ),
+              Effect.asVoid,
+            );
+          }),
+          Effect.ignoreCause({ log: true }),
+        );
+    }
     const source = PeerActivity.sourceLink(environment, target);
     for (const item of result.peerUpdates ?? []) {
       yield* sql`INSERT OR IGNORE INTO peer_inbox(project_id,source,message_id,body) VALUES(${owner.projectId},${source},${item.messageId},${containsSensitiveToolOutput(item.body) ? "[sensitive content withheld]" : item.body})`;

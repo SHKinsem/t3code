@@ -125,6 +125,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.peerLinksUnlink]: AuthAccessWriteScope,
   // A link lets every agent here reach the other environment: Settings' bar.
   [WS_METHODS.peerLinksAnswerRequest]: AuthAccessWriteScope,
+  // Proxying a user's answer to an escalated remote question operates the coordinator's delegated child.
+  [WS_METHODS.peerLinksAnswerPendingQuestion]: AuthOrchestrationOperateScope,
   [WS_METHODS.peerLinksPairClient]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairLink]: AuthAccessWriteScope,
   // Moving a thread ends its work here and starts it on the linked environment.

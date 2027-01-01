@@ -1164,3 +1164,60 @@ it.effect(
       expect(handled).toEqual(["threadUsage"]);
     }).pipe(Effect.scoped),
 );
+
+it.effect(
+  "requires orchestration operate scope to proxy an escalated linked pending question answer",
+  () =>
+    Effect.gen(function* () {
+      expect(requiredScopeForRpcMethod(WS_METHODS.peerLinksAnswerPendingQuestion)).toBe(
+        AuthOrchestrationOperateScope,
+      );
+      const tested = [WS_METHODS.peerLinksAnswerPendingQuestion] as const;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+            !(tested as ReadonlyArray<string>).includes(tag),
+        ),
+      );
+      const answered: Array<string> = [];
+      const handlers = group.toLayerHandler(
+        WS_METHODS.peerLinksAnswerPendingQuestion,
+        ({ requestId }) =>
+          Effect.sync(() => {
+            answered.push(requestId);
+            return { sequence: 1 };
+          }),
+      );
+      const payload = {
+        coordinatorThreadId: ThreadId.make("coord-1"),
+        environmentId: EnvironmentId.make("environment-box"),
+        threadId: ThreadId.make("thread-box"),
+        requestId: "request:1" as never,
+        answers: { q1: "Yes" },
+      };
+
+      const reader = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+      );
+      expect(
+        yield* reader[WS_METHODS.peerLinksAnswerPendingQuestion](payload).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationOperateScope,
+      });
+      expect(answered).toEqual([]);
+
+      const operator = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(
+            handlers,
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+          ),
+        ),
+      );
+      expect(yield* operator[WS_METHODS.peerLinksAnswerPendingQuestion](payload)).toEqual({
+        sequence: 1,
+      });
+      expect(answered).toEqual(["request:1"]);
+    }).pipe(Effect.scoped),
+);

@@ -105,7 +105,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { coordinatorRowRuntime } from "../coordinator/coordinatorHub.logic";
-import { useCoordinatorHubStore } from "../coordinator/coordinatorHubStore";
+import { useIsCoordinatorThreadBound } from "../coordinator/coordinatorBindingSync";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import {
   AlarmClockFilledIcon,
@@ -1117,14 +1117,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const boundCoordinator = useCoordinatorHubStore(
-    (state) =>
-      thread.runtime?.status === "idle" &&
-      Object.values(state.coordinatorByProjectKey).some(
-        (binding) =>
-          binding.environmentId === thread.environmentId && binding.threadId === thread.id,
-      ),
-  );
+  const boundCoordinator = useIsCoordinatorThreadBound({
+    environmentId: thread.environmentId,
+    projectId: thread.projectId,
+    id: thread.id,
+    enabled: thread.runtime?.status === "idle",
+  });
   const { isUnread, status, isWoke, topStatus } = resolveSidebarThreadStatus(
     {
       ...thread,

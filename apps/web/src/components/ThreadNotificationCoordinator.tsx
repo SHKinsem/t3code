@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts/ipc";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import { readResolvedCoordinatorBindings } from "./coordinator/coordinatorBindingSync";
 import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
 import { resolveCoordinatorRouteProjectKey } from "./sidebar/mainAppLocation";
 import { getMessages, msg, mSource } from "gt-react";
@@ -37,7 +38,11 @@ import {
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { isWindowsPlatform, randomUUID } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
-import { environmentSummaries, environmentUnreachableAtom } from "../state/presentation";
+import {
+  environmentPresentations,
+  environmentSummaries,
+  environmentUnreachableAtom,
+} from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
@@ -49,6 +54,7 @@ import {
   unlockNotificationAudio,
 } from "../threadNotifications";
 import {
+  buildCoordinatorHubProjectGroups,
   openThreadFromNotification,
   parseCoordinatorRightPaneMode,
   validateCoordinatorHubSearch,
@@ -167,7 +173,12 @@ export function startThreadNotifications(
     const projectKey = resolveCoordinatorRouteProjectKey(matches);
     if (!projectKey) return [];
     const state = useCoordinatorHubStore.getState();
-    const primary = state.coordinatorByProjectKey[projectKey];
+    const projectGroups = buildCoordinatorHubProjectGroups(
+      registry.get(environmentProjects.projectsAtom),
+      selectProjectGroupingSettings(getClientSettings()),
+      registry.get(primaryEnvironmentIdAtom),
+    );
+    const primary = readResolvedCoordinatorBindings(projectGroups, registry)[projectKey];
     const refs = primary ? [primary] : [];
     if (state.boardOpenByProjectKey[projectKey] !== false) {
       const mode = parseCoordinatorRightPaneMode(
@@ -844,9 +855,13 @@ export function startThreadNotifications(
     useCoordinatorHubStore.subscribe((state, previous) => {
       if (
         state.coordinatorByProjectKey !== previous.coordinatorByProjectKey ||
+        state.pendingCoordinatorByProjectKey !== previous.pendingCoordinatorByProjectKey ||
         state.boardOpenByProjectKey !== previous.boardOpenByProjectKey
       )
         closeOpenedThreadNotifications();
+    }),
+    registry.subscribe(environmentPresentations.serverConfigsAtom, () => {
+      closeOpenedThreadNotifications();
     }),
     registry.subscribe(environmentProjects.projectsAtom, syncSidebarScope),
     registry.subscribe(primaryEnvironmentIdAtom, syncSidebarScope),

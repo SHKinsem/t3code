@@ -12,14 +12,30 @@ export interface StoredCoordinatorBinding {
   readonly threadId: ThreadId;
 }
 
+export interface PendingCoordinatorBindingEntry {
+  readonly token: number;
+  readonly binding: StoredCoordinatorBinding | null;
+}
+
 interface CoordinatorHubStoreState {
   coordinatorByProjectKey: Record<string, StoredCoordinatorBinding>;
+  /**
+   * In-memory optimistic binding writes while `server.updateSettings` is in flight.
+   * Never persisted to localStorage so a fresh load always honors server state first.
+   */
+  pendingCoordinatorByProjectKey: Record<string, PendingCoordinatorBindingEntry>;
   preferredProviderInstanceId: string | null;
   boardOpenByProjectKey: Record<string, boolean>;
   boardScopeByProjectKey: Record<string, CoordinatorBoardScope>;
   boardWidthPx: number;
   setProjectCoordinator: (projectKey: string, threadRef: ScopedThreadRef) => void;
   clearProjectCoordinator: (projectKey: string) => void;
+  setPendingProjectCoordinator: (
+    projectKey: string,
+    threadRef: ScopedThreadRef | null,
+    token: number,
+  ) => void;
+  clearPendingProjectCoordinator: (projectKey: string, token: number) => void;
   setPreferredProviderInstanceId: (instanceId: string | null) => void;
   setBoardOpen: (projectKey: string, open: boolean) => void;
   setBoardScope: (projectKey: string, scope: CoordinatorBoardScope) => void;
@@ -40,25 +56,57 @@ export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
   persist(
     (set) => ({
       coordinatorByProjectKey: {},
+      pendingCoordinatorByProjectKey: {},
       preferredProviderInstanceId: null,
       boardOpenByProjectKey: {},
       boardScopeByProjectKey: {},
       boardWidthPx: DEFAULT_COORDINATOR_BOARD_WIDTH_PX,
       setProjectCoordinator: (projectKey, threadRef) =>
-        set((state) => ({
-          coordinatorByProjectKey: {
-            ...state.coordinatorByProjectKey,
-            [projectKey]: {
-              environmentId: EnvironmentId.make(threadRef.environmentId),
-              threadId: ThreadId.make(threadRef.threadId),
+        set((state) => {
+          const environmentId = EnvironmentId.make(threadRef.environmentId);
+          const threadId = ThreadId.make(threadRef.threadId);
+          const existing = state.coordinatorByProjectKey[projectKey];
+          if (existing?.environmentId === environmentId && existing.threadId === threadId) {
+            return state;
+          }
+          return {
+            coordinatorByProjectKey: {
+              ...state.coordinatorByProjectKey,
+              [projectKey]: {
+                environmentId,
+                threadId,
+              },
             },
-          },
-        })),
+          };
+        }),
       clearProjectCoordinator: (projectKey) =>
         set((state) => {
           if (!(projectKey in state.coordinatorByProjectKey)) return state;
           const { [projectKey]: _removed, ...rest } = state.coordinatorByProjectKey;
           return { coordinatorByProjectKey: rest };
+        }),
+      setPendingProjectCoordinator: (projectKey, threadRef, token) =>
+        set((state) => ({
+          pendingCoordinatorByProjectKey: {
+            ...state.pendingCoordinatorByProjectKey,
+            [projectKey]: {
+              token,
+              binding:
+                threadRef === null
+                  ? null
+                  : {
+                      environmentId: EnvironmentId.make(threadRef.environmentId),
+                      threadId: ThreadId.make(threadRef.threadId),
+                    },
+            },
+          },
+        })),
+      clearPendingProjectCoordinator: (projectKey, token) =>
+        set((state) => {
+          const current = state.pendingCoordinatorByProjectKey[projectKey];
+          if (current === undefined || current.token !== token) return state;
+          const { [projectKey]: _removed, ...rest } = state.pendingCoordinatorByProjectKey;
+          return { pendingCoordinatorByProjectKey: rest };
         }),
       setPreferredProviderInstanceId: (instanceId) =>
         set({ preferredProviderInstanceId: instanceId }),
@@ -81,6 +129,13 @@ export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
     {
       name: COORDINATOR_HUB_STORAGE_KEY,
       version: 1,
+      partialize: (state) => ({
+        coordinatorByProjectKey: state.coordinatorByProjectKey,
+        preferredProviderInstanceId: state.preferredProviderInstanceId,
+        boardOpenByProjectKey: state.boardOpenByProjectKey,
+        boardScopeByProjectKey: state.boardScopeByProjectKey,
+        boardWidthPx: state.boardWidthPx,
+      }),
       storage: createJSONStorage(() =>
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),

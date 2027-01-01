@@ -47,6 +47,8 @@ export interface PeerForwardingCallOptions {
    * and passive probes never wake sleeping environments unattended.
    */
   readonly wakeIfUnreachable?: boolean | undefined;
+  /** Internal server-only hint when proxying a human user's answer via an authenticated client RPC. */
+  readonly proxyResponder?: "user" | undefined;
 }
 
 export interface PeerForwardingWaitOptions extends PeerForwardingCallOptions {
@@ -231,6 +233,7 @@ const make = Effect.gen(function* () {
       readonly questionTriage?: string | undefined;
       readonly questionCursor?: string | undefined;
       readonly approvalCursor?: string | undefined;
+      readonly proxyResponder?: "user" | undefined;
       readonly requestTimeout?: Duration.Duration | undefined;
       readonly resolved?: PeerLinks.ResolvedPeerLink | undefined;
       readonly wakeIfUnreachable?: boolean | undefined;
@@ -278,6 +281,7 @@ const make = Effect.gen(function* () {
         questionTriage: options?.questionTriage,
         questionCursor: options?.questionCursor,
         approvalCursor: options?.approvalCursor,
+        proxyResponder: options?.proxyResponder,
         requestTimeout: options?.requestTimeout,
         resolved: options?.resolved,
         wakeIfUnreachable: options?.wakeIfUnreachable,
@@ -412,6 +416,7 @@ const make = Effect.gen(function* () {
       forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args, {
         requestTimeout,
         wakeIfUnreachable,
+        proxyResponder: options?.proxyResponder,
       });
     if (tool.name === "t3_thread_wait") {
       const waitInput = params as OrchestratorMcpThreadWaitInput;

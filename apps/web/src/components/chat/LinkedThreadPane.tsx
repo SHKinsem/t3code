@@ -1,9 +1,15 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isLinkedThreadWorking, linkedThreadFailure } from "@t3tools/client-runtime/linked-thread";
+import {
+  canAnswerQuestion,
+  derivePendingThreadRequests,
+} from "@t3tools/client-runtime/state/thread-requests";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { EyeIcon, PlugIcon } from "lucide-react";
+import { EyeIcon, MessageCircleQuestionIcon, PlugIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { SubagentPaneHeader } from "./SideThreadPane";
+import { ChildUserInputCard } from "./ChildThreadUserInputs";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type LinkedThreadSurface, linkedThreadTitle } from "../../linkedThreadSurface";
@@ -176,6 +182,26 @@ export function LinkedThread(props: {
     </p>
   ));
   const working = projection !== null && isLinkedThreadWorking(projection);
+  const proxyCoordinatorThreadId =
+    panelRef?.environmentId === surface.viaEnvironmentId
+      ? panelRef.threadId
+      : projection?.thread.delegatedFrom?.environmentId === surface.viaEnvironmentId
+        ? projection.thread.delegatedFrom.threadId
+        : null;
+  const pendingQuestions =
+    projection === null || proxyCoordinatorThreadId === null
+      ? []
+      : derivePendingThreadRequests(projection).userInputs.filter(
+          (q) =>
+            q.triageState !== "awaiting_coordinator" &&
+            q.triageState !== "answered_by_coordinator" &&
+            canAnswerQuestion(q),
+        );
+  const linkedThreadTitleText = linkedThreadTitle(
+    { title: projection?.thread.title || surface.title },
+    gt`Thread on ${{ label }}`,
+  );
+  const remoteThreadRef = scopeThreadRef(surface.environmentId, surface.threadId);
   const historyControls: MessagesTimelineHistoryControls | undefined =
     view === null || view.thread.historyCursor === null
       ? undefined
@@ -191,12 +217,7 @@ export function LinkedThread(props: {
       data-chat-canvas
       className="flex h-full min-h-0 flex-col [--chat-lane-inset-end:0px] [--chat-lane-inset-start:0px] [--chat-timeline-gutter:0px]"
     >
-      {props.renderHeader?.(
-        linkedThreadTitle(
-          { title: projection?.thread.title || surface.title },
-          gt`Thread on ${{ label }}`,
-        ),
-      )}
+      {props.renderHeader?.(linkedThreadTitleText)}
       {projection === null ? (
         <>
           <div className="chat-composer-lane min-h-0 flex-1 overflow-y-auto py-3">
@@ -253,6 +274,56 @@ export function LinkedThread(props: {
                   </div>
                 </div>
               )}
+              {proxyCoordinatorThreadId !== null && pendingQuestions.length > 0 ? (
+                <div
+                  data-testid="linked-thread-pending-questions"
+                  className="chat-composer-lane shrink-0 pb-1.5"
+                >
+                  <div className="chat-content-lane flex flex-col gap-2">
+                    {pendingQuestions.map((userInput) => (
+                      <div
+                        key={userInput.requestId}
+                        className="rounded-xl border border-warning/35 bg-card shadow-xs"
+                      >
+                        <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2 text-xs">
+                          <MessageCircleQuestionIcon
+                            aria-hidden
+                            className="size-3.5 shrink-0 text-warning"
+                          />
+                          <span className="font-medium text-foreground">
+                            {userInput.triageState === "escalated_to_user" ? (
+                              gt`CO passed this to you`
+                            ) : userInput.responseMode === "message" ? (
+                              <T>Optional reply</T>
+                            ) : (
+                              <T>Needs input</T>
+                            )}
+                          </span>
+                          <span className="ml-auto truncate text-2xs text-muted-foreground">
+                            {gt`On ${{ label }} via ${{ via }}`}
+                          </span>
+                        </div>
+                        <div className="pt-2">
+                          <ChildUserInputCard
+                            entry={{
+                              thread: remoteThreadRef,
+                              title: linkedThreadTitleText,
+                              userInput,
+                            }}
+                            active={props.visible}
+                            linkedProxy={{
+                              viaEnvironmentId: surface.viaEnvironmentId,
+                              coordinatorThreadId: proxyCoordinatorThreadId,
+                              label,
+                            }}
+                            onProxyFallbackConnect={() => void connect()}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
               <LinkedThreadComposer
                 label={label}
                 via={via}

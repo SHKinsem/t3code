@@ -191,6 +191,8 @@ interface BoxThread {
       readonly release?: Deferred.Deferred<void>;
     }>
   >;
+  /** Optional custom title returned by mocked box shellOf (for legacy-peer title sync tests). */
+  readonly title: Ref.Ref<string | null>;
   /** Optional context usage on the remote thread's active provider thread (for contextSignal tests). */
   readonly contextUsage: Ref.Ref<{
     readonly usedTokens: number;
@@ -243,6 +245,7 @@ const makeBoxThread = Effect.gen(function* () {
         readonly release?: Deferred.Deferred<void>;
       }>
     >([]),
+    title: yield* Ref.make<string | null>(null),
     contextUsage: yield* Ref.make<{
       readonly usedTokens: number;
       readonly maxTokens: number;
@@ -304,6 +307,7 @@ interface BoxOptions {
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
   readonly projects?: ReadonlyArray<Project>;
+  readonly omitThreadToolkit?: boolean;
 }
 
 const isProjectList = (
@@ -347,9 +351,11 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
       const delegatedFrom = options?.store && (yield* Ref.get(thread.delegatedFrom));
+      const customTitle = yield* Ref.get(thread.title);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
+        ...(customTitle === null ? {} : { title: customTitle }),
         ...(linkOrigin === null ? {} : { linkOrigin }),
         ...(delegatedFrom ? { delegatedFrom } : {}),
       };
@@ -940,11 +946,14 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Layer.provide(layerBoxEnv),
     Layer.provide(FetchHttpClient.layer),
   );
-  return Layer.mergeAll(
-    McpHttpServer.layerOrchestratorToolkit,
-    McpHttpServer.layerThreadToolkit,
-    McpHttpServer.layerProjectRegistration,
-  ).pipe(
+  const boxToolkits = options?.omitThreadToolkit
+    ? Layer.merge(McpHttpServer.layerOrchestratorToolkit, McpHttpServer.layerProjectRegistration)
+    : Layer.mergeAll(
+        McpHttpServer.layerOrchestratorToolkit,
+        McpHttpServer.layerThreadToolkit,
+        McpHttpServer.layerProjectRegistration,
+      );
+  return boxToolkits.pipe(
     Layer.provide(DocumentText.layer),
     Layer.provide(layerBoxThreads),
     Layer.provide(layerBoxLaunches),
@@ -6268,6 +6277,464 @@ it.effect(
         const task = parentRecords.subagents.find((s) => s.id === payload.taskId);
         expect(task?.contextSignal?.usedTokens).toBe(165_000);
         expect(task?.contextGuardrailNote).toContain("~165k ctx");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "syncs remote worker title via t3_thread_update afterForwarding, manual remote rename in followOnce, and followUp",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, started, remoteThreadId, send } = yield* followUpsBehindEachOther(false, true);
+
+        // 1) Renaming through t3_thread_update immediately syncs parent subagent + turn item via afterForwarding.
+        const renamed = yield* a.call("t3_thread_update", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          action: "rename",
+          title: "Renamed via MCP",
+        });
+        expect(renamed.isError, JSON.stringify(renamed.content)).toBe(false);
+        const afterMcp = yield* a.threads.getThreadRecords(parentThreadId, [
+          "subagents",
+          "turnItems",
+        ]);
+        const mcpSubagent = afterMcp.subagents.find((s) => s.id === started);
+        expect(mcpSubagent?.title).toBe("Renamed via MCP");
+        expect(mcpSubagent?.remoteChild?.title).toBe("Renamed via MCP");
+        const mcpItem = afterMcp.turnItems.find(
+          (item) => item.type === "subagent" && item.subagentId === started,
+        );
+        expect(mcpItem?.type === "subagent" ? mcpItem.title : undefined).toBe("Renamed via MCP");
+        expect(mcpItem?.type === "subagent" ? mcpItem.remoteChild?.title : undefined).toBe(
+          "Renamed via MCP",
+        );
+
+        // 2) Manual rename directly on the remote host wakes waitForThread and syncs via followOnce.
+        yield* a.orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:manual-remote-rename"),
+          threadId: remoteThreadId,
+          title: "Manual remote rename",
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === started &&
+                event.payload.title === "Manual remote rename" &&
+                event.payload.remoteChild?.title === "Manual remote rename",
+            ),
+            Stream.runHead,
+          );
+
+        // 3) Settling the run, manually renaming again, and sending a follow-up syncs the fresh title via followUp.
+        const activeRun = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        yield* a.sink.write({ events: [endedRun(activeRun, now)] });
+        yield* taskResult(a, started);
+        yield* a.orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:manual-remote-rename-2"),
+          threadId: remoteThreadId,
+          title: "Followup fresh title",
+        });
+        const nextTaskId = yield* send("One more check.");
+        const afterFollowUp = yield* a.threads.getThreadRecords(parentThreadId, ["subagents"]);
+        const nextTask = afterFollowUp.subagents.find((s) => s.id === nextTaskId);
+        expect(nextTask?.title).toBe("Followup fresh title");
+        expect(nextTask?.remoteChild?.title).toBe("Followup fresh title");
+        expect(afterFollowUp.subagents.find((s) => s.id === started)?.remoteChild?.title).toBe(
+          "Followup fresh title",
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "refreshes remote worker title via readThread when an older peer omits threadTitle on wait",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        yield* Ref.set(thread.title, "Legacy Box Renamed");
+        const gate = yield* Deferred.make<void>();
+        // Mocked waitForThread omits `threadTitle` (simulating an older peer) and returns timedOut: true.
+        yield* Ref.set(thread.watchdogPayloads, [{ payload: null, release: gate }]);
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const db = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(db, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        const delegated = yield* a.call("delegate_task", {
+          task: "Work on legacy peer.",
+          title: "Initial Title",
+          mode: "async",
+          target: { environmentId: box.environmentId },
+          clientRequestId: "legacy-title-fallback",
+        });
+        expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
+        const { taskId } = delegated.structuredContent as { taskId: NodeId };
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === taskId &&
+                event.payload.title === "Legacy Box Renamed" &&
+                event.payload.remoteChild?.title === "Legacy Box Renamed",
+            ),
+            Stream.runHead,
+          );
+
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, taskId)).toMatchObject({ status: "completed" });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "surfaces a remote peer offline alert after the 3-minute backoff threshold and clears it upon recovery",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        // Immediately make the peer unreachable once launch succeeds so the very first wait enters backoff.
+        yield* Ref.set(
+          thread.afterLaunch,
+          Ref.set(b.descriptor, descriptorOf("environment-elsewhere", "Elsewhere")),
+        );
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const db = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const retries = yield* steppedRetries;
+        const a = yield* makeLaptop(db, offers).pipe(
+          Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        const delegated = yield* a.call("delegate_task", {
+          task: "Long task whose host goes to sleep.",
+          mode: "async",
+          target: { environmentId: box.environmentId },
+          clientRequestId: "peer-offline-alert-lifecycle",
+        });
+        expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
+        const { taskId } = delegated.structuredContent as { taskId: NodeId };
+
+        // Wait until the follower records its first transient failure and enters retry backoff.
+        yield* Queue.take(retries.failed);
+        yield* TestClock.adjust("2 minutes");
+        const beforeThreshold = (yield* a.threads.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((s) => s.id === taskId);
+        expect(beforeThreshold?.remoteChild?.peerOfflineAlert).toBeUndefined();
+
+        // Crossing the 3-minute threshold surfaces peerOfflineAlert even while still sleeping in backoff.
+        const alertReady = yield* Effect.forkChild(
+          a.orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: 0,
+              eventType: "subagent.updated",
+            })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "subagent.updated" &&
+                  event.payload.id === taskId &&
+                  event.payload.remoteChild?.peerOfflineAlert !== undefined,
+              ),
+              Stream.runHead,
+            ),
+        );
+        yield* TestClock.adjust("1 minute");
+        const alertedEvent = yield* Fiber.join(alertReady);
+        expect(Option.isSome(alertedEvent)).toBe(true);
+        const alerted = (yield* a.threads.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((s) => s.id === taskId);
+        expect(alerted?.status).toBe("running");
+        expect(alerted?.remoteChild?.peerOfflineAlert).toBeDefined();
+        expect(alerted?.remoteChild?.peerOfflineAlert?.failureCount).toBeGreaterThanOrEqual(1);
+
+        // Restoring connectivity clears peerOfflineAlert automatically while the task keeps running.
+        yield* Ref.set(thread.watchdogPayloads, [{ payload: null }]);
+        yield* Ref.set(b.descriptor, box);
+        const alertedSequence = Option.getOrThrow(alertedEvent).sequence;
+        const clearedReady = yield* Effect.forkChild(
+          a.orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: alertedSequence,
+              eventType: "subagent.updated",
+            })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "subagent.updated" &&
+                  event.payload.id === taskId &&
+                  event.payload.remoteChild?.peerOfflineAlert === undefined &&
+                  event.payload.result === null,
+              ),
+              Stream.runHead,
+            ),
+        );
+        yield* Queue.offer(retries.retry, undefined);
+        expect(Option.isSome(yield* Fiber.join(clearedReady))).toBe(true);
+        const recovered = (yield* a.threads.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((s) => s.id === taskId);
+        expect(recovered?.status).toBe("running");
+        expect(recovered?.remoteChild?.peerOfflineAlert).toBeUndefined();
+
+        // Completing the task afterward succeeds with no residual offline alert.
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, taskId)).toMatchObject({ status: "completed" });
+        const afterDone = (yield* a.threads.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((s) => s.id === taskId);
+        expect(afterDone?.remoteChild?.peerOfflineAlert).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "proxies escalated remote pending questions as user answers, enforces authorization boundaries, and degrades on legacy peers",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+        const { request, event, now } = yield* askThere(a, remoteThreadId, "message");
+        const run = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs[0]!;
+
+        // Put the question into awaiting_coordinator triage and seed a pending approval alongside it.
+        const approvalId = RuntimeRequestId.make("request:approval-blocked");
+        yield* a.sink.write({
+          events: [
+            {
+              ...event,
+              id: EventId.make("event:question-awaiting-triage"),
+              payload: { ...request, triageState: "awaiting_coordinator" },
+            },
+            {
+              id: EventId.make("event:approval-req"),
+              type: "runtime-request.updated",
+              threadId: remoteThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                id: approvalId,
+                nodeId: run.rootNodeId!,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "command",
+                status: "pending",
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: ProviderSessionId.make("session:box"),
+                },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            },
+          ],
+        });
+
+        // 1) Refuses answering a thread not delegated by this Coordinator.
+        expect(
+          yield* a.remote
+            .answerPendingQuestion({
+              coordinatorThreadId: parentThreadId,
+              environmentId: box.environmentId,
+              threadId: ThreadId.make("thread:stranger"),
+              requestId: request.id,
+              answers: { node: "24" },
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PeerLinkPendingQuestionError", reason: "unauthorized" });
+
+        // 2) Refuses answering a question still awaiting Coordinator triage.
+        expect(
+          yield* a.remote
+            .answerPendingQuestion({
+              coordinatorThreadId: parentThreadId,
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              requestId: request.id,
+              answers: { node: "24" },
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PeerLinkPendingQuestionError", reason: "not_escalated" });
+
+        // 3) Refuses answering approval requests via the pending-question proxy.
+        expect(
+          yield* a.remote
+            .answerPendingQuestion({
+              coordinatorThreadId: parentThreadId,
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              requestId: approvalId,
+              answers: { node: "24" },
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PeerLinkPendingQuestionError", reason: "not_found" });
+
+        // 4) Escalate to user, wait for Coordinator projection to reflect it, then answer via proxy.
+        yield* a.sink.write({
+          events: [
+            {
+              ...event,
+              id: EventId.make("event:question-escalated"),
+              payload: {
+                ...request,
+                triageState: "escalated_to_user",
+                coordinatorRecommendation: { optionIndex: 0, reason: "LTS release" },
+              },
+            },
+          ],
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event: stored }) =>
+                stored.type === "subagent.updated" &&
+                stored.payload.id === started &&
+                stored.payload.pendingQuestions?.some(
+                  (q) => q.requestId === request.id && q.triageState === "escalated_to_user",
+                ) === true,
+            ),
+            Stream.runHead,
+          );
+
+        const proxied = yield* a.remote.answerPendingQuestion({
+          coordinatorThreadId: parentThreadId,
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          requestId: request.id,
+          answers: { node: "24" },
+        });
+        expect(proxied.sequence).toBeGreaterThan(0);
+
+        // Remote side recorded a human answer (#74 user bubble), NOT an agent/Coordinator answer.
+        const remoteAfter = yield* a.orchestrator.getThreadProjection(remoteThreadId);
+        const resolvedReq = remoteAfter.runtimeRequests.find((r) => r.id === request.id);
+        expect(resolvedReq?.status).toBe("resolved");
+        expect(resolvedReq?.triageState).toBeUndefined();
+        expect(resolvedReq?.answers).toEqual({ node: "24" });
+        const questionItem = remoteAfter.turnItems.find(
+          (item) => item.type === "user_input_request" && item.requestId === request.id,
+        );
+        expect(questionItem?.type === "user_input_request" ? questionItem.answeredBy : "bad").toBe(
+          undefined,
+        );
+        const answerMessage = remoteAfter.messages.find(
+          (msg) =>
+            msg.role === "user" &&
+            msg.text.includes("Which Node version?") &&
+            msg.text.includes("24"),
+        );
+        expect(answerMessage?.createdBy).toBe("user");
+        expect(answerMessage?.creationSource).toBe("server");
+
+        // Coordinator side immediately cleared the answered question from pendingQuestions.
+        const parentAfter = (yield* a.threads.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((s) => s.id === started);
+        expect(parentAfter?.pendingQuestions ?? []).toEqual([]);
+
+        // 5) Re-answering the same request fails cleanly with already_answered.
+        expect(
+          yield* a.remote
+            .answerPendingQuestion({
+              coordinatorThreadId: parentThreadId,
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              requestId: request.id,
+              answers: { node: "24" },
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PeerLinkPendingQuestionError", reason: "already_answered" });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "refuses pending-question proxy on read-only links and degrades on legacy peers lacking t3_pending_request",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const legacyThread = yield* makeBoxThread;
+        const legacyPeer = yield* serveBox(legacyThread, { omitThreadToolkit: true });
+        const legacyOffers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const legacyDb = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const legacyLaptop = yield* makeLaptop(legacyDb, legacyOffers);
+        yield* linkTo(legacyLaptop.links, legacyPeer, "full-access");
+        yield* seedParent(legacyLaptop);
+        const legacyDelegated = yield* delegateToBox(legacyLaptop);
+        const legacyRemoteThreadId = (yield* Ref.get(legacyThread.launched))!;
+        expect(
+          yield* legacyLaptop.remote
+            .answerPendingQuestion({
+              coordinatorThreadId: parentThreadId,
+              environmentId: box.environmentId,
+              threadId: legacyRemoteThreadId,
+              requestId: RuntimeRequestId.make("request:legacy"),
+              answers: { node: "24" },
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PeerLinkPendingQuestionError", reason: "incompatible" });
+        expect(legacyDelegated.taskId).toBeDefined();
+
+        // Read-only link refusal check (shares the same peer server).
+        const roOffers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const roDb = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const roLaptop = yield* makeLaptop(roDb, roOffers);
+        yield* linkTo(roLaptop.links, legacyPeer, "read-only");
+        yield* seedParent(roLaptop);
+        expect(
+          yield* roLaptop.remote
+            .answerPendingQuestion({
+              coordinatorThreadId: parentThreadId,
+              environmentId: box.environmentId,
+              threadId: legacyRemoteThreadId,
+              requestId: RuntimeRequestId.make("request:ro"),
+              answers: { node: "24" },
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PeerLinkPendingQuestionError", reason: "mode_denied" });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
