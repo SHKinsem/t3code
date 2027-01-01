@@ -51,6 +51,27 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   [`PeerThreadRelay`](../../apps/server/src/peer/PeerThreadRelay.ts) proxies the same stream format
   read-only so there is no second transcript schema to maintain.
 
+## Native file transfer
+
+`t3_file_transfer` keeps the caller on its own host and moves bytes over a verified PeerLink route.
+Both the caller and link must have Full access/default, subject to managed policy; a narrowed link
+or `linkOrigin` cannot gain file access through the transfer endpoints. The receiving host accepts
+only absolute paths inside registered workspaces and rejects traversal, network paths and symlinks.
+Files replace atomically after SHA-256 verification. Directory transfers use tar.gz or zip and need
+a new destination directory; existing directories are preserved.
+
+The receiver pulls 4 MiB ranges, resuming interrupted requests from the bytes already written.
+Push reverses the roles without requiring a reverse link: the receiver probes the source's advertised
+T3 Connect or direct addresses before sending the short-lived signed download capability. Neither
+peer credentials nor download capabilities follow redirects. Both hosts must advertise
+`nativeFileTransfer`; older hosts fail with an upgrade message.
+
+Exports expire after 30 minutes and are released when the call finishes. Cancellation removes
+receive staging; a lost reply after a remote commit has an unknown outcome, so check the destination
+before repeating a push. A signed download is usable until released or expired, like an asset URL;
+it does not authenticate a session. It grants only the prepared export. Archive downloads in the
+file tree stream directly to the browser; cross-machine archives spool on the source for Range reads.
+
 ## Hosted web is a client
 
 The hosted web app stores its connection catalog in the browser and connects directly to each

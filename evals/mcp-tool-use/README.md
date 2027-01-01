@@ -360,6 +360,10 @@ Fidelity limits:
 - **Shared framing.** GPT gets the same Claude Code CLAUDE.md header in its context, so on Codex the cases check the worlds and text rather than reproduce Codex's own AGENTS.md loading.
 - **Out of scope.** Prior turns are synthetic, so the seeded resume and hCaptcha histories are not native resume. Native subagents are not covered.
 
+## Native file transfer cases
+
+`cases/file-transfer.ndjson` covers #54: agents use `t3_file_transfer` with the correct source and destination machines, including a zip directory with UTF-8 names. The shell must not substitute SSH or base64 copying. The tools use synthetic results; these cases test tool selection, while server tests exercise streaming and authentication.
+
 ## File links cases
 
 `cases/file-links.ndjson` checks the file references in an agent's final answer. Chat turns every file-shaped Markdown link and inline code span into a pill, resolves it against the thread's cwd, and opens that path. `expect.fileLinks` replays the final answer through the same shared resolver (`file-link-grading.ts`) and fails on any pill that lands on no `world.files` entry, except a bare basename that the client's on-click lookup finds exactly once. `minWorking` sets how many working pills the answer needs, so an answer that cites no files cannot pass. Paths outside the thread cwd, `/home` and `/Users` are ignored.

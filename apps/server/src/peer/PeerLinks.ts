@@ -207,7 +207,7 @@ const failStorage = (cause: unknown) =>
   );
 
 /** Whether credentials sent to `url` cross the network unencrypted. */
-const sendsInClear = (url: string | URL) => {
+export const sendsInClear = (url: string | URL) => {
   const { protocol, hostname } = url instanceof URL ? url : new URL(url);
   return protocol === "http:" && !isLocalLoopbackHost(hostname) && !isTailnetHost(hostname);
 };
@@ -226,7 +226,7 @@ const isLanAddress = (host: string) =>
  * and the tailnet is accepted only to a LAN address. A name is refused: DNS
  * could resolve it to a public address.
  */
-const peerOrigin = (url: string) => {
+export const peerOrigin = (url: string) => {
   const parsed = URL.parse(url);
   if (parsed === null || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
     return Effect.fail(
@@ -253,7 +253,7 @@ const peerOrigin = (url: string) => {
  * offered, so an unreachable encrypted address never sends a pairing code or
  * token in clear.
  */
-const preferEncrypted = (origins: ReadonlyArray<string>) => {
+export const preferEncrypted = (origins: ReadonlyArray<string>) => {
   const encrypted = origins.filter((origin) => !sendsInClear(origin));
   return encrypted.length > 0 ? encrypted : origins;
 };

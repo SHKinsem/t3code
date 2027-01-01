@@ -601,6 +601,8 @@
   ],
   "3a1561ff3a5676df": [["count", "plural", { "few": ["Utworzono ", ["count"], " wątki"], "many": ["Utworzono ", ["count"], " wątków"], "one": ["Utworzono ", ["count"], " wątek"], "other": ["Utworzono ", ["count"], " wątków"] }]],
   "aee22143bb614c5a": [["count", "plural", { "few": ["Zażądano utworzenia wątku ", ["count"], " razy"], "many": ["Zażądano utworzenia wątku ", ["count"], " razy"], "one": ["Zażądano utworzenia wątku ", ["count"], " raz"], "other": ["Zażądano utworzenia wątku ", ["count"], " razy"] }]],
+  "891b2cb65fb4c955": "Przesłano pliki",
+  "045c2dd521e4fb54": "Podjęto próbę przesłania plików",
   "d0318fa3dbd215cf": [
     [
       "attachments",

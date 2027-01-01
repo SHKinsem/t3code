@@ -1,5 +1,6 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { TransferArchive } from "@t3tools/contracts/fileTransfer";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react";
 
@@ -18,12 +19,16 @@ export function useFileUrl(environmentId: EnvironmentId | null) {
     refresh: true,
   });
   if (!canReadFiles || environmentId === null) return null;
-  return async (cwd: string, path: string) => {
+  return async (cwd: string, path: string, archive?: TransferArchive) => {
     const httpBaseUrl = readPreparedConnection(environmentId)?.httpBaseUrl;
     if (!httpBaseUrl) throw new Error(gt`Reconnect to the environment and try again.`);
     const result = await createUrl({
       environmentId,
-      input: { resource: { _tag: "draft-workspace-file", cwd, path, disposition: "attachment" } },
+      input: {
+        resource: archive
+          ? { _tag: "workspace-directory", cwd, path, archive }
+          : { _tag: "draft-workspace-file", cwd, path, disposition: "attachment" },
+      },
     });
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     const url = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);

@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -39,6 +40,8 @@ export const isWithinRoot = (path: Path.Path, candidate: string, root: string) =
 export class KnownWorkspaces extends Context.Service<
   KnownWorkspaces,
   {
+    /** Returns the canonical registered workspace root containing `realPath`, if any. */
+    readonly findRoot: (realPath: string) => Effect.Effect<Option.Option<string>>;
     /** Takes a symlink-resolved path. */
     readonly contains: (realPath: string) => Effect.Effect<boolean>;
     /** Fails unless `cwd` exists and resolves inside a known workspace. */
@@ -68,9 +71,10 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const contains: KnownWorkspaces["Service"]["contains"] = Effect.fn("KnownWorkspaces.contains")(
+  const findRoot: KnownWorkspaces["Service"]["findRoot"] = Effect.fn("KnownWorkspaces.findRoot")(
     function* (realPath) {
-      const within = (root: string | null) => root !== null && isWithinRoot(path, realPath, root);
+      const within = (root: string | null): root is string =>
+        root !== null && isWithinRoot(path, realPath, root);
       const worktreeSettings = yield* settings.getSettings.pipe(
         Effect.orElseSucceed(() => ({ worktreesDirectory: "", previousWorktreesDirectories: [] })),
       );
@@ -84,16 +88,19 @@ export const make = Effect.gen(function* () {
       const managed = (yield* Effect.forEach(managedDirectories, (root) =>
         resolveRoot(root),
       )).filter((root) => root !== null);
-      if (managed.some(within)) return true;
+      const managedMatch = managed.find(within);
+      if (managedMatch !== undefined) return Option.some(managedMatch);
 
       const projects = yield* projectStore.listShells().pipe(Effect.orElseSucceed(() => []));
       for (const project of projects) {
-        if (within(yield* resolveRoot(project.workspaceRoot))) return true;
+        const root = yield* resolveRoot(project.workspaceRoot);
+        if (within(root)) return Option.some(root);
       }
       // After every project folder: most tracked folders sit inside one and need no lookup.
       for (const project of projects) {
         for (const folder of project.trackedFolders ?? []) {
-          if (within(yield* resolveRoot(folder.path))) return true;
+          const root = yield* resolveRoot(folder.path);
+          if (within(root)) return Option.some(root);
         }
       }
 
@@ -120,14 +127,20 @@ export const make = Effect.gen(function* () {
         // Relative paths use server cwd; managed paths still need resolution to reject symlinks elsewhere.
         if (!path.isAbsolute(worktreePath)) continue;
         const real = yield* resolveRoot(worktreePath, false);
-        if (real === null || !within(real)) continue;
+        if (!within(real)) continue;
         const lexical = path.resolve(worktreePath);
         if (managedDirectories.some((directory) => isWithinRoot(path, lexical, directory))) {
-          return true;
+          return Option.some(real);
         }
-        if (yield* isProjectWorktree(projectId, real)) return true;
+        if (yield* isProjectWorktree(projectId, real)) return Option.some(real);
       }
-      return false;
+      return Option.none();
+    },
+  );
+
+  const contains: KnownWorkspaces["Service"]["contains"] = Effect.fn("KnownWorkspaces.contains")(
+    function* (realPath) {
+      return Option.isSome(yield* findRoot(realPath));
     },
   );
 
@@ -141,7 +154,7 @@ export const make = Effect.gen(function* () {
     if (!(yield* contains(realCwd))) return yield* new UnknownWorkspaceError({ cwd });
   });
 
-  return KnownWorkspaces.of({ contains, assertContains });
+  return KnownWorkspaces.of({ findRoot, contains, assertContains });
 });
 
 export const layer = Layer.effect(KnownWorkspaces, make);

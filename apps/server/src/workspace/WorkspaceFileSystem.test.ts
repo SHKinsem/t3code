@@ -7,6 +7,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -29,6 +30,10 @@ const UNKNOWN_WORKSPACE_PREFIX = "t3code-unknown-workspace-";
 const layerKnownWorkspacesTest = Layer.succeed(
   KnownWorkspaces.KnownWorkspaces,
   KnownWorkspaces.KnownWorkspaces.of({
+    findRoot: (realPath) =>
+      Effect.succeed(
+        realPath.includes(UNKNOWN_WORKSPACE_PREFIX) ? Option.none() : Option.some(realPath),
+      ),
     contains: (realPath) => Effect.succeed(!realPath.includes(UNKNOWN_WORKSPACE_PREFIX)),
     assertContains: (cwd) =>
       cwd.includes(UNKNOWN_WORKSPACE_PREFIX)

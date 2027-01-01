@@ -3354,6 +3354,8 @@
   ],
   "3a1561ff3a5676df": [["count", "plural", { "one": [["count"], " fil créé"], "other": [["count"], " fils créés"] }]],
   "aee22143bb614c5a": [["count", "plural", { "one": ["Création de fil demandée ", ["count"], " fois"], "other": ["Création de fil demandée ", ["count"], " fois"] }]],
+  "891b2cb65fb4c955": "Fichiers transférés",
+  "045c2dd521e4fb54": "Tentative de transfert de fichiers",
   "d0318fa3dbd215cf": [
     [
       "attachments",

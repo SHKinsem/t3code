@@ -196,6 +196,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   ignoredFileSearch: Schema.optionalKey(Schema.Boolean),
   /** projects.readFile and projects.writeFile honor `encoding`. Older servers ignore it. */
   base64FileTransfer: Schema.optionalKey(Schema.Boolean),
+  /** Range streaming, integrity checks and peer-link file transfer endpoints. */
+  nativeFileTransfer: Schema.optionalKey(Schema.Boolean),
   /** Opens Windows drive paths (`C:/x`): on Windows, and on Linux under WSL. Older servers omit it. */
   windowsDrivePaths: Schema.optionalKey(Schema.Boolean),
   environmentIcon: Schema.optionalKey(Schema.Boolean),

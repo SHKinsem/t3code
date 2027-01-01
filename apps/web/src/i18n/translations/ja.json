@@ -407,6 +407,8 @@
   "fdc9ee42e9488353": [["messages", "plural", { "other": [["threads", "plural", { "other": [["threads"], " 件のスレッド"] }], "に ", ["messages"], " 件のメッセージを送信しようとしました"] }]],
   "3a1561ff3a5676df": [["count", "plural", { "other": [["count"], " 件のスレッドを作成しました"] }]],
   "aee22143bb614c5a": [["count", "plural", { "other": ["スレッドの作成を ", ["count"], " 回リクエストしました"] }]],
+  "891b2cb65fb4c955": "ファイルを転送しました",
+  "045c2dd521e4fb54": "ファイル転送を試みました",
   "d0318fa3dbd215cf": [["attachments", "plural", { "other": [["threads", "plural", { "other": [["threads"], " 件のスレッド"] }], "に ", ["attachments"], " 件の添付ファイルを送信しました"] }]],
   "94f2458977183992": [["attachments", "plural", { "other": [["threads", "plural", { "other": [["threads"], " 件のスレッド"] }], "に ", ["attachments"], " 件の添付ファイルを送信しようとしました"] }]],
   "c45417b5b91e847d": [["count", "plural", { "other": [["threads", "plural", { "other": [["threads"], " 件のスレッド"] }], "に添付ファイルを ", ["count"], " 回送信しました"] }]],

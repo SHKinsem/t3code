@@ -65,6 +65,7 @@ export type T3McpToolSummaryAction =
   | "mcp-server-remove"
   | "attachment-prepare"
   | "attachment-discard"
+  | "file-transfer"
   | "attachment-send"
   | "link-pr"
   | "unlink-pr"
@@ -488,6 +489,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_project_library_register: tool(
     ["Register", "Registering", "Registered", "a library artifact"],
     "project-update",
+  ),
+  t3_file_transfer: tool(
+    ["Transfer", "Transferring", "Transferred", "files between environments"],
+    "file-transfer",
   ),
   t3_attachment_prepare_upload: tool(
     ["Prepare", "Preparing", "Prepared", "an attachment upload"],

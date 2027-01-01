@@ -29,6 +29,8 @@ import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
 import { useWorkspaceMutationRefresh } from "~/hooks/useWorkspaceMutationRefresh";
+import { useAtomValue } from "@effect/atom-react";
+import { environmentPresentations } from "~/state/presentation";
 import { useFileContextMenu, type FileContextMenuAction } from "~/fileContextMenu";
 import { readLocalApi } from "~/localApi";
 import { T3_PIERRE_ICONS } from "~/pierre-icons";
@@ -205,6 +207,12 @@ export default function FileBrowserPanel({
   const view = useOwnerWindow();
   const fileContextMenu = useFileContextMenu(environmentId);
   const downloadFile = useFileDownload(environmentId);
+  const supportsArchives = useAtomValue(
+    environmentPresentations.serverConfigsAtom,
+    (configs) =>
+      environmentId !== null &&
+      configs.get(environmentId)?.environment.capabilities.nativeFileTransfer === true,
+  );
   const copyFile = useFileCopy(environmentId);
   const {
     entries: directoryEntries,
@@ -292,6 +300,12 @@ export default function FileBrowserPanel({
                   },
                 ]
               : []),
+            ...(downloadFile && supportsArchives && item.kind === "directory"
+              ? (["tar.gz", "zip"] as const).map((archive) => ({
+                  id: `download-${archive}`,
+                  label: gt`Download ${{ label: `.${archive}` }}`,
+                }))
+              : []),
             ...(copyFile && item.kind !== "directory"
               ? [{ id: "copy-file", label: gt`Copy file` }]
               : []),
@@ -320,6 +334,10 @@ export default function FileBrowserPanel({
         }
         if (clicked === "download") {
           downloadFile?.(cwd, downloadPaths.map(projectPanelPath));
+          return;
+        }
+        if (clicked === "download-tar.gz" || clicked === "download-zip") {
+          downloadFile?.(cwd, relativePath, clicked === "download-zip" ? "zip" : "tar.gz");
           return;
         }
         if (clicked === "copy-file") {

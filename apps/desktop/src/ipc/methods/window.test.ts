@@ -34,6 +34,7 @@ import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
+  downloadMedia,
   getLocalEnvironmentBootstraps,
   installRelayTelemetryEnabled,
   pickFolder,
@@ -425,6 +426,52 @@ describe("readMedia", () => {
       assert.isTrue(cancelled);
       // The stream pulls once to fill its queue before anyone reads.
       assert.isAtMost(pulls, 1);
+    }),
+  );
+});
+
+describe("downloadMedia", () => {
+  it.effect("streams only same-origin or signed asset http(s) URLs from the main window", () =>
+    Effect.gen(function* () {
+      const downloadURL = vi.fn();
+      const main = {
+        webContents: {
+          id: 1,
+          getURL: () => "https://app.t3.test/threads/1",
+          downloadURL,
+        },
+      } as unknown as Electron.BrowserWindow;
+      const invoke = (url: string, senderId = 1) =>
+        downloadMedia
+          .handler(url, { sender: { id: senderId } })
+          .pipe(
+            Effect.provide(
+              Layer.mock(ElectronWindow.ElectronWindow)({ main: Effect.succeedSome(main) }),
+            ),
+          );
+
+      assert.strictEqual(
+        yield* invoke("https://host.example/api/assets/eyJ2IjoxfQ.sig123/file.zip", 2),
+        false,
+      );
+      assert.strictEqual(yield* invoke("file:///etc/passwd"), false);
+      assert.strictEqual(
+        yield* invoke("https://user:pass@host.example/api/assets/eyJ2IjoxfQ.sig123/file.zip"),
+        false,
+      );
+      assert.strictEqual(yield* invoke("https://evil.example/malware.exe"), false);
+      assert.strictEqual(yield* invoke("https://evil.example/api/assets/unsigned/file.zip"), false);
+      assert.strictEqual(downloadURL.mock.calls.length, 0);
+
+      const sameOrigin = "https://app.t3.test/downloads/report.pdf";
+      assert.strictEqual(yield* invoke(sameOrigin), true);
+      const signedAsset =
+        "https://remote.example:3773/api/assets/eyJ2ZXJzaW9uIjoxfQ.AbCdEf_123/%E4%B8%AD%E6%96%87.tar.gz?file-revision=1";
+      assert.strictEqual(yield* invoke(signedAsset), true);
+      assert.deepEqual(
+        downloadURL.mock.calls.map(([calledUrl]) => calledUrl),
+        [sameOrigin, signedAsset],
+      );
     }),
   );
 });

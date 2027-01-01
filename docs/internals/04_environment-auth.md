@@ -73,7 +73,7 @@ model.
   registration so unauthenticated callers cannot grow server state. Users grant read-only access or
   a runtime-mode ceiling rather than raw scopes. Every non-`/mcp` HTTP and WebSocket route rejects
   `mcp-client` sessions (except the read-only thread relay and client-pairing routes restricted to
-  [peer links](./05_remote.md#peer-links)). Every MCP tool must statically declare its access level in
+  [peer links](./05_remote.md#peer-links), plus native file-transfer endpoints restricted to full-access peer links). Every MCP tool must statically declare its access level in
   [`McpToolAccess.ts`](../../apps/server/src/mcp/McpToolAccess.ts), and thread-only tools must still
   refuse outside callers in handlers—hiding from tool listings is only discovery. A workflow run
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
@@ -185,3 +185,9 @@ also serves the files that page loads (styles, scripts, images, media, fonts and
 the page's own folder and the folders below it. It serves no hidden file, and no file that a link
 in that folder points to outside it. Because `filesystem:read` is checked only at mint time, an
 issued URL remains valid until it expires even if the session or grant is revoked.
+
+Signed directory download URLs minted with `filesystem:read` cover one directory tree, pinned by
+its directory identity, until expiry. Packing refuses symlinks, traversal, protected server files
+and unsupported archive entries. File contents may change within that tree after minting; a URL
+never authorizes writes or sibling directories. Native transfer export URLs instead cover one
+prepared file or archive and expire or are released with their transfer.

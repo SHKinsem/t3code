@@ -85,6 +85,7 @@ import {
   browserApiCorsExposedHeaders,
   DESKTOP_RENDERER_ORIGINS,
   MCP_HTTP_PATH,
+  PEER_FILE_TRANSFER_HTTP_PREFIX,
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
@@ -667,7 +668,13 @@ export const layerBrowserApiCors = Layer.unwrap(
         const withDevCors = devCors ? devCors(httpEffect) : undefined;
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
           const path = request.url.split("?", 1)[0];
-          if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
+          if (
+            path === MCP_HTTP_PATH ||
+            path?.startsWith(`${MCP_HTTP_PATH}/up/`) ||
+            path?.startsWith(`${PEER_FILE_TRANSFER_HTTP_PREFIX}/`)
+          ) {
+            return httpEffect;
+          }
           if (!withDevCors) return withWildcardCors;
           if (request.headers.origin !== undefined) return withDevCors;
           if (request.method === "OPTIONS") {
@@ -895,6 +902,19 @@ export const layerAssetRoute = HttpRouter.add(
         request.method === "HEAD" ? "HEAD" : "GET",
         asset.mimeType,
       );
+    }
+    if (asset.kind === "archive") {
+      const headers = {
+        ...assetResponseHeaders(asset.fileName, {
+          download: true,
+          fileName: asset.fileName,
+          mimeType: asset.mimeType,
+        }),
+        "Cache-Control": "private, no-store",
+      };
+      return request.method === "HEAD"
+        ? HttpServerResponse.empty({ status: 200, headers })
+        : HttpServerResponse.stream(asset.stream, { headers });
     }
     if (asset.kind === "source-control-media") {
       return yield* sourceControlMediaResponse(asset, request.headers).pipe(

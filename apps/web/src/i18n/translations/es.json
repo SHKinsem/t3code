@@ -416,6 +416,8 @@
   ],
   "3a1561ff3a5676df": [["count", "plural", { "one": ["Se creó ", ["count"], " hilo"], "other": ["Se crearon ", ["count"], " hilos"] }]],
   "aee22143bb614c5a": [["count", "plural", { "one": ["Solicitó crear hilos ", ["count"], " vez"], "other": ["Solicitó crear hilos ", ["count"], " veces"] }]],
+  "891b2cb65fb4c955": "Archivos transferidos",
+  "045c2dd521e4fb54": "Se intentó transferir archivos",
   "d0318fa3dbd215cf": [
     [
       "attachments",

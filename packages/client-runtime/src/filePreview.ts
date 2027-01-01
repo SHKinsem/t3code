@@ -1,3 +1,4 @@
+import type { AssetResource } from "@t3tools/contracts/assets";
 import * as Effect from "effect/Effect";
 import { msg } from "gt-i18n";
 import { translatableError } from "./errors/translatable.ts";
@@ -158,4 +159,32 @@ export async function readFilePreviewResponse(
     offset += chunk.length;
   }
   return decodeFilePreviewText(bytes);
+}
+
+/** Native cross-origin downloads need the host's attachment disposition. */
+export function downloadAssetResource(resource: AssetResource): AssetResource {
+  switch (resource._tag) {
+    case "workspace-file":
+      return { ...resource, _tag: "media-file", disposition: "attachment" };
+    case "media-file":
+    case "draft-workspace-file":
+    case "attachment":
+      return { ...resource, disposition: "attachment" };
+    default:
+      return resource;
+  }
+}
+
+/** Whether `downloadAssetResource` produces a host URL served with `Content-Disposition: attachment`. */
+export function isStreamDownloadAssetResource(resource: AssetResource): boolean {
+  switch (resource._tag) {
+    case "workspace-file":
+    case "media-file":
+    case "draft-workspace-file":
+    case "workspace-directory":
+    case "attachment":
+      return true;
+    default:
+      return false;
+  }
 }

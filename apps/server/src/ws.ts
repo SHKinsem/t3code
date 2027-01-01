@@ -5169,7 +5169,10 @@ const layerWsRpc = (
               ) {
                 return yield* issueAssetUrl({ resource: input.resource });
               }
-              if (input.resource._tag === "draft-workspace-file") {
+              if (
+                input.resource._tag === "draft-workspace-file" ||
+                input.resource._tag === "workspace-directory"
+              ) {
                 return yield* issueAssetUrl({
                   resource: input.resource,
                   workspaceRoot: input.resource.cwd,

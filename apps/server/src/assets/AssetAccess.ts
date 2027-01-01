@@ -16,6 +16,10 @@ import {
   SOURCE_CONTROL_MEDIA_ASSET,
   NativeAppIconReference,
 } from "@t3tools/contracts/assets";
+import { TransferArchive } from "@t3tools/contracts/fileTransfer";
+import * as FileTransfer from "./transfer/FileTransfer.ts";
+import * as TransferArchiveService from "./transfer/TransferArchive.ts";
+import { type FileTransferError, makeResolver } from "./transfer/TransferPath.ts";
 import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentThemeId } from "@t3tools/contracts/server";
 import {
@@ -131,6 +135,16 @@ const isPreviewDependencyPath = (filePath: string, path: Path.Path) =>
 const AssetClaimsSchema = Schema.Union([
   Schema.Struct({
     version: Schema.Literal(1),
+    kind: Schema.Literal("workspace-directory"),
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    archive: TransferArchive,
+    device: Schema.String,
+    inode: Schema.String,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
     kind: Schema.Literal("workspace-file"),
     workspaceRoot: Schema.String,
     baseRelativePath: Schema.String,
@@ -215,6 +229,12 @@ const decodeAssetClaims = Schema.decodeUnknownOption(AssetClaimsJson);
 const encodeAssetClaims = Schema.encodeSync(AssetClaimsJson);
 
 export type ResolvedAsset =
+  | {
+      readonly kind: "archive";
+      readonly stream: Stream.Stream<Uint8Array, FileTransferError>;
+      readonly fileName: string;
+      readonly mimeType: string;
+    }
   | {
       readonly kind: "file";
       readonly path: string;
@@ -698,6 +718,91 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       fileRevision = finalized.fileRevision;
       break;
     }
+    case "workspace-directory": {
+      const resource = input.resource;
+      const hostPath =
+        resource.path.startsWith("~/") || resource.path.startsWith("~\\")
+          ? expandHomePath(resource.path, yield* HostProcess.HomeDirectory)
+          : yield* toHostDrivePath(resource.path);
+      if (isNetworkPath(resource.cwd) || isNetworkPath(resource.path) || isNetworkPath(hostPath)) {
+        return yield* new AssetWorkspacePathValidationError({
+          resource,
+          cause: "Network paths cannot be archived.",
+        });
+      }
+      const root = yield* workspacePaths
+        .normalizeWorkspaceRoot(resource.cwd)
+        .pipe(
+          Effect.mapError((cause) => new AssetWorkspaceRootNormalizationError({ resource, cause })),
+        );
+      const canonicalRoot = yield* canonicalPath(root).pipe(
+        Effect.mapError((cause) => new AssetWorkspaceResolutionError({ resource, cause })),
+      );
+      const toRelative = (candidateRoot: string, absolutePath: string) =>
+        path.relative(candidateRoot, absolutePath).split(path.sep).join("/");
+      let relativePath: string;
+      if (path.isAbsolute(hostPath)) {
+        const resolvedPath = path.resolve(hostPath);
+        const fromRoot = toRelative(root, resolvedPath);
+        relativePath =
+          fromRoot.length > 0 && !fromRoot.startsWith("..") && !path.isAbsolute(fromRoot)
+            ? fromRoot
+            : toRelative(canonicalRoot, resolvedPath);
+      } else {
+        relativePath = hostPath.split(path.sep).join("/");
+      }
+      relativePath = relativePath.replace(/\/+$/, "");
+      const resolve = yield* makeResolver;
+      const { target } = yield* resolve(
+        { access: "full-access", root: canonicalRoot, relativePath },
+        "directory",
+      ).pipe(
+        Effect.mapError((cause) => new AssetWorkspacePathValidationError({ resource, cause })),
+      );
+      const isForbidden = yield* makeIsServerInternalPath;
+      if (yield* isForbidden(target)) {
+        return yield* new AssetWorkspacePathValidationError({
+          resource,
+          cause: "Server internal files cannot be downloaded.",
+        });
+      }
+      // Preflight tree metadata before minting so symlink/.git/limit failures error cleanly before HTTP 200.
+      const archives = yield* TransferArchiveService.make;
+      yield* archives
+        .inspect(target, isForbidden)
+        .pipe(
+          Effect.mapError((cause) =>
+            cause.reason === "path"
+              ? new AssetWorkspacePathValidationError({ resource, cause })
+              : new AssetWorkspaceAssetInspectionError({ resource, cause }),
+          ),
+        );
+      const info = yield* fileSystem
+        .lstat(target)
+        .pipe(
+          Effect.mapError((cause) => new AssetWorkspaceAssetInspectionError({ resource, cause })),
+        );
+      const inode = Option.filter(info.ino, (value) => value !== 0n);
+      if (Option.isNone(inode)) {
+        return yield* new AssetWorkspaceAssetInspectionError({
+          resource,
+          cause: "Directory has no usable inode identity.",
+        });
+      }
+      claims = {
+        version: 1,
+        kind: "workspace-directory",
+        workspaceRoot: canonicalRoot,
+        relativePath,
+        archive: resource.archive,
+        device: info.dev.toString(),
+        inode: inode.value.toString(),
+        expiresAt,
+      };
+      fileName = `${path.basename(target)}.${resource.archive}`;
+      sourcePath = target;
+      break;
+    }
     case "draft-workspace-file": {
       const draftWorkspaceRoot = input.workspaceRoot ?? input.resource.cwd;
       const hostPath =
@@ -763,7 +868,9 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           Effect.orElseSucceed(() => null),
         );
       }
-      const download = isGenericFile && !isVideo && inlinePreviewMimeType === undefined;
+      const download =
+        input.resource.disposition === "attachment" ||
+        (isGenericFile && !isVideo && inlinePreviewMimeType === undefined);
       // A client-named type is kept only where it cannot make the bytes render as a document.
       const mimeType =
         inlinePreviewMimeType ??
@@ -1131,6 +1238,49 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const decodedPath = decodeRelativePath(relativePath);
   if (decodedPath === null) return null;
   const path = yield* Path.Path;
+  if (claims.kind === "workspace-directory") {
+    const isForbidden = yield* makeIsServerInternalPath;
+    const location = {
+      isForbidden,
+      access: "full-access" as const,
+      root: claims.workspaceRoot,
+      relativePath: claims.relativePath,
+      archive: claims.archive,
+    };
+    const resolve = yield* makeResolver;
+    const resolved = yield* resolve(location, "directory").pipe(Effect.option);
+    if (Option.isNone(resolved)) return null;
+    const info = yield* (yield* FileSystem.FileSystem)
+      .lstat(resolved.value.target)
+      .pipe(Effect.option);
+    const fileName = `${path.basename(resolved.value.target)}.${claims.archive}`;
+    const inode = Option.flatMap(info, (stat) => Option.filter(stat.ino, (value) => value !== 0n));
+    if (
+      Option.isNone(info) ||
+      Option.isNone(inode) ||
+      info.value.dev.toString() !== claims.device ||
+      inode.value.toString() !== claims.inode ||
+      decodedPath !== fileName
+    ) {
+      return null;
+    }
+    const transfer = yield* FileTransfer.FileTransfer;
+    // Re-check tree metadata before sending HTTP 200 in case the directory changed after minting.
+    const validTree = yield* transfer.inspect(location).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!validTree) return null;
+    const stream = yield* transfer.pack(location).pipe(Effect.option);
+    return Option.isNone(stream)
+      ? null
+      : ({
+          kind: "archive",
+          stream: stream.value,
+          fileName,
+          mimeType: claims.archive === "zip" ? "application/zip" : "application/gzip",
+        } satisfies ResolvedAsset);
+  }
   if (claims.kind === "media-file-exact") {
     if (decodedPath !== path.basename(claims.filePath)) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(

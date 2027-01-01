@@ -1,4 +1,4 @@
-import type { AuthSessionState } from "@t3tools/contracts/auth";
+import { AuthFilesystemReadScope, type AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { createElement, isValidElement, type ReactNode } from "react";
@@ -145,8 +145,70 @@ it("saves the original image and copies the decoded preview", async () => {
   await save();
   await copyImage();
 
-  expect(state.download).toHaveBeenCalledWith("https://host.test/scan.tiff", "scan.tiff");
+  expect(state.download).toHaveBeenCalledWith(
+    "https://host.test/scan.tiff",
+    "scan.tiff",
+    undefined,
+  );
   expect(state.png).toHaveBeenCalledWith("blob:decoded-preview");
+});
+
+it("streams host and attachment downloads with attachment disposition", async () => {
+  state.sessions.set(environmentId, {
+    authenticated: true,
+    scopes: [AuthFilesystemReadScope],
+  });
+  const attachmentSource: MediaActionSource = {
+    kind: "video",
+    name: "clip.mp4",
+    src: null,
+    asset: {
+      environmentId,
+      resource: {
+        _tag: "attachment",
+        attachmentId: "att-1.mp4",
+        fileName: "clip.mp4",
+        mimeType: "video/mp4",
+        disposition: "inline",
+      },
+    },
+  };
+  await useMediaActions(attachmentSource).save();
+  expect(state.mint).toHaveBeenCalledWith({
+    environmentId,
+    input: {
+      resource: {
+        _tag: "attachment",
+        attachmentId: "att-1.mp4",
+        fileName: "clip.mp4",
+        mimeType: "video/mp4",
+        disposition: "attachment",
+      },
+    },
+  });
+  expect(state.download).toHaveBeenCalledWith(
+    "https://host.test/api/assets/image.png",
+    "clip.mp4",
+    { stream: true },
+  );
+
+  await useMediaActions(hostSource("workspace-file")).save();
+  expect(state.mint).toHaveBeenLastCalledWith({
+    environmentId,
+    input: {
+      resource: {
+        _tag: "media-file",
+        threadId,
+        path: "/repo/image.png",
+        disposition: "attachment",
+      },
+    },
+  });
+  expect(state.download).toHaveBeenLastCalledWith(
+    "https://host.test/api/assets/image.png",
+    "image.png",
+    { stream: true },
+  );
 });
 
 it("copies through the desktop main process, which works while the window is unfocused", async () => {

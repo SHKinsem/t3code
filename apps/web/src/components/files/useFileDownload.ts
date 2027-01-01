@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import type { TransferArchive } from "@t3tools/contracts/fileTransfer";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 
@@ -13,7 +14,11 @@ export function useFileDownload(environmentId: EnvironmentId | null) {
   const gt = useGT();
   const fileUrl = useFileUrl(environmentId);
   if (fileUrl === null) return null;
-  return (cwd: string, filePath: string | Promise<string> | readonly string[]) => {
+  return (
+    cwd: string,
+    filePath: string | Promise<string> | readonly string[],
+    archive?: TransferArchive,
+  ) => {
     const files = [filePath].flat();
     const count = files.length;
     const failed: string[] = [];
@@ -37,9 +42,10 @@ export function useFileDownload(environmentId: EnvironmentId | null) {
         // Browsers drop downloads that start back to back.
         if (index > 0) await new Promise((resolve) => setTimeout(resolve, 100));
         const path = await file;
-        const name = path.split(/[\\/]/).at(-1) || path;
+        const baseName = path.split(/[\\/]/).at(-1) || path;
+        const name = archive ? `${baseName}.${archive}` : baseName;
         try {
-          await downloadMedia(await fileUrl(cwd, path), name);
+          await downloadMedia(await fileUrl(cwd, path, archive), name, { stream: true });
         } catch (cause) {
           if (failed.length === 0) error = cause;
           failed.push(name);

@@ -95,7 +95,26 @@ export async function readMediaBlob(src: string): Promise<Blob> {
   return blob;
 }
 
-export async function downloadMedia(src: string, name: string): Promise<void> {
+export async function downloadMedia(
+  src: string,
+  name: string,
+  options?: { readonly stream?: boolean },
+): Promise<void> {
+  if (options?.stream) {
+    const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;
+    if (desktop) {
+      if (desktop.downloadMedia && (await desktop.downloadMedia(src))) {
+        return;
+      }
+    } else {
+      const anchor = document.createElement("a");
+      anchor.href = src;
+      anchor.download = name;
+      anchor.rel = "noreferrer";
+      anchor.click();
+      return;
+    }
+  }
   const url = URL.createObjectURL(await readMediaBlob(src));
   try {
     const anchor = document.createElement("a");

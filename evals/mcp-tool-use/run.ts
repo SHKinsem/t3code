@@ -160,6 +160,8 @@ import {
   type PullRequestMachine,
 } from "./pull-request-machine.ts";
 /** Agent models by id, with the display name a harness gives them. */
+import { FileTransferToolkit } from "../../apps/server/src/mcp/toolkits/fileTransfer/tools.ts";
+
 const MODELS = {
   "claude-sonnet-5-5": "Sonnet 5.5",
   "claude-opus-5-6": "Opus 5.6",
@@ -607,6 +609,7 @@ export const normalizeToolInput = (name: string, input: unknown) => {
 const t3SourceTools: ReadonlyArray<Tool.Any> = [
   OrchestratorToolkit,
   ThreadToolkit,
+  FileTransferToolkit,
   AttachmentToolkit,
   ProjectToolkit,
   EnvironmentToolkit,
