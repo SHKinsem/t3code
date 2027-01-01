@@ -100,13 +100,20 @@ export async function downloadMedia(
   name: string,
   options?: { readonly stream?: boolean },
 ): Promise<void> {
-  if (options?.stream && !window.desktopBridge) {
-    const anchor = document.createElement("a");
-    anchor.href = src;
-    anchor.download = name;
-    anchor.rel = "noreferrer";
-    anchor.click();
-    return;
+  if (options?.stream) {
+    const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;
+    if (desktop) {
+      if (desktop.downloadMedia && (await desktop.downloadMedia(src))) {
+        return;
+      }
+    } else {
+      const anchor = document.createElement("a");
+      anchor.href = src;
+      anchor.download = name;
+      anchor.rel = "noreferrer";
+      anchor.click();
+      return;
+    }
   }
   const url = URL.createObjectURL(await readMediaBlob(src));
   try {

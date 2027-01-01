@@ -1266,6 +1266,8 @@ export interface DesktopBridge {
   openExternal: (url: string) => Promise<boolean>;
   /** Reads http(s) media in the main process, outside renderer CORS and CSP; null on network failure. */
   readMedia: (url: string) => Promise<DesktopMediaRead | null>;
+  /** Streams a same-origin or signed asset download in Electron's download manager; false if refused. */
+  downloadMedia?: (url: string) => Promise<boolean>;
   /** Writes a PNG from the main process; the renderer's clipboard rejects writes while the window is unfocused. */
   writeClipboardPng: (png: Uint8Array) => Promise<void>;
   /** Puts a file itself on the OS clipboard; absent in desktop versions without it. */

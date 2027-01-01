@@ -62,3 +62,60 @@ it("hands signed host downloads to the browser without fetching or buffering the
     vi.unstubAllGlobals();
   }
 });
+
+it("streams signed host downloads through the desktop bridge without buffering in JS memory", async () => {
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("file bytes must stay out of JavaScript"));
+  const desktopDownload = vi.fn().mockResolvedValue(true);
+  const readMedia = vi.fn();
+  vi.stubGlobal("window", { desktopBridge: { downloadMedia: desktopDownload, readMedia } });
+  try {
+    await downloadMedia(
+      "https://host.example/api/assets/eyJ2IjoxfQ.sig/archive.zip",
+      "archive.zip",
+      {
+        stream: true,
+      },
+    );
+    expect(desktopDownload).toHaveBeenCalledWith(
+      "https://host.example/api/assets/eyJ2IjoxfQ.sig/archive.zip",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(readMedia).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("falls back to Blob download with a 30s revoke delay when desktop streaming refuses the URL", async () => {
+  vi.useFakeTimers();
+  const desktopDownload = vi.fn().mockResolvedValue(false);
+  const anchor = { href: "", download: "", click: vi.fn() };
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(
+      new Response(new Uint8Array(PNG_BYTES), { headers: { "content-type": "image/png" } }),
+    );
+  using createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fallback");
+  using revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  vi.stubGlobal("window", { desktopBridge: { downloadMedia: desktopDownload } });
+  vi.stubGlobal("document", { createElement: () => anchor });
+  try {
+    await downloadMedia("https://cdn.example/photo.png", "photo.png", { stream: true });
+    expect(desktopDownload).toHaveBeenCalledWith("https://cdn.example/photo.png");
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(createUrl).toHaveBeenCalledOnce();
+    expect(anchor.href).toBe("blob:fallback");
+    expect(anchor.download).toBe("photo.png");
+    expect(anchor.click).toHaveBeenCalledOnce();
+    expect(revokeUrl).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(29_999);
+    expect(revokeUrl).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(revokeUrl).toHaveBeenCalledWith("blob:fallback");
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

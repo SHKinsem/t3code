@@ -1,5 +1,7 @@
+import * as FileTransfer from "./transfer/FileTransfer.ts";
 import * as TransferArchive from "./transfer/TransferArchive.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import {
@@ -25,6 +27,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -224,6 +227,7 @@ const layerTest = Layer.mergeAll(
   AssetSigner.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
   ),
+  FileTransfer.layer,
   WorkspacePreviewRevisions.layer,
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
@@ -2026,8 +2030,13 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
             }).pipe(Effect.provide(shared));
             const url = `http://localhost${issued.relativeUrl}`;
             lastUrl = url;
+            const head = yield* Effect.promise(() => handler(new Request(url, { method: "HEAD" })));
+            expect(head.status).toBe(200);
+            expect(head.headers.get("cache-control")).toBe("private, no-store");
+            expect(head.headers.get("content-disposition")).toContain("filename*=UTF-8''");
             const response = yield* Effect.promise(() => handler(new Request(url)));
             expect(response.status).toBe(200);
+            expect(response.headers.get("cache-control")).toBe("private, no-store");
             expect(response.headers.get("content-disposition")).toContain("filename*=UTF-8''");
             expect(response.headers.get("content-length")).toBeNull();
             expect(response.headers.get("content-type")).toContain(
@@ -2056,6 +2065,145 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
               },
             }).pipe(Effect.flip, Effect.provide(shared)),
           ).toMatchObject({ _tag: "AssetWorkspacePathValidationError" });
+          // Preflight rejects .git inside the directory at mint time instead of breaking mid-stream after HTTP 200.
+          const withGit = path.join(root, "repo-dir");
+          yield* fs.makeDirectory(path.join(withGit, ".git"), { recursive: true });
+          yield* fs.writeFileString(path.join(withGit, ".git", "config"), "secret");
+          expect(
+            yield* issueAssetUrl({
+              resource: {
+                _tag: "workspace-directory",
+                cwd: root,
+                path: "repo-dir",
+                archive: "zip",
+              },
+            }).pipe(Effect.flip, Effect.provide(shared)),
+          ).toMatchObject({ _tag: "AssetWorkspacePathValidationError" });
+          // Rejects lstat.ino None/0n rather than stringifying Option.
+          const zeroInodeDir = path.join(root, "zero-inode");
+          yield* fs.makeDirectory(zeroInodeDir);
+          const zeroInoFs = FileSystem.FileSystem.of({
+            ...fs,
+            lstat: (target) =>
+              fs
+                .lstat(target)
+                .pipe(
+                  Effect.map((info) =>
+                    target.endsWith("zero-inode") ? { ...info, ino: Option.some(0n) } : info,
+                  ),
+                ),
+          });
+          expect(
+            yield* issueAssetUrl({
+              resource: {
+                _tag: "workspace-directory",
+                cwd: root,
+                path: "zero-inode",
+                archive: "zip",
+              },
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, zeroInoFs),
+              Effect.provide(shared),
+              Effect.flip,
+            ),
+          ).toMatchObject({ _tag: "AssetWorkspaceAssetInspectionError" });
+        }),
+      ).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("normalizes backslash relative directory paths on win32", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const winPath = yield* Path.Path.pipe(Effect.provide(NodePath.layerWin32));
+        const realRoot = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-win-dir-" }),
+        );
+        const nested = `${realRoot}/parent/child`;
+        yield* fs.makeDirectory(nested, { recursive: true });
+        yield* fs.writeFileString(`${nested}/a.txt`, "win");
+        const toReal = (value: string) =>
+          value.replace(/^C:[\\/]/i, `${realRoot}/`).replaceAll("\\", "/");
+        const virtualFs = FileSystem.FileSystem.of({
+          ...fs,
+          stat: (p) => fs.stat(toReal(p)),
+          lstat: (p) => fs.lstat(toReal(p)),
+          realPath: (p) =>
+            fs.realPath(toReal(p)).pipe(
+              Effect.map((resolved) => {
+                const suffix = resolved.slice(realRoot.length).replaceAll("/", "\\");
+                return `C:${suffix || "\\"}`;
+              }),
+            ),
+          readDirectory: (p) => fs.readDirectory(toReal(p)),
+          exists: (p) => fs.exists(toReal(p)),
+        });
+        const winPlatformLayer = Layer.mergeAll(
+          Layer.succeed(Path.Path, winPath),
+          Layer.succeed(FileSystem.FileSystem, virtualFs),
+          Layer.succeed(HostProcess.Platform, "win32"),
+        );
+        const winWorkspacePaths = WorkspacePaths.layer.pipe(
+          Layer.fresh,
+          Layer.provide(winPlatformLayer),
+        );
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const winLayer = Layer.mergeAll(winWorkspacePaths, winPlatformLayer).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(layerTest, Layer.succeed(Orchestrator.OrchestratorV2, orchestrator)),
+          ),
+        );
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-directory",
+            cwd: "C:\\",
+            path: "parent\\child",
+            archive: "zip",
+          },
+        }).pipe(Effect.provide(winLayer));
+        expect(issued.relativeUrl).toContain("/child.zip");
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "honors attachment disposition on image and video attachments for streaming downloads",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+          const videoId = "thread-1-00000000-0000-4000-8000-000000000010-mp4";
+          const imageId = "thread-1-00000000-0000-4000-8000-000000000011";
+          yield* fs.writeFile(path.join(config.attachmentsDir, `${imageId}.png`), screenshotPng);
+          yield* fs.writeFileString(path.join(config.attachmentsDir, `${videoId}.mp4`), "mp4bytes");
+          for (const resource of [
+            {
+              _tag: "attachment" as const,
+              attachmentId: videoId,
+              fileName: "clip.mp4",
+              mimeType: "video/mp4",
+              disposition: "attachment" as const,
+            },
+            {
+              _tag: "attachment" as const,
+              attachmentId: imageId,
+              fileName: "shot.png",
+              mimeType: "image/png",
+              disposition: "attachment" as const,
+            },
+          ]) {
+            const issued = yield* issueAssetUrl({ resource });
+            const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+            const sep = suffix.indexOf("/");
+            const resolved = yield* resolveAsset(suffix.slice(0, sep), suffix.slice(sep + 1));
+            expect(resolved).toMatchObject({ kind: "file", download: true });
+            if (resolved?.kind !== "file") throw new Error("expected file");
+            const response = HttpServerResponse.toWeb(yield* assetFileResponse(resolved));
+            expect(response.headers.get("content-disposition")).toContain("attachment;");
+          }
         }),
       ).pipe(Effect.provide(layerTest)),
   );

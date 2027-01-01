@@ -31,10 +31,12 @@ import * as Story from "../../testkit/story/Story.ts";
 import { type HostRef, makeAtomRuntime } from "../../testkit/story/Runner.ts";
 import {
   AssetUrlMinter,
+  blockedAssetUrlState,
   createAssetEnvironmentAtoms,
   makeRevisionedAssetUrlFamily,
   createProjectFaviconUrlAtomFamily,
   isAssetUrlRefused,
+  isFileResource,
   retainShownAssetUrl,
 } from "./assets.ts";
 
@@ -541,5 +543,24 @@ describe("retainShownAssetUrl", () => {
       retainShownAssetUrl(shown, "image", denied, isAssetUrlRefused(denied, "offline", false)),
     ).toBeNull();
     expect(retainShownAssetUrl(shown, "other", { _tag: "Loading" }, false)).toBeNull();
+  });
+});
+
+describe("isFileResource", () => {
+  it("classifies workspace directories alongside other host filesystem assets", () => {
+    const dir: AssetResource = {
+      _tag: "workspace-directory",
+      cwd: "/repo",
+      path: "src",
+      archive: "zip",
+    };
+    expect(isFileResource(dir)).toBe(true);
+    expect(
+      isFileResource({ _tag: "workspace-file", threadId: ThreadId.make("t1"), path: "a.md" }),
+    ).toBe(true);
+    expect(isFileResource({ _tag: "attachment", attachmentId: "att-1.png" })).toBe(false);
+    expect(
+      blockedAssetUrlState(dir, { canReadFiles: false, isPending: false, error: null }),
+    ).toEqual({ _tag: "Failure", reason: "missing-file-access" });
   });
 });

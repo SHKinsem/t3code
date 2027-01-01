@@ -168,8 +168,23 @@ export function downloadAssetResource(resource: AssetResource): AssetResource {
       return { ...resource, _tag: "media-file", disposition: "attachment" };
     case "media-file":
     case "draft-workspace-file":
+    case "attachment":
       return { ...resource, disposition: "attachment" };
     default:
       return resource;
+  }
+}
+
+/** Whether `downloadAssetResource` produces a host URL served with `Content-Disposition: attachment`. */
+export function isStreamDownloadAssetResource(resource: AssetResource): boolean {
+  switch (resource._tag) {
+    case "workspace-file":
+    case "media-file":
+    case "draft-workspace-file":
+    case "workspace-directory":
+    case "attachment":
+      return true;
+    default:
+      return false;
   }
 }

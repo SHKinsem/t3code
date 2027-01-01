@@ -1,5 +1,6 @@
 import { FileTransferInput, FileTransferResult } from "@t3tools/contracts/fileTransfer";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
@@ -20,5 +21,6 @@ export const FileTransferToolkit = Toolkit.make(
     ],
   })
     .annotate(Tool.Destructive, true)
-    .annotate(Tool.OpenWorld, true),
+    .annotate(Tool.OpenWorld, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff),
 );

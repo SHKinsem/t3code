@@ -1,4 +1,6 @@
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import { FileTransferErrorReason } from "@t3tools/contracts/fileTransfer";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,19 +18,7 @@ import {
 export class FileTransferError extends Schema.TaggedError<FileTransferError>()(
   "FileTransferError",
   {
-    reason: Schema.Literals([
-      "access",
-      "path",
-      "read",
-      "write",
-      "transport",
-      "range",
-      "integrity",
-      "archive",
-      "limit",
-      "version",
-      "return_route",
-    ]),
+    reason: FileTransferErrorReason,
     cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {
@@ -68,6 +58,12 @@ export interface Location {
   readonly isForbidden?: (absolutePath: string) => Effect.Effect<boolean>;
 }
 
+/** Case-insensitive path comparison on Windows so realpath.native casing differences do not read as symlinks. */
+export const sameTransferPath = (left: string, right: string, platform: NodeJS.Platform) =>
+  platform === "win32"
+    ? left.replaceAll("/", "\\").toLowerCase() === right.replaceAll("/", "\\").toLowerCase()
+    : left === right;
+
 // Use the same wire names on both hosts, including on NTFS with its device names and stream syntax.
 export const safeRelativePath = (name: string) =>
   name.length <= 4096 &&
@@ -102,12 +98,14 @@ export const makeResolver = Effect.gen(function* () {
       if ((yield* fs.lstat(input.root)).type !== "Directory") {
         return yield* new FileTransferError({ reason: "path" });
       }
+      const platform = yield* HostProcess.Platform;
       const root = yield* fs.realPath(input.root);
       const parts = input.relativePath.split("/");
       const target = path.join(root, ...parts);
       const receiving = operation === "receiveDirectory" || operation === "receiveFile";
       let parent = root;
-      for (const part of parts) {
+      for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index]!;
         const candidate = path.join(parent, part);
         const stat = yield* fs.lstat(candidate).pipe(
           Effect.catchIf(
@@ -116,19 +114,38 @@ export const makeResolver = Effect.gen(function* () {
           ),
         );
         // A missing subtree can be built in staging and published with a single rename.
-        if (stat === null) return { target, parent, publish: candidate };
-        const last = candidate === target;
+        if (stat === null) {
+          const canonicalParent = yield* fs.realPath(parent);
+          if (!sameTransferPath(canonicalParent, parent, platform)) {
+            return yield* new FileTransferError({ reason: "path" });
+          }
+          const remaining = parts.slice(index);
+          return {
+            target: path.join(canonicalParent, ...remaining),
+            parent: canonicalParent,
+            publish: path.join(canonicalParent, part),
+          };
+        }
+        const last = index === parts.length - 1;
         const expected = last && operation !== "directory" ? "File" : "Directory";
         if (stat.type !== expected || (last && operation === "receiveDirectory")) {
           return yield* new FileTransferError({ reason: "path" });
         }
         if (last) {
           if (receiving) yield* fs.access(target, { writable: true });
-          break;
+          const canonicalTarget = yield* fs.realPath(target);
+          if (!sameTransferPath(canonicalTarget, target, platform)) {
+            return yield* new FileTransferError({ reason: "path" });
+          }
+          return {
+            target: canonicalTarget,
+            parent: path.dirname(canonicalTarget),
+            publish: canonicalTarget,
+          };
         }
         parent = candidate;
       }
-      return { target, parent, publish: target };
+      return yield* new FileTransferError({ reason: "path" });
     },
     Effect.mapError(FileTransferError.at("path")),
   );

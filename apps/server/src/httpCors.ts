@@ -20,3 +20,6 @@ export const DESKTOP_RENDERER_ORIGINS = ["t3code://app", "t3code-dev://app"] as 
 
 /** MCP refuses every browser Origin with 403, so the browser CORS layer must not answer for it. */
 export const MCP_HTTP_PATH = "/mcp";
+
+/** Peer file transfer routes reject browser Origins with 403, so CORS must not answer for them. */
+export const PEER_FILE_TRANSFER_HTTP_PREFIX = "/api/peer-link/file-transfer";

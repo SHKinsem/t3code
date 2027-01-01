@@ -494,6 +494,52 @@ export const readMedia = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const SIGNED_ASSET_PATH_PATTERN =
+  /^\/api\/assets\/[\w-]+\.[\w-]+\/(?!(?:\.|%2[eE]){1,2}$)[^/\\?#\s]+$/u;
+
+// Streams signed T3 asset or same-origin downloads directly through Chromium's download manager
+// without buffering the entire file through renderer fetch/IPC memory.
+export const downloadMedia = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.DOWNLOAD_MEDIA_CHANNEL,
+  payload: Schema.String,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.window.downloadMedia")(function* (url, event) {
+    const window = yield* (yield* ElectronWindow.ElectronWindow).main;
+    if (
+      event === undefined ||
+      Option.isNone(window) ||
+      window.value.webContents.id !== event.sender.id
+    ) {
+      return false;
+    }
+    const parsed = URL.parse(url);
+    if (
+      parsed === null ||
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return false;
+    }
+    const currentUrl =
+      typeof window.value.webContents.getURL === "function"
+        ? URL.parse(window.value.webContents.getURL())
+        : null;
+    const isSameOrigin = currentUrl !== null && parsed.origin === currentUrl.origin;
+    const isSignedAsset = SIGNED_ASSET_PATH_PATTERN.test(parsed.pathname);
+    if (!isSameOrigin && !isSignedAsset) {
+      return false;
+    }
+    return yield* Effect.try({
+      try: () => {
+        window.value.webContents.downloadURL(parsed.href);
+        return true;
+      },
+      catch: (cause) => new MediaReadError({ message: "Could not download media.", cause }),
+    }).pipe(Effect.orElseSucceed(() => false));
+  }),
+});
+
 export const takeWslImagePaste = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.TAKE_WSL_IMAGE_PASTE_CHANNEL,
   payload: Schema.Void,

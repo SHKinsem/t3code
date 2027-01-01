@@ -1,4 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  downloadAssetResource,
+  isStreamDownloadAssetResource,
+} from "@t3tools/client-runtime/file-preview";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import {
   formatFilePathForClipboard,
@@ -8,7 +12,7 @@ import {
   mediaReferenceFileName,
   type MediaReference,
 } from "@t3tools/client-runtime/media-reference";
-import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
+import { isFileResource, resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { previewFileMimeType } from "@t3tools/client-runtime/state/attachments";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { AssetResource } from "@t3tools/contracts/assets";
@@ -72,10 +76,7 @@ function canReadHostMedia(environmentId: EnvironmentId | null): boolean {
 export function useMediaActions(source: MediaActionSource) {
   const m = useMessages();
   const hostEnvironmentId =
-    source.asset &&
-    (source.asset.resource._tag === "workspace-file" || source.asset.resource._tag === "media-file")
-      ? source.asset.environmentId
-      : null;
+    source.asset && isFileResource(source.asset.resource) ? source.asset.environmentId : null;
   const fileSession = useEnvironmentQuery(
     hostEnvironmentId === null ? null : environmentSession.sessionStateAtom(hostEnvironmentId),
   );
@@ -91,7 +92,7 @@ export function useMediaActions(source: MediaActionSource) {
     reportFailure: false,
     refresh: true,
   });
-  const actionUrl = async () => {
+  const actionUrl = async (options?: { readonly download?: boolean }) => {
     assertCanReadMedia();
     if (!source.asset) {
       if (!source.src) {
@@ -102,7 +103,8 @@ export function useMediaActions(source: MediaActionSource) {
     const { environmentId, resource } = source.asset;
     const connection = readPreparedConnection(environmentId);
     if (!connection) throw new Error(m(msg("Reconnect to this environment and try again.")));
-    const result = await createAssetUrl({ environmentId, input: { resource } });
+    const targetResource = options?.download ? downloadAssetResource(resource) : resource;
+    const result = await createAssetUrl({ environmentId, input: { resource: targetResource } });
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     assertCanReadMedia();
     const url = resolveAssetUrl(connection.httpBaseUrl, result.value.relativeUrl);
@@ -110,7 +112,13 @@ export function useMediaActions(source: MediaActionSource) {
     return url;
   };
   const save = async () => {
-    await downloadMedia(await actionUrl(), mediaFileName(source));
+    const stream =
+      source.asset !== undefined && isStreamDownloadAssetResource(source.asset.resource);
+    await downloadMedia(
+      await actionUrl({ download: true }),
+      mediaFileName(source),
+      stream ? { stream: true } : undefined,
+    );
   };
   const copyImage = async (video: HTMLVideoElement | null = null) => {
     assertCanReadMedia();

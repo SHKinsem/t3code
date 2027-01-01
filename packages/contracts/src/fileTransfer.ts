@@ -5,6 +5,20 @@ import { EnvironmentId, NonNegativeInt } from "./baseSchemas.ts";
 const FilePath = Schema.NonEmptyString.check(Schema.isMaxLength(4096));
 export const TransferArchive = Schema.Literals(["tar.gz", "zip"]);
 export type TransferArchive = typeof TransferArchive.Type;
+export const FileTransferErrorReason = Schema.Literals([
+  "access",
+  "path",
+  "read",
+  "write",
+  "transport",
+  "range",
+  "integrity",
+  "archive",
+  "limit",
+  "version",
+  "return_route",
+]);
+export type FileTransferErrorReason = typeof FileTransferErrorReason.Type;
 export const FileTransferInput = Schema.Struct({
   direction: Schema.Literals(["pull", "push"]),
   environmentId: EnvironmentId,
@@ -48,3 +62,33 @@ export const FileTransferResult = Schema.Struct({
   sha256: Schema.String,
 });
 export type FileTransferResult = typeof FileTransferResult.Type;
+
+export const FileTransferJobAccepted = Schema.Struct({
+  transferId: Schema.String.check(Schema.isUUID()),
+});
+export type FileTransferJobAccepted = typeof FileTransferJobAccepted.Type;
+
+export const FileTransferCancelInput = Schema.Struct({
+  transferId: Schema.String.check(Schema.isUUID()),
+});
+export type FileTransferCancelInput = typeof FileTransferCancelInput.Type;
+
+export const FileTransferJobStatus = Schema.Union([
+  Schema.TaggedStruct("running", {
+    transferId: Schema.String.check(Schema.isUUID()),
+  }),
+  Schema.TaggedStruct("prepared", {
+    transferId: Schema.String.check(Schema.isUUID()),
+    manifest: FileTransferManifest,
+  }),
+  Schema.TaggedStruct("received", {
+    transferId: Schema.String.check(Schema.isUUID()),
+    result: FileTransferResult,
+  }),
+  Schema.TaggedStruct("failed", {
+    transferId: Schema.String.check(Schema.isUUID()),
+    reason: FileTransferErrorReason,
+    message: Schema.String,
+  }),
+]);
+export type FileTransferJobStatus = typeof FileTransferJobStatus.Type;

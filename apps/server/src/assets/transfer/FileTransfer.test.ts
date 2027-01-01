@@ -2,8 +2,10 @@ import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Tar from "effect/encoding/Tar";
 import * as Zip from "effect/encoding/Zip";
@@ -11,7 +13,10 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Check the fixture incrementally without buffering 51 MiB.
 import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
@@ -21,10 +26,16 @@ import { assetFileResponse } from "../../http.ts";
 import { openMediaFile } from "../MediaFile.ts";
 import * as FileTransfer from "./FileTransfer.ts";
 import * as TransferArchive from "./TransferArchive.ts";
+import { FileTransferError } from "./TransferPath.ts";
 
 const testLayer = FileTransfer.layer.pipe(
   Layer.provideMerge(
-    Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer, NodeHttpPlatform.layer),
+    Layer.mergeAll(
+      NodeServices.layer,
+      EffectNodeCrypto.layer,
+      NodeHttpPlatform.layer,
+      Layer.succeed(FileTransfer.RangeRetrySchedule, Schedule.spaced(Duration.zero)),
+    ),
   ),
 );
 
@@ -447,5 +458,92 @@ it.layer(testLayer)("FileTransfer", (it) => {
         link.writeUInt16LE(0o120777, central + 40);
         yield* refuse("zip", link);
       }),
+  );
+
+  it.effect("backs off exponentially between transient range retries", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, location, transfer } = yield* setup;
+      const bytes = Buffer.from("backoff");
+      const attempted = yield* Queue.unbounded<number>();
+      let attempts = 0;
+      const fiber = yield* transfer
+        .receive({
+          ...location("retried.txt"),
+          source: manifest(bytes),
+          readRange: () =>
+            Effect.gen(function* () {
+              attempts += 1;
+              yield* Queue.offer(attempted, attempts);
+              return attempts < 3
+                ? yield* new FileTransferError({ reason: "transport" })
+                : response(bytes);
+            }),
+        })
+        .pipe(
+          Effect.provideService(
+            FileTransfer.RangeRetrySchedule,
+            FileTransfer.RangeRetrySchedule.defaultValue(),
+          ),
+          Effect.forkScoped,
+        );
+      expect(yield* Queue.take(attempted)).toBe(1);
+      yield* TestClock.adjust("400 millis");
+      expect(attempts).toBe(1);
+      yield* TestClock.adjust("100 millis");
+      expect(yield* Queue.take(attempted)).toBe(2);
+      yield* TestClock.adjust("900 millis");
+      expect(attempts).toBe(2);
+      yield* TestClock.adjust("100 millis");
+      expect(yield* Queue.take(attempted)).toBe(3);
+      yield* Fiber.join(fiber);
+      expect(attempts).toBe(3);
+      expect(yield* fs.readFileString(path.join(root, "retried.txt"))).toBe("backoff");
+    }),
+  );
+
+  it.effect("returns device and inode identity from prepare for files and archives", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, location, transfer } = yield* setup;
+      yield* fs.writeFileString(path.join(root, "single.txt"), "hello");
+      const preparedFile = yield* transfer.prepare(location("single.txt"));
+      expect(preparedFile.device).toMatch(/^\d+$/);
+      expect(preparedFile.inode).toMatch(/^[1-9]\d*$/);
+
+      yield* fs.makeDirectory(path.join(root, "dir"));
+      yield* fs.writeFileString(path.join(root, "dir", "a.txt"), "inside");
+      const preparedArchive = yield* transfer.prepare({ ...location("dir"), archive: "zip" });
+      expect(preparedArchive.device).toMatch(/^\d+$/);
+      expect(preparedArchive.inode).toMatch(/^[1-9]\d*$/);
+    }),
+  );
+
+  it.effect("tolerates Windows realPath casing differences while packing directories", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-win-case-" });
+      const folder = path.join(root, "folder");
+      yield* fs.makeDirectory(path.join(folder, "sub"), { recursive: true });
+      yield* fs.writeFileString(path.join(folder, "sub", "note.txt"), "ok");
+
+      // Simulate Windows realpath.native returning different letter casing for directories.
+      const caseDifferingFs = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) =>
+          fs
+            .realPath(target)
+            .pipe(Effect.map((resolved) => resolved.replace(/\/folder(\/|$)/, "/Folder$1"))),
+      });
+      const archives = yield* TransferArchive.make.pipe(
+        Effect.provideService(FileSystem.FileSystem, caseDifferingFs),
+      );
+      // On win32, casing differences are accepted when lstat confirms a real directory.
+      yield* archives.inspect(folder).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+      // On POSIX, a realPath mismatch still fails as a symlink/redirection.
+      const posixError = yield* archives
+        .inspect(folder)
+        .pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.flip);
+      expect(posixError.reason).toBe("path");
+    }),
   );
 });
