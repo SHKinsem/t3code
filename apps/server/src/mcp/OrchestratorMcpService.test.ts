@@ -9533,6 +9533,7 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.deepEqual(blocked, {
             watchdog: null,
             threadId: parentThreadId,
+            threadTitle: "Parent",
             runId: parentRun.id,
             status: "completed",
             timedOut: true,
