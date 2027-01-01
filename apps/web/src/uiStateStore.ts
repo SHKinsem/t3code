@@ -3,7 +3,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
-import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
+import { legacyProjectCwdKey } from "@t3tools/client-runtime/state/sidebar-layout-sync";
 
 export const PERSISTED_STATE_KEY = "t3code:ui-state:v1";
 const TAB_PROJECT_SCOPE_KEY = "t3code:sidebar-project-scope:v1";
@@ -70,12 +70,11 @@ const initialState: UiState = {
   pullRequestMergeMethod: "merge",
 };
 
-const LEGACY_PROJECT_CWD_PREFERENCE_PREFIX = "legacy-project-cwd:";
 const LEGACY_PROJECT_EXPANSION_DEFAULT_KEY = "legacy-project-expansion-default";
 let legacyKeysCleanedUp = false;
 
 export function legacyProjectCwdPreferenceKey(cwd: string): string {
-  return `${LEGACY_PROJECT_CWD_PREFERENCE_PREFIX}${normalizeProjectPathForComparison(cwd)}`;
+  return legacyProjectCwdKey(cwd);
 }
 
 function sanitizeStringArray(value: unknown): string[] {

@@ -212,10 +212,39 @@ export function derivePhysicalProjectKey(
   return derivePhysicalProjectKeyFromPath(project.environmentId, project.workspaceRoot);
 }
 
-function deriveProjectGroupingOverrideKey(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+export function deriveStableProjectGroupingOverrideKey(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot" | "repositoryIdentity">,
 ): string {
-  return derivePhysicalProjectKey(project);
+  return deriveRepositoryScopedKey(project, "repository_path") ?? derivePhysicalProjectKey(project);
+}
+
+/**
+ * Ordered override lookup keys for a project checkout: explicit checkout/legacy physical key first,
+ * then stable repository+subpath key, then repository-wide key.
+ */
+function projectGroupingOverrideLookupKeys(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot" | "repositoryIdentity">,
+): string[] {
+  const keys: string[] = [];
+  const add = (value: string | null | undefined) => {
+    if (value && value.length > 0 && !keys.includes(value)) keys.push(value);
+  };
+  add(derivePhysicalProjectKey(project));
+  add(deriveRepositoryScopedKey(project, "repository_path"));
+  add(deriveRepositoryScopedKey(project, "repository"));
+  return keys;
+}
+
+export function resolveExplicitProjectGroupingOverride(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot" | "repositoryIdentity">,
+  overrides: Readonly<Record<string, SidebarProjectGroupingMode>> | undefined,
+): SidebarProjectGroupingMode | undefined {
+  if (!overrides) return undefined;
+  for (const key of projectGroupingOverrideLookupKeys(project)) {
+    const mode = overrides[key];
+    if (mode !== undefined) return mode;
+  }
+  return undefined;
 }
 
 export function getProjectOrderKey(
@@ -225,16 +254,16 @@ export function getProjectOrderKey(
 }
 
 function resolveProjectGroupingMode(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot" | "repositoryIdentity">,
   settings: ProjectGroupingSettings,
 ): SidebarProjectGroupingMode {
   return (
-    settings.sidebarProjectGroupingOverrides?.[deriveProjectGroupingOverrideKey(project)] ??
+    resolveExplicitProjectGroupingOverride(project, settings.sidebarProjectGroupingOverrides) ??
     settings.sidebarProjectGroupingMode
   );
 }
 
-function deriveRepositoryScopedKey(
+export function deriveRepositoryScopedKey(
   project: Pick<EnvironmentProject, "workspaceRoot" | "repositoryIdentity">,
   groupingMode: SidebarProjectGroupingMode,
 ): string | null {
@@ -608,7 +637,14 @@ function resolvePhysicalProjects<TProject extends EnvironmentProject>(
     );
     const identitySource = selectProjectIdentitySource(physicalProjects, winner);
     const logicalKey = deriveLogicalProjectKey(identitySource, {
-      groupingMode: resolveProjectGroupingMode(winner, settings),
+      groupingMode: resolveProjectGroupingMode(
+        {
+          environmentId: winner.environmentId,
+          workspaceRoot: winner.workspaceRoot,
+          repositoryIdentity: identitySource.repositoryIdentity,
+        },
+        settings,
+      ),
       groupScratchProjects,
     });
     resolved.set(physicalProjectKey, { physicalProjectKey, winner, identitySource, logicalKey });

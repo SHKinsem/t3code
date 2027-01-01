@@ -168,7 +168,9 @@ interface HomeScreenProps {
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
   readonly projectSortOrder: HomeProjectSortOrder;
+  readonly projectOrder?: ReadonlyArray<string>;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
+  readonly projectGroupingOverrides?: Readonly<Record<string, SidebarProjectGroupingMode>>;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
@@ -403,7 +405,35 @@ export function HomeScreen(props: HomeScreenProps) {
     onScrollBeginDrag: handleScrollBeginDrag,
   });
 
+  const {
+    loaded: shelfPreferencesLoaded,
+    settledShelfExpanded,
+    snoozedShelfExpanded,
+    workingShelfEnabled,
+    workingShelfExpanded,
+    boringSidebarEnabled,
+    collapsedProjectFolderKeys,
+    collapsedProjectsMap,
+    collapsedSectionIds,
+    sectionsConfig,
+    canEditSections,
+    projectSortOrder: syncedProjectSortOrder,
+    projectOrder: syncedProjectOrder,
+    projectGroupingOverrides: syncedProjectGroupingOverrides,
+    toggledGroupKeys,
+    toggleThreadGroup,
+    toggleSettledShelf,
+    toggleSnoozedShelf,
+    toggleWorkingShelf,
+    toggleProjectFolder,
+    toggleProjectSection,
+    reorderProjectFolders,
+    saveSectionsConfig,
+  } = useThreadListShelfPreferences();
   const { projects, selectedEnvironmentId, projectGroupingMode } = props;
+  const projectGroupingOverrides = props.projectGroupingOverrides ?? syncedProjectGroupingOverrides;
+  const effectiveProjectSortOrder = props.projectSortOrder ?? syncedProjectSortOrder;
+  const effectiveProjectOrder = props.projectOrder ?? syncedProjectOrder;
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
@@ -411,10 +441,11 @@ export function HomeScreen(props: HomeScreenProps) {
           projects,
           environmentId: selectedEnvironmentId,
           projectGroupingMode,
+          projectGroupingOverrides,
         },
         m,
       ),
-    [projects, selectedEnvironmentId, projectGroupingMode, m],
+    [projects, selectedEnvironmentId, projectGroupingMode, projectGroupingOverrides, m],
   );
   const projectIconFallbacksByKey = useMemo(
     () => homeProjectIconFallbacksByKey(projectScopes),
@@ -475,25 +506,12 @@ export function HomeScreen(props: HomeScreenProps) {
   }
   const showMoreSettled = () =>
     setSettledVisibleCount((count) => count + THREAD_LIST_SETTLED_PAGE_COUNT);
-  const {
-    loaded: shelfPreferencesLoaded,
-    settledShelfExpanded,
-    snoozedShelfExpanded,
-    workingShelfEnabled,
-    workingShelfExpanded,
-    boringSidebarEnabled,
-    collapsedProjectFolderKeys,
-    toggledGroupKeys,
-    toggleThreadGroup,
-    toggleSettledShelf,
-    toggleSnoozedShelf,
-    toggleWorkingShelf,
-    toggleProjectFolder,
-  } = useThreadListShelfPreferences();
   const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
   const listedThreadGroups = readListedThreadGroups(props.threads);
   const {
     projectFolders,
+    orderedScopes: orderedFolderScopes,
+    allStorageKeys: allFolderStorageKeys,
     scopeByKey: folderScopeByKey,
     preferredProjectKey: preferredFolderProjectKey,
     toggleShowAll: toggleProjectFolderShowAll,
@@ -504,6 +522,12 @@ export function HomeScreen(props: HomeScreenProps) {
     threads: props.threads,
     filterScope: scopedProjectGroup,
     collapsedKeys: collapsedProjectFolderKeys,
+    collapsedProjectsMap,
+    projectSortOrder: effectiveProjectSortOrder,
+    projectOrder: effectiveProjectOrder,
+    sectionsConfig,
+    collapsedSectionIds,
+    hideEmptySections: hasSearchQuery || scopedProjectGroup !== null,
     selectedThreadKey,
   });
   const now = useThreadListNow(props.threads);
@@ -632,7 +656,8 @@ export function HomeScreen(props: HomeScreenProps) {
     (boringSidebarEnabled &&
       (props.projects.some((project) => project.pinnedAt != null && project.archivedAt == null) ||
         scopedProjectGroup !== null ||
-        (threadListLayout.projectFolders?.length ?? 0) > 0));
+        (threadListLayout.projectFolders?.length ?? 0) > 0 ||
+        (threadListLayout.projectFolderRows?.length ?? 0) > 0));
   const listPaddingBottom = Math.max(
     noticeClearance,
     Platform.OS === "ios"
@@ -774,10 +799,21 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       );
     }
-    if (item.type === "list-project-folder" || item.type === "list-project-folder-more") {
+    if (
+      item.type === "list-project-section" ||
+      item.type === "list-project-folder" ||
+      item.type === "list-project-folder-more"
+    ) {
       return renderThreadListProjectFolderRow({
         item,
         scopeByKey: folderScopeByKey,
+        orderedScopes: orderedFolderScopes,
+        allStorageKeys: allFolderStorageKeys,
+        sectionsConfig,
+        canEditSections,
+        onSaveSectionsConfig: saveSectionsConfig,
+        manualProjectOrder: effectiveProjectSortOrder === "manual",
+        onReorderProjectFolders: reorderProjectFolders,
         resolveNewThreadProject: (scope) =>
           resolveNewThreadProject(
             scope,
@@ -785,6 +821,7 @@ export function HomeScreen(props: HomeScreenProps) {
           ),
         onNewThreadInProject,
         onToggle: toggleProjectFolder,
+        onToggleSection: toggleProjectSection,
         onToggleShowAll: toggleProjectFolderShowAll,
         pane: sidebarSurface ? "sidebar" : "screen",
       });
@@ -942,6 +979,11 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedThreadKeys,
     preferredFolderProjectKey,
     folderScopeByKey,
+    orderedFolderScopes,
+    allFolderStorageKeys,
+    sectionsConfig,
+    canEditSections,
+    effectiveProjectSortOrder,
     threadSearchMatchByKey,
     rowLayout,
     threadSwipes,
@@ -1062,7 +1104,8 @@ export function HomeScreen(props: HomeScreenProps) {
               scopes: projectScopes,
               threads: props.threads,
               pendingTasks: [],
-              projectSortOrder: "updated_at",
+              projectSortOrder: effectiveProjectSortOrder,
+              projectOrder: effectiveProjectOrder,
             }),
           ).map((scope) => ({
             key: scope.key,

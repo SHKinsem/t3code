@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
-import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
+import type {
+  SidebarProjectGroupingMode,
+  SidebarProjectSortOrder,
+} from "@t3tools/contracts/settings";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, type Msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
@@ -12,6 +16,15 @@ import {
   preferencesLoadedAtom,
   savePreferences,
 } from "../../state/preferences.ts";
+import {
+  nitroSidebarLayoutAtom,
+  setNitroSidebarSyncAnchor,
+  setNitroSidebarSyncCollapseState,
+  setNitroSyncedBoringSidebarEnabled,
+  setNitroSyncedProjectGroupingMode,
+  setNitroSyncedProjectSortOrder,
+} from "../../state/sidebarLayoutSync.ts";
+import { settingsTargetsAtom } from "./EnvironmentPicker.tsx";
 import type { ComposerEnterBehavior, FollowUpBehavior } from "../../state/preferences.logic.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { openCommandPalette } from "../keyboard/CommandPalette.tsx";
@@ -102,10 +115,60 @@ const GROUPING_OPTIONS: ReadonlyArray<{
   },
 ];
 
+const SORT_ORDER_OPTIONS: ReadonlyArray<{
+  readonly sortOrder: SidebarProjectSortOrder;
+  readonly title: string;
+  readonly description: string;
+}> = [
+  {
+    sortOrder: "updated_at",
+    title: msg("Recent activity"),
+    description: msg("Sort projects by their most recently updated thread."),
+  },
+  {
+    sortOrder: "created_at",
+    title: msg("Recently created"),
+    description: msg("Sort projects by when their newest thread was created."),
+  },
+  {
+    sortOrder: "manual",
+    title: msg("Manual"),
+    description: msg("Keep your custom project order across devices."),
+  },
+];
+
+const AUTO_SYNC_ANCHOR_ID = "__auto__";
+
 export function GeneralScreen() {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const preferences = useAtomValue(preferencesAtom);
+  const sidebarLayout = useAtomValue(nitroSidebarLayoutAtom);
+  const availableTargets = useAtomValue(settingsTargetsAtom);
+  const syncEnvironments = availableTargets.filter(
+    (target) => target.serverConfig.environment.capabilities.sidebarLayoutSync === true,
+  );
+  const showSyncAnchorSection =
+    syncEnvironments.length > 1 || sidebarLayout.preferredAnchorEnvironmentId !== null;
+  const syncAnchorOptions = [
+    {
+      id: AUTO_SYNC_ANCHOR_ID,
+      title: msg("Automatic"),
+      description: msg("Pick an available connected environment automatically."),
+    },
+    ...syncEnvironments.map((target) => ({
+      id: String(target.environmentId),
+      title: target.label,
+    })),
+  ];
+  const selectedSyncAnchorId =
+    sidebarLayout.preferredAnchorEnvironmentId !== null &&
+    syncEnvironments.some(
+      (target) => target.environmentId === sidebarLayout.preferredAnchorEnvironmentId,
+    )
+      ? String(sidebarLayout.preferredAnchorEnvironmentId)
+      : AUTO_SYNC_ANCHOR_ID;
+
   return (
     <SettingsPage>
       <GroupedSection>
@@ -125,8 +188,17 @@ export function GeneralScreen() {
         <ChoiceMenuRow
           label={m(msg("Project grouping"))}
           options={GROUPING_OPTIONS.map(({ mode, ...option }) => ({ id: mode, ...option }))}
-          selected={preferences.projectGroupingMode}
-          onSelect={(projectGroupingMode) => void savePreferences({ projectGroupingMode })}
+          selected={sidebarLayout.projectGroupingMode}
+          onSelect={(projectGroupingMode) => setNitroSyncedProjectGroupingMode(projectGroupingMode)}
+        />
+        <ChoiceMenuRow
+          label={m(msg("Project order"))}
+          options={SORT_ORDER_OPTIONS.map(({ sortOrder, ...option }) => ({
+            id: sortOrder,
+            ...option,
+          }))}
+          selected={sidebarLayout.projectSortOrder}
+          onSelect={(projectSortOrder) => setNitroSyncedProjectSortOrder(projectSortOrder)}
         />
       </GroupedSection>
       <GroupedSection
@@ -150,10 +222,43 @@ export function GeneralScreen() {
       >
         <ToggleRow
           title={m(msg("Boring sidebar (group by project)"))}
-          value={preferences.boringSidebarEnabled}
-          onChange={(boringSidebarEnabled) => void savePreferences({ boringSidebarEnabled })}
+          value={sidebarLayout.boringSidebarEnabled}
+          onChange={(boringSidebarEnabled) =>
+            setNitroSyncedBoringSidebarEnabled(boringSidebarEnabled)
+          }
         />
       </GroupedSection>
+      <GroupedSection
+        footer={m(
+          msg(
+            "Keep collapsed project folders and custom sections in sync across devices. Turn off to manage collapse state only on this device.",
+          ),
+        )}
+      >
+        <ToggleRow
+          title={m(msg("Sync sidebar collapse state"))}
+          value={sidebarLayout.syncCollapseState}
+          onChange={(enabled) => setNitroSidebarSyncCollapseState(enabled)}
+        />
+      </GroupedSection>
+      {showSyncAnchorSection ? (
+        <GroupedSection
+          footer={m(
+            msg("Choose which environment stores your synced sidebar layout on this device."),
+          )}
+        >
+          <ChoiceMenuRow
+            label={m(msg("Sidebar sync environment"))}
+            options={syncAnchorOptions}
+            selected={selectedSyncAnchorId}
+            onSelect={(selected) =>
+              setNitroSidebarSyncAnchor(
+                selected === AUTO_SYNC_ANCHOR_ID ? null : (selected as EnvironmentId),
+              )
+            }
+          />
+        </GroupedSection>
+      ) : null}
       <GroupedSection title={m(msg("New threads"))}>
         <ToggleRow
           title={m(msg("Use last project"))}

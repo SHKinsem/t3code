@@ -553,4 +553,19 @@ describe("a new chat moving between machines", () => {
       }),
     ).toEqual([macApp, serverRoot]);
   });
+
+  it("matches per-project grouping overrides across environments using canonical repository keys", () => {
+    const winRoot = at("win", "D:\\Projects\\demo", "");
+    const linuxRoot = at("linux", "/home/dev/demo", "");
+    const groups = buildProjectGroups({
+      projects: [winRoot, linuxRoot],
+      settings: {
+        sidebarProjectGroupingMode: "repository",
+        sidebarProjectGroupingOverrides: {
+          [repositoryIdentity.canonicalKey]: "separate",
+        },
+      },
+    });
+    expect(groups).toHaveLength(2);
+  });
 });

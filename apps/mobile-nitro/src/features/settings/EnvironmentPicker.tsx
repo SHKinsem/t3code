@@ -16,7 +16,7 @@ import { useMemo, type ComponentProps } from "react";
 import { useLocale, useMessages } from "../../i18n/messages.ts";
 import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import { environmentPresentations } from "../../state/environments.ts";
-import { preferencesAtom } from "../../state/preferences.ts";
+import { nitroSidebarLayoutAtom } from "../../state/sidebarLayoutSync.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentProjects } from "../../state/threads.ts";
 import { NavigationBar, type NavigationFilter } from "../../ui/NavigationBar.tsx";
@@ -95,7 +95,9 @@ export function useSettingsScopeFilter() {
   const selectedIds = useAtomValue(selectedEnvironmentIdsAtom);
   const selectedProjectKey = useAtomValue(selectedSettingsProjectKeyAtom);
   const projects = useAtomValue(environmentProjects.projectsAtom);
-  const groupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
+  const sidebarLayout = useAtomValue(nitroSidebarLayoutAtom);
+  const groupingMode = sidebarLayout.projectGroupingMode;
+  const groupingOverrides = sidebarLayout.projectGroupingOverrides;
   const m = useMessages();
   const locale = useLocale();
 
@@ -115,13 +117,13 @@ export function useSettingsScopeFilter() {
             projects,
             settings: {
               sidebarProjectGroupingMode: groupingMode,
-              sidebarProjectGroupingOverrides: {},
+              sidebarProjectGroupingOverrides: groupingOverrides,
             },
           },
           m,
         ),
       ].sort((left, right) => left.label.localeCompare(right.label, locale)),
-    [projects, groupingMode, m, locale],
+    [projects, groupingMode, groupingOverrides, m, locale],
   );
 
   const scopeConfigPending = useAtomValue(

@@ -36,6 +36,13 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
         return false;
       }
       if (
+        old.type === "list-project-section" &&
+        item.type === "list-project-section" &&
+        old.collapsed !== item.collapsed
+      ) {
+        return false;
+      }
+      if (
         old.type === "list-project-folder" &&
         item.type === "list-project-folder" &&
         old.collapsed !== item.collapsed
@@ -61,6 +68,7 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
         item.type !== "list-thread" &&
         item.type !== "list-group" &&
         item.type !== "list-pending" &&
+        item.type !== "list-project-section" &&
         item.type !== "list-project-folder" &&
         item.type !== "list-project-folder-more"
       ) {

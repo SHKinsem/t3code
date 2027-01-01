@@ -17,7 +17,10 @@ import {
 import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
+import type {
+  SidebarProjectGroupingMode,
+  SidebarProjectSortOrder,
+} from "@t3tools/contracts/settings";
 import { useAtomValue } from "@effect/atom-react";
 import {
   CommonActions,
@@ -71,10 +74,8 @@ import { environmentThreadShells } from "../../state/threads";
 import { withKnownPullRequestSummary } from "../../state/use-thread-pr";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { workspaceConnections } from "../../state/workspace";
-import {
-  DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS,
-  resolveMobileProjectGroupingSettings,
-} from "../../state/project-grouping";
+import { DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS } from "../../state/project-grouping";
+import { readMobileSidebarLayout, useMobileSidebarLayout } from "../../state/sidebar-layout-sync";
 import {
   parseActiveThreadPath,
   useHardwareKeyboardCommand,
@@ -255,19 +256,27 @@ export function AdaptiveWorkspaceLayout(props: {
   readonly workspaceRouteName: string | undefined;
 }) {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const sidebarLayout = useMobileSidebarLayout();
   if (!AsyncResult.isSuccess(preferencesResult)) {
     return AsyncResult.isFailure(preferencesResult) ? (
       <AdaptiveWorkspaceLayoutContent
         {...props}
         projectGroupingMode={DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS.sidebarProjectGroupingMode}
+        projectGroupingOverrides={
+          DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS.sidebarProjectGroupingOverrides
+        }
+        projectSortOrder="updated_at"
+        projectOrder={[]}
       />
     ) : null;
   }
-  const groupingSettings = resolveMobileProjectGroupingSettings(preferencesResult.value);
   return (
     <AdaptiveWorkspaceLayoutContent
       {...props}
-      projectGroupingMode={groupingSettings.sidebarProjectGroupingMode}
+      projectGroupingMode={sidebarLayout.projectGroupingMode}
+      projectGroupingOverrides={sidebarLayout.projectGroupingOverrides}
+      projectSortOrder={sidebarLayout.projectSortOrder}
+      projectOrder={sidebarLayout.projectOrder}
       savedThreadListFilters={preferencesResult.value.threadListFilters}
     />
   );
@@ -281,12 +290,18 @@ function AdaptiveWorkspaceLayoutContent(
     readonly workspaceRouteName: string | undefined;
   } & {
     readonly projectGroupingMode: SidebarProjectGroupingMode;
+    readonly projectGroupingOverrides: Readonly<Record<string, SidebarProjectGroupingMode>>;
+    readonly projectSortOrder: SidebarProjectSortOrder;
+    readonly projectOrder: ReadonlyArray<string>;
     readonly savedThreadListFilters?: ThreadListFilters | undefined;
   },
 ) {
   const gt = useGT();
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const projectGroupingMode = props.projectGroupingMode;
+  const projectGroupingOverrides = props.projectGroupingOverrides;
+  const projectSortOrder = props.projectSortOrder;
+  const projectOrder = props.projectOrder;
   const nativeWorkspace = use(NativeWorkspaceModeContext);
   const usesPresentationHost = use(WorkspacePresentationHostContext);
   const windowDimensions = useWindowDimensions();
@@ -645,10 +660,20 @@ function AdaptiveWorkspaceLayoutContent(
     const listFilters = saved?.threadListFilters;
     const environments = appAtomRegistry.get(workspaceConnections.environmentsAtom);
     const listEnvironmentId = newTaskListEnvironmentId(listFilters?.environmentId, environments);
+    const latestSidebarLayout = readMobileSidebarLayout();
     const filteredScope = resolveHomeProjectFilterScope(
-      buildHomeProjectScopes({ projects, environmentId: listEnvironmentId, projectGroupingMode }),
+      buildHomeProjectScopes({
+        projects,
+        environmentId: listEnvironmentId,
+        projectGroupingMode: latestSidebarLayout.projectGroupingMode,
+        projectGroupingOverrides: latestSidebarLayout.projectGroupingOverrides,
+      }),
       projects,
-      { selectedProjectKey: listFilters?.projectKey ?? null, projectGroupingMode },
+      {
+        selectedProjectKey: listFilters?.projectKey ?? null,
+        projectGroupingMode: latestSidebarLayout.projectGroupingMode,
+        projectGroupingOverrides: latestSidebarLayout.projectGroupingOverrides,
+      },
     );
     const connectedEnvironmentIds = new Set(
       environments
@@ -1008,6 +1033,9 @@ function AdaptiveWorkspaceLayoutContent(
     return (
       <HomeListOptionsProvider
         projectGroupingMode={projectGroupingMode}
+        projectGroupingOverrides={projectGroupingOverrides}
+        projectSortOrder={projectSortOrder}
+        projectOrder={projectOrder}
         savedFilters={props.savedThreadListFilters}
       >
         <AdaptiveWorkspaceContext value={contextValue}>
@@ -1205,6 +1233,9 @@ function AdaptiveWorkspaceLayoutContent(
   return (
     <HomeListOptionsProvider
       projectGroupingMode={projectGroupingMode}
+      projectGroupingOverrides={projectGroupingOverrides}
+      projectSortOrder={projectSortOrder}
+      projectOrder={projectOrder}
       savedFilters={props.savedThreadListFilters}
     >
       <AdaptiveWorkspaceContext value={contextValue}>

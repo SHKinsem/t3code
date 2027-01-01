@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource, type M } from "gt-i18n";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -474,5 +474,108 @@ describe("buildThreadListRowItems time labels", () => {
       before.map((row) => (row.type === "list-thread" ? row.snoozeWakeLabelText : "")),
     ).toEqual([undefined, "5m"]);
     expect(invalidatedRows(before, after)).toBe(2);
+  });
+
+  it("interleaves nested custom project sections with boring project folders and hides children while collapsed", () => {
+    const tA = {
+      ...settledOther!,
+      id: ThreadId.make("sec-a"),
+      projectId: ProjectId.make("proj-a"),
+      settledOverride: null,
+      settledAt: null,
+    };
+    const tB = {
+      ...settledOther!,
+      id: ThreadId.make("sec-b"),
+      projectId: ProjectId.make("proj-b"),
+      settledOverride: null,
+      settledAt: null,
+    };
+    const sectionsConfig = {
+      sections: [
+        { id: "sec-hw", name: "Hardware", parentId: null, order: 0 },
+        { id: "sec-foc", name: "FOC", parentId: "sec-hw", order: 0 },
+      ],
+      projectSectionByKey: {
+        "github.com/org/foc": "sec-foc",
+      },
+    };
+    const makeLayout = (collapsedSectionIds: ReadonlySet<string>) =>
+      buildThreadListItems({
+        threads: [tA, tB],
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        projectFolders: {
+          groups: [
+            {
+              key: "github.com/org/foc",
+              memberProjectRefs: [{ environmentId: tA.environmentId, projectId: tA.projectId }],
+              keepEmpty: true,
+            },
+            {
+              key: "github.com/org/other",
+              memberProjectRefs: [{ environmentId: tB.environmentId, projectId: tB.projectId }],
+              keepEmpty: true,
+            },
+          ],
+          collapsedKeys: new Set(),
+          showAllKeys: new Set(),
+          sections: {
+            config: sectionsConfig,
+            collapsedSectionIds,
+            getFolderSectionLookupKeys: (folderKey) => [folderKey],
+          },
+        },
+      });
+
+    const expanded = makeLayout(new Set());
+    const expandedRows = buildThreadListRowItems({
+      items: expanded.items,
+      pendingTasks: [],
+      projectFolders: expanded.projectFolders,
+      projectFolderRows: expanded.projectFolderRows,
+    });
+    expect(
+      expandedRows.map((row) =>
+        row.type === "list-project-section"
+          ? `section:${row.section.id}@${row.depth}`
+          : row.type === "list-project-folder"
+            ? `folder:${row.folderKey}@${row.depth ?? 0}`
+            : row.type === "list-thread"
+              ? `thread:${row.item.thread.id}`
+              : row.type,
+      ),
+    ).toEqual([
+      "section:sec-hw@0",
+      "section:sec-foc@1",
+      "folder:github.com/org/foc@2",
+      "thread:sec-a",
+      "folder:github.com/org/other@0",
+      "thread:sec-b",
+    ]);
+
+    const collapsed = makeLayout(new Set(["sec-hw"]));
+    const collapsedRows = buildThreadListRowItems({
+      items: collapsed.items,
+      pendingTasks: [],
+      projectFolders: collapsed.projectFolders,
+      projectFolderRows: collapsed.projectFolderRows,
+    });
+    expect(
+      collapsedRows.map((row) =>
+        row.type === "list-project-section"
+          ? `section:${row.section.id}:collapsed=${row.collapsed}:count=${row.projectCount}`
+          : row.type === "list-project-folder"
+            ? `folder:${row.folderKey}`
+            : row.type === "list-thread"
+              ? `thread:${row.item.thread.id}`
+              : row.type,
+      ),
+    ).toEqual([
+      "section:sec-hw:collapsed=true:count=1",
+      "folder:github.com/org/other",
+      "thread:sec-b",
+    ]);
   });
 });

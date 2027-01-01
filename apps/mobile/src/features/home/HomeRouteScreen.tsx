@@ -165,10 +165,17 @@ export function HomeRouteScreen() {
           projects,
           environmentId: selectedEnvironmentId,
           projectGroupingMode: listOptions.projectGroupingMode,
+          projectGroupingOverrides: listOptions.projectGroupingOverrides,
         },
         m,
       ),
-    [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
+    [
+      listOptions.projectGroupingMode,
+      listOptions.projectGroupingOverrides,
+      projects,
+      selectedEnvironmentId,
+      m,
+    ],
   );
   const projectFilterOptions = useMemo(
     () =>
@@ -177,13 +184,14 @@ export function HomeRouteScreen() {
           scopes: projectScopes,
           threads,
           pendingTasks: [],
-          projectSortOrder: "updated_at",
+          projectSortOrder: listOptions.projectSortOrder,
+          projectOrder: listOptions.projectOrder,
         }),
       ).map((scope) => ({
         key: scope.key,
         label: scope.title,
       })),
-    [projectScopes, threads],
+    [listOptions.projectOrder, listOptions.projectSortOrder, projectScopes, threads],
   );
   const selectedProjectKey =
     resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
@@ -292,8 +300,10 @@ export function HomeRouteScreen() {
         onStartNewTask={startNewTask}
         pendingTasks={pendingTasks}
         projectGroupingMode={listOptions.projectGroupingMode}
+        projectGroupingOverrides={listOptions.projectGroupingOverrides}
         projects={projects}
         projectSortOrder={listOptions.projectSortOrder}
+        projectOrder={listOptions.projectOrder}
         searchActive={searchActive}
         searchQuery={searchQuery}
         selectedEnvironmentId={selectedEnvironmentId}

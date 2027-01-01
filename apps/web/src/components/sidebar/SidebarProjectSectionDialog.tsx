@@ -17,8 +17,8 @@ import {
   deleteSidebarProjectSection,
   type SidebarProjectSectionPeer,
   updateSidebarProjectSection,
-} from "../../sidebarProjectSections";
-import { useUiStateStore } from "../../uiStateStore";
+} from "@t3tools/client-runtime/state/sidebar-project-sections";
+import { setSyncedSectionExpanded } from "../../hooks/useSidebarLayoutSync";
 import { DialogWindow } from "../DialogWindow";
 import { Button } from "../ui/button";
 import {
@@ -146,9 +146,9 @@ function SidebarProjectSectionDialog({
       );
     }
     if (request.parentId !== null) {
-      useUiStateStore.getState().setSidebarSectionExpanded(request.parentId, true);
+      setSyncedSectionExpanded(request.parentId, true);
     }
-    useUiStateStore.getState().setSidebarSectionExpanded(newId, true);
+    setSyncedSectionExpanded(newId, true);
     saveConfig(next);
     close();
   };

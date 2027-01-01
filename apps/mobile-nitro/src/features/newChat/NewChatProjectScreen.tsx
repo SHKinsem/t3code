@@ -28,7 +28,7 @@ import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { type NewChatDraft, newChatDraftAtom, updateNewChat } from "../../state/newChat.ts";
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
-import { preferencesAtom } from "../../state/preferences.ts";
+import { nitroSidebarLayoutAtom } from "../../state/sidebarLayoutSync.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
@@ -129,7 +129,11 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
   const { allProjects, environmentId, targets } = context;
   const threads = useAtomValue(environmentThreadShells.navigationThreadShellsAtom);
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
-  const projectGroupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
+  const sidebarLayout = useAtomValue(nitroSidebarLayoutAtom);
+  const projectGroupingMode = sidebarLayout.projectGroupingMode;
+  const projectGroupingOverrides = sidebarLayout.projectGroupingOverrides;
+  const projectSortOrder = sidebarLayout.projectSortOrder;
+  const projectOrder = sidebarLayout.projectOrder;
   const [query, setQuery] = useState("");
   // A scratch folder still being created must not land after another choice or after leaving.
   const pendingScratchRef = useRef<AbortController | null>(null);
@@ -150,15 +154,29 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
       pickableProjectGroups(
         sortHomeProjectScopes({
           scopes: buildHomeProjectScopes(
-            { projects: allProjects, environmentId: null, projectGroupingMode },
+            {
+              projects: allProjects,
+              environmentId: null,
+              projectGroupingMode,
+              projectGroupingOverrides,
+            },
             m,
           ),
           threads,
           pendingTasks: [],
-          projectSortOrder: "updated_at",
+          projectSortOrder,
+          projectOrder,
         }),
       ),
-    [allProjects, projectGroupingMode, threads, m],
+    [
+      allProjects,
+      projectGroupingMode,
+      projectGroupingOverrides,
+      projectSortOrder,
+      projectOrder,
+      threads,
+      m,
+    ],
   );
   // The scratch folder has its own row above the list.
   const listed = scopes.filter(

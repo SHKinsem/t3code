@@ -20,16 +20,18 @@ export interface HomeListOptions {
 
 export interface ResolvedHomeListOptions extends HomeListOptions {
   readonly projectGroupingMode: SidebarProjectGroupingMode;
+  readonly projectGroupingOverrides: Readonly<Record<string, SidebarProjectGroupingMode>>;
+  readonly projectOrder: ReadonlyArray<string>;
 }
+
+const EMPTY_OVERRIDES: Readonly<Record<string, SidebarProjectGroupingMode>> = {};
+const EMPTY_PROJECT_ORDER: ReadonlyArray<string> = [];
 
 function defaultHomeListOptions(filters?: ThreadListFilters): HomeListOptions {
   return {
     selectedEnvironmentId: filters?.environmentId ?? null,
     selectedProjectKey: filters?.projectKey ?? null,
-    projectSortOrder:
-      DEFAULT_SIDEBAR_PROJECT_SORT_ORDER === "manual"
-        ? "updated_at"
-        : DEFAULT_SIDEBAR_PROJECT_SORT_ORDER,
+    projectSortOrder: DEFAULT_SIDEBAR_PROJECT_SORT_ORDER,
   };
 }
 
@@ -37,6 +39,9 @@ interface HomeListOptionsContextValue {
   readonly options: HomeListOptions;
   readonly updateOptions: (patch: Partial<HomeListOptions>) => void;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
+  readonly projectGroupingOverrides: Readonly<Record<string, SidebarProjectGroupingMode>>;
+  readonly projectSortOrder?: HomeProjectSortOrder | undefined;
+  readonly projectOrder: ReadonlyArray<string>;
 }
 
 const HomeListOptionsContext = createContext<HomeListOptionsContextValue | null>(null);
@@ -44,17 +49,24 @@ const HomeListOptionsContext = createContext<HomeListOptionsContextValue | null>
 export function HomeListOptionsProvider({
   children,
   projectGroupingMode,
+  projectGroupingOverrides = EMPTY_OVERRIDES,
+  projectSortOrder,
+  projectOrder = EMPTY_PROJECT_ORDER,
   savedFilters,
 }: PropsWithChildren<{
   readonly projectGroupingMode: SidebarProjectGroupingMode;
+  readonly projectGroupingOverrides?:
+    | Readonly<Record<string, SidebarProjectGroupingMode>>
+    | undefined;
+  readonly projectSortOrder?: HomeProjectSortOrder | undefined;
+  readonly projectOrder?: ReadonlyArray<string> | undefined;
   readonly savedFilters?: ThreadListFilters | undefined;
 }>) {
   const registry = useContext(RegistryContext);
   const [optionsAtom] = useState(() => Atom.make(defaultHomeListOptions(savedFilters)));
   const options = useAtomValue(optionsAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  // Only the scope persists; the sort order is per session. Updates read the
-  // registry, so several in one event each build on the last and save it.
+  // Only the scope persists; the sort order is synced via sidebarLayout when provided.
   const updateOptions = (patch: Partial<HomeListOptions>) => {
     const current = registry.get(optionsAtom);
     const next = { ...current, ...patch };
@@ -71,7 +83,14 @@ export function HomeListOptionsProvider({
       });
     }
   };
-  const value = { options, updateOptions, projectGroupingMode };
+  const value = {
+    options,
+    updateOptions,
+    projectGroupingMode,
+    projectGroupingOverrides,
+    projectSortOrder,
+    projectOrder,
+  };
   return createElement(HomeListOptionsContext, { value }, children);
 }
 
@@ -93,7 +112,10 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
       : { ...options, selectedEnvironmentId };
   const resolvedOptions: ResolvedHomeListOptions = {
     ...availableOptions,
+    projectSortOrder: shared?.projectSortOrder ?? availableOptions.projectSortOrder,
     projectGroupingMode: shared?.projectGroupingMode ?? "repository",
+    projectGroupingOverrides: shared?.projectGroupingOverrides ?? EMPTY_OVERRIDES,
+    projectOrder: shared?.projectOrder ?? EMPTY_PROJECT_ORDER,
   };
 
   const setSelectedEnvironmentId = (value: EnvironmentId | null) => {

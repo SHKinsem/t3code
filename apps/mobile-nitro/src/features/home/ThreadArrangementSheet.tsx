@@ -38,6 +38,7 @@ import type { ScrollViewContent as ScrollViewContentRef } from "nitro-ui-rendere
 
 import { useMessages } from "../../i18n/messages.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
+import { nitroSidebarLayoutAtom } from "../../state/sidebarLayoutSync.ts";
 import {
   environmentServerConfigsAtom,
   threadListEnvironmentsAtom,
@@ -222,7 +223,10 @@ export function ThreadArrangementSheet() {
   const pendingOrder = useAtomValue(pendingThreadOrderAtom);
   const dropBusy = useAtomValue(threadDropBusyAtom);
   const workingShelfEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.workingShelfEnabled);
-  const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.boringSidebarEnabled);
+  const boringSidebarEnabled = useAtomValue(
+    nitroSidebarLayoutAtom,
+    (layout) => layout.boringSidebarEnabled,
+  );
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(THREAD_LIST_SETTLED_INITIAL_COUNT);
