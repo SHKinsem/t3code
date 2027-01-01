@@ -849,6 +849,11 @@ export const isDelegatedAppThread = (
   // MCP-launched threads store `delegatedFrom: null` at runtime, so check both absent shapes.
   thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom != null;
 
+/** Delegated worker role for local subagents and remote delegated threads. */
+export const delegatedAppThreadRole = (
+  thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">,
+): OrchestratorMcpTaskRole | undefined => thread.delegatedFrom?.role ?? thread.lineage.role;
+
 /** Provider-native children cannot receive messages; T3 delegate_task children can. */
 export function isProviderNativeSubagentThread(thread: {
   readonly lineage: Pick<OrchestrationV2AppThreadLineage, "relationshipToParent">;

@@ -11,7 +11,9 @@ import {
   isOrchestrationV2WorkActive,
   OrchestrationV2ProviderGoal,
   parseGoalCommand,
+  delegatedAppThreadRole,
   isDelegatedAppThread,
+  type OrchestratorMcpTaskRole,
   type OrchestrationV2GoalCommand,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -1046,6 +1048,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly deviceToolsAvailable?: boolean;
     readonly homeWidgetsAvailable?: boolean;
     readonly isDelegatedWorker?: boolean;
+    readonly delegatedRole?: OrchestratorMcpTaskRole;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
@@ -1081,6 +1084,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     );
     const isCoordinatorReadOnly = input.runtimePolicy.coordinatorReadOnly === true;
     const isDelegatedWorker = !isCoordinatorReadOnly && input.isDelegatedWorker === true;
+    const delegatedRole = isDelegatedWorker
+      ? (input.delegatedRole ?? input.runtimePolicy.delegatedRole)
+      : undefined;
     const t3Context =
       !input.runtimePolicy.independentReview && input.hasT3Mcp === true
         ? buildCodexAdditionalContext(
@@ -1100,6 +1106,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               isDelegatedWorker,
               coordinatorWorker:
                 !isCoordinatorReadOnly && input.runtimePolicy.coordinatorWorker === true,
+              coordinatorReadOnly: isCoordinatorReadOnly,
+              ...(delegatedRole === undefined ? {} : { delegatedRole }),
             },
           )
         : undefined;
@@ -10097,6 +10105,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 (flags) => flags.homeWidgets,
               ),
               isDelegatedWorker: !coordinatorReadOnly && isDelegatedAppThread(turnInput.appThread),
+              ...(!coordinatorReadOnly && isDelegatedAppThread(turnInput.appThread)
+                ? (() => {
+                    const delegatedRole =
+                      delegatedAppThreadRole(turnInput.appThread) ??
+                      turnInput.runtimePolicy.delegatedRole;
+                    return delegatedRole === undefined ? {} : { delegatedRole };
+                  })()
+                : {}),
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),

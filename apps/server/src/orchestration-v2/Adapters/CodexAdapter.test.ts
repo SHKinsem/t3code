@@ -431,6 +431,15 @@ describe("CodexAdapter runtime policy", () => {
           context["t3_code_coordinator_bridge"]?.value,
           COORDINATOR_BRIDGE_DIGEST_ANCHOR,
         );
+        assert.include(
+          context["t3_code_orchestration_01"]?.value,
+          "## T3 Code orchestration (read-only Coordinator)",
+        );
+        assert.notInclude(
+          context["t3_code_orchestration_01"]?.value,
+          "Fix small findings yourself",
+        );
+        assert.isUndefined(context["t3_code_orchestration_02"]);
         assert.isUndefined(context["t3_code_tools"]);
       }),
   );
@@ -460,6 +469,26 @@ describe("CodexAdapter runtime policy", () => {
         assert.isUndefined(workerContext["t3_code_orchestration_02"]);
         assert.isUndefined(workerContext["t3_code_tools"]);
         assert.isDefined(workerContext["t3_code_runtime"]);
+        assert.include(workerContext["t3_code_runtime"]?.value, "<pull_request_linking>");
+
+        const researchParams = yield* CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: "native-research-worker",
+          codexInput: [{ type: "text", text: "Research options." }],
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: "/work/app",
+            delegatedRole: "research",
+          },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: true,
+          browserToolsAvailable: false,
+          isDelegatedWorker: true,
+        });
+        assert.notInclude(
+          researchParams.additionalContext?.["t3_code_runtime"]?.value,
+          "<pull_request_linking>",
+        );
       }),
   );
 

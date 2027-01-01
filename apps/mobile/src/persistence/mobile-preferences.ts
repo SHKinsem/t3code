@@ -209,6 +209,7 @@ export interface Preferences {
   /** When `threadRowLayout` was last set here or by an agent; only newer agent sets apply. */
   readonly threadRowLayoutSetAt?: string;
   readonly workingShelfEnabled?: boolean;
+  /** Unset means on (project-grouped); explicit `false` preserves flat list preference. */
   readonly boringSidebarEnabled?: boolean;
   readonly foldBackgroundUpdates?: boolean;
   /** Set once the Labs page's experimental-features notice is dismissed. */
@@ -845,5 +846,12 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     savePatch: Effect.fn("MobilePreferencesStore.savePatch")((patch) => update(() => patch)),
   });
 });
+
+/** Fresh installs default to project-grouped sidebar; explicit `false` preserves flat mode. */
+export function resolveBoringSidebarEnabled(
+  preferences: Pick<Preferences, "boringSidebarEnabled">,
+): boolean {
+  return preferences.boringSidebarEnabled !== false;
+}
 
 export const layer = Layer.effect(MobilePreferencesStore, make());

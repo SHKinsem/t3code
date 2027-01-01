@@ -5435,6 +5435,31 @@ describe("AntigravityAdapter Coordinator read-only enforcement", () => {
   );
 
   it.effect(
+    "skips pull-request linking instructions in sessionSystemPromptAppend for research/design delegated workers",
+    () =>
+      Effect.gen(function* () {
+        const capturedAppend: Array<string | undefined> = [];
+        const agy = yield* openAgyHarness({
+          runtimeMode: "full-access",
+          runtimePolicy: { coordinatorWorker: true, delegatedRole: "research" },
+          runtime: (_index, input) => {
+            capturedAppend.push(input.sessionSystemPromptAppend);
+            return {
+              onPrompt: (_params, _opts, ctrl) =>
+                Effect.gen(function* () {
+                  yield* ctrl.emitSessionUpdate(u.msg("Researched."));
+                  yield* ctrl.emitSessionUpdate(AGY_USAGE);
+                  return END_TURN;
+                }),
+            };
+          },
+        });
+        yield* agy.thread.turn("Investigate the protocol.");
+        assert.equal(capturedAppend[0], "");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
     "maps Coordinator sub-profile directories for newSession, resumeSession, loadSession, and forkSession",
     () =>
       Effect.gen(function* () {

@@ -31,6 +31,7 @@ import {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
+  OrchestratorMcpTaskRole,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -94,6 +95,8 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
   /** Apply the read-only boundary without the Coordinator's dispatch instructions. */
   independentReview: Schema.optional(Schema.Boolean),
   coordinatorWorker: Schema.optional(Schema.Boolean),
+  /** Delegated worker role for this thread, when known. */
+  delegatedRole: Schema.optional(OrchestratorMcpTaskRole),
   /** Owning project id, used to scope thread-private spill read-back without widening roots. */
   projectId: Schema.optional(ProjectId),
 });

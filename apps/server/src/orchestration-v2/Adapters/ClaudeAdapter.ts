@@ -16,7 +16,9 @@ import {
   isCompactionCommandMessage,
   parseGoalCommand,
   OrchestrationV2ProviderGoal,
+  delegatedAppThreadRole,
   isDelegatedAppThread,
+  type OrchestratorMcpTaskRole,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderFailure,
@@ -298,7 +300,10 @@ import {
   isCoordinatorT3McpToolName,
   isCoordinatorToolDenied,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isReadOnlyWorkerRole,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   extractStreamedToolField,
   mcpToolPresentation,
@@ -3180,6 +3185,7 @@ export function makeClaudeQueryOptions(input: {
   readonly managedMcpConfig?: boolean;
   readonly isDelegatedWorker?: boolean;
   readonly coordinatorWorker?: boolean;
+  readonly delegatedRole?: OrchestratorMcpTaskRole;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -3362,22 +3368,30 @@ export function makeClaudeQueryOptions(input: {
               harness: "Claude Code",
               agentFeedback,
               runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+              ...(isDelegatedWorker && isReadOnlyWorkerRole(input.delegatedRole)
+                ? { pullRequestLinking: false }
+                : {}),
             }) +
-              CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
+              (input.coordinatorReadOnly === true ? "" : CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS) +
               (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
                 ? ""
-                : input.coordinatorWorker && !input.coordinatorReadOnly
-                  ? t3CodeOrchestrationInstructions({ coordinatorWorker: true })
-                  : t3CodeOrchestrationInstructions({
+                : input.coordinatorReadOnly === true
+                  ? t3CodeOrchestrationInstructions({
                       widgetRouting: input.homeWidgetsAvailable === true,
-                      isDelegatedWorker,
-                    }) +
-                    CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-                    CLAUDE_SEND_TO_USER_INSTRUCTIONS +
-                    (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
-                    (deviceInstructions
-                      ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
-                      : "")),
+                      coordinatorReadOnly: true,
+                    }) + CLAUDE_SEND_TO_USER_INSTRUCTIONS
+                  : input.coordinatorWorker
+                    ? t3CodeOrchestrationInstructions({ coordinatorWorker: true })
+                    : t3CodeOrchestrationInstructions({
+                        widgetRouting: input.homeWidgetsAvailable === true,
+                        isDelegatedWorker,
+                      }) +
+                      CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+                      CLAUDE_SEND_TO_USER_INSTRUCTIONS +
+                      (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
+                      (deviceInstructions
+                        ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+                        : "")),
             ...(input.coordinatorReadOnly === true ? [COORDINATOR_SESSION_PROMPT] : []),
             ...launchAppendSystemPrompt,
           ].join("\n\n"),
@@ -17922,7 +17936,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : {}),
             ...(queryPolicy.coordinatorReadOnly !== true &&
             isDelegatedAppThread(turnInput.appThread)
-              ? { isDelegatedWorker: true }
+              ? {
+                  isDelegatedWorker: true,
+                  ...(() => {
+                    const delegatedRole =
+                      delegatedAppThreadRole(turnInput.appThread) ??
+                      turnInput.runtimePolicy.delegatedRole;
+                    return delegatedRole === undefined ? {} : { delegatedRole };
+                  })(),
+                }
               : {}),
             ...(mcpOverrides.mcpServers === undefined
               ? {}

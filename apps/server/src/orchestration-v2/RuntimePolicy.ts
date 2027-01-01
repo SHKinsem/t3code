@@ -1,7 +1,11 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  delegatedAppThreadRole,
+  isDelegatedAppThread,
+  OrchestrationV2AppThread,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
@@ -186,6 +190,10 @@ export const layerFromProjectStore: Layer.Layer<
           { ...input.thread, modelSelection: input.modelSelection },
           settings?.providerInstances[input.modelSelection.instanceId]?.displayName,
         );
+        const delegatedRole =
+          !coordinatorReadOnly && isDelegatedAppThread(input.thread)
+            ? delegatedAppThreadRole(input.thread)
+            : undefined;
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
@@ -193,6 +201,7 @@ export const layerFromProjectStore: Layer.Layer<
           projectId: input.thread.projectId,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(coordinatorReadOnly ? { coordinatorReadOnly: true } : {}),
+          ...(delegatedRole === undefined ? {} : { delegatedRole }),
         };
         if (input.includeWorkspace === false)
           return ProviderAdapter.ProviderAdapterRuntimePolicy.make(policy);

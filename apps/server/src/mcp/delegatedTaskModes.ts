@@ -150,8 +150,9 @@ export const providerOptionDescriptors = (
 ): ReadonlyArray<ProviderOptionDescriptor> =>
   provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
+// User-decision card & coordinator technical-help routing live once in Layer 1 <runtime_info>.
 const workerProtocol = [
-  "只做派单内容，按用户原意。需用户决定立即用提问卡片，无工具再用文字。技术求助直接汇报给 CO，不弹卡。",
+  "只做派单内容，按用户原意。",
   "长命令设唤醒超时，日志落盘，只回关键行。",
 ].join("\n");
 

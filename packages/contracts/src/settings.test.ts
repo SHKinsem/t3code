@@ -484,3 +484,15 @@ describe("sidebar project sections settings", () => {
     ).toThrow();
   });
 });
+
+describe("boringSidebarEnabled client default", () => {
+  it("defaults to project-grouped on fresh configs while preserving explicit false", () => {
+    expect(decodeClientSettings({}).boringSidebarEnabled).toBe(true);
+    expect(decodeClientSettings({ boringSidebarEnabled: false }).boringSidebarEnabled).toBe(false);
+    expect(
+      decodeClientSettings(
+        encodeClientSettings(decodeClientSettings({ boringSidebarEnabled: false })),
+      ).boringSidebarEnabled,
+    ).toBe(false);
+  });
+});

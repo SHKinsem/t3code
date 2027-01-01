@@ -355,6 +355,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     model?: string;
     options?: ReadonlyArray<ProviderOptionSelection>;
     interactionMode?: Policy["interactionMode"];
+    coordinatorReadOnly?: boolean;
     cwd?: string | null;
     exitCode?: Effect.Effect<number>;
     bgCompaction?: boolean | Effect.Effect<boolean>;
@@ -403,6 +404,9 @@ const openHarness = Effect.fn("openHarness")(function* (
   const policy = policyOf("full-access", {
     cwd,
     interactionMode: opts.interactionMode ?? "default",
+    ...(opts.coordinatorReadOnly === undefined
+      ? {}
+      : { coordinatorReadOnly: opts.coordinatorReadOnly }),
   });
   const baseHost = yield* ProviderHost.ProviderHost;
   const adapter = yield* makeOpenCodeAdapter({
@@ -2961,6 +2965,42 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         { agent: start?.agent, variant: start?.variant, system: start?.system },
       );
     }),
+  );
+
+  it.effect("strips browser/device instructions for read-only Coordinator sessions", () =>
+    Effect.gen(function* () {
+      const suffix = "coordinator-readonly";
+      const threadId = ThreadId.make(`thread-opencode-${suffix}`);
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-opencode-test"),
+        threadId,
+        providerSessionId: `mcp-${threadId}`,
+        providerInstanceId: ProviderInstanceId.make(`opencode-${suffix}`),
+        endpoint: "http://t3.invalid/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: true,
+        capabilities: new Set(["device", "preview"]),
+        coordinatorWorker: true,
+        tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+      });
+      const promptInputs: Array<{ system?: string }> = [];
+      const h = yield* openHarness({
+        suffix,
+        coordinatorReadOnly: true,
+        exitCode: Effect.never,
+        sdk: { mcp: { add: async () => ok(true) } },
+        session: {
+          promptAsync: async (input: { system?: string }) => (promptInputs.push(input), ok(true)),
+        },
+      });
+      yield* h.thread.startTurn("Coordinate.");
+      const system = promptInputs[0]?.system ?? "";
+      assert.include(system, "## T3 Code orchestration (read-only Coordinator)");
+      assert.notInclude(system, "## T3 Code browser");
+      assert.notInclude(system, "## T3 Code devices");
+      assert.notInclude(system, "Fix small findings yourself");
+      assert.include(system, "technical help: message coordinator, no question card");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
   it.effect("keeps a newly admitted prompt alive across stale idle and delayed busy evidence", () =>

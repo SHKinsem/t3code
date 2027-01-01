@@ -121,6 +121,11 @@ describe("mobile preferences state", () => {
       yield* Effect.promise(() => savePreferences({ streamingHapticsEnabled: false }));
       expect(persisted.streamingHapticsEnabled).toBe(false);
 
+      expect(MobilePreferences.resolveBoringSidebarEnabled(persisted)).toBe(true);
+      yield* Effect.promise(() => savePreferences({ boringSidebarEnabled: false }));
+      expect(persisted.boringSidebarEnabled).toBe(false);
+      expect(MobilePreferences.resolveBoringSidebarEnabled(persisted)).toBe(false);
+
       unmountPreferences();
       registry.dispose();
     }),
