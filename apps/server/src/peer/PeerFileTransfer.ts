@@ -247,33 +247,39 @@ const make = Effect.gen(function* () {
     Effect.mapError(FileTransferError.at("path")),
   );
 
+  const parseValidOrigin = Effect.fn("PeerFileTransfer.parseValidOrigin")(function* (
+    candidate: string,
+    allowOwnLoopback: boolean,
+  ) {
+    const parsed = URL.parse(candidate);
+    if (
+      parsed === null ||
+      !/^https?:$/.test(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.pathname !== "/"
+    ) {
+      return yield* new FileTransferError({ reason: "path" });
+    }
+    const origin = yield* PeerLinks.peerOrigin(candidate).pipe(
+      Effect.mapError(FileTransferError.at("path")),
+    );
+    if (!allowOwnLoopback && isOwnLoopback(parsed.hostname)) {
+      return yield* new FileTransferError({ reason: "path" });
+    }
+    return origin;
+  });
+
   const validateOrigins = Effect.fn("PeerFileTransfer.validateOrigins")(function* (
     origins: ReadonlyArray<string>,
     requireHttps: boolean,
     allowOwnLoopback = false,
   ) {
-    const valid: string[] = [];
-    for (const candidate of origins) {
-      const parsed = URL.parse(candidate);
-      if (
-        parsed === null ||
-        !/^https?:$/.test(parsed.protocol) ||
-        parsed.username ||
-        parsed.password ||
-        parsed.search ||
-        parsed.hash ||
-        parsed.pathname !== "/"
-      ) {
-        return yield* new FileTransferError({ reason: "path" });
-      }
-      const origin = yield* PeerLinks.peerOrigin(candidate).pipe(
-        Effect.mapError(FileTransferError.at("path")),
-      );
-      if (!allowOwnLoopback && isOwnLoopback(parsed.hostname)) {
-        return yield* new FileTransferError({ reason: "path" });
-      }
-      valid.push(origin);
-    }
+    const valid = yield* Effect.forEach(origins, (candidate) =>
+      parseValidOrigin(candidate, allowOwnLoopback),
+    );
     const unique = [...new Set(valid)];
     // Never downgrade to plain http when the calling link is HTTPS or any HTTPS origin is offered.
     if (requireHttps || unique.some((origin) => origin.startsWith("https://"))) {
@@ -288,6 +294,36 @@ const make = Effect.gen(function* () {
       return yield* new FileTransferError({ reason: "return_route" });
     }
     return preferred;
+  });
+
+  const selectPushOrigins = Effect.fn("PeerFileTransfer.selectPushOrigins")(function* (
+    rawOrigins: ReadonlyArray<string>,
+    requireHttps: boolean,
+  ) {
+    const filtered: string[] = [];
+    for (const candidate of rawOrigins) {
+      // Skip non-peer-linkable addresses (e.g. Tailscale 100.64.0.0/10 CGNAT or own loopback)
+      // instead of sending them to the receiver to reject the entire push batch.
+      const origin = yield* parseValidOrigin(candidate, false).pipe(Effect.option);
+      if (Option.isSome(origin)) {
+        filtered.push(origin.value);
+      }
+    }
+    const unique = [
+      ...new Set([
+        ...filtered.filter((origin) => origin.startsWith("https://")),
+        ...filtered.filter((origin) => !origin.startsWith("https://")),
+      ]),
+    ];
+    // When calling over HTTPS or any HTTPS return origin exists, never send plain http:// on the wire.
+    const selected =
+      requireHttps || unique.some((origin) => origin.startsWith("https://"))
+        ? unique.filter((origin) => origin.startsWith("https://"))
+        : PeerLinks.preferEncrypted(unique);
+    if (selected.length === 0) {
+      return yield* new FileTransferError({ reason: "return_route" });
+    }
+    return selected;
   });
 
   const closeExportScope = (id: string, entry: ExportEntry) =>
@@ -484,6 +520,7 @@ const make = Effect.gen(function* () {
     owner: string,
     run: Effect.Effect<A, FileTransferError>,
     onSuccess: (transferId: string, value: A) => FileTransferJobStatus,
+    onAbandoned?: (value: A) => Effect.Effect<void>,
   ) {
     if (runningJobCount() >= MAX_JOBS) {
       return yield* new FileTransferError({ reason: "limit" });
@@ -502,25 +539,32 @@ const make = Effect.gen(function* () {
           expiresAt: now + Duration.toMillis(TTL),
         };
         jobs.set(transferId, job);
-        const fiber = yield* run.pipe(
-          Effect.result,
-          Effect.flatMap((outcome) =>
-            Effect.gen(function* () {
-              const finishedAt = yield* Clock.currentTimeMillis;
-              if (jobs.get(transferId) !== job) return;
-              job.status = Result.isSuccess(outcome)
-                ? onSuccess(transferId, outcome.success)
-                : {
-                    _tag: "failed",
-                    transferId,
-                    reason: outcome.failure.reason,
-                    message: outcome.failure.message,
-                  };
-              job.expiresAt = finishedAt + Duration.toMillis(JOB_RETENTION_TTL);
-            }),
+        const fiber = yield* Effect.uninterruptibleMask((restore) =>
+          restore(run).pipe(
+            Effect.result,
+            Effect.flatMap((outcome) =>
+              Effect.gen(function* () {
+                const finishedAt = yield* Clock.currentTimeMillis;
+                if (jobs.get(transferId) !== job) {
+                  // Job was cancelled/removed while finishing; release any prepared export immediately.
+                  if (Result.isSuccess(outcome) && onAbandoned !== undefined) {
+                    yield* onAbandoned(outcome.success);
+                  }
+                  return;
+                }
+                job.status = Result.isSuccess(outcome)
+                  ? onSuccess(transferId, outcome.success)
+                  : {
+                      _tag: "failed",
+                      transferId,
+                      reason: outcome.failure.reason,
+                      message: outcome.failure.message,
+                    };
+                job.expiresAt = finishedAt + Duration.toMillis(JOB_RETENTION_TTL);
+              }),
+            ),
           ),
-          Effect.forkIn(scope),
-        );
+        ).pipe(Effect.forkIn(scope));
         job.fiber = fiber;
         return { transferId } satisfies FileTransferJobAccepted;
       }),
@@ -546,6 +590,7 @@ const make = Effect.gen(function* () {
       grant.owner,
       prepare(input, grant),
       (transferId, manifest) => ({ _tag: "prepared", transferId, manifest }),
+      (manifest) => release(manifest.id, grant.owner),
     );
   });
 
@@ -593,6 +638,20 @@ const make = Effect.gen(function* () {
     }
     if (job.status._tag === "prepared") {
       yield* release(job.status.manifest.id, owner);
+    }
+    yield* Scope.close(job.scope, Exit.void);
+  });
+
+  const expireJob = Effect.fn("PeerFileTransfer.expireJob")(function* (job: TransferJob) {
+    if (jobs.get(job.id) !== job) return;
+    const wasRunning = job.status._tag === "running";
+    jobs.delete(job.id);
+    if (wasRunning) {
+      // Only a timed-out running job is interrupted; terminal jobs never release exports here
+      // because prepared exports manage their own 30-minute TTL independently in `exports`.
+      if (job.fiber !== undefined) {
+        yield* Fiber.interrupt(job.fiber);
+      }
     }
     yield* Scope.close(job.scope, Exit.void);
   });
@@ -707,6 +766,14 @@ const make = Effect.gen(function* () {
       });
 
       if (input.direction === "pull") {
+        // Validate local destination and verified peer origin before asking the peer to prepare.
+        const destination = yield* location(input.destinationPath, true);
+        yield* resolvePath(destination, input.archive ? "receiveDirectory" : "receiveFile");
+        const candidates = yield* validateOrigins(
+          [peer.url],
+          peer.url.startsWith("https://"),
+          true,
+        );
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             let prepareTransferId: string | undefined;
@@ -737,11 +804,6 @@ const make = Effect.gen(function* () {
                   ? Effect.void
                   : cancelRemote(prepareTransferId),
               ),
-            );
-            // Pull uses the local machine's own verified peer.url from PeerLinks.resolve.
-            const destination = yield* restore(location(input.destinationPath, true));
-            const candidates = yield* restore(
-              validateOrigins([peer.url], peer.url.startsWith("https://"), true),
             );
             return yield* restore(
               receiveValidated(
@@ -774,15 +836,10 @@ const make = Effect.gen(function* () {
         state.value.tunnelHostname
           ? [`https://${state.value.tunnelHostname}`]
           : [];
-      const directUrls = direct.map((endpoint) => endpoint.httpBaseUrl);
-      const origins = [
-        ...new Set([
-          ...tunnelOrigins,
-          ...directUrls.filter((url) => url.startsWith("https://")),
-          ...directUrls.filter((url) => !url.startsWith("https://")),
-        ]),
-      ];
-      if (origins.length === 0) return yield* new FileTransferError({ reason: "return_route" });
+      const origins = yield* selectPushOrigins(
+        [...tunnelOrigins, ...direct.map((endpoint) => endpoint.httpBaseUrl)],
+        peer.url.startsWith("https://"),
+      );
 
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -887,8 +944,8 @@ const make = Effect.gen(function* () {
     for (const [id, entry] of exports) {
       if (entry.expiresAt <= now) yield* release(id, entry.owner);
     }
-    for (const [id, job] of jobs) {
-      if (job.expiresAt <= now) yield* cancelJob(id, job.owner);
+    for (const job of jobs.values()) {
+      if (job.expiresAt <= now) yield* expireJob(job);
     }
   }).pipe(Effect.forever, Effect.forkIn(lifetime));
 

@@ -31,6 +31,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Headers from "effect/http/Headers";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -80,6 +81,16 @@ interface HostOptions {
   readonly cloudState?: Ref.Ref<EnvironmentCloudLinkStateResult>;
   readonly defaultLoopback?: boolean;
   readonly withCors?: boolean;
+  readonly extraDirectEndpoints?: ReadonlyArray<{
+    readonly kind: "lan" | "tailnet";
+    readonly httpBaseUrl: string;
+  }>;
+  readonly rewriteOrigin?: {
+    readonly from: string;
+    readonly to: string;
+  };
+  readonly publicOrigin?: string;
+  readonly captureReceiveOrigins?: Ref.Ref<ReadonlyArray<ReadonlyArray<string>>>;
 }
 
 const host = Effect.fn("test.fileTransferHost")(function* (id: string, options: HostOptions = {}) {
@@ -94,6 +105,7 @@ const host = Effect.fn("test.fileTransferHost")(function* (id: string, options: 
   const pause = yield* Ref.make<Deferred.Deferred<void> | undefined>(undefined);
   const ranges = yield* Queue.unbounded<string>();
   const probes = yield* Ref.make(0);
+  const prepareCalls = yield* Ref.make(0);
   const breakOnce = yield* Ref.make(false);
   const redirectDownloadsTo = yield* Ref.make<string | undefined>(undefined);
   const redirectPrepareTo = yield* Ref.make<string | undefined>(undefined);
@@ -101,8 +113,44 @@ const host = Effect.fn("test.fileTransferHost")(function* (id: string, options: 
     getEnvironmentId: Effect.succeed(descriptor.environmentId),
     getDescriptor: Ref.get(descriptorRef),
   });
+  const baseClient = yield* HttpClient.HttpClient;
+  const customClientLayer =
+    options.rewriteOrigin !== undefined || options.captureReceiveOrigins !== undefined
+      ? Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.gen(function* () {
+              if (
+                options.captureReceiveOrigins !== undefined &&
+                request.url.endsWith("/api/peer-link/file-transfer/receive") &&
+                request.body._tag === "Uint8Array"
+              ) {
+                const decoded = JSON.parse(new TextDecoder().decode(request.body.body)) as {
+                  origins?: ReadonlyArray<string>;
+                };
+                if (Array.isArray(decoded.origins)) {
+                  yield* Ref.update(options.captureReceiveOrigins, (all) => [
+                    ...all,
+                    decoded.origins!,
+                  ]);
+                }
+              }
+              const nextRequest =
+                options.rewriteOrigin !== undefined &&
+                request.url.startsWith(options.rewriteOrigin.from)
+                  ? HttpClientRequest.setUrl(
+                      request,
+                      `${options.rewriteOrigin.to}${request.url.slice(options.rewriteOrigin.from.length)}`,
+                    )
+                  : request;
+              return yield* baseClient.execute(nextRequest);
+            }),
+          ),
+        )
+      : Layer.empty;
   const loopbackLayer = options.defaultLoopback ? Layer.empty : testLoopback;
   const linksContext = yield* PeerLinks.layer.pipe(
+    Layer.provide(customClientLayer),
     Layer.provide(loopbackLayer),
     Layer.provide(Sqlite.layerMemory),
     Layer.provide(identity),
@@ -152,8 +200,16 @@ const host = Effect.fn("test.fileTransferHost")(function* (id: string, options: 
         linkState: () => Ref.get(options.cloudState!),
       } as unknown as CloudLink.CloudLink["Service"])
     : Layer.empty;
+  const resolveDirectEndpoints = () =>
+    Ref.get(url).pipe(
+      Effect.map((httpBaseUrl) => [
+        ...(options.extraDirectEndpoints ?? []),
+        { kind: "lan" as const, httpBaseUrl },
+      ]),
+    );
   // Address discovery is the fixture boundary; auth, links, registry, HTTP and filesystem are real.
   const transferContext = yield* PeerFileTransfer.layer.pipe(
+    Layer.provide(customClientLayer),
     Layer.provide(loopbackLayer),
     Layer.provide(fastTransferTiming),
     Layer.provide(cloudLayer),
@@ -162,10 +218,8 @@ const host = Effect.fn("test.fileTransferHost")(function* (id: string, options: 
     Layer.provide(Layer.succeedContext(linksContext)),
     Layer.provide(
       Layer.succeed(DirectEndpoints.DirectEndpoints, {
-        resolveAvailable: () =>
-          Ref.get(url).pipe(Effect.map((httpBaseUrl) => [{ kind: "lan" as const, httpBaseUrl }])),
-        resolve: () =>
-          Ref.get(url).pipe(Effect.map((httpBaseUrl) => [{ kind: "lan" as const, httpBaseUrl }])),
+        resolveAvailable: resolveDirectEndpoints,
+        resolve: resolveDirectEndpoints,
         subscribeChanges: Effect.succeed(Stream.never),
       }),
     ),
@@ -199,6 +253,7 @@ const host = Effect.fn("test.fileTransferHost")(function* (id: string, options: 
           yield* Ref.update(probes, (count) => count + 1);
         }
         if (request.url === "/api/peer-link/file-transfer/prepare") {
+          yield* Ref.update(prepareCalls, (count) => count + 1);
           const location = yield* Ref.get(redirectPrepareTo);
           if (location !== undefined) {
             return HttpServerResponse.redirect(location, { status: 302 });
@@ -228,6 +283,18 @@ const host = Effect.fn("test.fileTransferHost")(function* (id: string, options: 
             );
           }
         }
+        if (options.publicOrigin !== undefined) {
+          const publicUrl = new URL(options.publicOrigin);
+          return yield* effect.pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              request.modify({
+                headers: Headers.set(request.headers, "host", publicUrl.host),
+                protocol: publicUrl.protocol === "https:" ? "https" : "http",
+              }),
+            ),
+          );
+        }
         return yield* effect;
       }),
     { global: true },
@@ -256,6 +323,7 @@ const host = Effect.fn("test.fileTransferHost")(function* (id: string, options: 
     pause,
     ranges,
     probes,
+    prepareCalls,
     breakOnce,
     redirectDownloadsTo,
     redirectPrepareTo,
@@ -1192,4 +1260,258 @@ it.live(
         ),
       ),
     ),
+);
+
+it.live(
+  "filters Tailscale CGNAT and loopback endpoints on push and sends only https origins when a tunnel or https link is active",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cloudState = yield* Ref.make<EnvironmentCloudLinkStateResult>({
+          linked: true,
+          tunnelHostname: "source.t3.test",
+          managedTunnelActive: true,
+          linkRevoked: false,
+          publishAgentActivity: false,
+          relayUrl: null,
+          cloudUserId: null,
+        } as unknown as EnvironmentCloudLinkStateResult);
+        const sentOrigins = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
+        const a = yield* host("environment-tailscale-a", {
+          cloudState,
+          captureReceiveOrigins: sentOrigins,
+          extraDirectEndpoints: [
+            { kind: "tailnet", httpBaseUrl: "http://100.64.12.34:3773/" },
+            { kind: "lan", httpBaseUrl: "http://192.168.1.50:3773/" },
+            { kind: "lan", httpBaseUrl: "http://localhost:3773/" },
+          ],
+        });
+        const b = yield* host("environment-tailscale-b", {
+          rewriteOrigin: { from: "https://source.t3.test", to: a.url },
+        });
+        yield* connect(a, b);
+        yield* fs.writeFileString(`${a.root}/payload.txt`, "tailscale-tunnel-push");
+
+        // With an active https tunnel and Tailscale 100.64.x.y direct endpoint, push succeeds
+        // and sends strictly the valid https tunnel origin without leaking any http:// candidate.
+        const pushed = yield* a.transfers.transfer({
+          direction: "push",
+          environmentId: b.descriptor.environmentId,
+          sourcePath: `${a.root}/payload.txt`,
+          destinationPath: `${b.root}/via-tunnel.txt`,
+        });
+        expect(pushed.bytes).toBe(21);
+        expect(yield* fs.readFileString(`${b.root}/via-tunnel.txt`)).toBe("tailscale-tunnel-push");
+        expect(yield* Ref.get(sentOrigins)).toEqual([["https://source.t3.test"]]);
+
+        // Without a tunnel, Tailscale 100.64.x.y and localhost are still filtered out cleanly
+        // so push succeeds over the valid remaining direct endpoint instead of failing 400.
+        yield* Ref.update(cloudState, (prev) => ({ ...prev, linked: false }));
+        yield* Ref.set(sentOrigins, []);
+        const lanPushed = yield* a.transfers.transfer({
+          direction: "push",
+          environmentId: b.descriptor.environmentId,
+          sourcePath: `${a.root}/payload.txt`,
+          destinationPath: `${b.root}/via-direct.txt`,
+        });
+        expect(lanPushed.bytes).toBe(21);
+        expect(yield* fs.readFileString(`${b.root}/via-direct.txt`)).toBe("tailscale-tunnel-push");
+        const directBatch = (yield* Ref.get(sentOrigins))[0] ?? [];
+        expect(directBatch).not.toContain("http://100.64.12.34:3773");
+        expect(directBatch).not.toContain("http://localhost:3773");
+        expect(directBatch).toContain(a.url);
+
+        // When the peer link itself is https:// and source has no https:// origins, fail locally
+        // with return_route without ever sending plain http:// origins to the peer.
+        const httpsPeerOrigin = "https://peer.t3.test";
+        const httpsPeer = yield* host("environment-https-peer", {
+          publicOrigin: httpsPeerOrigin,
+        });
+        const httpsSentOrigins = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
+        const httpsSource = yield* host("environment-http-only-source", {
+          captureReceiveOrigins: httpsSentOrigins,
+          rewriteOrigin: { from: httpsPeerOrigin, to: httpsPeer.url },
+          extraDirectEndpoints: [
+            { kind: "tailnet", httpBaseUrl: "http://100.64.12.34:3773/" },
+            { kind: "lan", httpBaseUrl: "http://192.168.1.50:3773/" },
+          ],
+        });
+        // Link httpsSource to httpsPeer using the https:// URL (rewritten at transport edge).
+        const pairing = yield* httpsPeer.auth.issuePairingCredential();
+        yield* httpsSource.links.link({
+          url: httpsPeerOrigin,
+          pairingCode: pairing.credential,
+          access: "full-access",
+        });
+        yield* fs.writeFileString(`${httpsSource.root}/only-http.txt`, "no-downgrade");
+        expect(
+          yield* httpsSource.transfers
+            .transfer({
+              direction: "push",
+              environmentId: httpsPeer.descriptor.environmentId,
+              sourcePath: `${httpsSource.root}/only-http.txt`,
+              destinationPath: `${httpsPeer.root}/never.txt`,
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "return_route" });
+        expect(yield* Ref.get(httpsSentOrigins)).toEqual([]);
+      }),
+    ).pipe(Effect.provide(services)),
+);
+
+it.effect(
+  "keeps 30-minute prepared exports alive after the sweeper expires 5-minute terminal jobs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const a = yield* host("environment-sweeper-a");
+        const b = yield* host("environment-sweeper-b");
+        const client = yield* HttpClient.HttpClient;
+        yield* fs.writeFileString(`${b.root}/slow-pull.txt`, "0123456789abcdef");
+
+        const waitPrepared = (transferId: string) =>
+          Effect.gen(function* () {
+            const current = yield* b.transfers.jobStatus(transferId, grant.owner);
+            if (current._tag === "running") {
+              yield* Effect.yieldNow;
+            }
+            return current;
+          }).pipe(
+            Effect.repeat({
+              while: (current) => current._tag === "running",
+            }),
+          );
+
+        const accepted = yield* b.transfers.startPrepare(
+          { path: `${b.root}/slow-pull.txt` },
+          grant,
+        );
+        const status = yield* waitPrepared(accepted.transferId);
+        expect(status._tag).toBe("prepared");
+        if (status._tag !== "prepared") return;
+        const manifest = status.manifest;
+
+        // Advance past the 5-minute JOB_RETENTION_TTL (below the 30-minute export TTL).
+        yield* TestClock.adjust("6 minutes");
+
+        // Sweeper reaped the expired terminal job metadata...
+        expect(
+          yield* b.transfers.jobStatus(accepted.transferId, grant.owner).pipe(Effect.flip),
+        ).toMatchObject({ reason: "path" });
+
+        // ...while keeping the prepared export live for subsequent Range downloads and full receive.
+        const rangeRes = yield* client.execute(
+          HttpClientRequest.get(`${b.url}${manifest.relativeUrl}`).pipe(
+            HttpClientRequest.setHeader("range", "bytes=0-7"),
+          ),
+        );
+        expect(rangeRes.status).toBe(206);
+        expect(yield* rangeRes.text).toBe("01234567");
+
+        const received = yield* a.transfers.receive(
+          {
+            destinationPath: `${a.root}/completed-after-6m.txt`,
+            source: manifest,
+            origins: [b.url],
+            environmentId: b.descriptor.environmentId,
+          },
+          grant,
+        );
+        expect(received.bytes).toBe(16);
+        expect(yield* fs.readFileString(`${a.root}/completed-after-6m.txt`)).toBe(
+          "0123456789abcdef",
+        );
+
+        // Once the export's own 30-minute TTL elapses, the sweeper releases the export.
+        yield* TestClock.adjust("25 minutes");
+        expect((yield* client.get(`${b.url}${manifest.relativeUrl}`)).status).toBe(404);
+
+        // Explicit cancelJob on a completed prepared job still releases its export immediately.
+        const cancelAccepted = yield* b.transfers.startPrepare(
+          { path: `${b.root}/slow-pull.txt` },
+          grant,
+        );
+        const cancelStatus = yield* waitPrepared(cancelAccepted.transferId);
+        expect(cancelStatus._tag).toBe("prepared");
+        if (cancelStatus._tag !== "prepared") return;
+        yield* b.transfers.cancelJob(cancelAccepted.transferId, grant.owner);
+        expect((yield* client.get(`${b.url}${cancelStatus.manifest.relativeUrl}`)).status).toBe(
+          404,
+        );
+      }),
+    ).pipe(Effect.provide(services)),
+);
+
+it.live(
+  "releases exports on startPrepare cancel race and validates pull destination before calling remote prepare",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const a = yield* host("environment-race-a");
+        const b = yield* host("environment-race-b");
+        yield* connect(a, b);
+        yield* fs.writeFileString(`${b.root}/source.txt`, "race-data");
+        yield* fs.makeDirectory(`${b.root}/bundle`, { recursive: true });
+        yield* fs.writeFileString(`${b.root}/bundle/entry.txt`, "archive-race");
+
+        // Rapid startPrepare + cancelJob cycles exceeding MAX_EXPORTS (16) must never leak slots.
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          const accepted = yield* b.transfers.startPrepare(
+            attempt % 2 === 0
+              ? { path: `${b.root}/bundle`, archive: "tar.gz" }
+              : { path: `${b.root}/source.txt` },
+            grant,
+          );
+          yield* b.transfers.cancelJob(accepted.transferId, grant.owner);
+        }
+        const finalAccepted = yield* b.transfers.startPrepare(
+          { path: `${b.root}/source.txt` },
+          grant,
+        );
+        const finalStatus = yield* Effect.gen(function* () {
+          const current = yield* b.transfers.jobStatus(finalAccepted.transferId, grant.owner);
+          if (current._tag === "running") {
+            yield* Effect.yieldNow;
+          }
+          return current;
+        }).pipe(
+          Effect.repeat({
+            while: (current) => current._tag === "running",
+          }),
+        );
+        expect(finalStatus._tag).toBe("prepared");
+        yield* b.transfers.cancelJob(finalAccepted.transferId, grant.owner);
+
+        // Pull rejects invalid local destination paths BEFORE sending POST /prepare to the peer.
+        yield* Ref.set(b.prepareCalls, 0);
+        expect(
+          yield* a.transfers
+            .transfer({
+              direction: "pull",
+              environmentId: b.descriptor.environmentId,
+              sourcePath: `${b.root}/source.txt`,
+              destinationPath: "/tmp/outside-pull-destination.txt",
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "path" });
+        expect(yield* Ref.get(b.prepareCalls)).toBe(0);
+
+        yield* fs.makeDirectory(`${a.root}/existing-dir`, { recursive: true });
+        expect(
+          yield* a.transfers
+            .transfer({
+              direction: "pull",
+              environmentId: b.descriptor.environmentId,
+              sourcePath: `${b.root}/bundle`,
+              destinationPath: `${a.root}/existing-dir`,
+              archive: "tar.gz",
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "path" });
+        expect(yield* Ref.get(b.prepareCalls)).toBe(0);
+      }),
+    ).pipe(Effect.provide(services)),
 );
