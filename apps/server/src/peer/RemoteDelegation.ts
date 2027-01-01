@@ -1,8 +1,11 @@
 import {
   CommandId,
+  IsoDateTime,
   MessageId,
   NodeId,
+  NonNegativeInt,
   RuntimeRequestId,
+  TrimmedNonEmptyString,
   type EnvironmentId,
   type ProjectId,
   type RunId,
@@ -12,6 +15,7 @@ import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  type OrchestrationV2RemotePeerAlert,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
   isTopicCoordinator,
@@ -32,7 +36,12 @@ import {
   type OrchestratorMcpThreadWaitResult,
   type OrchestratorMcpThreadWaitPendingApproval,
 } from "@t3tools/contracts/orchestratorMcp";
-import type { PeerLinkError } from "@t3tools/contracts/peerLink";
+import {
+  type PeerLinkAnswerPendingQuestionInput,
+  type PeerLinkAnswerPendingQuestionResult,
+  type PeerLinkError,
+  PeerLinkPendingQuestionError,
+} from "@t3tools/contracts/peerLink";
 import { type ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   childAssignment,
@@ -49,10 +58,12 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
@@ -92,6 +103,7 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import { forkParked } from "../serverActivation.ts";
 import * as PeerHandoffs from "./PeerHandoffs.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 import {
   REMOTE_APPROVAL_MESSAGE_PREFIX,
   REMOTE_QUESTION_MESSAGE_PREFIX,
@@ -113,6 +125,8 @@ const FOLLOW_MAX_BACKOFF = Duration.minutes(5);
 const FOLLOW_RECONCILE_INTERVAL = Duration.minutes(1);
 /** A follower that hits this many defects in a row fails its task instead of retrying. */
 const FOLLOW_MAX_DEFECTS = 3;
+/** Continuous peer-unreachable backoff duration before surfacing an offline alert on active tasks. */
+export const DEFAULT_REMOTE_PEER_OFFLINE_ALERT_THRESHOLD = Duration.minutes(3);
 /** How a follower retries; tests step it by hand. */
 export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>(
   "t3/peer/RemoteDelegation/FollowRetrySchedule",
@@ -130,6 +144,13 @@ export const FollowReconcileSchedule = Context.Reference<Schedule.Schedule<unkno
   "t3/peer/RemoteDelegation/FollowReconcileSchedule",
   {
     defaultValue: () => Schedule.spaced(FOLLOW_RECONCILE_INTERVAL),
+  },
+);
+/** How long a remote peer must stay unreachable before surfacing an offline alert; tests can narrow it. */
+export const RemotePeerOfflineAlertThreshold = Context.Reference<Duration.Duration>(
+  "t3/peer/RemoteDelegation/RemotePeerOfflineAlertThreshold",
+  {
+    defaultValue: () => DEFAULT_REMOTE_PEER_OFFLINE_ALERT_THRESHOLD,
   },
 );
 
@@ -241,6 +262,24 @@ export class RemoteDelegation extends Context.Service<
       readonly contextSignal: OrchestratorMcpThreadContextSignal | undefined;
     }>;
     /**
+     * Synchronizes a renamed remote thread's title onto the calling parent thread's matching
+     * remote subagent records (`subagent.title` and `remoteChild.title`).
+     */
+    readonly syncTitle: (
+      scope: McpInvocationContext.McpInvocationScope,
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      title: string,
+    ) => Effect.Effect<void>;
+    /**
+     * Proxies a human user's answer to an escalated (or pending user-input) question on a
+     * delegated remote child thread via the coordinator's PeerLink, enforcing delegation
+     * ownership, `T3-Mode-Limit`, and `linkOrigin`.
+     */
+    readonly answerPendingQuestion: (
+      input: PeerLinkAnswerPendingQuestionInput,
+    ) => Effect.Effect<PeerLinkAnswerPendingQuestionResult, PeerLinkPendingQuestionError>;
+    /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
      */
@@ -348,6 +387,7 @@ export function questionReleaseHandler<E>(
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const followReconcile = yield* FollowReconcileSchedule;
+  const peerOfflineAlertThreshold = yield* RemotePeerOfflineAlertThreshold;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -374,6 +414,77 @@ const make = Effect.gen(function* () {
     threads
       .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
       .pipe(Effect.map(({ thread, subagents }) => ({ thread, task: subagents[0] })));
+
+  const syncRemoteTaskTitle = Effect.fn("RemoteDelegation.syncRemoteTaskTitle")(function* (
+    parentThreadId: ThreadId,
+    environmentId: EnvironmentId,
+    remoteThreadId: ThreadId,
+    rawTitle: string,
+  ) {
+    const title = rawTitle.trim();
+    if (title.length === 0) return;
+    const { subagents } = yield* threads.getThreadRecords(parentThreadId, ["subagents"], {
+      subagentRemoteChild: { environmentId, threadId: remoteThreadId },
+    });
+    const needsSync = subagents.some(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.remoteChild?.environmentId === environmentId &&
+        task.remoteChild.threadId === remoteThreadId &&
+        (task.title !== title || task.remoteChild.title !== title),
+    );
+    if (!needsSync) return;
+    const attempt = yield* random.uuidV4();
+    yield* threads.dispatch({
+      type: "delegated_task.remote.metadata",
+      commandId: CommandId.make(
+        `command:remote-task-title:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(remoteThreadId)}:${attempt}`,
+      ),
+      parentThreadId,
+      remoteChild: { environmentId, threadId: remoteThreadId },
+      title: TrimmedNonEmptyString.make(title),
+    });
+  });
+
+  const syncTitle: RemoteDelegation["Service"]["syncTitle"] = Effect.fn(
+    "RemoteDelegation.syncTitle",
+  )(function* (scope, environmentId, threadId, title) {
+    if (scope.thread === undefined) return;
+    yield* syncRemoteTaskTitle(scope.thread.threadId, environmentId, threadId, title).pipe(
+      Effect.ignoreCause({ log: true }),
+    );
+  });
+
+  const syncRemotePeerOfflineAlert = Effect.fn("RemoteDelegation.syncRemotePeerOfflineAlert")(
+    function* (
+      parentThreadId: ThreadId,
+      taskId: NodeId,
+      peerOfflineAlert: OrchestrationV2RemotePeerAlert | null,
+    ) {
+      const { task } = yield* readTask(parentThreadId, taskId);
+      const current = task?.remoteChild;
+      if (current === undefined) return;
+      if (peerOfflineAlert !== null && task?.result !== null) return;
+      const existing = current.peerOfflineAlert;
+      const unchanged =
+        peerOfflineAlert === null
+          ? existing === undefined
+          : existing !== undefined &&
+            existing.unreachableSince === peerOfflineAlert.unreachableSince &&
+            existing.alertedAt === peerOfflineAlert.alertedAt &&
+            existing.failureCount === peerOfflineAlert.failureCount &&
+            existing.reason === peerOfflineAlert.reason;
+      if (unchanged) return;
+      const attempt = yield* random.uuidV4();
+      yield* threads.dispatch({
+        type: "delegated_task.remote.metadata",
+        commandId: CommandId.make(`command:remote-task-offline:${taskId}:${attempt}`),
+        parentThreadId,
+        taskId,
+        peerOfflineAlert,
+      });
+    },
+  );
 
   const checkEnvironment: RemoteDelegation["Service"]["checkEnvironment"] = Effect.fn(
     "RemoteDelegation.checkEnvironment",
@@ -984,6 +1095,12 @@ const make = Effect.gen(function* () {
       if (scope.thread === undefined) return sent;
       const parentThreadId = scope.thread.threadId;
       const { answeredRequestId } = request;
+      const remoteTitle = sent.threadTitle?.trim() || undefined;
+      if (remoteTitle !== undefined) {
+        yield* syncRemoteTaskTitle(parentThreadId, environmentId, sent.threadId, remoteTitle).pipe(
+          Effect.ignoreCause({ log: true }),
+        );
+      }
       const unrecorded = Effect.fnUntraced(function* (cause: unknown) {
         yield* Effect.logWarning("remote-delegation.followup-record-failed", {
           parentThreadId,
@@ -1077,6 +1194,7 @@ const make = Effect.gen(function* () {
       const commandId = CommandId.make(
         `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}${attempt}`,
       );
+      const effectiveTitle = remoteTitle ?? existing.title ?? existing.remoteChild.title;
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
@@ -1088,7 +1206,9 @@ const make = Effect.gen(function* () {
           ...(existing.assignment ? { assignment: existing.assignment } : {}),
           icon: existing.icon,
           role: existing.role,
-          ...(existing.title === null ? {} : { title: existing.title }),
+          ...(effectiveTitle === undefined || effectiveTitle.trim().length === 0
+            ? {}
+            : { title: TrimmedNonEmptyString.make(effectiveTitle.trim()) }),
           driver: sent.driverKind ?? existing.driver,
           modelSelection: sent.modelSelection ?? {
             instanceId: existing.providerInstanceId,
@@ -1098,6 +1218,9 @@ const make = Effect.gen(function* () {
             environmentId,
             threadId: sent.threadId,
             label: existing.remoteChild.label,
+            ...(effectiveTitle === undefined || effectiveTitle.trim().length === 0
+              ? {}
+              : { title: effectiveTitle.trim() }),
             runId: sent.runId,
             ...(request.outputSchema === undefined ? {} : { hasOutputSchema: true }),
           },
@@ -1294,6 +1417,7 @@ const make = Effect.gen(function* () {
     let reply: OrchestratorMcpThreadTimelineItem | undefined;
     let error: OrchestratorMcpThreadTimelineItem | undefined;
     let run: OrchestratorMcpThreadRun | undefined;
+    let threadTitle: string | undefined;
     let olderRuns: ReadonlySet<RunId> = new Set();
     let seen = false;
     let oldest: OrchestratorMcpThreadTimelineItem | undefined;
@@ -1309,6 +1433,7 @@ const make = Effect.gen(function* () {
           ? { runLimit: 50, maxCharsPerItem: 20_000 }
           : { maxCharsPerItem: 1 }),
       });
+      if (read.thread.title.trim().length > 0) threadTitle = read.thread.title;
       // Pages overlap by one item. Without it, a late item of an older run moved the positions.
       if (oldest !== undefined && !read.items.some((item) => item.itemId === oldest?.itemId)) {
         reply = undefined;
@@ -1348,7 +1473,7 @@ const make = Effect.gen(function* () {
         oldest = undefined;
       }
     }
-    return { reply, error, run };
+    return { reply, error, run, threadTitle };
   });
 
   /** The same for a peer too old to page backwards: scans the thread from its start. */
@@ -1361,6 +1486,7 @@ const make = Effect.gen(function* () {
   ) {
     let reply: OrchestratorMcpThreadTimelineItem | undefined;
     let error: OrchestratorMcpThreadTimelineItem | undefined;
+    let threadTitle: string | undefined;
     // Linked peers read newest first without a cursor, so this scan runs forward. It starts
     // after position 0, the message that started the thread, which no run's reply can precede;
     // older peers refuse -1.
@@ -1379,6 +1505,7 @@ const make = Effect.gen(function* () {
         maxCharsPerItem: failed && remainingItems > 100 ? 1 : 20_000,
         afterPosition,
       });
+      if (read.thread.title.trim().length > 0) threadTitle = read.thread.title;
       run ??= read.recentRuns.find((candidate) => candidate.runId === runId);
       reply =
         read.items.findLast(
@@ -1414,7 +1541,7 @@ const make = Effect.gen(function* () {
       afterPosition = read.nextPosition;
       remainingItems = read.thread.itemCount - afterPosition - 1;
     }
-    return { reply, error, run };
+    return { reply, error, run, threadTitle };
   });
 
   /**
@@ -1433,11 +1560,11 @@ const make = Effect.gen(function* () {
     const newestFirst = yield* findNewestFirst(scope, remote, runId, failed).pipe(
       Effect.catchIf(PeerForwarding.refusesBeforePosition, () => Effect.undefined),
     );
-    const { run, error, ...found } =
+    const { run, error, threadTitle, ...found } =
       newestFirst ?? (yield* findOldestFirst(scope, remote, runId, failed, probeSuccess));
     const reply = error ?? found.reply;
     const executedModel = run?.executedModel ?? undefined;
-    if (reply === undefined) return { text: undefined, executedModel };
+    if (reply === undefined) return { text: undefined, executedModel, threadTitle };
     let text = reply.text ?? "";
     let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
     while (textOffset !== null) {
@@ -1456,6 +1583,7 @@ const make = Effect.gen(function* () {
     return {
       text: run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel),
       executedModel,
+      threadTitle,
     };
   });
 
@@ -1753,6 +1881,142 @@ const make = Effect.gen(function* () {
     Effect.suspend(() => {
       const alertedWatchdogSilentSince = new Set<string>();
       const outputWait = { expired: false };
+      let unreachableSinceMs: number | null = null;
+      let transientFailureCount = 0;
+      let lastFailureReason: string | undefined;
+      let offlineAlertActive = false;
+      let offlineAlertWriteStarted = false;
+      const offlineAlertLock = Semaphore.makeUnsafe(1);
+      let offlineEpoch = 0;
+      let alertTimerToken = 0;
+      let alertTimerFiber: Fiber.Fiber<void, never> | undefined;
+
+      const cancelOfflineAlertTimer = Effect.suspend(() => {
+        alertTimerToken += 1;
+        const fiber = alertTimerFiber;
+        alertTimerFiber = undefined;
+        return fiber === undefined ? Effect.void : Fiber.interrupt(fiber);
+      });
+
+      const stopOfflineAlertTimer = Effect.suspend(() => {
+        offlineEpoch += 1;
+        return cancelOfflineAlertTimer;
+      });
+
+      const surfaceOfflineAlert = (nowMs: number, expectedEpoch: number) =>
+        offlineAlertLock.withPermits(1)(
+          Effect.gen(function* () {
+            if (
+              expectedEpoch !== offlineEpoch ||
+              unreachableSinceMs === null ||
+              offlineAlertActive
+            ) {
+              return;
+            }
+            const alert: OrchestrationV2RemotePeerAlert = {
+              unreachableSince: IsoDateTime.make(
+                DateTime.formatIso(DateTime.makeUnsafe(unreachableSinceMs)),
+              ),
+              alertedAt: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs))),
+              failureCount: NonNegativeInt.make(Math.max(1, transientFailureCount)),
+              ...(lastFailureReason === undefined
+                ? {}
+                : { reason: TrimmedNonEmptyString.make(lastFailureReason) }),
+            };
+            offlineAlertWriteStarted = true;
+            const synced = yield* syncRemotePeerOfflineAlert(parentThreadId, taskId, alert).pipe(
+              Effect.as(true),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("remote-delegation.offline-alert-sync-failed", {
+                  parentThreadId,
+                  taskId,
+                  cause,
+                }).pipe(Effect.as(false)),
+              ),
+            );
+            if (synced && expectedEpoch === offlineEpoch && unreachableSinceMs !== null) {
+              offlineAlertActive = true;
+            }
+          }),
+        );
+
+      const onTransientPeerFailure = Effect.fnUntraced(function* (error: OrchestratorMcpFailure) {
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        if (unreachableSinceMs === null) {
+          const persisted = yield* readTask(parentThreadId, taskId).pipe(
+            Effect.map(({ task }) => task?.remoteChild?.peerOfflineAlert),
+            Effect.orElseSucceed(() => undefined),
+          );
+          const persistedMs =
+            persisted !== undefined && Number.isFinite(Date.parse(persisted.unreachableSince))
+              ? Date.parse(persisted.unreachableSince)
+              : null;
+          unreachableSinceMs = persistedMs ?? nowMs;
+          offlineAlertActive = persisted !== undefined;
+        }
+        transientFailureCount += 1;
+        lastFailureReason = PeerMcpClient.isPeerTransportFailure(error)
+          ? error.loss.kind
+          : "unreachable";
+        // Once the offline alert has already surfaced for this outage, keep retrying silently
+        // instead of overwriting alertedAt and appending redundant subagent.updated events.
+        if (offlineAlertActive) {
+          return;
+        }
+        const thresholdMs = Duration.toMillis(peerOfflineAlertThreshold);
+        const elapsedMs = Math.max(0, nowMs - unreachableSinceMs);
+        if (elapsedMs >= thresholdMs) {
+          yield* cancelOfflineAlertTimer;
+          yield* surfaceOfflineAlert(nowMs, offlineEpoch);
+        } else if (alertTimerFiber === undefined) {
+          const remainingMs = Math.max(1, thresholdMs - elapsedMs);
+          const scheduledEpoch = offlineEpoch;
+          const timerToken = ++alertTimerToken;
+          alertTimerFiber = yield* Effect.sleep(Duration.millis(remainingMs)).pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                if (scheduledEpoch !== offlineEpoch || unreachableSinceMs === null) return;
+                const alertedNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                yield* surfaceOfflineAlert(alertedNowMs, scheduledEpoch);
+              }),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (alertTimerToken === timerToken) {
+                  alertTimerFiber = undefined;
+                }
+              }),
+            ),
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(followers),
+          );
+        }
+      });
+
+      const onPeerReachable = Effect.fnUntraced(function* (
+        remoteChild: OrchestrationV2RemoteTaskChild,
+      ) {
+        yield* stopOfflineAlertTimer;
+        yield* offlineAlertLock.withPermits(1)(
+          Effect.gen(function* () {
+            const hadAlert =
+              offlineAlertActive ||
+              offlineAlertWriteStarted ||
+              remoteChild.peerOfflineAlert !== undefined;
+            unreachableSinceMs = null;
+            transientFailureCount = 0;
+            lastFailureReason = undefined;
+            offlineAlertActive = false;
+            offlineAlertWriteStarted = false;
+            if (hadAlert) {
+              yield* syncRemotePeerOfflineAlert(parentThreadId, taskId, null).pipe(
+                Effect.ignoreCause({ log: true }),
+              );
+            }
+          }),
+        );
+      });
+
       const followStep = Effect.suspend(() => {
         let defects = 0;
         const noDefect = Effect.sync(() => {
@@ -1765,11 +2029,16 @@ const make = Effect.gen(function* () {
           approvals,
           alertedWatchdogSilentSince,
           outputWait,
+          onPeerReachable,
         ).pipe(
           Effect.catchTags({
             OrchestratorMcpFailure: Effect.fn("RemoteDelegation.followFailed")(function* (error) {
               const reason = yield* finalReason(parentThreadId, taskId, error);
-              if (reason === undefined) return yield* error;
+              if (reason === undefined) {
+                yield* onTransientPeerFailure(error);
+                return yield* error;
+              }
+              yield* stopOfflineAlertTimer;
               // Gone there, or no link to reach it by: nothing left to stop there.
               const { task } = yield* readTask(parentThreadId, taskId);
               const stopCount = task?.remoteChild?.stopCount;
@@ -1793,6 +2062,7 @@ const make = Effect.gen(function* () {
         Effect.catch(
           Effect.fn("RemoteDelegation.followGaveUp")(
             function* () {
+              yield* stopOfflineAlertTimer;
               const { task } = yield* readTask(parentThreadId, taskId);
               const remote = task?.remoteChild;
               // A task with its result keeps it; completing it again would owe another stop there.
@@ -1812,6 +2082,7 @@ const make = Effect.gen(function* () {
           ),
         ),
         Effect.andThen(() => recordAnswers(parentThreadId, taskId)),
+        Effect.ensuring(stopOfflineAlertTimer),
         Effect.ignoreCause({ log: true }),
       );
     });
@@ -1828,6 +2099,7 @@ const make = Effect.gen(function* () {
     approvals: Set<RuntimeRequestId>,
     alertedWatchdogSilentSince: Set<string>,
     outputWait: { expired: boolean },
+    onPeerReachable: (remoteChild: OrchestrationV2RemoteTaskChild) => Effect.Effect<void>,
   ) {
     const sequence = yield* threads.getThreadEventSequence(parentThreadId);
     const { thread, task } = yield* readTask(parentThreadId, taskId);
@@ -1958,6 +2230,39 @@ const make = Effect.gen(function* () {
       .pipe(Effect.raceFirst(endedHere), Effect.raceFirst(triageEnded));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
+    yield* onPeerReachable(remote);
+    const observedTitle = waited.threadTitle?.trim();
+    if (observedTitle && (task.title !== observedTitle || remote.title !== observedTitle)) {
+      yield* syncRemoteTaskTitle(
+        parentThreadId,
+        remote.environmentId,
+        remote.threadId,
+        observedTitle,
+      ).pipe(Effect.ignoreCause({ log: true }));
+    } else if (waited.threadTitle === undefined && waited.timedOut) {
+      // Older peers omit `threadTitle` on `t3_thread_wait`; refresh title best-effort on slice timeout.
+      yield* forwarding
+        .readThread(scope, remote.environmentId, {
+          threadId: remote.threadId,
+          limit: 1,
+          runLimit: 1,
+          maxCharsPerItem: 1,
+        })
+        .pipe(
+          Effect.flatMap((read) =>
+            read.thread.title.trim() &&
+            (task.title !== read.thread.title.trim() || remote.title !== read.thread.title.trim())
+              ? syncRemoteTaskTitle(
+                  parentThreadId,
+                  remote.environmentId,
+                  remote.threadId,
+                  read.thread.title,
+                )
+              : Effect.void,
+          ),
+          Effect.ignoreCause({ log: true }),
+        );
+    }
     // A legacy peer may never repair a missing output. After a terminal timeout
     // keep waiting for delegated work (including an active repair) without demanding another submission.
     if (waited.timedOut && waited.status === "completed" && waited.output === undefined)
@@ -2028,6 +2333,14 @@ const make = Effect.gen(function* () {
     // thread there with none has nothing left to wait for.
     if (waited.runId === null) {
       const reply = yield* lastReply(scope, remote, null);
+      if (reply.threadTitle !== undefined) {
+        yield* syncRemoteTaskTitle(
+          parentThreadId,
+          remote.environmentId,
+          remote.threadId,
+          reply.threadTitle,
+        ).pipe(Effect.ignoreCause({ log: true }));
+      }
       yield* complete(
         parentThreadId,
         taskId,
@@ -2090,7 +2403,15 @@ const make = Effect.gen(function* () {
         const reply =
           owner?.result == null
             ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
-            : { text: owner.result, executedModel: owner.executedModel };
+            : { text: owner.result, executedModel: owner.executedModel, threadTitle: undefined };
+        if (reply.threadTitle !== undefined) {
+          yield* syncRemoteTaskTitle(
+            parentThreadId,
+            environmentId,
+            threadId,
+            reply.threadTitle,
+          ).pipe(Effect.ignoreCause({ log: true }));
+        }
         const contextSignal = waited.contextSignal ?? owner?.contextSignal;
         const contextGuardrailNote =
           (contextSignal === undefined
@@ -2325,6 +2646,436 @@ const make = Effect.gen(function* () {
     return (yield* runSnapshot(scope, task, options)).status;
   });
 
+  const mapProxyQuestionFailure = (error: OrchestratorMcpFailure): PeerLinkPendingQuestionError => {
+    const message = error.message;
+    if (PeerMcpClient.isPeerTransportFailure(error)) {
+      return new PeerLinkPendingQuestionError({
+        reason: "unreachable",
+        message: error.diagnosis,
+        cause: error,
+      });
+    }
+    if (isModeRefusal(error)) {
+      return new PeerLinkPendingQuestionError({
+        reason: "mode_denied",
+        message,
+        cause: error,
+      });
+    }
+    if (error.code === "capability_denied") {
+      if (/expired/i.test(message)) {
+        return new PeerLinkPendingQuestionError({ reason: "expired", message, cause: error });
+      }
+      if (/disabled|turned off/i.test(message)) {
+        return new PeerLinkPendingQuestionError({ reason: "disabled", message, cause: error });
+      }
+      if (/version|upgrade|does not support/i.test(message)) {
+        return new PeerLinkPendingQuestionError({
+          reason: "incompatible",
+          message,
+          cause: error,
+        });
+      }
+      return new PeerLinkPendingQuestionError({ reason: "mode_denied", message, cause: error });
+    }
+    if (error.code === "thread_not_found") {
+      return new PeerLinkPendingQuestionError({ reason: "not_found", message, cause: error });
+    }
+    if (error.code === "invalid_request") {
+      if (/unknown tool|tool .* not found|unsupported|does not support/i.test(message)) {
+        return new PeerLinkPendingQuestionError({
+          reason: "incompatible",
+          message:
+            "The linked environment does not support answering questions via proxy. Connect directly or update the linked environment.",
+          cause: error,
+        });
+      }
+      if (/already answered|no longer pending/i.test(message)) {
+        return new PeerLinkPendingQuestionError({
+          reason: "already_answered",
+          message,
+          cause: error,
+        });
+      }
+      if (/awaiting coordinator triage|not been escalated/i.test(message)) {
+        return new PeerLinkPendingQuestionError({
+          reason: "not_escalated",
+          message,
+          cause: error,
+        });
+      }
+      if (/not linked|unknown link|no link/i.test(message)) {
+        return new PeerLinkPendingQuestionError({
+          reason: "unknown_link",
+          message,
+          cause: error,
+        });
+      }
+      if (/was not found/i.test(message)) {
+        return new PeerLinkPendingQuestionError({ reason: "not_found", message, cause: error });
+      }
+    }
+    return new PeerLinkPendingQuestionError({ reason: "failed", message, cause: error });
+  };
+
+  const mapPeerLinkResolveFailure = (error: PeerLinkError): PeerLinkPendingQuestionError => {
+    switch (error.reason) {
+      case "disabled":
+        return new PeerLinkPendingQuestionError({
+          reason: "disabled",
+          message: error.message,
+          cause: error,
+        });
+      case "unknown_link":
+        return new PeerLinkPendingQuestionError({
+          reason: "unknown_link",
+          message: error.message,
+          cause: error,
+        });
+      case "expired":
+        return new PeerLinkPendingQuestionError({
+          reason: "expired",
+          message: error.message,
+          cause: error,
+        });
+      case "incompatible":
+        return new PeerLinkPendingQuestionError({
+          reason: "incompatible",
+          message: error.message,
+          cause: error,
+        });
+      case "unreachable":
+      case "not_a_t3_environment":
+        return new PeerLinkPendingQuestionError({
+          reason: "unreachable",
+          message: error.message,
+          cause: error,
+        });
+      default:
+        return new PeerLinkPendingQuestionError({
+          reason: "failed",
+          message: error.message,
+          cause: error,
+        });
+    }
+  };
+
+  const answerPendingQuestion: RemoteDelegation["Service"]["answerPendingQuestion"] = Effect.fn(
+    "RemoteDelegation.answerPendingQuestion",
+  )(function* (input) {
+    if (links.disabled !== undefined) {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "disabled",
+        message: links.disabled,
+      });
+    }
+    const link = yield* links.get(input.environmentId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new PeerLinkPendingQuestionError({
+            reason: "failed",
+            message: "Unable to read the linked environment configuration.",
+            cause,
+          }),
+      ),
+    );
+    if (Option.isNone(link)) {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "unknown_link",
+        message: "This environment is no longer linked to the target environment.",
+      });
+    }
+    if (DateTime.isLessThanOrEqualTo(link.value.expiresAt, yield* DateTime.now)) {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "expired",
+        message: `The link to ${link.value.label} has expired. Link it again to respond.`,
+      });
+    }
+    if (link.value.access === "read-only") {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "mode_denied",
+        message: `The link to ${link.value.label} is read-only. Re-link with write access or connect directly to respond.`,
+      });
+    }
+
+    const coordinator = yield* threads
+      .getThreadRecords(input.coordinatorThreadId, ["subagents"])
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new PeerLinkPendingQuestionError({
+              reason: "not_found",
+              message: "The Coordinator thread was not found.",
+              cause,
+            }),
+        ),
+      );
+    if (coordinator.thread.deletedAt !== null || coordinator.thread.archivedAt !== null) {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "not_found",
+        message: "The Coordinator thread is archived or deleted.",
+      });
+    }
+
+    const pickMatchingTask = (subagents: ReadonlyArray<OrchestrationV2Subagent>) => {
+      const candidates = subagents.filter(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.remoteChild?.environmentId === input.environmentId &&
+          task.remoteChild.threadId === input.threadId,
+      );
+      return (
+        candidates.find((task) =>
+          task.pendingQuestions?.some((q) => q.requestId === input.requestId),
+        ) ??
+        candidates.find((task) => task.result === null) ??
+        candidates.find((task) => task.openQuestionRequestIds?.includes(input.requestId)) ??
+        candidates.at(-1)
+      );
+    };
+
+    let ownerThread = coordinator.thread;
+    let ownerTask = pickMatchingTask(coordinator.subagents);
+
+    // Also allow L2 remote children delegated by a local L1 topic owned by this Coordinator.
+    if (ownerTask === undefined) {
+      const localTopics = coordinator.subagents.filter(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.assignment?.topic === true &&
+          task.childThreadId !== null,
+      );
+      for (const topic of localTopics) {
+        if (topic.childThreadId === null) continue;
+        const topicRecords = yield* threads
+          .getThreadRecords(topic.childThreadId, ["subagents"])
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (
+          topicRecords === undefined ||
+          topicRecords.thread.deletedAt !== null ||
+          topicRecords.thread.archivedAt !== null
+        ) {
+          continue;
+        }
+        const nestedMatch = pickMatchingTask(topicRecords.subagents);
+        if (nestedMatch !== undefined) {
+          ownerThread = topicRecords.thread;
+          ownerTask = nestedMatch;
+          break;
+        }
+      }
+    }
+
+    const proxyScope: ThreadScope = {
+      environmentId: hereId,
+      requestNamespace: `peer-question-proxy:${ownerThread.id}`,
+      thread: {
+        threadId: ownerThread.id,
+        providerSessionId: `peer-question-proxy:${input.threadId}`,
+        providerInstanceId: ownerThread.providerInstanceId,
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 0,
+    };
+
+    // Also allow L2 remote children delegated by a remote L1 topic owned by this Coordinator.
+    if (ownerTask === undefined) {
+      const remoteTopics = coordinator.subagents.filter(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.assignment?.topic === true &&
+          task.remoteChild !== undefined,
+      );
+      if (remoteTopics.length > 0) {
+        const remoteThread = yield* forwarding
+          .readThread(proxyScope, input.environmentId, {
+            threadId: input.threadId,
+            limit: 1,
+            runLimit: 1,
+            maxCharsPerItem: 1,
+          })
+          .pipe(Effect.mapError(mapProxyQuestionFailure));
+        const origin = remoteThread.thread.delegatedFrom;
+        const matchedTopic =
+          origin === undefined || origin === null
+            ? undefined
+            : remoteTopics.find(
+                (topic) =>
+                  topic.remoteChild?.environmentId === origin.environmentId &&
+                  topic.remoteChild.threadId === origin.threadId,
+              );
+        if (matchedTopic === undefined) {
+          return yield* new PeerLinkPendingQuestionError({
+            reason: "unauthorized",
+            message: "The target remote thread is not delegated by this Coordinator.",
+          });
+        }
+      } else {
+        return yield* new PeerLinkPendingQuestionError({
+          reason: "unauthorized",
+          message: "The target remote thread is not delegated by this Coordinator.",
+        });
+      }
+    }
+
+    const syncedQuestion = ownerTask?.pendingQuestions?.find(
+      (q) => q.requestId === input.requestId,
+    );
+    if (syncedQuestion?.triageState === "awaiting_coordinator") {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "not_escalated",
+        message: "This question is still awaiting Coordinator review and has not been escalated.",
+      });
+    }
+    if (syncedQuestion?.triageState === "answered_by_coordinator") {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "already_answered",
+        message: "This question was already answered by the Coordinator.",
+      });
+    }
+
+    // Older peers (e.g. mod-v0.1.27) expose t3_pending_request but ignore T3-Proxy-Responder and
+    // treat escalated questions as a no-op agent reply, silently dropping the user's answer.
+    const resolved = yield* links
+      .resolve(input.environmentId)
+      .pipe(Effect.mapError(mapPeerLinkResolveFailure));
+    if (resolved.capabilities.linkPendingQuestionProxy !== true) {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "incompatible",
+        message: `${resolved.link.label} runs a T3 Code version that does not support answering questions via proxy. Connect directly or update ${resolved.link.label}.`,
+      });
+    }
+
+    // Live verification on the remote peer guarantees `requestId` is a pending user_input question
+    // (never an approval) and enforces `T3-Mode-Limit` + `linkOrigin` before responding.
+    const liveQuestion = yield* forwarding
+      .call(
+        proxyScope,
+        PendingRequestTool,
+        input.environmentId,
+        {
+          action: "read",
+          threadId: input.threadId,
+          requestId: input.requestId,
+        },
+        { resolved },
+      )
+      .pipe(Effect.mapError(mapProxyQuestionFailure));
+
+    if (!("questions" in liveQuestion)) {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "incompatible",
+        message:
+          "The linked environment returned an unexpected response while reading the question.",
+      });
+    }
+    if (liveQuestion.triageState === "awaiting_coordinator") {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "not_escalated",
+        message: "This question is still awaiting Coordinator review and has not been escalated.",
+      });
+    }
+    if (liveQuestion.triageState === "answered_by_coordinator") {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "already_answered",
+        message: "This question was already answered by the Coordinator.",
+      });
+    }
+
+    const responded = yield* forwarding
+      .call(
+        proxyScope,
+        PendingRequestTool,
+        input.environmentId,
+        {
+          action: "respond",
+          threadId: input.threadId,
+          requestId: input.requestId,
+          answers: input.answers,
+        },
+        { proxyResponder: "user", resolved },
+      )
+      .pipe(Effect.mapError(mapProxyQuestionFailure));
+
+    if (!("sequence" in responded)) {
+      return yield* new PeerLinkPendingQuestionError({
+        reason: "incompatible",
+        message:
+          "The linked environment returned an unexpected response while submitting the answer.",
+      });
+    }
+
+    let followUpTaskId: NodeId | undefined;
+    if (responded.started !== undefined) {
+      const tracked = yield* followUp(
+        proxyScope,
+        input.environmentId,
+        {
+          message: responded.started.message,
+          answeredRequestId: input.requestId,
+        },
+        {
+          threadId: input.threadId,
+          messageId: MessageId.make(`async-answer:${input.requestId}`),
+          runId: responded.started.runId,
+          status: responded.started.status,
+          delivery: responded.started.status === "queued" ? "queued" : "started",
+        },
+      ).pipe(Effect.orElseSucceed(() => undefined));
+      followUpTaskId = tracked?.taskId;
+    }
+
+    // Clear the question from the local coordinator projection immediately so UI cards dismiss
+    // without waiting for the next remote wait slice. Re-read the task after the remote RPC so
+    // any concurrent questions synced while the RPC was in flight are preserved.
+    if (ownerTask !== undefined) {
+      const latestQuestions = yield* readTask(ownerThread.id, ownerTask.id).pipe(
+        Effect.map(({ task }) => task?.pendingQuestions),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (latestQuestions?.some((q) => q.requestId === input.requestId)) {
+        const remaining = latestQuestions.filter((q) => q.requestId !== input.requestId);
+        yield* threads
+          .dispatch({
+            type: "delegated_task.questions.sync",
+            parentThreadId: ownerThread.id,
+            taskId: ownerTask.id,
+            commandId: CommandId.make(
+              `server:proxy-question-clear:${ownerTask.id}:${encodeURIComponent(input.requestId)}`,
+            ),
+            questions: remaining,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
+      const prefix = remoteQuestionPrefix(ownerTask.id);
+      const messageId = MessageId.make(`message:${prefix}${input.requestId}`);
+      yield* threads
+        .getThreadRecords(ownerThread.id, ["runs"], { runForMessageId: messageId })
+        .pipe(
+          Effect.flatMap(({ runs }) => {
+            const queued = runs.find(
+              (run) => run.status === "queued" && run.userMessageId === messageId,
+            );
+            return queued === undefined
+              ? Effect.void
+              : threads.dispatch({
+                  type: "queued-run.cancel",
+                  commandId: CommandId.make(`cancel:${prefix}${input.requestId}`),
+                  threadId: ownerThread.id,
+                  runId: queued.id,
+                });
+          }),
+          Effect.ignoreCause({ log: true }),
+        );
+    }
+
+    return {
+      sequence: responded.sequence,
+      ...(followUpTaskId === undefined ? {} : { taskId: followUpTaskId }),
+    } satisfies PeerLinkAnswerPendingQuestionResult;
+  });
+
   const reconcileOpenTasks = Effect.fn("RemoteDelegation.reconcileOpenTasks")(function* (
     recoveredParents: Set<ThreadId> | null,
   ) {
@@ -2480,6 +3231,8 @@ const make = Effect.gen(function* () {
     cancel,
     runStatus,
     runSnapshot,
+    syncTitle,
+    answerPendingQuestion,
     start,
   });
 });

@@ -209,6 +209,7 @@
     "./state/preview": "./src/state/preview.ts",
     "./state/projects": "./src/state/projects.ts",
     "./state/project-context": "./src/state/projectContext.ts",
+    "./state/coordinator-binding": "./src/state/coordinatorBinding.ts",
     "./state/coordinator-destination": "./src/state/coordinatorDestination.ts",
     "./state/coordinator-rollover": "./src/state/coordinatorRollover.ts",
     "./state/coordinator-profiles": "./src/state/coordinatorProfiles.ts",

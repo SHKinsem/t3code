@@ -44,6 +44,7 @@ import {
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RemotePeerAlert,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Run,
@@ -1072,6 +1073,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "delegated_task.remote.stop":
     case "delegated_task.questions.sync":
     case "delegated_task.remote.watchdog":
+    case "delegated_task.remote.metadata":
     case "delegated_task.wake-policy":
     case "delegated_task.completion-delivery.acknowledge":
     case "delegated_task.completion-delivery.dispose":
@@ -13757,10 +13759,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.stopCount ?? 0) !== (task.remoteChild.stopCount ?? 0)
     )
       return;
+    const { peerOfflineAlert: _clearedOfflineAlert, ...remoteChildWithoutOfflineAlert } =
+      task.remoteChild;
     const remoteChild =
       command.stoppedThere === undefined
-        ? task.remoteChild
-        : { ...task.remoteChild, stoppedThere: true };
+        ? remoteChildWithoutOfflineAlert
+        : { ...remoteChildWithoutOfflineAlert, stoppedThere: true };
     // The first result stands; a repeated follower report records nothing, which
     // the dispatcher refuses. A stop there after the result is still recorded, but
     // a run that ended by itself does not settle a stop the task here still owes.
@@ -14728,6 +14732,129 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: nextTask,
     });
+  });
+
+  const sameRemotePeerAlert = (
+    left: OrchestrationV2RemotePeerAlert | undefined,
+    right: OrchestrationV2RemotePeerAlert | undefined,
+  ): boolean =>
+    left === right ||
+    (left !== undefined &&
+      right !== undefined &&
+      left.unreachableSince === right.unreachableSince &&
+      left.alertedAt === right.alertedAt &&
+      left.failureCount === right.failureCount &&
+      left.reason === right.reason);
+
+  const dispatchRemoteDelegatedTaskMetadata = Effect.fn(
+    "orchestrationV2.dispatch.remoteDelegatedTaskMetadata",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "delegated_task.remote.metadata" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    if (command.taskId === undefined && command.remoteChild === undefined) {
+      return;
+    }
+    const parentProjection = yield* projectionStore
+      .getThreadRecords(
+        command.parentThreadId,
+        command.title !== undefined ? ["subagents", "turnItems"] : ["subagents"],
+        {
+          ...(command.taskId === undefined ? {} : { subagentIds: [command.taskId] }),
+          ...(command.remoteChild === undefined
+            ? {}
+            : { subagentRemoteChild: command.remoteChild }),
+          ...(command.title === undefined
+            ? {}
+            : {
+                turnItemTypes: ["subagent"],
+                ...(command.taskId === undefined ? {} : { turnItemNodeIds: [command.taskId] }),
+              }),
+        },
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
+        ),
+      );
+    const matching = parentProjection.subagents.filter(
+      (candidate) =>
+        candidate.origin === "app_owned" &&
+        candidate.remoteChild !== undefined &&
+        (command.taskId === undefined || candidate.id === command.taskId) &&
+        (command.remoteChild === undefined ||
+          (candidate.remoteChild.environmentId === command.remoteChild.environmentId &&
+            candidate.remoteChild.threadId === command.remoteChild.threadId)),
+    );
+    if (matching.length === 0) {
+      return;
+    }
+    const now = yield* DateTime.now;
+    const emitEvent = emit(events, command);
+    for (const task of matching) {
+      const currentRemote = task.remoteChild!;
+      const nextTitle = command.title ?? task.title;
+      const nextRemoteTitle = command.title ?? currentRemote.title;
+      const nextAlert =
+        command.peerOfflineAlert === undefined
+          ? currentRemote.peerOfflineAlert
+          : command.peerOfflineAlert === null
+            ? undefined
+            : task.result === null
+              ? command.peerOfflineAlert
+              : undefined;
+      const titleChanged =
+        command.title !== undefined &&
+        (task.title !== nextTitle || currentRemote.title !== nextRemoteTitle);
+      const alertChanged = !sameRemotePeerAlert(currentRemote.peerOfflineAlert, nextAlert);
+      if (!titleChanged && !alertChanged) {
+        continue;
+      }
+      const { peerOfflineAlert: _previousAlert, ...remoteBase } = currentRemote;
+      const nextRemoteChild: OrchestrationV2RemoteTaskChild = {
+        ...remoteBase,
+        ...(nextRemoteTitle === undefined ? {} : { title: nextRemoteTitle }),
+        ...(nextAlert === undefined ? {} : { peerOfflineAlert: nextAlert }),
+      };
+      yield* emitEvent({
+        type: "subagent.updated",
+        threadId: command.parentThreadId,
+        ...(task.runId === null ? {} : { runId: task.runId }),
+        nodeId: task.id,
+        driver: task.driver,
+        occurredAt: now,
+        payload: {
+          ...task,
+          title: nextTitle,
+          remoteChild: nextRemoteChild,
+          updatedAt: now,
+        },
+      });
+      if (titleChanged && command.title !== undefined) {
+        const item = parentProjection.turnItems.find(
+          (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
+        );
+        if (item !== undefined) {
+          yield* emitEvent({
+            type: "turn-item.updated",
+            threadId: command.parentThreadId,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            driver: task.driver,
+            occurredAt: now,
+            payload: {
+              ...item,
+              title: command.title,
+              remoteChild: nextRemoteChild,
+              updatedAt: now,
+            } as OrchestrationV2TurnItem,
+          });
+        }
+      }
+    }
   });
 
   const dispatchThreadWatchdogSet = Effect.fn("orchestrationV2.dispatch.threadWatchdogSet")(
@@ -21379,6 +21506,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "delegated_task.remote.watchdog":
         yield* dispatchRemoteDelegatedTaskWatchdog(command, events);
         break;
+      case "delegated_task.remote.metadata":
+        yield* dispatchRemoteDelegatedTaskMetadata(command, events);
+        break;
       case "delegated_task.wake-policy":
         updateDelegatedCompletionOnlyRunId = yield* dispatchDelegatedTaskWakePolicy(
           command,
@@ -21608,6 +21738,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.group.set" ||
           command.type === "thread.watchdog.set" ||
           command.type === "delegated_task.remote.watchdog" ||
+          command.type === "delegated_task.remote.metadata" ||
           command.type === "delegated_task.questions.sync" ||
           (command.type === "runtime-request.respond" &&
             (command.escalate || command.answers !== undefined)) ||

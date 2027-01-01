@@ -36,6 +36,7 @@ function makeCard(overrides: Partial<CoordinatorWorkerCardModel> = {}): Coordina
       exhausted: true,
       lastWakeAt: "2026-12-20T11:00:00.000Z",
     },
+    peerOfflineAlert: null,
     active: true,
     isDelegatedByCoordinator: true,
     isRemote: false,
@@ -313,5 +314,82 @@ describe("CoordinatorWorkerCard watchdog alert", () => {
 
     await expect.element(screen.getByTestId("worker-wake-check-button")).toBeDisabled();
     expect(onWakeCheck).not.toHaveBeenCalled();
+  });
+
+  it("renders remote peer offline alert with duration in English and Chinese and clears on recovery", async () => {
+    using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T10:04:30.000Z"));
+    const offlineAlert = {
+      unreachableSince: "2026-12-20T10:00:00.000Z",
+      alertedAt: "2026-12-20T10:03:00.000Z",
+      failureCount: 5,
+      reason: "unreachable",
+    };
+    const peerCard = makeCard({
+      watchdogAlert: null,
+      peerOfflineAlert: offlineAlert,
+      isRemote: true,
+      remoteEnvironmentLabel: "GCP-DevBox",
+      remoteConnectionState: "linked",
+      title: "Renamed remote task",
+    });
+
+    await using screenEn = await render(
+      <CoordinatorWorkerCard
+        card={peerCard}
+        providerEntry={undefined}
+        selected={false}
+        stopping={false}
+        waking={false}
+        canOperate
+        canWakeCheck={false}
+        onInspectDiff={vi.fn()}
+        onInspectThread={vi.fn()}
+        onStop={vi.fn()}
+        onWakeCheck={vi.fn()}
+      />,
+    );
+    await expect.element(screenEn.getByText("Renamed remote task")).toBeVisible();
+    await expect.element(screenEn.getByTestId("worker-peer-offline-alert")).toBeVisible();
+    await expect
+      .element(screenEn.getByTestId("worker-peer-offline-alert"))
+      .toHaveTextContent("Remote offline / awaiting wake (4m)");
+
+    // Clearing peerOfflineAlert on recovery removes the warning banner cleanly.
+    await screenEn.rerender(
+      <CoordinatorWorkerCard
+        card={{ ...peerCard, peerOfflineAlert: null }}
+        providerEntry={undefined}
+        selected={false}
+        stopping={false}
+        waking={false}
+        canOperate
+        canWakeCheck={false}
+        onInspectDiff={vi.fn()}
+        onInspectThread={vi.fn()}
+        onStop={vi.fn()}
+        onWakeCheck={vi.fn()}
+      />,
+    );
+    await expect.element(screenEn.getByTestId("worker-peer-offline-alert")).not.toBeInTheDocument();
+
+    await using screenZh = await render(
+      <CoordinatorWorkerCard
+        card={peerCard}
+        providerEntry={undefined}
+        selected={false}
+        stopping={false}
+        waking={false}
+        canOperate
+        canWakeCheck={false}
+        onInspectDiff={vi.fn()}
+        onInspectThread={vi.fn()}
+        onStop={vi.fn()}
+        onWakeCheck={vi.fn()}
+      />,
+      { locale: "zh" },
+    );
+    await expect
+      .element(screenZh.getByTestId("worker-peer-offline-alert"))
+      .toHaveTextContent("远端离线 / 待唤醒（4 分钟）");
   });
 });

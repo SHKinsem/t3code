@@ -223,13 +223,24 @@ const handlers = {
         return scope.threadGroups === true ? page : { ...page, thread: withoutGroup(page.thread) };
       }),
   ),
-  t3_thread_update: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
+  t3_thread_update: McpToolAccess.afterForwarding(
+    McpToolAccess.writesThreads(
+      (input) => [input.threadId],
+      (input) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const service = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
+          return yield* service.update(scope, input);
+        }),
+    ),
+    (_input, environmentId, updated) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
-        return yield* service.update(scope, input);
+        const remote = yield* RemoteDelegation.RemoteDelegation;
+        yield* remote
+          .syncTitle(scope, environmentId, updated.threadId, updated.title)
+          .pipe(Effect.ignoreCause({ log: true }));
+        return updated;
       }),
   ),
   t3_peer_channel: McpToolAccess.beforeForwarding(

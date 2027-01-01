@@ -1,7 +1,16 @@
 import * as Schema from "effect/Schema";
 
 import { AuthEnvironmentScope, AuthMcpClientAccess } from "./auth.ts";
-import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import {
+  EnvironmentId,
+  NodeId,
+  NonNegativeInt,
+  RuntimeRequestId,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TurnItemId,
+} from "./baseSchemas.ts";
+import { ProviderUserInputAnswers } from "./providerPolicy.ts";
 
 /**
  * A link from this environment to another one (the peer). This environment
@@ -305,6 +314,57 @@ export class PeerLinkRequestError extends Schema.TaggedError<PeerLinkRequestErro
     return PEER_LINK_REQUEST_FAILURE_MESSAGES[this.reason];
   }
 }
+
+/**
+ * Answers an escalated (or pending user-input) question on a linked environment's delegated
+ * child thread by forwarding `PendingRequestTool` through the coordinator's environment link.
+ * Enforces coordinator ownership, `T3-Mode-Limit`, and `linkOrigin` on both ends.
+ */
+export const PeerLinkAnswerPendingQuestionInput = Schema.Struct({
+  /** The local Coordinator/parent thread that owns the delegated remote task (or topic). */
+  coordinatorThreadId: ThreadId,
+  /** The linked environment where the remote child thread lives. */
+  environmentId: EnvironmentId,
+  /** The remote child thread that asked the pending question. */
+  threadId: ThreadId,
+  /** The pending user-input request ID to answer. */
+  requestId: RuntimeRequestId,
+  /** Selected/typed answers keyed by question ID. */
+  answers: ProviderUserInputAnswers,
+});
+export type PeerLinkAnswerPendingQuestionInput = typeof PeerLinkAnswerPendingQuestionInput.Type;
+
+export const PeerLinkAnswerPendingQuestionResult = Schema.Struct({
+  sequence: NonNegativeInt,
+  /** Recorded follow-up task ID when answering a message-mode question started a new remote run. */
+  taskId: Schema.optionalKey(NodeId),
+});
+export type PeerLinkAnswerPendingQuestionResult = typeof PeerLinkAnswerPendingQuestionResult.Type;
+
+export const PeerLinkPendingQuestionFailureReason = Schema.Literals([
+  "disabled",
+  "unknown_link",
+  "expired",
+  "unauthorized",
+  "not_found",
+  "not_escalated",
+  "already_answered",
+  "mode_denied",
+  "unreachable",
+  "incompatible",
+  "failed",
+]);
+export type PeerLinkPendingQuestionFailureReason = typeof PeerLinkPendingQuestionFailureReason.Type;
+
+/** Why proxying a human answer to a linked environment's pending question failed or was refused. */
+export class PeerLinkPendingQuestionError extends Schema.TaggedError<PeerLinkPendingQuestionError>()(
+  "PeerLinkPendingQuestionError",
+  {
+    reason: PeerLinkPendingQuestionFailureReason,
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
 
 /**
  * Moving a thread to a linked environment failed or was refused. The message

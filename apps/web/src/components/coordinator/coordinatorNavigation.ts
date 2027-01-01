@@ -23,6 +23,10 @@ import {
   type CoordinatorHubRouteMatch,
   type CoordinatorThreadRouteInput,
 } from "./coordinatorHub.logic";
+import {
+  persistProjectCoordinatorBinding,
+  readResolvedCoordinatorBindings,
+} from "./coordinatorBindingSync";
 import { useCoordinatorHubStore } from "./coordinatorHubStore";
 
 export type CoordinatorHubPaneParam = "board" | "diff" | "thread" | "library" | "context" | "file";
@@ -404,7 +408,7 @@ export function workspaceDestinationFromState(
         : ([environmentId, providers, settings] as const);
     }),
   );
-  const bindings = useCoordinatorHubStore.getState().coordinatorByProjectKey;
+  const bindings = readResolvedCoordinatorBindings(projectGroups, registry);
   const coordinator = resolveCoordinatorHubRouteForThread({
     ...input,
     providerEntriesByEnvironment,
@@ -432,13 +436,30 @@ export function bindAndOpenCoordinatorHub(
   match: CoordinatorHubRouteMatch,
   replace = false,
 ) {
-  const store = useCoordinatorHubStore.getState();
-  const existing = store.coordinatorByProjectKey[match.projectKey];
+  const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
+  const groupingSettings = selectProjectGroupingSettings(getClientSettings());
+  const primaryEnvironmentId = appAtomRegistry.get(primaryEnvironmentIdAtom);
+  const projectGroups = buildCoordinatorHubProjectGroups(
+    projects,
+    groupingSettings,
+    primaryEnvironmentId,
+  );
+  const matchedGroup = projectGroups.find((group) => group.projectKey === match.projectKey);
+  const bindings = readResolvedCoordinatorBindings(projectGroups, appAtomRegistry);
+  const existing = bindings[match.projectKey];
   if (
     existing?.environmentId !== match.threadRef.environmentId ||
     existing.threadId !== match.threadRef.threadId
   ) {
-    store.setProjectCoordinator(match.projectKey, match.threadRef);
+    if (matchedGroup !== undefined) {
+      void persistProjectCoordinatorBinding({
+        projectKey: match.projectKey,
+        memberProjectRefs: matchedGroup.memberProjectRefs,
+        threadRef: match.threadRef,
+      });
+    } else {
+      useCoordinatorHubStore.getState().setProjectCoordinator(match.projectKey, match.threadRef);
+    }
   }
   void navigate({
     to: "/coordinator/$projectKey",

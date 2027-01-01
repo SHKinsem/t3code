@@ -100,7 +100,7 @@ import {
   bindAndOpenCoordinatorHub,
   resolveCoordinatorHubRouteFromState,
 } from "../coordinator/coordinatorNavigation";
-import { useCoordinatorHubStore } from "../coordinator/coordinatorHubStore";
+import { useResolvedCoordinatorBindings } from "../coordinator/coordinatorBindingSync";
 import { serverEnvironment } from "../../state/server";
 import {
   applyProviderInstanceSettings,
@@ -478,7 +478,6 @@ function DelegatedFromRow(props: {
   const linkedLabel = linkedLabels.get(delegatedFrom.environmentId);
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const coordinatorBindings = useCoordinatorHubStore((state) => state.coordinatorByProjectKey);
   const parentRef = scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
   // The title it had at delegation, until this client sees the parent itself.
   const parent = useQuietThreadShell(parentRef);
@@ -499,6 +498,7 @@ function DelegatedFromRow(props: {
       projectId: project.id,
     })),
   }));
+  const coordinatorBindings = useResolvedCoordinatorBindings(projectGroups);
   const destination = resolveDelegatedCoordinatorDestination({
     delegatedFrom,
     currentEnvironmentId: props.childRef.environmentId,

@@ -50,6 +50,8 @@ export class PeerMcpClient extends Context.Service<
       readonly questionTriage?: string | undefined;
       readonly questionCursor?: string | undefined;
       readonly approvalCursor?: string | undefined;
+      /** Set only by trusted server-side user RPC proxying so the remote peer attributes the answer to the user. */
+      readonly proxyResponder?: "user" | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
       /** Optional client-side timeout for the `tools/call` HTTP request + body read (excludes link resolution and session handshake). */
@@ -383,6 +385,9 @@ const make = Effect.gen(function* () {
             ...(input.approvalCursor === undefined
               ? {}
               : { [McpInvocationContext.APPROVAL_CURSOR_HEADER]: input.approvalCursor }),
+            ...(input.proxyResponder === undefined
+              ? {}
+              : { [McpInvocationContext.PROXY_RESPONDER_HEADER]: input.proxyResponder }),
             ...labelHeader,
             "mcp-session-id": sessionId,
             "mcp-protocol-version": PROTOCOL_VERSION,

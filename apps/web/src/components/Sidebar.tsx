@@ -10,6 +10,11 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { useCreateCoordinator } from "./coordinator/useCreateCoordinator";
+import {
+  persistProjectCoordinatorBinding,
+  readResolvedCoordinatorBindings,
+  useResolvedCoordinatorBindings,
+} from "./coordinator/coordinatorBindingSync";
 import { useCoordinatorHubStore } from "./coordinator/coordinatorHubStore";
 import {
   decodeProjectKeyParam,
@@ -1327,7 +1332,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     useDelegatedUnderParent(),
     excludedEnvironmentIds,
   );
-  const bindings = useCoordinatorHubStore((state) => state.coordinatorByProjectKey);
+  const bindings = useResolvedCoordinatorBindings(projectGroups);
   const coordinators = sidebarCoordinators(
     projectGroups,
     environmentThreads,
@@ -1525,8 +1530,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const createCoordinator = useCreateCoordinator();
   const enterCoordinator = useStableCallback((group: SidebarProjectSnapshot) => {
     const coordinator = coordinators.byProject.get(group.projectKey);
-    const existingBinding =
-      useCoordinatorHubStore.getState().coordinatorByProjectKey[group.projectKey];
+    const existingBinding = readResolvedCoordinatorBindings([group])[group.projectKey];
     const resolution = resolveCoordinatorBindingForEntry({
       group,
       threads: allThreads,
@@ -1534,9 +1538,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       latestCoordinator: coordinator?.latest,
     });
     if (resolution.action === "bind") {
-      useCoordinatorHubStore
-        .getState()
-        .setProjectCoordinator(group.projectKey, resolution.threadRef);
+      void persistProjectCoordinatorBinding({
+        projectKey: group.projectKey,
+        memberProjectRefs: group.memberProjectRefs,
+        threadRef: resolution.threadRef,
+      });
     } else if (resolution.action === "create_or_empty") {
       const primary = group.memberProjects[0];
       if (

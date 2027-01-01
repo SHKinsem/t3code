@@ -21,6 +21,7 @@ import {
 import {
   type ModelPreferences,
   type IdleCompactionMode,
+  type ProjectCoordinatorBinding,
   type ProjectScopedServerSettingKey,
   type ServerSettingsPatch,
   codexMcpToolApprovalKey,
@@ -282,7 +283,8 @@ function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: bo
   );
 }
 
-// Older clients omit providerInstances during whole-entry replacement; preserve it to avoid wiping overrides.
+// Older clients omit providerInstances and activeCoordinator during whole-entry replacement;
+// preserve both to avoid wiping overrides or persisted Coordinator bindings.
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
   patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
@@ -294,14 +296,22 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
-    next.set(projectId, {
+    const storedActiveCoordinator = current[projectId]?.activeCoordinator;
+    const merged: Record<string, unknown> = {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
       ...pickOverrideKeys(entry, true),
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
         : { providerInstances: storedProviderInstances }),
-    });
+      ...(Object.hasOwn(entry, "activeCoordinator") || storedActiveCoordinator === undefined
+        ? {}
+        : { activeCoordinator: storedActiveCoordinator }),
+    };
+    if (Object.hasOwn(entry, "activeCoordinator") && entry.activeCoordinator === undefined) {
+      delete merged.activeCoordinator;
+    }
+    next.set(projectId, merged as ProjectSettingsOverrides);
   }
   return Object.fromEntries(next);
 }
@@ -425,6 +435,43 @@ export function setProjectMcpServer(
   };
 }
 
+/**
+ * `settings` with a project's active Coordinator binding set, or cleared with `null`.
+ * Leaves all other per-project overrides intact and prunes empty project entries.
+ */
+export function setProjectCoordinatorBinding(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  binding: ProjectCoordinatorBinding | null,
+): ServerSettings {
+  const entry = settings.projectSettingsOverrides[projectId];
+  if (binding === null) {
+    if (entry?.activeCoordinator === undefined) return settings;
+    const { activeCoordinator: _removed, ...rest } = entry;
+    if (Object.keys(rest).length === 0) {
+      const { [projectId]: _dropped, ...otherProjects } = settings.projectSettingsOverrides;
+      return { ...settings, projectSettingsOverrides: otherProjects };
+    }
+    return {
+      ...settings,
+      projectSettingsOverrides: {
+        ...settings.projectSettingsOverrides,
+        [projectId]: rest,
+      },
+    };
+  }
+  return {
+    ...settings,
+    projectSettingsOverrides: {
+      ...settings.projectSettingsOverrides,
+      [projectId]: {
+        ...entry,
+        activeCoordinator: binding,
+      },
+    },
+  };
+}
+
 function setMembership(names: readonly string[], name: string, include: boolean) {
   if (names.includes(name) === include) return names;
   return include ? [...names, name] : names.filter((entry) => entry !== name);
@@ -460,6 +507,7 @@ export function applyServerSettingsPatch(
     peerLinkWakeCommands: peerLinkWakeCommandsPatch,
     removeProjectMcpServer,
     setProjectMcpServer: projectMcpServer,
+    setProjectCoordinator: projectCoordinatorPatch,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
     setAgentMcpServerOff,
@@ -821,7 +869,7 @@ export function applyServerSettingsPatch(
   }
   const projectServer =
     projectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
-  const nextWithReplacements = projectServer
+  const withProjectServer = projectServer
     ? setProjectMcpServer(
         updated,
         projectServer.projectId,
@@ -829,6 +877,14 @@ export function applyServerSettingsPatch(
         projectServer.server,
       )
     : updated;
+  const nextWithReplacements =
+    projectCoordinatorPatch !== undefined
+      ? setProjectCoordinatorBinding(
+          withProjectServer,
+          projectCoordinatorPatch.projectId,
+          projectCoordinatorPatch.binding,
+        )
+      : withProjectServer;
   if (!selectionPatch) {
     return nextWithReplacements;
   }

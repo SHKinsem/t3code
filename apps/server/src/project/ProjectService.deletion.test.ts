@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   NodeId,
   ProjectId,
@@ -459,11 +460,16 @@ it.effect.each([
       yield* Effect.gen(function* () {
         const service = yield* ProjectService.make;
         const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const staleBinding = {
+          environmentId: EnvironmentId.make("env-deleted-project"),
+          threadId: ThreadId.make("thread-deleted-coord"),
+        };
         yield* serverSettings.updateSettings({
           projectSettingsOverrides: {
             [projectId]: {
               providerInstances: { [instanceId]: { enabled: true } },
               defaultAutoPull: true,
+              activeCoordinator: staleBinding,
               ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
             },
           },
@@ -490,19 +496,38 @@ it.effect.each([
             [projectId]: {
               providerInstances: { [instanceId]: { enabled: true } },
               defaultAutoPull: true,
+              activeCoordinator: staleBinding,
               ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
             },
             [liveProjectId]: { defaultAutoPull: true },
-            [missingProjectId]: { worktreeCleanup: { mode: "off" } },
+            [missingProjectId]: {
+              worktreeCleanup: { mode: "off" },
+              activeCoordinator: staleBinding,
+            },
           },
         });
         yield* ProjectSettingsOverrideSweep.sweep;
-        assert.deepStrictEqual((yield* serverSettings.getSettings).projectSettingsOverrides, {
+        const afterFirstSweep = (yield* serverSettings.getSettings).projectSettingsOverrides;
+        assert.deepStrictEqual(afterFirstSweep, {
           [liveProjectId]: { defaultAutoPull: true },
           ...(worktreeCleanup === undefined
             ? {}
             : { [projectId]: { worktreeCleanup, providerInstances: {} } }),
         });
+
+        // A second sweep must be a pure no-op and avoid rewriting settings on subsequent startups.
+        let secondSweepWrites = 0;
+        const spySettings = ServerSettings.ServerSettingsService.of({
+          ...serverSettings,
+          updateSettings: (patch, guard) =>
+            Effect.sync(() => {
+              secondSweepWrites += 1;
+            }).pipe(Effect.andThen(serverSettings.updateSettings(patch, guard))),
+        });
+        yield* ProjectSettingsOverrideSweep.sweep.pipe(
+          Effect.provideService(ServerSettings.ServerSettingsService, spySettings),
+        );
+        assert.strictEqual(secondSweepWrites, 0);
       }).pipe(Effect.provide(layerServices));
     }).pipe(Effect.provide(layerDatabase)),
 );

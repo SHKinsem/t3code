@@ -894,6 +894,8 @@ export const orchestratorMcpQueueSendNext = (
 
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,
+  /** Current title of the target thread; omitted by older peers. */
+  threadTitle: Schema.optional(Schema.String),
   link: Schema.optional(Schema.String),
   messageId: MessageId,
   runId: RunId,
@@ -948,6 +950,8 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   pendingApprovals: Schema.optional(Schema.Array(OrchestratorMcpThreadWaitPendingApproval)),
   watchdog: Schema.optional(Schema.NullOr(OrchestrationV2ThreadWatchdog)),
   threadId: ThreadId,
+  /** Latest title of the waited thread; omitted by older peers. */
+  threadTitle: Schema.optional(Schema.String),
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
   timedOut: Schema.Boolean,

@@ -381,7 +381,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           const requestId = yield* required(input.requestId, "requestId");
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const answeredBy = McpInvocationContext.callerThread(scope);
-          const { threads, projection, item } = yield* readQuestion({
+          const { threads, projection, item, request } = yield* readQuestion({
             allowAnswered: true,
             threadId: input.threadId,
             requestId,
@@ -402,6 +402,22 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence };
           }
+          const isProxiedUser = scope.client?.linked === true && scope.proxyUserResponder === true;
+          if (isProxiedUser) {
+            if (request.status !== "pending") {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "The user-input request was already answered.",
+              });
+            }
+            if (request.triageState === "awaiting_coordinator") {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "The pending user-input request is still awaiting Coordinator triage and has not been escalated to the user.",
+              });
+            }
+          }
           const answers = yield* required(input.answers, "answers");
           const questionIds = new Set(item.questions.map((question) => question.id));
           const { sequence, storedEvents } = yield* threads
@@ -411,10 +427,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               commandId: yield* newCommandId(),
               requestId,
               answers: normalizeAnswerKeys(answers, questionIds),
-              ...(input.reason ? { coordinatorReason: input.reason } : {}),
-              createdBy: "agent",
-              creationSource: "mcp",
-              ...(answeredBy === undefined ? {} : { answeredBy }),
+              ...(!isProxiedUser && input.reason ? { coordinatorReason: input.reason } : {}),
+              createdBy: isProxiedUser ? "user" : "agent",
+              creationSource: isProxiedUser ? "server" : "mcp",
+              ...(isProxiedUser || answeredBy === undefined ? {} : { answeredBy }),
             })
             .pipe(Effect.mapError(dispatchFailure));
           if (scope.client?.linked !== true) return { sequence };

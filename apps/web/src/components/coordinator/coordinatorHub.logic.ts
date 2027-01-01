@@ -16,6 +16,11 @@ import {
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
+  formatElapsedMinutesSince,
+  resolveRemotePeerOfflineAlert,
+  type RemotePeerOfflineAlertView,
+} from "@t3tools/client-runtime/state/coordinator-binding";
+import {
   type TopicTask,
   isSubagentShellActive,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -105,6 +110,8 @@ export interface CoordinatorWorkerWatchdogAlert {
   readonly lastWakeAt: string | null;
 }
 
+export type CoordinatorWorkerPeerOfflineAlert = RemotePeerOfflineAlertView;
+
 export interface CoordinatorWorkerCardModel {
   readonly id: string;
   readonly topicTasks?: ReadonlyArray<TopicTask>;
@@ -113,6 +120,7 @@ export interface CoordinatorWorkerCardModel {
   readonly column: WorkerKanbanColumn;
   readonly attentionKind: "approval" | "user_input" | null;
   readonly watchdogAlert: CoordinatorWorkerWatchdogAlert | null;
+  readonly peerOfflineAlert: CoordinatorWorkerPeerOfflineAlert | null;
   readonly active: boolean;
   readonly isDelegatedByCoordinator: boolean;
   readonly isRemote: boolean;
@@ -677,9 +685,7 @@ export function resolveShellWatchdogAlert(
 }
 
 export function formatWatchdogSilentMinutes(silentSince: string, nowMs: number): number {
-  const sinceMs = Date.parse(silentSince);
-  if (!Number.isFinite(sinceMs)) return 1;
-  return Math.max(1, Math.floor(Math.max(0, nowMs - sinceMs) / 60_000));
+  return formatElapsedMinutesSince(silentSince, nowMs);
 }
 
 export function classifyWorkerKanbanColumn(input: {
@@ -944,6 +950,7 @@ export function deriveProjectWorkerCards(input: {
           ? subagent
           : childShell;
       const watchdogAlert = resolveShellWatchdogAlert(watchdogSource, active);
+      const peerOfflineAlert = resolveRemotePeerOfflineAlert(subagent, active);
       const column = classifyWorkerKanbanColumn({ status, active, attentionKind });
       const title =
         childShell?.title.trim() ||
@@ -976,6 +983,7 @@ export function deriveProjectWorkerCards(input: {
         column,
         attentionKind,
         watchdogAlert,
+        peerOfflineAlert,
         active,
         isDelegatedByCoordinator: true,
         isRemote: remoteState.isRemote,
@@ -1034,6 +1042,7 @@ export function deriveProjectWorkerCards(input: {
         column: classifyWorkerKanbanColumn({ status, active, attentionKind }),
         attentionKind,
         watchdogAlert,
+        peerOfflineAlert: null,
         active,
         isDelegatedByCoordinator: true,
         isRemote: false,
@@ -1096,6 +1105,7 @@ export function deriveProjectWorkerCards(input: {
         column: classifyWorkerKanbanColumn({ status, active, attentionKind }),
         attentionKind,
         watchdogAlert,
+        peerOfflineAlert: null,
         active,
         isDelegatedByCoordinator: true,
         isRemote: remoteState.isRemote,
@@ -1157,6 +1167,7 @@ export function deriveProjectWorkerCards(input: {
       column: classifyWorkerKanbanColumn({ status, active, attentionKind }),
       attentionKind,
       watchdogAlert,
+      peerOfflineAlert: null,
       active,
       isDelegatedByCoordinator: isDelegated || delegatedThreadKeys.has(key),
       isRemote: remoteState.isRemote,

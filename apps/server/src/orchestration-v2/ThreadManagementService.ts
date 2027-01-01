@@ -214,6 +214,7 @@ function existingThreadIdsForCommand(
     case "delegated_task.remote.stop":
     case "delegated_task.questions.sync":
     case "delegated_task.remote.watchdog":
+    case "delegated_task.remote.metadata":
       return [command.parentThreadId];
     case "thread.created.record":
       return command.parentThreadId === command.targetThreadId
@@ -294,6 +295,7 @@ export interface ThreadManagementWaitResult {
   }>;
   readonly watchdog?: OrchestrationV2ThreadWatchdog | null;
   readonly threadId: ThreadId;
+  readonly threadTitle?: string;
   readonly run: OrchestrationV2Run | null;
   readonly timedOut: boolean;
   /** With `untilDelegatedWorkSettled`, once settled: the run with the thread's final answer. */
@@ -1521,6 +1523,10 @@ const make = Effect.gen(function* () {
         ? null
         : `${watchdog.silentSince}:${watchdog.alertedAt ?? ""}:${watchdog.exhausted ? "1" : "0"}`;
     const initialWatchdogAlertKey = watchdogAlertKey(initialThread.watchdog);
+    const initialTitle = initialThread.title;
+    const watchTitleChanges =
+      input.untilDelegatedWorkSettled === true &&
+      (input.questionCursor !== undefined || input.approvalCursor !== undefined);
     const selectedRun =
       input.runId === undefined
         ? (latestUnheldRun(runs) ?? undefined)
@@ -1532,7 +1538,12 @@ const make = Effect.gen(function* () {
       });
     }
     if (selectedRun === undefined) {
-      return { threadId: input.threadId, run: null, timedOut: false };
+      return {
+        threadId: input.threadId,
+        threadTitle: initialThread.title,
+        run: null,
+        timedOut: false,
+      };
     }
     // A declined continuation emits no event. When one blocker settles we
     // recheck all the work and subscribe to the next one.
@@ -2018,13 +2029,18 @@ const make = Effect.gen(function* () {
       };
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (snapshot: {
-      readonly thread: { readonly watchdog?: OrchestrationV2ThreadWatchdog | null | undefined };
+      readonly thread: {
+        readonly title: string;
+        readonly watchdog?: OrchestrationV2ThreadWatchdog | null | undefined;
+      };
       readonly runs: ReadonlyArray<OrchestrationV2Run>;
     }) {
       const current = yield* outcome(snapshot.runs);
+      const threadTitle = snapshot.thread.title;
       const watchdog = snapshot.thread.watchdog ?? null;
       const watchdogChanged =
         untilDelegatedWorkSettled && watchdogAlertKey(watchdog) !== initialWatchdogAlertKey;
+      const titleChanged = watchTitleChanges && threadTitle !== initialTitle;
       // Only the runs whose work holds this wait open can ask its caller a question or approval.
       const work =
         current.settled && untilDelegatedWorkSettled ? yield* readDelegatedWork(input) : undefined;
@@ -2100,6 +2116,7 @@ const make = Effect.gen(function* () {
             ...current,
             settled: true,
             wakeForWatchdog: false,
+            threadTitle,
             watchdog,
             resultRun: delegated?.resultRun,
             ...(questionChanged
@@ -2121,7 +2138,8 @@ const make = Effect.gen(function* () {
       if (!delegated) {
         return {
           ...current,
-          wakeForWatchdog: !current.settled && watchdogChanged,
+          wakeForWatchdog: !current.settled && (watchdogChanged || titleChanged),
+          threadTitle,
           watchdog,
           resultRun: undefined,
         };
@@ -2130,13 +2148,15 @@ const make = Effect.gen(function* () {
       return {
         ...current,
         settled: workSettled,
-        wakeForWatchdog: !workSettled && watchdogChanged,
+        wakeForWatchdog: !workSettled && (watchdogChanged || titleChanged),
+        threadTitle,
         watchdog,
         resultRun: delegated.resultRun,
       };
     });
     const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
       threadId: input.threadId,
+      threadTitle: current.threadTitle,
       run: current.run,
       timedOut: !current.settled,
       ...("questionTriage" in current && current.questionTriage

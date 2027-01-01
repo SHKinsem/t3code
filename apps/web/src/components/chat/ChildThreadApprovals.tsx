@@ -1,6 +1,7 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import {
@@ -24,6 +25,8 @@ import {
 import { useState } from "react";
 import { linkedThreadSurface } from "~/linkedThreadSurface";
 import { useConnectLinkedEnvironment } from "~/state/linkedThreadView";
+import { peerLinkEnvironment } from "~/state/peerLinks";
+import { serverEnvironment } from "~/state/server";
 import { useEnvironment } from "../../state/environments";
 import { useEnvironmentScope } from "../../state/session";
 import {
@@ -40,6 +43,8 @@ import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 
 const EMPTY_EXTRA_PENDING_THREADS: ReadonlyArray<ChildPendingThreadSource> = [];
+const FALSE_PERMISSION_ATOM = Atom.make(false);
+const NULL_SERVER_CONFIG_ATOM = Atom.make<ServerConfig | null>(null);
 
 function ChildApproval({
   entry,
@@ -224,6 +229,22 @@ function ChildRequestRow({
   const gt = useGT();
   const environment = useEnvironment(entry.thread.environmentId);
   const approval = "approval" in entry;
+  const linkedQuestion = !approval ? entry.linked : undefined;
+  const [proxyFailed, setProxyFailed] = useState(false);
+  const proxyPermitted = useAtomValue(
+    linkedQuestion !== undefined
+      ? peerLinkEnvironment.answerPendingQuestion.permissionAtom(linkedQuestion.via)
+      : FALSE_PERMISSION_ATOM,
+  );
+  const proxyHostConfig = useAtomValue(
+    linkedQuestion !== undefined
+      ? serverEnvironment.configValueAtom(linkedQuestion.via)
+      : NULL_SERVER_CONFIG_ATOM,
+  );
+  const canProxyQuestion =
+    linkedQuestion !== undefined &&
+    proxyPermitted &&
+    proxyHostConfig?.environment.capabilities.linkPendingQuestionProxy === true;
   const Icon = approval ? ShieldCheckIcon : MessageCircleQuestionIcon;
   const parent = approval ? undefined : entry.userInput.triageCoordinator;
   const sourceTitle =
@@ -300,7 +321,9 @@ function ChildRequestRow({
         />
       </div>
       <div hidden={!expanded}>
-        {expanded && entry.linked ? <ConnectWorker entry={entry} linked={entry.linked} /> : null}
+        {expanded && entry.linked && (approval || !canProxyQuestion || proxyFailed) ? (
+          <ConnectWorker entry={entry} linked={entry.linked} />
+        ) : null}
         {approval ? (
           <ChildApproval
             entry={entry}
@@ -308,7 +331,20 @@ function ChildRequestRow({
             onOpenThread={onOpenThread}
           />
         ) : (
-          <ChildUserInputCard entry={entry} active={expanded} />
+          <ChildUserInputCard
+            entry={entry}
+            active={expanded}
+            linkedProxy={
+              entry.linked
+                ? {
+                    viaEnvironmentId: entry.linked.via,
+                    coordinatorThreadId: coordinator.threadId,
+                    label: entry.linked.label,
+                  }
+                : undefined
+            }
+            onProxyError={() => setProxyFailed(true)}
+          />
         )}
       </div>
     </div>

@@ -668,6 +668,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.APPROVAL_CURSOR_HEADER]
           : undefined,
+      proxyUserResponder:
+        limited.client?.linked === true &&
+        request.headers[McpInvocationContext.PROXY_RESPONDER_HEADER] === "user",
       linkedEnvironments: linksDisabled === undefined,
       agentFeedback,
       workflows,

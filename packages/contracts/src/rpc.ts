@@ -39,12 +39,15 @@ import {
 } from "./mcpApps.ts";
 import {
   PeerLink,
+  PeerLinkAnswerPendingQuestionInput,
+  PeerLinkAnswerPendingQuestionResult,
   PeerLinkClientPairingInput,
   PeerLinkLinkPairingInput,
   PeerLinkClientPairingResult,
   PeerLinkCreateInput,
   PeerLinkError,
   PeerLinkName,
+  PeerLinkPendingQuestionError,
   PeerLinkRemoveInput,
   PeerLinkRemoveResult,
   PeerLinkRequestAnswerInput,
@@ -734,6 +737,7 @@ export const WS_METHODS = {
   peerLinksLink: "peerLinks.link",
   peerLinksUnlink: "peerLinks.unlink",
   peerLinksAnswerRequest: "peerLinks.answerRequest",
+  peerLinksAnswerPendingQuestion: "peerLinks.answerPendingQuestion",
   peerLinksSubscribeThread: "peerLinks.subscribeThread",
   peerLinksThreadHistoryPage: "peerLinks.threadHistoryPage",
   peerLinksThreadItem: "peerLinks.threadItem",
@@ -1252,6 +1256,12 @@ const WsPeerLinksPairLinkRpc = Rpc.make(WS_METHODS.peerLinksPairLink, {
 const WsPeerLinksAnswerRequestRpc = Rpc.make(WS_METHODS.peerLinksAnswerRequest, {
   payload: PeerLinkRequestAnswerInput,
   error: Schema.Union([PeerLinkRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsPeerLinksAnswerPendingQuestionRpc = Rpc.make(WS_METHODS.peerLinksAnswerPendingQuestion, {
+  payload: PeerLinkAnswerPendingQuestionInput,
+  success: PeerLinkAnswerPendingQuestionResult,
+  error: Schema.Union([PeerLinkPendingQuestionError, EnvironmentAuthorizationError]),
 });
 
 // No in-tree caller; installed Swift TestFlight builds still request it.
@@ -3079,6 +3089,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
   WsPeerLinksAnswerRequestRpc,
+  WsPeerLinksAnswerPendingQuestionRpc,
   WsPeerLinksSubscribeThreadRpc,
   WsPeerLinksThreadHistoryPageRpc,
   WsPeerLinksThreadItemRpc,

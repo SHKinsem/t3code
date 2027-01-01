@@ -846,6 +846,109 @@ describe("defaultDelegateModelSelection", () => {
     });
     expect(clearedEnv.defaultDelegateEnvironment).toBeNull();
   });
+
+  it("persists, preserves, and clears per-project activeCoordinator bindings via setProjectCoordinator", () => {
+    const projectId = ProjectId.make("project-coord");
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const bindingA = {
+      environmentId: envA,
+      threadId: "thread-coord-a" as never,
+      updatedAt: "2026-12-21T10:00:00.000Z" as never,
+    };
+
+    const withBinding = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      setProjectCoordinator: { projectId, binding: bindingA },
+    });
+    expect(withBinding.projectSettingsOverrides[projectId]?.activeCoordinator).toEqual(bindingA);
+
+    // Unrelated whole-entry project override updates (or older clients omitting activeCoordinator)
+    // must preserve the persisted activeCoordinator binding.
+    const afterUnrelatedOverride = applyServerSettingsPatch(withBinding, {
+      projectSettingsOverrides: {
+        [projectId]: {
+          defaultModelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4"),
+        },
+      },
+    });
+    expect(afterUnrelatedOverride.projectSettingsOverrides[projectId]?.activeCoordinator).toEqual(
+      bindingA,
+    );
+    expect(
+      afterUnrelatedOverride.projectSettingsOverrides[projectId]?.defaultModelSelection?.model,
+    ).toBe("gpt-5.4");
+
+    // Switching the active Coordinator overwrites the previous binding cleanly.
+    const bindingB = {
+      environmentId: envB,
+      threadId: "thread-coord-b" as never,
+      updatedAt: "2026-12-21T11:00:00.000Z" as never,
+    };
+    const switched = applyServerSettingsPatch(afterUnrelatedOverride, {
+      setProjectCoordinator: { projectId, binding: bindingB },
+    });
+    expect(switched.projectSettingsOverrides[projectId]?.activeCoordinator).toEqual(bindingB);
+
+    // Clearing the binding removes activeCoordinator while keeping other project overrides,
+    // and prunes the project entry entirely once empty.
+    const clearedKeepingModel = applyServerSettingsPatch(switched, {
+      setProjectCoordinator: { projectId, binding: null },
+    });
+    expect(
+      clearedKeepingModel.projectSettingsOverrides[projectId]?.activeCoordinator,
+    ).toBeUndefined();
+    expect(
+      clearedKeepingModel.projectSettingsOverrides[projectId]?.defaultModelSelection?.model,
+    ).toBe("gpt-5.4");
+
+    // Explicit activeCoordinator: undefined inside projectSettingsOverrides clears it cleanly
+    // (used by deleted-project sweep while keeping worktreeCleanup), without leaving an own key.
+    const clearedViaOverridePatch = applyServerSettingsPatch(switched, {
+      projectSettingsOverrides: {
+        [projectId]: {
+          worktreeCleanup: { mode: "off" },
+          providerInstances: {},
+          activeCoordinator: undefined,
+        },
+      },
+    });
+    expect(clearedViaOverridePatch.projectSettingsOverrides[projectId]).toEqual({
+      worktreeCleanup: { mode: "off" },
+      providerInstances: {},
+    });
+    expect(
+      Object.hasOwn(
+        clearedViaOverridePatch.projectSettingsOverrides[projectId] ?? {},
+        "activeCoordinator",
+      ),
+    ).toBe(false);
+
+    const clearedPruned = applyServerSettingsPatch(withBinding, {
+      setProjectCoordinator: { projectId, binding: null },
+    });
+    expect(clearedPruned.projectSettingsOverrides[projectId]).toBeUndefined();
+
+    // Forward-compatible decoding accepts legacy settings without activeCoordinator and drops malformed values.
+    const decodedLegacy = decodeServerSettings({
+      projectSettingsOverrides: {
+        [projectId]: {
+          activeCoordinator: { broken: true },
+        },
+      },
+    });
+    expect(decodedLegacy.projectSettingsOverrides[projectId]?.activeCoordinator).toBeUndefined();
+
+    const decodedPatch = decodeServerSettingsPatch({
+      setProjectCoordinator: {
+        projectId,
+        binding: bindingA,
+      },
+    });
+    expect(decodedPatch.setProjectCoordinator).toEqual({
+      projectId,
+      binding: bindingA,
+    });
+  });
 });
 
 describe("resolveReviewGuideModelSelection", () => {
