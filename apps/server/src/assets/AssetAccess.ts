@@ -16,6 +16,9 @@ import {
   SOURCE_CONTROL_MEDIA_ASSET,
   NativeAppIconReference,
 } from "@t3tools/contracts/assets";
+import { TransferArchive } from "@t3tools/contracts/fileTransfer";
+import * as FileTransfer from "./transfer/FileTransfer.ts";
+import { type FileTransferError, makeResolver } from "./transfer/TransferPath.ts";
 import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentThemeId } from "@t3tools/contracts/server";
 import {
@@ -131,6 +134,16 @@ const isPreviewDependencyPath = (filePath: string, path: Path.Path) =>
 const AssetClaimsSchema = Schema.Union([
   Schema.Struct({
     version: Schema.Literal(1),
+    kind: Schema.Literal("workspace-directory"),
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    archive: TransferArchive,
+    device: Schema.String,
+    inode: Schema.String,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
     kind: Schema.Literal("workspace-file"),
     workspaceRoot: Schema.String,
     baseRelativePath: Schema.String,
@@ -215,6 +228,12 @@ const decodeAssetClaims = Schema.decodeUnknownOption(AssetClaimsJson);
 const encodeAssetClaims = Schema.encodeSync(AssetClaimsJson);
 
 export type ResolvedAsset =
+  | {
+      readonly kind: "archive";
+      readonly stream: Stream.Stream<Uint8Array, FileTransferError>;
+      readonly fileName: string;
+      readonly mimeType: string;
+    }
   | {
       readonly kind: "file";
       readonly path: string;
@@ -698,6 +717,53 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       fileRevision = finalized.fileRevision;
       break;
     }
+    case "workspace-directory": {
+      const resource = input.resource;
+      if (isNetworkPath(resource.cwd) || isNetworkPath(resource.path))
+        return yield* new AssetWorkspacePathValidationError({
+          resource,
+          cause: "Network paths cannot be archived.",
+        });
+      const root = yield* workspacePaths
+        .normalizeWorkspaceRoot(resource.cwd)
+        .pipe(
+          Effect.mapError((cause) => new AssetWorkspaceRootNormalizationError({ resource, cause })),
+        );
+      const relativePath = path.isAbsolute(resource.path)
+        ? path.relative(root, resource.path).split(path.sep).join("/")
+        : resource.path;
+      const resolve = yield* makeResolver;
+      const { target } = yield* resolve(
+        { access: "full-access", root, relativePath },
+        "directory",
+      ).pipe(
+        Effect.mapError((cause) => new AssetWorkspacePathValidationError({ resource, cause })),
+      );
+      const isForbidden = yield* makeIsServerInternalPath;
+      if (yield* isForbidden(target))
+        return yield* new AssetWorkspacePathValidationError({
+          resource,
+          cause: "Server internal files cannot be downloaded.",
+        });
+      const info = yield* fileSystem
+        .lstat(target)
+        .pipe(
+          Effect.mapError((cause) => new AssetWorkspaceAssetInspectionError({ resource, cause })),
+        );
+      claims = {
+        version: 1,
+        kind: "workspace-directory",
+        workspaceRoot: root,
+        relativePath,
+        archive: resource.archive,
+        device: info.dev.toString(),
+        inode: info.ino.toString(),
+        expiresAt,
+      };
+      fileName = `${path.basename(target)}.${resource.archive}`;
+      sourcePath = target;
+      break;
+    }
     case "draft-workspace-file": {
       const draftWorkspaceRoot = input.workspaceRoot ?? input.resource.cwd;
       const hostPath =
@@ -1131,6 +1197,43 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const decodedPath = decodeRelativePath(relativePath);
   if (decodedPath === null) return null;
   const path = yield* Path.Path;
+  if (claims.kind === "workspace-directory") {
+    const isForbidden = yield* makeIsServerInternalPath;
+    const location = {
+      isForbidden,
+      access: "full-access" as const,
+      root: claims.workspaceRoot,
+      relativePath: claims.relativePath,
+      archive: claims.archive,
+    };
+    const resolve = yield* makeResolver;
+    const resolved = yield* resolve(location, "directory").pipe(Effect.option);
+    if (Option.isNone(resolved)) return null;
+    const info = yield* (yield* FileSystem.FileSystem)
+      .lstat(resolved.value.target)
+      .pipe(Effect.option);
+    const fileName = `${path.basename(resolved.value.target)}.${claims.archive}`;
+    if (
+      Option.isNone(info) ||
+      info.value.dev.toString() !== claims.device ||
+      info.value.ino.toString() !== claims.inode ||
+      decodedPath !== fileName
+    )
+      return null;
+    const stream = yield* FileTransfer.FileTransfer.pipe(
+      Effect.flatMap((transfer) => transfer.pack(location)),
+      Effect.provide(FileTransfer.layer),
+      Effect.option,
+    );
+    return Option.isNone(stream)
+      ? null
+      : ({
+          kind: "archive",
+          stream: stream.value,
+          fileName,
+          mimeType: claims.archive === "zip" ? "application/zip" : "application/gzip",
+        } satisfies ResolvedAsset);
+  }
   if (claims.kind === "media-file-exact") {
     if (decodedPath !== path.basename(claims.filePath)) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(

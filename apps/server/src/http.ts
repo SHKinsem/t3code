@@ -896,6 +896,26 @@ export const layerAssetRoute = HttpRouter.add(
         asset.mimeType,
       );
     }
+    if (asset.kind === "archive") {
+      return request.method === "HEAD"
+        ? HttpServerResponse.empty({
+            headers: assetResponseHeaders(asset.fileName, {
+              download: true,
+              fileName: asset.fileName,
+              mimeType: asset.mimeType,
+            }),
+          })
+        : HttpServerResponse.stream(asset.stream, {
+            headers: {
+              ...assetResponseHeaders(asset.fileName, {
+                download: true,
+                fileName: asset.fileName,
+                mimeType: asset.mimeType,
+              }),
+              "Cache-Control": "private, no-store",
+            },
+          });
+    }
     if (asset.kind === "source-control-media") {
       return yield* sourceControlMediaResponse(asset, request.headers).pipe(
         Effect.tapError((cause) =>

@@ -62,6 +62,8 @@ import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
+import * as PeerFileTransfer from "../peer/PeerFileTransfer.ts";
+import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -324,6 +326,7 @@ const layerAdvertisedTools = Layer.merge(
 ).pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(PeerFileTransfer.layer.pipe(Layer.provide(KnownWorkspaces.layer))),
   Layer.provide(layerPeersAndHandoff),
 );
 

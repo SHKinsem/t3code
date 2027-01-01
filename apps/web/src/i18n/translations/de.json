@@ -423,6 +423,8 @@
   ],
   "3a1561ff3a5676df": [["count", "plural", { "one": [["count"], " Thread erstellt"], "other": [["count"], " Threads erstellt"] }]],
   "aee22143bb614c5a": [["count", "plural", { "one": ["Thread-Erstellung ", ["count"], "-mal angefordert"], "other": ["Thread-Erstellung ", ["count"], "-mal angefordert"] }]],
+  "891b2cb65fb4c955": "Dateien übertragen",
+  "045c2dd521e4fb54": "Dateiübertragung versucht",
   "d0318fa3dbd215cf": [
     [
       "attachments",

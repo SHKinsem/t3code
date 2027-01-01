@@ -1060,6 +1060,7 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "mcp-server-remove":
     case "attachment-prepare":
     case "attachment-discard":
+    case "file-transfer":
     case "attachment-send":
       return 0;
     case "other":

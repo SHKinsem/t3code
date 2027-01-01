@@ -13,6 +13,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
 } from "./chatAttachment.ts";
+import { TransferArchive } from "./fileTransfer.ts";
 import { ProjectFaviconPath } from "./project.ts";
 import { ToolActivityNativeAppReference } from "./providerRuntime.ts";
 import { EnvironmentThemeId } from "./server.ts";
@@ -52,6 +53,11 @@ export const AssetResource = Schema.Union([
     cwd: AssetWorkspacePath,
     path: AssetFilePath,
     disposition: Schema.optionalKey(Schema.Literal("attachment")),
+  }),
+  Schema.TaggedStruct("workspace-directory", {
+    cwd: AssetWorkspacePath,
+    path: AssetFilePath,
+    archive: TransferArchive,
   }),
   Schema.TaggedStruct("attachment", {
     attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),

@@ -423,6 +423,8 @@
   ],
   "3a1561ff3a5676df": [["count", "plural", { "one": ["Skapade ", ["count"], " tråd"], "other": ["Skapade ", ["count"], " trådar"] }]],
   "aee22143bb614c5a": [["count", "plural", { "one": ["Begärde att skapa tråd ", ["count"], " gång"], "other": ["Begärde att skapa tråd ", ["count"], " gånger"] }]],
+  "891b2cb65fb4c955": "Filer överförda",
+  "045c2dd521e4fb54": "Försökte överföra filer",
   "d0318fa3dbd215cf": [
     [
       "attachments",

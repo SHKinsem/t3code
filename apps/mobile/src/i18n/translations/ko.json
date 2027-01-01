@@ -3341,6 +3341,8 @@
   "fdc9ee42e9488353": [["messages", "plural", { "other": [["threads", "plural", { "other": ["스레드 ", ["threads"], "개"] }], "에 메시지 ", ["messages"], "개 보내기 시도함"] }]],
   "3a1561ff3a5676df": [["count", "plural", { "other": ["스레드 ", ["count"], "개 만듦"] }]],
   "aee22143bb614c5a": [["count", "plural", { "other": ["스레드 생성 ", ["count"], "회 요청함"] }]],
+  "891b2cb65fb4c955": "파일 전송 완료",
+  "045c2dd521e4fb54": "파일 전송 시도",
   "d0318fa3dbd215cf": [["attachments", "plural", { "other": [["threads", "plural", { "other": ["스레드 ", ["threads"], "개"] }], "에 첨부 파일 ", ["attachments"], "개를 보냄"] }]],
   "94f2458977183992": [["attachments", "plural", { "other": [["threads", "plural", { "other": ["스레드 ", ["threads"], "개"] }], "에 첨부 파일 ", ["attachments"], "개 보내기 시도함"] }]],
   "c45417b5b91e847d": [["count", "plural", { "other": [["threads", "plural", { "other": ["스레드 ", ["threads"], "개"] }], "에 첨부 파일을 ", ["count"], "회 보냄"] }]],

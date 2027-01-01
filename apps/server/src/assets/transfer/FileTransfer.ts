@@ -60,15 +60,19 @@ const make = Effect.gen(function* () {
 
   const pack: FileTransfer["Service"]["pack"] = Effect.fn("FileTransfer.pack")(function* (input) {
     const { target } = yield* resolve(input, "directory");
-    return archives.pack(target, input.archive);
+    return archives.pack(target, input.archive, input.isForbidden);
   });
 
   const prepare: FileTransfer["Service"]["prepare"] = Effect.fn("FileTransfer.prepare")(
     function* (input) {
       const { target } = yield* resolve(input, input.archive ? "directory" : "file");
+      if (input.isForbidden && (yield* input.isForbidden(target)))
+        return yield* new FileTransferError({ reason: "path" });
       const hash = NodeCrypto.createHash("sha256");
       let bytes = 0;
-      const stream = input.archive ? archives.pack(target, input.archive) : fileBytes(target);
+      const stream = input.archive
+        ? archives.pack(target, input.archive, input.isForbidden)
+        : fileBytes(target);
       const measured = stream.pipe(
         Stream.map((chunk) => {
           bytes += chunk.byteLength;

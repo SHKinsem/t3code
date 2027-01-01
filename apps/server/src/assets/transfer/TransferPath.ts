@@ -26,12 +26,29 @@ export class FileTransferError extends Schema.TaggedError<FileTransferError>()(
       "integrity",
       "archive",
       "limit",
+      "version",
+      "return_route",
     ]),
     cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {
   override get message() {
-    return `File transfer failed (${this.reason}).`;
+    switch (this.reason) {
+      case "access":
+        return "File transfer requires full-access on both environments and the calling thread.";
+      case "path":
+        return "File transfer path is unsafe, outside a registered workspace, or the directory destination already exists.";
+      case "integrity":
+        return "File transfer SHA-256 verification failed. The destination was not replaced.";
+      case "version":
+        return "This environment does not support native file transfer. Update T3 Code on both machines.";
+      case "return_route":
+        return "The source environment has no reachable, identity-verified return address. Enable T3 Connect or a direct endpoint on the source.";
+      case "transport":
+        return "File transfer connection failed. Check the destination before retrying: a remote transfer may already have completed.";
+      default:
+        return `File transfer failed (${this.reason}).`;
+    }
   }
 
   static at(reason: FileTransferError["reason"]) {
@@ -47,6 +64,8 @@ export interface Location {
   readonly access: AuthMcpClientAccess;
   readonly root: string;
   readonly relativePath: string;
+  /** Host policy only; never accepted from the wire. */
+  readonly isForbidden?: (absolutePath: string) => Effect.Effect<boolean>;
 }
 
 // Use the same wire names on both hosts, including on NTFS with its device names and stream syntax.

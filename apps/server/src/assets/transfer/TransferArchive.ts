@@ -27,7 +27,7 @@ export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const entries = (root: string) =>
+  const entries = (root: string, isForbidden?: (absolutePath: string) => Effect.Effect<boolean>) =>
     Stream.suspend(() => {
       const pending = [""];
       let count = 0;
@@ -39,6 +39,8 @@ export const make = Effect.gen(function* () {
         if (name && !safeRelativePath(name))
           return yield* new FileTransferError({ reason: "path" });
         const absolute = path.join(root, name);
+        if (isForbidden && (yield* isForbidden(absolute)))
+          return yield* new FileTransferError({ reason: "path" });
         const info = yield* fs.lstat(absolute);
         if (info.type === "Directory" && (yield* fs.realPath(absolute)) === absolute) {
           const children = yield* fs.readDirectory(absolute);
@@ -56,16 +58,20 @@ export const make = Effect.gen(function* () {
       return Stream.fromEffectRepeat(next()).pipe(Stream.filter((entry) => entry.name !== ""));
     });
 
-  const pack = (root: string, format: Format) => {
+  const pack = (
+    root: string,
+    format: Format,
+    isForbidden?: (absolutePath: string) => Effect.Effect<boolean>,
+  ) => {
     const archive =
       format === "zip"
-        ? entries(root).pipe(
+        ? entries(root, isForbidden).pipe(
             Stream.map(({ name, size, body }) =>
               body ? Zip.fileStream(name, body, { size }) : Zip.directory(name),
             ),
             Stream.pipeThroughChannel(Zip.encode()),
           )
-        : entries(root).pipe(
+        : entries(root, isForbidden).pipe(
             Stream.map(({ name, size, body }) =>
               body ? Tar.fileStream(name, size, body) : Tar.directory(name),
             ),

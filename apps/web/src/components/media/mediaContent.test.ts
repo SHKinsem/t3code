@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 
-import { readMediaBlob, readMediaPng } from "./mediaContent";
+import { downloadMedia, readMediaBlob, readMediaPng } from "./mediaContent";
 
 const PNG_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -41,4 +41,24 @@ it("decodes data URL escapes as raw bytes and keeps malformed ones literal", asy
   expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([
     0x89, 0x61, 0x25, 0x32, 0x25, 0x7a, 0x7a, 0xc3, 0xa9, 0x25, 0x34, 0x41,
   ]);
+});
+
+it("hands signed host downloads to the browser without fetching or buffering their bytes", async () => {
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("file bytes must stay out of JavaScript"));
+  const anchor = { href: "", download: "", rel: "", click: vi.fn() };
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("document", { createElement: () => anchor });
+  try {
+    await downloadMedia("https://host.example/api/assets/signed/file.bin", "中文.bin", {
+      stream: true,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(anchor.href).toBe("https://host.example/api/assets/signed/file.bin");
+    expect(anchor.download).toBe("中文.bin");
+    expect(anchor.click).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

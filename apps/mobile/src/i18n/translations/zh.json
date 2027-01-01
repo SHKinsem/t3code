@@ -3333,6 +3333,8 @@
   "fdc9ee42e9488353": [["messages", "plural", { "other": ["尝试向 ", ["threads", "plural", { "other": [["threads"], " 个会话"] }], "发送 ", ["messages"], " 条消息"] }]],
   "3a1561ff3a5676df": [["count", "plural", { "other": ["已创建 ", ["count"], " 个会话"] }]],
   "aee22143bb614c5a": [["count", "plural", { "other": ["已请求创建会话 ", ["count"], " 次"] }]],
+  "891b2cb65fb4c955": "已传输文件",
+  "045c2dd521e4fb54": "尝试传输文件",
   "d0318fa3dbd215cf": [["attachments", "plural", { "other": ["已向 ", ["threads", "plural", { "other": [["threads"], " 个会话"] }], "发送 ", ["attachments"], " 个附件"] }]],
   "94f2458977183992": [["attachments", "plural", { "other": ["尝试向 ", ["threads", "plural", { "other": [["threads"], " 个会话"] }], "发送 ", ["attachments"], " 个附件"] }]],
   "c45417b5b91e847d": [["count", "plural", { "other": ["已向 ", ["threads", "plural", { "other": [["threads"], " 个会话"] }], "发送附件 ", ["count"], " 次"] }]],

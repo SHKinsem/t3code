@@ -1,3 +1,4 @@
+import type { AssetResource } from "@t3tools/contracts/assets";
 import * as Effect from "effect/Effect";
 import { msg } from "gt-i18n";
 import { translatableError } from "./errors/translatable.ts";
@@ -158,4 +159,17 @@ export async function readFilePreviewResponse(
     offset += chunk.length;
   }
   return decodeFilePreviewText(bytes);
+}
+
+/** Native cross-origin downloads need the host's attachment disposition. */
+export function downloadAssetResource(resource: AssetResource): AssetResource {
+  switch (resource._tag) {
+    case "workspace-file":
+      return { ...resource, _tag: "media-file", disposition: "attachment" };
+    case "media-file":
+    case "draft-workspace-file":
+      return { ...resource, disposition: "attachment" };
+    default:
+      return resource;
+  }
 }

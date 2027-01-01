@@ -1,3 +1,4 @@
+import * as TransferArchive from "./transfer/TransferArchive.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
@@ -1995,6 +1996,68 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
           expect(freshSecond[index]!.expiresAt).toBe(freshFirst[index]!.expiresAt + 5_000);
         }
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "streams signed directory archives with UTF-8 names and refuses a replaced directory",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-archive-assets-" });
+          const directory = path.join(root, "中文 目录");
+          yield* fs.makeDirectory(path.join(directory, "空目录"), { recursive: true });
+          yield* fs.writeFileString(path.join(directory, "你好.txt"), "内容");
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const shared = yield* Layer.build(
+            Layer.mergeAll(layerTest, Layer.succeed(Orchestrator.OrchestratorV2, orchestrator)),
+          );
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+            { disableLogger: true },
+          );
+          yield* Effect.addFinalizer(() => Effect.promise(dispose));
+          const archives = yield* TransferArchive.make;
+          let lastUrl = "";
+          for (const archive of ["tar.gz", "zip"] as const) {
+            const issued = yield* issueAssetUrl({
+              resource: { _tag: "workspace-directory", cwd: root, path: "中文 目录", archive },
+            }).pipe(Effect.provide(shared));
+            const url = `http://localhost${issued.relativeUrl}`;
+            lastUrl = url;
+            const response = yield* Effect.promise(() => handler(new Request(url)));
+            expect(response.status).toBe(200);
+            expect(response.headers.get("content-disposition")).toContain("filename*=UTF-8''");
+            expect(response.headers.get("content-length")).toBeNull();
+            expect(response.headers.get("content-type")).toContain(
+              archive === "zip" ? "application/zip" : "application/gzip",
+            );
+            const file = path.join(root, `payload.${archive}`);
+            yield* fs.writeFile(
+              file,
+              new Uint8Array(yield* Effect.promise(() => response.arrayBuffer())),
+            );
+            const output = path.join(root, archive);
+            yield* archives.unpack(file, archive, output);
+            expect(yield* fs.readFileString(path.join(output, "你好.txt"))).toBe("内容");
+            expect((yield* fs.stat(path.join(output, "空目录"))).type).toBe("Directory");
+          }
+          yield* fs.rename(directory, path.join(root, "old"));
+          yield* fs.makeDirectory(directory);
+          expect((yield* Effect.promise(() => handler(new Request(lastUrl)))).status).toBe(404);
+          expect(
+            yield* issueAssetUrl({
+              resource: {
+                _tag: "workspace-directory",
+                cwd: root,
+                path: "../outside",
+                archive: "zip",
+              },
+            }).pipe(Effect.flip, Effect.provide(shared)),
+          ).toMatchObject({ _tag: "AssetWorkspacePathValidationError" });
+        }),
+      ).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("serves byte-backed assets with weak ETag, HEAD metadata, and 304 Not Modified", () =>

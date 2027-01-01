@@ -3361,6 +3361,8 @@
   ],
   "3a1561ff3a5676df": [["count", "plural", { "one": ["Criou ", ["count"], " thread"], "other": ["Criou ", ["count"], " threads"] }]],
   "aee22143bb614c5a": [["count", "plural", { "one": ["Pediu a criação de threads ", ["count"], " vez"], "other": ["Pediu a criação de threads ", ["count"], " vezes"] }]],
+  "891b2cb65fb4c955": "Arquivos transferidos",
+  "045c2dd521e4fb54": "Tentativa de transferir arquivos",
   "d0318fa3dbd215cf": [
     [
       "attachments",

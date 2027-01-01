@@ -2109,6 +2109,9 @@ export function summarizeT3ToolCalls(
       }
       break;
     }
+    case "file-transfer":
+      label = done ? resolve(msg("Transferred files")) : resolve(msg("Tried to transfer files"));
+      break;
     case "attachment-send": {
       const messages = new Map<string, (typeof selected)[number]>();
       selected.forEach((call, index) =>

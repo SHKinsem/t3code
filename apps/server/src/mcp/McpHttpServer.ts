@@ -156,6 +156,8 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import { FileTransferToolkit } from "./toolkits/fileTransfer/tools.ts";
+import * as FileTransferHandlers from "./toolkits/fileTransfer/handlers.ts";
 
 const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
   requestUrl(request).pipe(
@@ -2005,6 +2007,7 @@ export const layerTools = Layer.mergeAll(
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerWorkflowToolkit,
+  servedToolkitRegistration(FileTransferToolkit, FileTransferHandlers.layer),
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerProjectContextRegistration,
