@@ -12,6 +12,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   formatElapsedMinutesSince,
   hasAllMemberServerConfigsLoaded,
+  hasServerConfigsReflectedCoordinatorWrites,
+  isCoordinatorThreadBound,
   mergeCoordinatorBindings,
   planCoordinatorBindingWrites,
   resolveRemotePeerOfflineAlert,
@@ -179,16 +181,49 @@ describe("coordinatorBinding shared state helpers", () => {
       [ENV_BOX, makeConfig({ projectCoordinatorBinding: false })],
     ]);
 
+    const allLiveSources = new Map<EnvironmentId, "cache" | "live">([
+      [ENV_LAPTOP, "live"],
+      [ENV_BOX, "live"],
+    ]);
+    const allReadySessions = new Set<EnvironmentId>([ENV_LAPTOP, ENV_BOX]);
+
     expect(
       hasAllMemberServerConfigsLoaded(
         [{ environmentId: ENV_LAPTOP }, { environmentId: ENV_BOX }],
         configs,
+        { configSources: allLiveSources, readySessionEnvironmentIds: allReadySessions },
       ),
     ).toBe(true);
+    // Cold-start cached snapshot must not count as loaded for server backfill.
+    expect(
+      hasAllMemberServerConfigsLoaded(
+        [{ environmentId: ENV_LAPTOP }, { environmentId: ENV_BOX }],
+        configs,
+        {
+          configSources: new Map([
+            [ENV_LAPTOP, "live"],
+            [ENV_BOX, "cache"],
+          ]),
+          readySessionEnvironmentIds: allReadySessions,
+        },
+      ),
+    ).toBe(false);
+    // Unsettled auth session must also defer backfill so write scopes are known first.
+    expect(
+      hasAllMemberServerConfigsLoaded(
+        [{ environmentId: ENV_LAPTOP }, { environmentId: ENV_BOX }],
+        configs,
+        {
+          configSources: allLiveSources,
+          readySessionEnvironmentIds: new Set([ENV_LAPTOP]),
+        },
+      ),
+    ).toBe(false);
     expect(
       hasAllMemberServerConfigsLoaded(
         [{ environmentId: EnvironmentId.make("env-missing") }],
         configs,
+        { configSources: allLiveSources, readySessionEnvironmentIds: allReadySessions },
       ),
     ).toBe(false);
 
@@ -273,5 +308,185 @@ describe("coordinatorBinding shared state helpers", () => {
     expect(
       formatElapsedMinutesSince("2026-12-21T10:00:00.000Z", Date.parse("2026-12-21T10:00:15.000Z")),
     ).toBe(1);
+  });
+
+  it("checks whether serverConfigs reflected all succeeded coordinator writes", () => {
+    const oldThread = ThreadId.make("coord-old");
+    const nextThread = ThreadId.make("coord-next");
+    const writes = [
+      {
+        environmentId: ENV_LAPTOP,
+        patch: {
+          setProjectCoordinator: {
+            projectId: PROJ_LAPTOP,
+            binding: { environmentId: ENV_BOX, threadId: nextThread },
+          },
+        },
+      },
+      {
+        environmentId: ENV_BOX,
+        patch: {
+          setProjectCoordinator: {
+            projectId: PROJ_BOX,
+            binding: { environmentId: ENV_BOX, threadId: nextThread },
+          },
+        },
+      },
+    ];
+    const staleConfigs = new Map([
+      [
+        ENV_LAPTOP,
+        makeConfig({
+          projectCoordinatorBinding: true,
+          overrides: {
+            [PROJ_LAPTOP]: {
+              activeCoordinator: { environmentId: ENV_LAPTOP, threadId: oldThread },
+            },
+          },
+        }),
+      ],
+      [
+        ENV_BOX,
+        makeConfig({
+          projectCoordinatorBinding: true,
+          overrides: {
+            [PROJ_BOX]: { activeCoordinator: { environmentId: ENV_BOX, threadId: nextThread } },
+          },
+        }),
+      ],
+    ]);
+    expect(
+      hasServerConfigsReflectedCoordinatorWrites({
+        serverConfigs: staleConfigs,
+        writes,
+        binding: { environmentId: ENV_BOX, threadId: nextThread },
+      }),
+    ).toBe(false);
+
+    const syncedConfigs = new Map([
+      [
+        ENV_LAPTOP,
+        makeConfig({
+          projectCoordinatorBinding: true,
+          overrides: {
+            [PROJ_LAPTOP]: { activeCoordinator: { environmentId: ENV_BOX, threadId: nextThread } },
+          },
+        }),
+      ],
+      [
+        ENV_BOX,
+        makeConfig({
+          projectCoordinatorBinding: true,
+          overrides: {
+            [PROJ_BOX]: { activeCoordinator: { environmentId: ENV_BOX, threadId: nextThread } },
+          },
+        }),
+      ],
+    ]);
+    expect(
+      hasServerConfigsReflectedCoordinatorWrites({
+        serverConfigs: syncedConfigs,
+        writes,
+        binding: { environmentId: ENV_BOX, threadId: nextThread },
+      }),
+    ).toBe(true);
+  });
+
+  it("aligns isCoordinatorThreadBound with multi-machine newest server bindings and pending writes", () => {
+    const laptopThread = ThreadId.make("coord-laptop");
+    const boxThread = ThreadId.make("coord-box");
+    const pendingThread = ThreadId.make("coord-pending");
+    const group = {
+      projectKey: "repo:shared",
+      memberProjectRefs: [
+        { environmentId: ENV_LAPTOP, projectId: PROJ_LAPTOP },
+        { environmentId: ENV_BOX, projectId: PROJ_BOX },
+      ],
+    };
+    const configs = new Map([
+      [
+        ENV_LAPTOP,
+        makeConfig({
+          projectCoordinatorBinding: true,
+          overrides: {
+            [PROJ_LAPTOP]: {
+              activeCoordinator: {
+                environmentId: ENV_LAPTOP,
+                threadId: laptopThread,
+                updatedAt: IsoDateTime.make("2026-12-21T09:00:00.000Z"),
+              },
+            },
+          },
+        }),
+      ],
+      [
+        ENV_BOX,
+        makeConfig({
+          projectCoordinatorBinding: true,
+          overrides: {
+            [PROJ_BOX]: {
+              activeCoordinator: {
+                environmentId: ENV_BOX,
+                threadId: boxThread,
+                updatedAt: IsoDateTime.make("2026-12-21T10:00:00.000Z"),
+              },
+            },
+          },
+        }),
+      ],
+    ]);
+
+    // Multi-machine resolution: newer ENV_BOX binding wins even when checking the ENV_LAPTOP thread.
+    expect(
+      isCoordinatorThreadBound({
+        thread: { environmentId: ENV_LAPTOP, projectId: PROJ_LAPTOP, id: laptopThread },
+        projectGroup: group,
+        serverConfigs: configs,
+        localBindings: { "repo:shared": { environmentId: ENV_LAPTOP, threadId: laptopThread } },
+      }),
+    ).toBe(false);
+    expect(
+      isCoordinatorThreadBound({
+        thread: { environmentId: ENV_BOX, projectId: PROJ_BOX, id: boxThread },
+        projectGroup: group,
+        serverConfigs: configs,
+        localBindings: {},
+      }),
+    ).toBe(true);
+
+    // In-flight optimistic pending write takes precedence over both serverConfigs and localBindings.
+    expect(
+      isCoordinatorThreadBound({
+        thread: { environmentId: ENV_LAPTOP, projectId: PROJ_LAPTOP, id: pendingThread },
+        projectGroup: group,
+        serverConfigs: configs,
+        localBindings: {},
+        pendingBindings: {
+          "repo:shared": { environmentId: ENV_LAPTOP, threadId: pendingThread },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isCoordinatorThreadBound({
+        thread: { environmentId: ENV_BOX, projectId: PROJ_BOX, id: boxThread },
+        projectGroup: group,
+        serverConfigs: configs,
+        localBindings: {},
+        pendingBindings: {
+          "repo:shared": { environmentId: ENV_LAPTOP, threadId: pendingThread },
+        },
+      }),
+    ).toBe(false);
+
+    // Pending null clears the binding immediately.
+    expect(
+      isCoordinatorThreadBound({
+        thread: { environmentId: ENV_BOX, projectId: PROJ_BOX, id: boxThread },
+        projectGroup: group,
+        serverConfigs: configs,
+        localBindings: { "repo:shared": { environmentId: ENV_BOX, threadId: boxThread } },
+        pendingBindings: { "repo:shared": null },
+      }),
+    ).toBe(false);
   });
 });

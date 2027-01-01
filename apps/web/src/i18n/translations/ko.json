@@ -12879,6 +12879,8 @@
   "36b73c66c7916f7d": "백그라운드 프로세스를 중단하지 않고 비파괴 깨우기 점검을 보냅니다",
   "2aaf821404b04d03": [["title"], " 깨우기 점검"],
   "5e057a28cf79f7ea": "Terminal access is not granted on this environment",
+  "801a1453636e7578": "Coordinator 바인딩을 저장할 수 없습니다",
+  "12f8ac5680d9f8eb": "Coordinator 바인딩을 모든 환경에 동기화할 수 없습니다",
   "78e419e4d256a12c": "Coordinator를 만들었습니다. 동기화가 예상보다 오래 걸립니다. 새 스레드가 ‘Coordinator threads’에 표시되면 선택하세요.",
   "9ff1ff466adea40f": "Coordinator 스레드를 시작할 수 없습니다. 연결을 확인하고 다시 시도하세요.",
   "f17f9f3c3e84e557": "Automatic (cheapest available)",

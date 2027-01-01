@@ -13887,6 +13887,8 @@
   "36b73c66c7916f7d": "Eine schonende Weckprüfung senden, ohne Hintergrundprozesse zu beenden",
   "2aaf821404b04d03": ["Weckprüfung für ", ["title"]],
   "5e057a28cf79f7ea": "Terminal access is not granted on this environment",
+  "801a1453636e7578": "Coordinator-Bindung konnte nicht gespeichert werden",
+  "12f8ac5680d9f8eb": "Coordinator-Bindung konnte nicht mit allen Umgebungen synchronisiert werden",
   "78e419e4d256a12c": "Coordinator wurde erstellt. Die Synchronisierung dauert länger als erwartet. Wähle den neuen Thread unter „Coordinator threads“ aus, sobald er erscheint.",
   "9ff1ff466adea40f": "Der Coordinator-Thread konnte nicht gestartet werden. Prüfe die Verbindung und versuche es erneut.",
   "f17f9f3c3e84e557": "Automatic (cheapest available)",

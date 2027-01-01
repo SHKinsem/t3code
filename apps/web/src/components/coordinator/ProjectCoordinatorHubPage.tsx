@@ -154,11 +154,8 @@ import {
   type RemoteCoordinatorDestination,
 } from "./coordinatorHub.logic";
 import {
-  hasAllMemberServerConfigsLoaded,
-  resolveServerCoordinatorBinding,
-} from "@t3tools/client-runtime/state/coordinator-binding";
-import {
   persistProjectCoordinatorBinding,
+  useMemberCoordinatorSyncState,
   useResolvedCoordinatorBindings,
 } from "./coordinatorBindingSync";
 import {
@@ -250,12 +247,9 @@ export function ProjectCoordinatorHubPage(props: {
   const storedBinding = projectGroup
     ? (coordinatorBindings[projectGroup.projectKey] ?? null)
     : null;
-  const serverBinding = projectGroup
-    ? resolveServerCoordinatorBinding(projectGroup.memberProjectRefs, serverConfigs)
-    : null;
-  const memberServerConfigsLoaded = projectGroup
-    ? hasAllMemberServerConfigsLoaded(projectGroup.memberProjectRefs, serverConfigs)
-    : false;
+  const { liveServerBinding, memberServerConfigsLoaded } = useMemberCoordinatorSyncState(
+    projectGroup?.memberProjectRefs ?? [],
+  );
   const preferredProviderInstanceId = useCoordinatorHubStore(
     (state) => state.preferredProviderInstanceId,
   );
@@ -410,19 +404,19 @@ export function ProjectCoordinatorHubPage(props: {
     ? scopeThreadRef(coordinatorThread.environmentId, coordinatorThread.id)
     : null;
   const serverBackfillAttemptedRef = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep local cache aligned with server binding and backfill pre-upgrade or initial bindings once member configs have loaded
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep local cache aligned with live server binding and backfill pre-upgrade or initial bindings once member configs and sessions are ready
   useEffect(() => {
     if (background || !currentProjectKey || !projectGroup || creatingCoordinator) return;
     const store = useCoordinatorHubStore.getState();
-    if (serverBinding !== null) {
+    if (liveServerBinding !== null) {
       serverBackfillAttemptedRef.current = null;
       if (Object.hasOwn(store.pendingCoordinatorByProjectKey, currentProjectKey)) return;
       const local = store.coordinatorByProjectKey[currentProjectKey];
       if (
-        local?.environmentId !== serverBinding.environmentId ||
-        local.threadId !== serverBinding.threadId
+        local?.environmentId !== liveServerBinding.environmentId ||
+        local.threadId !== liveServerBinding.threadId
       ) {
-        store.setProjectCoordinator(currentProjectKey, serverBinding);
+        store.setProjectCoordinator(currentProjectKey, liveServerBinding);
       }
       return;
     }
@@ -432,7 +426,7 @@ export function ProjectCoordinatorHubPage(props: {
       const attemptKey = `${currentProjectKey}:${coordinatorRef.environmentId}:${coordinatorRef.threadId}`;
       if (serverBackfillAttemptedRef.current === attemptKey) return;
       serverBackfillAttemptedRef.current = attemptKey;
-      persistProjectCoordinatorBinding({
+      void persistProjectCoordinatorBinding({
         projectKey: currentProjectKey,
         memberProjectRefs: projectGroup.memberProjectRefs,
         threadRef: coordinatorRef,
@@ -446,7 +440,7 @@ export function ProjectCoordinatorHubPage(props: {
     background,
     currentProjectKey,
     projectGroup,
-    serverBinding,
+    liveServerBinding,
     memberServerConfigsLoaded,
     coordinatorRef,
     creatingCoordinator,
@@ -1001,7 +995,7 @@ export function ProjectCoordinatorHubPage(props: {
   const handleBindExistingThread = (matched: EnvironmentThreadShell) => {
     if (!projectGroup) return;
     setSetupChoice(null);
-    persistProjectCoordinatorBinding({
+    void persistProjectCoordinatorBinding({
       projectKey: projectGroup.projectKey,
       memberProjectRefs: projectGroup.memberProjectRefs,
       threadRef: scopeThreadRef(matched.environmentId, matched.id),

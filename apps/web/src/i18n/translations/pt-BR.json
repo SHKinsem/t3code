@@ -13593,6 +13593,8 @@
   "36b73c66c7916f7d": "Enviar uma verificação não destrutiva sem encerrar os processos em segundo plano",
   "2aaf821404b04d03": ["Verificar e acordar ", ["title"]],
   "5e057a28cf79f7ea": "Terminal access is not granted on this environment",
+  "801a1453636e7578": "Não foi possível salvar o vínculo do Coordinator",
+  "12f8ac5680d9f8eb": "Não foi possível sincronizar o vínculo do Coordinator com todos os ambientes",
   "78e419e4d256a12c": "O Coordinator foi criado. A sincronização está demorando mais que o esperado. Selecione a nova conversa em “Coordinator threads” quando ela aparecer.",
   "9ff1ff466adea40f": "Não foi possível iniciar a conversa do Coordinator. Verifique a conexão e tente novamente.",
   "f17f9f3c3e84e557": "Automatic (cheapest available)",

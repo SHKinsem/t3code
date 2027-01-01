@@ -901,6 +901,28 @@ describe("defaultDelegateModelSelection", () => {
       clearedKeepingModel.projectSettingsOverrides[projectId]?.defaultModelSelection?.model,
     ).toBe("gpt-5.4");
 
+    // Explicit activeCoordinator: undefined inside projectSettingsOverrides clears it cleanly
+    // (used by deleted-project sweep while keeping worktreeCleanup), without leaving an own key.
+    const clearedViaOverridePatch = applyServerSettingsPatch(switched, {
+      projectSettingsOverrides: {
+        [projectId]: {
+          worktreeCleanup: { mode: "off" },
+          providerInstances: {},
+          activeCoordinator: undefined,
+        },
+      },
+    });
+    expect(clearedViaOverridePatch.projectSettingsOverrides[projectId]).toEqual({
+      worktreeCleanup: { mode: "off" },
+      providerInstances: {},
+    });
+    expect(
+      Object.hasOwn(
+        clearedViaOverridePatch.projectSettingsOverrides[projectId] ?? {},
+        "activeCoordinator",
+      ),
+    ).toBe(false);
+
     const clearedPruned = applyServerSettingsPatch(withBinding, {
       setProjectCoordinator: { projectId, binding: null },
     });

@@ -13715,6 +13715,8 @@
   "36b73c66c7916f7d": "バックグラウンドプロセスを停止せずに非破壊のウェイク確認を送信します",
   "2aaf821404b04d03": [["title"], " をウェイク確認"],
   "5e057a28cf79f7ea": "Terminal access is not granted on this environment",
+  "801a1453636e7578": "Coordinator のバインドを保存できませんでした",
+  "12f8ac5680d9f8eb": "Coordinator のバインドをすべての環境に同期できませんでした",
   "78e419e4d256a12c": "Coordinator を作成しました。同期に時間がかかっています。「Coordinator threads」に新しいスレッドが表示されたら選択してください。",
   "9ff1ff466adea40f": "Coordinator スレッドを開始できませんでした。接続を確認してもう一度お試しください。",
   "f17f9f3c3e84e557": "Automatic (cheapest available)",

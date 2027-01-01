@@ -61,7 +61,7 @@ export function useCreateCoordinator() {
         }
         const store = useCoordinatorHubStore.getState();
         if (store.coordinatorByProjectKey[key] !== previous) return false;
-        persistProjectCoordinatorBinding({
+        void persistProjectCoordinatorBinding({
           projectKey: key,
           memberProjectRefs: projectGroup.memberProjectRefs,
           threadRef: nextRef,

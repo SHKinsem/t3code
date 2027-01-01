@@ -7,9 +7,14 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as Settings from "../serverSettings.ts";
 
 export function deletedProjectOverridePatch(entry: ProjectSettingsOverrides | undefined) {
-  // Keep cleanup policy for deleted threads; omitting providerInstances would preserve obsolete references in the merge.
+  // Keep cleanup policy for deleted threads; omitting providerInstances or activeCoordinator
+  // would preserve obsolete references in the merge.
   return entry?.worktreeCleanup !== undefined
-    ? { worktreeCleanup: entry.worktreeCleanup, providerInstances: {} }
+    ? {
+        worktreeCleanup: entry.worktreeCleanup,
+        providerInstances: {},
+        activeCoordinator: undefined,
+      }
     : null;
 }
 
@@ -27,8 +32,12 @@ export const sweep = Effect.gen(function* () {
     ([projectId, entry]) => {
       const project = projectsById.get(projectId);
       if (project?.deletedAt === null) return [];
+      const expected =
+        project && entry?.worktreeCleanup !== undefined
+          ? { worktreeCleanup: entry.worktreeCleanup, providerInstances: {} }
+          : null;
+      if (NodeUtil.isDeepStrictEqual(entry, expected)) return [];
       const patch = project ? deletedProjectOverridePatch(entry) : null;
-      if (NodeUtil.isDeepStrictEqual(entry, patch)) return [];
       return [[projectId, patch] as const];
     },
   );

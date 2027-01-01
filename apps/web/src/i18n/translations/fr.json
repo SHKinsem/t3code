@@ -13692,6 +13692,8 @@
   "36b73c66c7916f7d": "Envoyer une vérification non destructive sans arrêter les processus en arrière-plan",
   "2aaf821404b04d03": ["Vérifier et réveiller ", ["title"]],
   "5e057a28cf79f7ea": "Terminal access is not granted on this environment",
+  "801a1453636e7578": "Impossible d’enregistrer la liaison du Coordinator",
+  "12f8ac5680d9f8eb": "La liaison du Coordinator n’a pas pu être synchronisée avec tous les environnements",
   "78e419e4d256a12c": "Coordinator a été créé. La synchronisation prend plus de temps que prévu. Sélectionnez le nouveau fil dans « Coordinator threads » dès qu’il apparaît.",
   "9ff1ff466adea40f": "Impossible de démarrer le fil de Coordinator. Vérifiez votre connexion et réessayez.",
   "f17f9f3c3e84e557": "Automatic (cheapest available)",

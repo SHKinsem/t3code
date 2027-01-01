@@ -13639,6 +13639,8 @@
   "36b73c66c7916f7d": "Envía una comprobación no destructiva sin detener los procesos en segundo plano",
   "2aaf821404b04d03": ["Comprobar y despertar ", ["title"]],
   "5e057a28cf79f7ea": "Terminal access is not granted on this environment",
+  "801a1453636e7578": "No se pudo guardar la vinculación del Coordinator",
+  "12f8ac5680d9f8eb": "La vinculación del Coordinator no pudo sincronizarse con todos los entornos",
   "78e419e4d256a12c": "Se creó el Coordinator. La sincronización está tardando más de lo previsto. Selecciona el nuevo hilo en «Coordinator threads» cuando aparezca.",
   "9ff1ff466adea40f": "No se pudo iniciar el hilo de Coordinator. Comprueba la conexión y vuelve a intentarlo.",
   "f17f9f3c3e84e557": "Automatic (cheapest available)",

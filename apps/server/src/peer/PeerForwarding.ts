@@ -49,6 +49,8 @@ export interface PeerForwardingCallOptions {
   readonly wakeIfUnreachable?: boolean | undefined;
   /** Internal server-only hint when proxying a human user's answer via an authenticated client RPC. */
   readonly proxyResponder?: "user" | undefined;
+  /** Reuse a verified peer link resolution so capability checks and forwarded calls hit the same peer. */
+  readonly resolved?: PeerLinks.ResolvedPeerLink | undefined;
 }
 
 export interface PeerForwardingWaitOptions extends PeerForwardingCallOptions {
@@ -417,6 +419,7 @@ const make = Effect.gen(function* () {
         requestTimeout,
         wakeIfUnreachable,
         proxyResponder: options?.proxyResponder,
+        resolved: options?.resolved,
       });
     if (tool.name === "t3_thread_wait") {
       const waitInput = params as OrchestratorMcpThreadWaitInput;

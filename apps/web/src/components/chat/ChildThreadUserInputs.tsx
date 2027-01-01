@@ -60,12 +60,14 @@ export function ChildUserInputCard({
   active,
   linkedProxy,
   onProxyError,
+  onProxySubmitted,
   onProxyFallbackConnect,
 }: {
   readonly entry: ChildThreadUserInput;
   readonly active: boolean;
   readonly linkedProxy?: LinkedQuestionProxyTarget | undefined;
   readonly onProxyError?: ((error: unknown) => void) | undefined;
+  readonly onProxySubmitted?: (() => void) | undefined;
   readonly onProxyFallbackConnect?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -145,6 +147,7 @@ export function ChildUserInputCard({
     }
     if (result._tag === "Success" && usingProxy) {
       setSubmittedProxy(true);
+      onProxySubmitted?.();
       return;
     }
     if (result._tag === "Failure") setSubmitting(false);

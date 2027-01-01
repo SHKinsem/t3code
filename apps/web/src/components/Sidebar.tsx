@@ -1538,7 +1538,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       latestCoordinator: coordinator?.latest,
     });
     if (resolution.action === "bind") {
-      persistProjectCoordinatorBinding({
+      void persistProjectCoordinatorBinding({
         projectKey: group.projectKey,
         memberProjectRefs: group.memberProjectRefs,
         threadRef: resolution.threadRef,

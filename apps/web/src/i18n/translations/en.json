@@ -13105,6 +13105,8 @@
   "36b73c66c7916f7d": "Send a non-destructive wake check without stopping background processes",
   "2aaf821404b04d03": ["Wake check ", ["title"]],
   "5e057a28cf79f7ea": "Terminal access is not granted on this environment",
+  "801a1453636e7578": "Could not save Coordinator binding",
+  "12f8ac5680d9f8eb": "Coordinator binding could not sync to all environments",
   "78e419e4d256a12c": "Coordinator created. Sync is taking longer than expected. Select it from Coordinator threads once it appears.",
   "9ff1ff466adea40f": "Could not start Coordinator thread. Check your connection and try again.",
   "f17f9f3c3e84e557": "Automatic (cheapest available)",

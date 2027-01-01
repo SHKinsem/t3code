@@ -297,7 +297,7 @@ function mergeProjectSettingsOverridesPatch(
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
     const storedActiveCoordinator = current[projectId]?.activeCoordinator;
-    next.set(projectId, {
+    const merged: Record<string, unknown> = {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
       ...pickOverrideKeys(entry, true),
@@ -307,7 +307,11 @@ function mergeProjectSettingsOverridesPatch(
       ...(Object.hasOwn(entry, "activeCoordinator") || storedActiveCoordinator === undefined
         ? {}
         : { activeCoordinator: storedActiveCoordinator }),
-    });
+    };
+    if (Object.hasOwn(entry, "activeCoordinator") && entry.activeCoordinator === undefined) {
+      delete merged.activeCoordinator;
+    }
+    next.set(projectId, merged as ProjectSettingsOverrides);
   }
   return Object.fromEntries(next);
 }

@@ -14506,6 +14506,8 @@
   "36b73c66c7916f7d": "Wyślij nieinwazyjne sprawdzenie wybudzające bez zatrzymywania procesów w tle",
   "2aaf821404b04d03": ["Sprawdź i wybudź ", ["title"]],
   "5e057a28cf79f7ea": "Terminal access is not granted on this environment",
+  "801a1453636e7578": "Nie udało się zapisać powiązania Coordinatora",
+  "12f8ac5680d9f8eb": "Nie udało się zsynchronizować powiązania Coordinatora ze wszystkimi środowiskami",
   "78e419e4d256a12c": "Utworzono Coordinator. Synchronizacja trwa dłużej niż zwykle. Wybierz nowy wątek, gdy pojawi się na liście „Coordinator threads”.",
   "9ff1ff466adea40f": "Nie udało się uruchomić wątku Coordinator. Sprawdź połączenie i spróbuj ponownie.",
   "f17f9f3c3e84e557": "Automatic (cheapest available)",

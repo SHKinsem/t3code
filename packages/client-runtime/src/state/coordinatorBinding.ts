@@ -105,19 +105,148 @@ export function mergeCoordinatorBindings(input: {
   return merged;
 }
 
+export interface MemberServerConfigReadiness {
+  /**
+   * Projection source per environment (`"live"` vs cold-start `"cache"`).
+   * Only `"live"` snapshots count as loaded for server backfill decisions.
+   */
+  readonly configSources: ReadonlyMap<EnvironmentId, "cache" | "live">;
+  /**
+   * Environments whose auth session state has settled (resolved or explicitly denied),
+   * so write scopes (`settings:write`) are authoritative before attempting backfill.
+   */
+  readonly readySessionEnvironmentIds: ReadonlySet<EnvironmentId>;
+}
+
 /**
- * Whether every member environment of a project group has loaded its server config.
- * Callers avoid persisting an inferred fallback binding until member configs have loaded,
- * so a slow-connecting environment's persisted binding is never overwritten.
+ * True only when every member environment has a live server config (excluding `"cache"`)
+ * and a settled auth session, so backfill never overwrites another machine's binding.
  */
 export function hasAllMemberServerConfigsLoaded(
   memberProjectRefs: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
   serverConfigs: ReadonlyMap<EnvironmentId, ServerConfigLike>,
+  readiness: MemberServerConfigReadiness,
 ): boolean {
   return (
     memberProjectRefs.length > 0 &&
-    memberProjectRefs.every((ref) => serverConfigs.has(ref.environmentId))
+    memberProjectRefs.every(
+      (ref) =>
+        serverConfigs.has(ref.environmentId) &&
+        readiness.configSources.get(ref.environmentId) === "live" &&
+        readiness.readySessionEnvironmentIds.has(ref.environmentId),
+    )
   );
+}
+
+/**
+ * Whether `serverConfigs` has received the synced snapshot reflecting all succeeded
+ * `setProjectCoordinator` writes for `binding`. Used to hold optimistic pending entries
+ * until `serverConfigsAtom` catches up and prevent revert flicker or localStorage rewrites.
+ */
+export function hasServerConfigsReflectedCoordinatorWrites(input: {
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, ServerConfigLike>;
+  readonly writes: ReadonlyArray<PlannedCoordinatorBindingWrite>;
+  readonly binding: CoordinatorBindingRef | null;
+}): boolean {
+  return input.writes.every((write) => {
+    const target = write.patch.setProjectCoordinator;
+    if (target === undefined) return true;
+    const active = input.serverConfigs.get(write.environmentId)?.settings.projectSettingsOverrides[
+      target.projectId
+    ]?.activeCoordinator;
+    if (input.binding === null) {
+      return active === undefined;
+    }
+    return (
+      active?.environmentId === input.binding.environmentId &&
+      active.threadId === input.binding.threadId
+    );
+  });
+}
+
+function sameCoordinatorBindingRef(
+  binding: CoordinatorBindingRef | null | undefined,
+  thread: { readonly environmentId: EnvironmentId; readonly id: ThreadId },
+): boolean {
+  return (
+    binding != null &&
+    binding.environmentId === thread.environmentId &&
+    binding.threadId === thread.id
+  );
+}
+
+/**
+ * Shared predicate for checking whether `thread` is the active Coordinator given an already
+ * resolved `serverBinding` (either across a project group's members or the thread's own project),
+ * honoring `pendingBindings` and `localBindings` in the same precedence order as
+ * `mergeCoordinatorBindings`.
+ */
+export function matchesResolvedCoordinatorThreadBound(input: {
+  readonly thread: { readonly environmentId: EnvironmentId; readonly id: ThreadId };
+  readonly projectKey: string | null;
+  readonly serverBinding: CoordinatorBindingRef | null;
+  readonly localBindings: Readonly<Record<string, CoordinatorBindingRef>>;
+  readonly pendingBindings?: Readonly<Record<string, CoordinatorBindingRef | null>> | undefined;
+}): boolean {
+  if (input.projectKey !== null) {
+    if (
+      input.pendingBindings !== undefined &&
+      Object.hasOwn(input.pendingBindings, input.projectKey)
+    ) {
+      return sameCoordinatorBindingRef(input.pendingBindings[input.projectKey], input.thread);
+    }
+    if (input.serverBinding !== null) {
+      return sameCoordinatorBindingRef(input.serverBinding, input.thread);
+    }
+    return sameCoordinatorBindingRef(input.localBindings[input.projectKey], input.thread);
+  }
+
+  if (input.pendingBindings !== undefined) {
+    for (const pending of Object.values(input.pendingBindings)) {
+      if (sameCoordinatorBindingRef(pending, input.thread)) return true;
+    }
+  }
+  if (input.serverBinding !== null) {
+    return sameCoordinatorBindingRef(input.serverBinding, input.thread);
+  }
+  for (const [key, binding] of Object.entries(input.localBindings)) {
+    if (input.pendingBindings !== undefined && Object.hasOwn(input.pendingBindings, key)) {
+      continue;
+    }
+    if (sameCoordinatorBindingRef(binding, input.thread)) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves whether `thread` is the active Coordinator for its multi-environment project group
+ * (or own project when ungrouped), honoring `pendingBindings`, newest cross-environment server
+ * bindings, and `localBindings` fallback.
+ */
+export function isCoordinatorThreadBound(input: {
+  readonly thread: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly id: ThreadId;
+  };
+  readonly projectGroup: CoordinatorBindingProjectGroup | null;
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, ServerConfigLike>;
+  readonly localBindings: Readonly<Record<string, CoordinatorBindingRef>>;
+  readonly pendingBindings?: Readonly<Record<string, CoordinatorBindingRef | null>> | undefined;
+}): boolean {
+  const serverBinding =
+    input.projectGroup !== null
+      ? resolveServerCoordinatorBinding(input.projectGroup.memberProjectRefs, input.serverConfigs)
+      : (input.serverConfigs.get(input.thread.environmentId)?.settings.projectSettingsOverrides[
+          input.thread.projectId
+        ]?.activeCoordinator ?? null);
+  return matchesResolvedCoordinatorThreadBound({
+    thread: input.thread,
+    projectKey: input.projectGroup?.projectKey ?? null,
+    serverBinding,
+    localBindings: input.localBindings,
+    pendingBindings: input.pendingBindings,
+  });
 }
 
 export interface PlannedCoordinatorBindingWrite {

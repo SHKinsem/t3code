@@ -452,7 +452,7 @@ export function bindAndOpenCoordinatorHub(
     existing.threadId !== match.threadRef.threadId
   ) {
     if (matchedGroup !== undefined) {
-      persistProjectCoordinatorBinding({
+      void persistProjectCoordinatorBinding({
         projectKey: match.projectKey,
         memberProjectRefs: matchedGroup.memberProjectRefs,
         threadRef: match.threadRef,

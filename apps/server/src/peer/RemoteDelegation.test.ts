@@ -107,6 +107,7 @@ const laptop = descriptorOf("environment-laptop", "Laptop");
 const box = descriptorOf("environment-box", "Box", {
   runScopedThreadWait: true,
   threadSendModelSelection: true,
+  linkPendingQuestionProxy: true,
 });
 /** The box on a version whose thread waits name the thread's latest answer, whoever sent it. */
 const olderBox = descriptorOf("environment-box", "Box");
@@ -6479,11 +6480,33 @@ it.effect(
         expect(alerted?.status).toBe("running");
         expect(alerted?.remoteChild?.peerOfflineAlert).toBeDefined();
         expect(alerted?.remoteChild?.peerOfflineAlert?.failureCount).toBeGreaterThanOrEqual(1);
+        const firstAlertedAt = alerted?.remoteChild?.peerOfflineAlert?.alertedAt;
+        const alertedSequence = Option.getOrThrow(alertedEvent).sequence;
+
+        // Subsequent 5-minute backoff retries past the 3-minute threshold must NOT overwrite
+        // alertedAt or emit redundant subagent.updated events while still offline.
+        for (let retry = 0; retry < 2; retry += 1) {
+          yield* TestClock.adjust("5 minutes");
+          yield* Queue.offer(retries.retry, undefined);
+          yield* Queue.take(retries.failed);
+        }
+        const afterRetries = (yield* a.threads.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((s) => s.id === taskId);
+        expect(afterRetries?.remoteChild?.peerOfflineAlert?.alertedAt).toBe(firstAlertedAt);
+        const sql = Context.get(db, SqlClient.SqlClient);
+        const extraOfflineRows = yield* sql<{ readonly sequence: number }>`
+          SELECT sequence
+          FROM orchestration_v2_events
+          WHERE thread_id = ${parentThreadId}
+            AND event_type = 'subagent.updated'
+            AND sequence > ${alertedSequence}
+        `;
+        expect(extraOfflineRows).toEqual([]);
 
         // Restoring connectivity clears peerOfflineAlert automatically while the task keeps running.
         yield* Ref.set(thread.watchdogPayloads, [{ payload: null }]);
         yield* Ref.set(b.descriptor, box);
-        const alertedSequence = Option.getOrThrow(alertedEvent).sequence;
         const clearedReady = yield* Effect.forkChild(
           a.orchestrator
             .streamStoredEventsFrom({
@@ -6737,4 +6760,234 @@ it.effect(
         ).toMatchObject({ _tag: "PeerLinkPendingQuestionError", reason: "mode_denied" });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "returns incompatible without clearing Coordinator cards when a peer exposes t3_pending_request but lacks linkPendingQuestionProxy capability",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, b, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+        const { request, event } = yield* askThere(a, remoteThreadId, "message");
+        yield* a.sink.write({
+          events: [
+            {
+              ...event,
+              id: EventId.make("event:question-escalated-legacy-cap"),
+              payload: {
+                ...request,
+                triageState: "escalated_to_user",
+                coordinatorRecommendation: { optionIndex: 0, reason: "LTS release" },
+              },
+            },
+          ],
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event: stored }) =>
+                stored.type === "subagent.updated" &&
+                stored.payload.id === started &&
+                stored.payload.pendingQuestions?.some(
+                  (q) => q.requestId === request.id && q.triageState === "escalated_to_user",
+                ) === true,
+            ),
+            Stream.runHead,
+          );
+
+        // Simulate mod-v0.1.27 peer: still exposes t3_pending_request, but omits linkPendingQuestionProxy.
+        yield* Ref.set(b.descriptor, olderBox);
+
+        expect(
+          yield* a.remote
+            .answerPendingQuestion({
+              coordinatorThreadId: parentThreadId,
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              requestId: request.id,
+              answers: { node: "24" },
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PeerLinkPendingQuestionError", reason: "incompatible" });
+
+        // Remote question was never touched and Coordinator card stays intact for Connect to respond fallback.
+        const remoteAfter = yield* a.orchestrator.getThreadProjection(remoteThreadId);
+        const stillPending = remoteAfter.runtimeRequests.find((r) => r.id === request.id);
+        expect(stillPending?.status).toBe("pending");
+        expect(stillPending?.triageState).toBe("escalated_to_user");
+
+        const parentAfter = (yield* a.threads.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((s) => s.id === started);
+        expect(parentAfter?.pendingQuestions?.map((q) => q.requestId)).toEqual([request.id]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "preserves concurrently arriving pendingQuestions when clearing a proxy-answered question",
+  () =>
+    Effect.gen(function* () {
+      const nativeFetch = yield* FetchHttpClient.Fetch;
+      const respondEntered = Promise.withResolvers<void>();
+      const releaseRespond = Promise.withResolvers<void>();
+      const interceptFetch: typeof globalThis.fetch = async (input, init) => {
+        const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
+        if (body?.startsWith("{")) {
+          const rpc = JSON.parse(body) as {
+            method?: string;
+            params?: { name?: string; arguments?: { action?: string } };
+          };
+          if (
+            rpc.method === "tools/call" &&
+            rpc.params?.name === "t3_pending_request" &&
+            rpc.params.arguments?.action === "respond"
+          ) {
+            respondEntered.resolve();
+            await releaseRespond.promise;
+          }
+        }
+        return nativeFetch(input, init);
+      };
+
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+          const { request, event } = yield* askThere(a, remoteThreadId, "message");
+          yield* a.sink.write({
+            events: [
+              {
+                ...event,
+                id: EventId.make("event:question-escalated-concurrent"),
+                payload: {
+                  ...request,
+                  triageState: "escalated_to_user",
+                  coordinatorRecommendation: { optionIndex: 0, reason: "LTS release" },
+                },
+              },
+            ],
+          });
+          yield* a.orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: 0,
+              eventType: "subagent.updated",
+            })
+            .pipe(
+              Stream.filter(
+                ({ event: stored }) =>
+                  stored.type === "subagent.updated" &&
+                  stored.payload.id === started &&
+                  stored.payload.pendingQuestions?.some((q) => q.requestId === request.id) === true,
+              ),
+              Stream.runHead,
+            );
+
+          const answerFiber = yield* Effect.forkChild(
+            a.remote.answerPendingQuestion({
+              coordinatorThreadId: parentThreadId,
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              requestId: request.id,
+              answers: { node: "24" },
+            }),
+          );
+          yield* Effect.promise(() => respondEntered.promise);
+
+          // While the proxy respond RPC is in flight, a second question arrives and syncs on the Coordinator.
+          const concurrentRequestId = RuntimeRequestId.make("request:concurrent-q2");
+          const currentQuestions =
+            (yield* a.threads.getThreadRecords(parentThreadId, ["subagents"])).subagents.find(
+              (s) => s.id === started,
+            )?.pendingQuestions ?? [];
+          const template = currentQuestions[0]!;
+          yield* a.threads.dispatch({
+            type: "delegated_task.questions.sync",
+            parentThreadId,
+            taskId: started,
+            commandId: CommandId.make("command:concurrent-q2-sync"),
+            questions: [
+              ...currentQuestions,
+              {
+                ...template,
+                requestId: concurrentRequestId,
+                triageState: "escalated_to_user",
+              },
+            ],
+          });
+
+          releaseRespond.resolve();
+          const proxied = yield* Fiber.join(answerFiber);
+          expect(proxied.sequence).toBeGreaterThan(0);
+
+          // Only the answered question is removed; the concurrent question stays intact.
+          const parentAfter = (yield* a.threads.getThreadRecords(parentThreadId, [
+            "subagents",
+          ])).subagents.find((s) => s.id === started);
+          expect(parentAfter?.pendingQuestions?.map((q) => q.requestId)).toEqual([
+            concurrentRequestId,
+          ]);
+        }),
+      ).pipe(
+        Effect.provide(NodeHttpServer.layerTest),
+        Effect.provideService(FetchHttpClient.Fetch, interceptFetch),
+      );
+    }),
+);
+
+it.effect("prevents a racing 3-minute offline alert timer from overwriting recovery clear", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      yield* Ref.set(
+        thread.afterLaunch,
+        Ref.set(b.descriptor, descriptorOf("environment-elsewhere", "Elsewhere")),
+      );
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const db = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const retries = yield* steppedRetries;
+      const a = yield* makeLaptop(db, offers).pipe(
+        Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const delegated = yield* a.call("delegate_task", {
+        task: "Task recovering right at the 3-minute offline alert boundary.",
+        mode: "async",
+        target: { environmentId: box.environmentId },
+        clientRequestId: "peer-offline-timer-recovery-race",
+      });
+      expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
+      const { taskId } = delegated.structuredContent as { taskId: NodeId };
+
+      yield* Queue.take(retries.failed);
+      yield* TestClock.adjust(Duration.seconds(179));
+
+      // Restore peer reachability and race timer expiry against immediate recovery.
+      const recoveredGate = yield* Deferred.make<void>();
+      yield* Ref.set(thread.watchdogPayloads, [{ payload: null, release: recoveredGate }]);
+      yield* Ref.set(b.descriptor, box);
+      yield* Queue.offer(retries.retry, undefined);
+      yield* TestClock.adjust("2 seconds");
+      yield* Deferred.succeed(recoveredGate, undefined);
+
+      // Complete the task cleanly and verify no stale offline alert remains.
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, taskId)).toMatchObject({ status: "completed" });
+      const afterDone = (yield* a.threads.getThreadRecords(parentThreadId, [
+        "subagents",
+      ])).subagents.find((s) => s.id === taskId);
+      expect(afterDone?.remoteChild?.peerOfflineAlert).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
