@@ -586,3 +586,75 @@ it.effect("a cancellation stop asks once and distinguishes missing turns from li
     }
   }),
 );
+
+it.effect("omits verbose on t3_thread_read calls for pre-#84 peer compatibility", () =>
+  Effect.gen(function* () {
+    const calls: Array<Call> = [];
+    const readAnswers = [
+      run("completed"),
+      readPage({ recentRuns: [threadRun("turn-2", "running", 2)] }),
+      readPage({
+        items: [
+          assistant(0, "turn-1", "Part 1, ", {
+            itemId: "item-legacy",
+            textTruncated: true,
+            nextTextOffset: 8,
+          }),
+        ],
+        nextPosition: null,
+      }),
+      readPage({ items: [assistant(0, "turn-1", "Part 2.", { itemId: "item-legacy" })] }),
+    ];
+    const waitAnswers = [
+      { ...waited, timedOut: false },
+      ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
+      { ...waited, timedOut: false, output: { ok: true } },
+    ];
+    const layer = Layer.merge(
+      Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (callInput) =>
+            Effect.suspend(() => {
+              calls.push({
+                environmentId: callInput.environmentId,
+                tool: callInput.tool,
+                arguments: callInput.arguments,
+                runtimeMode: callInput.limits.runtimeMode,
+              });
+              if (callInput.tool === "t3_thread_read" && "verbose" in callInput.arguments) {
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message:
+                      "Invalid parameters for tool 't3_thread_read': Unknown argument \"verbose\". Accepted arguments: threadId, view, limit, runLimit, itemId, textOffset, maxCharsPerItem.",
+                  }),
+                );
+              }
+              const answer =
+                callInput.tool === "t3_thread_wait" ? waitAnswers.shift() : readAnswers.shift();
+              return decodeAnswer(callInput.success, answer);
+            }),
+        }),
+      ),
+      peerLinksLayer(),
+    );
+    const result = yield* Effect.provide(
+      Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+        links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
+          quiet: Duration.minutes(5),
+        }),
+      ),
+      layer,
+    ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+    assert.deepStrictEqual(result, {
+      ending: "completed",
+      detail: "",
+      reply: "Part 1, Part 2.",
+      output: { ok: true },
+    });
+    const readCalls = calls.filter((call) => call.tool === "t3_thread_read");
+    assert.equal(readCalls.length, 4);
+    assert.isTrue(readCalls.every((call) => !("verbose" in call.arguments)));
+  }),
+);

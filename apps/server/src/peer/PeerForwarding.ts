@@ -161,13 +161,29 @@ export const refusesBeforePosition = (failure: {
   readonly message: string;
 }) => failure.code === "invalid_request" && BEFORE_POSITION_REFUSAL.test(failure.message);
 
+// Older peers (pre-#84) reject verbose during parameter validation.
+const VERBOSE_REFUSAL =
+  /^(?:Invalid parameters for tool 't3_thread_read': )?(?:Unknown arguments? (?:"[^"]+", )*"verbose"(?:, "[^"]+")*(?:\. Accepted arguments: |\.?$)|Expected no excess property\s+at \["verbose"\])/u;
+export const refusesVerbose = (failure: { readonly code: string; readonly message: string }) =>
+  failure.code === "invalid_request" && VERBOSE_REFUSAL.test(failure.message);
+
+const omitVerbose = (params: unknown): unknown => {
+  if (typeof params !== "object" || params === null || !("verbose" in params)) return params;
+  const { verbose: _verbose, ...rest } = params as Record<string, unknown>;
+  return rest;
+};
+
 /** A newest-page read, retried as the peer always served it when the peer refuses the cursor. */
 const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function* <A>(
   read: (args: unknown) => Effect.Effect<A, OrchestratorMcpFailure>,
   newest: unknown,
   params: unknown,
 ) {
-  return yield* read(newest).pipe(Effect.catchIf(refusesBeforePosition, () => read(params)));
+  return yield* read(newest).pipe(
+    Effect.catchIf(refusesBeforePosition, (failure) =>
+      read(refusesVerbose(failure) ? omitVerbose(params) : params),
+    ),
+  );
 });
 
 const make = Effect.gen(function* () {
@@ -246,6 +262,11 @@ const make = Effect.gen(function* () {
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
+    // Linked peer clients run with scope.thread === undefined and already receive full reads;
+    // omitting verbose: true avoids -32602 Unknown argument "verbose" on pre-#84 peers.
+    if (toolName === "t3_thread_read" && args.verbose === true) {
+      delete args.verbose;
+    }
     if (toolName === "t3_thread_launch" && caller) {
       const depth = delegationDepth(caller);
       if (
@@ -292,6 +313,15 @@ const make = Effect.gen(function* () {
         ...(sender === undefined ? {} : { sender }),
         success: success as Schema.Decoder<A>,
       });
+    if (toolName === "t3_thread_read" && args.verbose !== undefined) {
+      const { verbose: _verbose, ...legacyRead } = args;
+      return yield* send(args).pipe(
+        Effect.catchIf(
+          (failure) => refusesVerbose(failure) && !refusesBeforePosition(failure),
+          () => send(legacyRead),
+        ),
+      );
+    }
     if (
       (toolName !== "t3_thread_launch" && toolName !== "t3_thread_send") ||
       args.peerEnvelope === undefined

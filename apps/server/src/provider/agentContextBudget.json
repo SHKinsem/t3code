@@ -7,7 +7,7 @@
   "coordinatorReadOnlyCodexBytes": 10177,
   "coordinatorReadOnlyAcpBytes": 10762,
   "researchWorkerClaudeBytes": 699,
-  "mcpToolListJsonBytes": 77200,
+  "mcpToolListJsonBytes": 76873,
   "delegatedWorkerProtocolBytes": 313,
   "delegatedWakeFallbackTemplateBytes": 578
 }

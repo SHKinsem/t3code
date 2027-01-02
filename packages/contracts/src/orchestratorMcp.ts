@@ -654,7 +654,7 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
     description: "Max 20000.",
   }),
   verbose: Schema.optional(Schema.Boolean).annotate({
-    description: "Include full thread and item metadata. Default false.",
+    description: "Full metadata; default is false.",
   }),
 });
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
