@@ -57,6 +57,8 @@ import {
 import type { CoordinatorBoardScope, StoredCoordinatorBinding } from "./coordinatorHubStore";
 
 export const COORDINATOR_TITLE_PREFIX = "[Coordinator]";
+export const MAX_MOUNTED_COORDINATOR_FAMILIES = 16;
+export const COORDINATOR_FAMILY_MOUNT_CONCURRENCY = 4;
 
 export function decodeProjectKeyParam(raw: string): string {
   try {
@@ -229,6 +231,23 @@ export function stripCoordinatorTitlePrefix(title: string): string {
   const trimmed = title.trim();
   if (!isCoordinatorThreadTitle(trimmed)) return trimmed;
   return trimmed.slice(COORDINATOR_TITLE_PREFIX.length).trim() || trimmed;
+}
+
+/** Extracts the editable display name without a leading `[Coordinator]` tag (empty when bare). */
+export function extractCoordinatorDisplayName(title: string): string {
+  const trimmed = title.trim();
+  if (!isCoordinatorThreadTitle(trimmed)) return trimmed;
+  return trimmed.slice(COORDINATOR_TITLE_PREFIX.length).trim();
+}
+
+/**
+ * Formats a renamed Coordinator title while always preserving the `[Coordinator] ` prefix
+ * (including its trailing space) so the server's thread-level read-only lock stays active.
+ */
+export function formatRenamedCoordinatorTitle(rawDisplayName: string): string | null {
+  const displayName = extractCoordinatorDisplayName(rawDisplayName);
+  if (displayName.length === 0) return null;
+  return `${COORDINATOR_TITLE_PREFIX} ${displayName}`;
 }
 
 export function resolveCoordinatorProviderCandidate(input: {
@@ -422,6 +441,159 @@ function isCoordinatorRoot(
     (binding?.environmentId === thread.environmentId && binding.threadId === thread.id) ||
     isServerEligibleCoordinatorThread(thread, entry)
   );
+}
+
+export function selectProjectCoordinatorThreads<
+  T extends Pick<
+    EnvironmentThreadShell,
+    | "id"
+    | "environmentId"
+    | "projectId"
+    | "title"
+    | "modelSelection"
+    | "lineage"
+    | "delegatedFrom"
+    | "deletedAt"
+    | "archivedAt"
+    | "updatedAt"
+  >,
+>(input: {
+  readonly projectThreads: ReadonlyArray<T>;
+  readonly storedBinding: StoredCoordinatorBinding | null | undefined;
+  readonly providerEntriesByEnvironment: CoordinatorProviderLookup;
+}): ReadonlyArray<T> {
+  return input.projectThreads
+    .filter((thread) =>
+      isCoordinatorRoot(thread, input.storedBinding, input.providerEntriesByEnvironment),
+    )
+    .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+}
+
+export function selectCoordinatorFamilyMountTargets(input: {
+  readonly activeCoordinatorRef: ScopedThreadRef | null;
+  readonly projectCoordinators: ReadonlyArray<
+    Pick<EnvironmentThreadShell, "environmentId" | "id" | "updatedAt">
+  >;
+  readonly maxCount?: number | undefined;
+}): ReadonlyArray<ScopedThreadRef> {
+  const limit = Math.max(0, input.maxCount ?? MAX_MOUNTED_COORDINATOR_FAMILIES);
+  if (limit === 0) return [];
+  const targets: ScopedThreadRef[] = [];
+  const seen = new Set<string>();
+  const add = (ref: ScopedThreadRef) => {
+    if (targets.length >= limit) return;
+    const key = scopedThreadKey(ref);
+    if (seen.has(key)) return;
+    seen.add(key);
+    targets.push(ref);
+  };
+  if (input.activeCoordinatorRef !== null) {
+    add(input.activeCoordinatorRef);
+  }
+  const ordered = input.projectCoordinators.toSorted((left, right) =>
+    right.updatedAt.localeCompare(left.updatedAt),
+  );
+  for (const coordinator of ordered) {
+    if (targets.length >= limit) break;
+    add(scopeThreadRef(coordinator.environmentId, coordinator.id));
+  }
+  return targets;
+}
+
+export type CoordinatorFamilyReadState = "pending" | "failed" | "settled";
+
+export interface CoordinatorFamilyMountController {
+  readonly sync: (targets: ReadonlyArray<ScopedThreadRef>) => void;
+  readonly dispose: () => void;
+}
+
+/**
+ * Mounts thread families for active project Coordinators with a bounded total count and bounded
+ * initial-read concurrency, preserving already-mounted families across target updates.
+ */
+export function createCoordinatorFamilyMountController(input: {
+  readonly mount: (ref: ScopedThreadRef) => () => void;
+  readonly readState: (ref: ScopedThreadRef) => CoordinatorFamilyReadState;
+  readonly subscribeState: (
+    ref: ScopedThreadRef,
+    listener: (state: CoordinatorFamilyReadState) => void,
+  ) => () => void;
+  readonly maxCount?: number | undefined;
+  readonly maxConcurrency?: number | undefined;
+}): CoordinatorFamilyMountController {
+  const maxCount = Math.max(0, input.maxCount ?? MAX_MOUNTED_COORDINATOR_FAMILIES);
+  const maxConcurrency = Math.max(1, input.maxConcurrency ?? COORDINATOR_FAMILY_MOUNT_CONCURRENCY);
+  const mounted = new Map<string, () => void>();
+  const inFlight = new Map<string, () => void>();
+  let desiredOrder: ReadonlyArray<ScopedThreadRef> = [];
+  let desiredKeys = new Set<string>();
+  let disposed = false;
+
+  const finishInFlight = (key: string) => {
+    const unsubscribe = inFlight.get(key);
+    if (unsubscribe === undefined) return;
+    inFlight.delete(key);
+    unsubscribe();
+  };
+
+  const pump = () => {
+    if (disposed) return;
+    for (const ref of desiredOrder) {
+      if (inFlight.size >= maxConcurrency) break;
+      const key = scopedThreadKey(ref);
+      if (mounted.has(key)) continue;
+      const release = input.mount(ref);
+      mounted.set(key, release);
+      if (input.readState(ref) !== "pending") continue;
+      let settledImmediately = false;
+      const unsubscribe = input.subscribeState(ref, (state) => {
+        if (state === "pending") return;
+        settledImmediately = true;
+        finishInFlight(key);
+        pump();
+      });
+      if (settledImmediately || input.readState(ref) !== "pending") {
+        unsubscribe();
+        finishInFlight(key);
+      } else {
+        inFlight.set(key, unsubscribe);
+      }
+    }
+  };
+
+  return {
+    sync: (targets) => {
+      if (disposed) return;
+      const bounded: ScopedThreadRef[] = [];
+      const nextKeys = new Set<string>();
+      for (const ref of targets) {
+        if (bounded.length >= maxCount) break;
+        const key = scopedThreadKey(ref);
+        if (nextKeys.has(key)) continue;
+        nextKeys.add(key);
+        bounded.push(ref);
+      }
+      desiredOrder = bounded;
+      desiredKeys = nextKeys;
+      for (const [key, release] of mounted) {
+        if (desiredKeys.has(key)) continue;
+        finishInFlight(key);
+        mounted.delete(key);
+        release();
+      }
+      pump();
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      desiredOrder = [];
+      desiredKeys = new Set();
+      for (const unsubscribe of inFlight.values()) unsubscribe();
+      inFlight.clear();
+      for (const release of mounted.values()) release();
+      mounted.clear();
+    },
+  };
 }
 
 export function resolveProjectCoordinatorThread(input: {
@@ -871,10 +1043,19 @@ const COLUMN_SORT_PRIORITY: Record<WorkerKanbanColumn, number> = {
   failed: 3,
 };
 
+export interface CoordinatorSubagentsSource {
+  readonly coordinatorRef: ScopedThreadRef;
+  readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+}
+
 export function deriveProjectWorkerCards(input: {
   readonly scope: CoordinatorBoardScope;
   readonly coordinatorThread: EnvironmentThreadShell | null;
   readonly coordinatorProjection: ThreadStructure | null;
+  /** All active Coordinator threads in the current project, for project-shared desk aggregation. */
+  readonly projectCoordinators?: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  /** Additional cached subagent lists from other Coordinators in the same project. */
+  readonly additionalCoordinatorSubagents?: ReadonlyArray<CoordinatorSubagentsSource> | undefined;
   readonly descendantSubagents: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly topics?: ReadonlyMap<string, readonly TopicTask[]>;
   readonly projectThreads: ReadonlyArray<EnvironmentThreadShell>;
@@ -887,23 +1068,62 @@ export function deriveProjectWorkerCards(input: {
 }): ReadonlyArray<CoordinatorWorkerCardModel> {
   const { coordinatorThread, coordinatorProjection } = input;
   const hostEnvironmentId = input.hostEnvironmentId ?? coordinatorThread?.environmentId ?? null;
-  const coordinatorKey = coordinatorThread
-    ? scopedThreadKey(scopeThreadRef(coordinatorThread.environmentId, coordinatorThread.id))
-    : null;
+  const projectCoordinatorsByKey = new Map<string, EnvironmentThreadShell>();
+  if (coordinatorThread !== null) {
+    projectCoordinatorsByKey.set(
+      scopedThreadKey(scopeThreadRef(coordinatorThread.environmentId, coordinatorThread.id)),
+      coordinatorThread,
+    );
+  }
+  for (const coordinator of input.projectCoordinators ?? []) {
+    if (coordinator.deletedAt !== null || coordinator.archivedAt !== null) continue;
+    projectCoordinatorsByKey.set(
+      scopedThreadKey(scopeThreadRef(coordinator.environmentId, coordinator.id)),
+      coordinator,
+    );
+  }
+  const projectCoordinators = [...projectCoordinatorsByKey.values()];
+  const coordinatorKeys = new Set(projectCoordinatorsByKey.keys());
   const cardsById = new Map<string, CoordinatorWorkerCardModel>();
   const selectedSubagentByCardId = new Map<string, OrchestrationV2Subagent>();
   const delegatedThreadKeys = new Set<string>();
 
-  if (coordinatorThread !== null) {
-    const envId: EnvironmentId = coordinatorThread.environmentId;
-    const subagents = coordinatorProjection?.subagents ?? [];
-    for (const subagent of subagents) {
+  const subagentSources: CoordinatorSubagentsSource[] = [];
+  if (coordinatorThread !== null && coordinatorProjection !== null) {
+    subagentSources.push({
+      coordinatorRef: scopeThreadRef(coordinatorThread.environmentId, coordinatorThread.id),
+      subagents: coordinatorProjection.subagents,
+    });
+  }
+  for (const extra of input.additionalCoordinatorSubagents ?? []) {
+    const key = scopedThreadKey(extra.coordinatorRef);
+    if (!coordinatorKeys.has(key)) continue;
+    if (
+      coordinatorThread !== null &&
+      extra.coordinatorRef.environmentId === coordinatorThread.environmentId &&
+      extra.coordinatorRef.threadId === coordinatorThread.id
+    ) {
+      continue;
+    }
+    subagentSources.push(extra);
+  }
+
+  for (const source of subagentSources) {
+    const envId: EnvironmentId = source.coordinatorRef.environmentId;
+    for (const subagent of source.subagents) {
       if (subagent.assignment?.depth === 2) continue;
       const targetEnvId = subagent.remoteChild?.environmentId ?? envId;
       const targetThreadId = subagent.childThreadId ?? subagent.remoteChild?.threadId ?? null;
       const targetRef = targetThreadId ? scopeThreadRef(targetEnvId, targetThreadId) : null;
       const targetKey = targetRef ? scopedThreadKey(targetRef) : null;
+      if (targetKey !== null && coordinatorKeys.has(targetKey)) continue;
       const childShell = targetKey ? (input.allThreadShellByKey.get(targetKey) ?? null) : null;
+      if (
+        childShell !== null &&
+        (childShell.deletedAt !== null || childShell.archivedAt !== null)
+      ) {
+        continue;
+      }
       if (targetKey) delegatedThreadKeys.add(targetKey);
 
       const cardId = targetKey ?? `subagent:${subagent.id}`;
@@ -1019,11 +1239,16 @@ export function deriveProjectWorkerCards(input: {
         subagent,
       });
     }
+  }
 
+  if (coordinatorThread !== null) {
+    const envId: EnvironmentId = coordinatorThread.environmentId;
     for (const rawShell of input.descendantSubagents) {
       if (delegationAssignment(rawShell)?.depth === 2) continue;
+      if (rawShell.deletedAt !== null || rawShell.archivedAt !== null) continue;
       const ref = scopeThreadRef(envId, rawShell.id);
       const key = scopedThreadKey(ref);
+      if (coordinatorKeys.has(key)) continue;
       delegatedThreadKeys.add(key);
       if (cardsById.has(key)) continue;
       const shell = input.allThreadShellByKey.get(key) ?? null;
@@ -1071,19 +1296,21 @@ export function deriveProjectWorkerCards(input: {
         subagent: null,
       });
     }
+  }
 
-    // Remote workers delegated by this Coordinator may live under a different project on the remote
-    // machine. Match already-synced shells by `delegatedFrom` without pushing extra thread lists.
+  // Remote workers delegated by any Coordinator in this project may live under a different
+  // project on the remote machine. Match synced shells against this project's Coordinators only.
+  if (coordinatorKeys.size > 0) {
     for (const [key, thread] of input.allThreadShellByKey) {
       if (delegationAssignment(thread)?.depth === 2) continue;
       if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
-      if (key === coordinatorKey || cardsById.has(key)) continue;
-      if (
-        thread.delegatedFrom?.environmentId !== coordinatorThread.environmentId ||
-        thread.delegatedFrom.threadId !== coordinatorThread.id
-      ) {
-        continue;
-      }
+      if (coordinatorKeys.has(key) || cardsById.has(key)) continue;
+      const delegatedFrom = thread.delegatedFrom;
+      if (!delegatedFrom) continue;
+      const delegatedFromKey = scopedThreadKey(
+        scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId),
+      );
+      if (!coordinatorKeys.has(delegatedFromKey)) continue;
       delegatedThreadKeys.add(key);
       const ref = scopeThreadRef(thread.environmentId, thread.id);
       const remoteState = resolveWorkerRemoteState({
@@ -1138,11 +1365,11 @@ export function deriveProjectWorkerCards(input: {
     if (delegationAssignment(thread)?.depth === 2) continue;
     const ref = scopeThreadRef(thread.environmentId, thread.id);
     const key = scopedThreadKey(ref);
-    if (key === coordinatorKey || cardsById.has(key)) continue;
+    if (coordinatorKeys.has(key) || cardsById.has(key)) continue;
 
-    const isDelegated =
-      coordinatorThread !== null &&
-      isDescendantOfCoordinator(thread, coordinatorThread.environmentId, coordinatorThread.id);
+    const isDelegated = projectCoordinators.some((coord) =>
+      isDescendantOfCoordinator(thread, coord.environmentId, coord.id),
+    );
     if (isDelegated) delegatedThreadKeys.add(key);
     if (input.scope === "coordinator" && !isDelegated && !delegatedThreadKeys.has(key)) {
       continue;

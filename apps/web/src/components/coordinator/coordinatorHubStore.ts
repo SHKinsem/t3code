@@ -28,6 +28,7 @@ interface CoordinatorHubStoreState {
   boardOpenByProjectKey: Record<string, boolean>;
   boardScopeByProjectKey: Record<string, CoordinatorBoardScope>;
   boardWidthPx: number;
+  quickLaunchDraftByProjectKey: Record<string, string>;
   setProjectCoordinator: (projectKey: string, threadRef: ScopedThreadRef) => void;
   clearProjectCoordinator: (projectKey: string) => void;
   setPendingProjectCoordinator: (
@@ -40,6 +41,7 @@ interface CoordinatorHubStoreState {
   setBoardOpen: (projectKey: string, open: boolean) => void;
   setBoardScope: (projectKey: string, scope: CoordinatorBoardScope) => void;
   setBoardWidthPx: (widthPx: number) => void;
+  setQuickLaunchDraft: (projectKey: string, prompt: string) => void;
 }
 
 const COORDINATOR_HUB_STORAGE_KEY = "t3code:coordinator-hub:v1";
@@ -61,6 +63,7 @@ export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
       boardOpenByProjectKey: {},
       boardScopeByProjectKey: {},
       boardWidthPx: DEFAULT_COORDINATOR_BOARD_WIDTH_PX,
+      quickLaunchDraftByProjectKey: {},
       setProjectCoordinator: (projectKey, threadRef) =>
         set((state) => {
           const environmentId = EnvironmentId.make(threadRef.environmentId);
@@ -125,6 +128,22 @@ export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
           },
         })),
       setBoardWidthPx: (widthPx) => set({ boardWidthPx: clampCoordinatorBoardWidth(widthPx) }),
+      setQuickLaunchDraft: (projectKey, prompt) =>
+        set((state) => {
+          const existing = state.quickLaunchDraftByProjectKey[projectKey] ?? "";
+          if (existing === prompt) return state;
+          if (prompt.length === 0) {
+            if (!(projectKey in state.quickLaunchDraftByProjectKey)) return state;
+            const { [projectKey]: _removed, ...rest } = state.quickLaunchDraftByProjectKey;
+            return { quickLaunchDraftByProjectKey: rest };
+          }
+          return {
+            quickLaunchDraftByProjectKey: {
+              ...state.quickLaunchDraftByProjectKey,
+              [projectKey]: prompt,
+            },
+          };
+        }),
     }),
     {
       name: COORDINATOR_HUB_STORAGE_KEY,
@@ -135,6 +154,7 @@ export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
         boardOpenByProjectKey: state.boardOpenByProjectKey,
         boardScopeByProjectKey: state.boardScopeByProjectKey,
         boardWidthPx: state.boardWidthPx,
+        quickLaunchDraftByProjectKey: state.quickLaunchDraftByProjectKey,
       }),
       storage: createJSONStorage(() =>
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),

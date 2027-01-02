@@ -43,6 +43,7 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server"
 import { useEnvironmentShellHasSnapshot } from "~/state/shell";
 import { textDirection } from "~/textDirection";
 import { useThreadPopout } from "~/threadPopoutStore";
+import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import ChatView from "../ChatView";
 import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
@@ -71,6 +72,7 @@ import {
   isCoordinatorDrillInMode,
   type CoordinatorRightPaneMode,
 } from "./coordinatorNavigation";
+import { CoordinatorQuickLaunchComposer } from "./CoordinatorQuickLaunchComposer";
 import { CoordinatorWorkerCard } from "./CoordinatorWorkerCard";
 import { ProjectContextPanel } from "./ProjectContextPanel";
 import { ProjectLibraryPanel, type LibraryEnvironmentOption } from "./ProjectLibraryPanel";
@@ -340,6 +342,7 @@ export interface CoordinatorKanbanWallProps {
   readonly onRunShellCommand: (sourceRef: ScopedThreadRef, command: string) => void;
   readonly contextEnvironmentId: EnvironmentId | null;
   readonly contextProjectId: ProjectId | null;
+  readonly projectGroup?: SidebarProjectSnapshot | null;
   readonly environments: ReadonlyArray<LibraryEnvironmentOption>;
   readonly projectContextSnapshot: ProjectContextSnapshot | null;
   readonly projectContextPending: boolean;
@@ -1061,6 +1064,18 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
               )}
             </div>
           </ScrollArea>
+          {props.projectGroup ? (
+            <CoordinatorQuickLaunchComposer
+              projectGroup={props.projectGroup}
+              hostEnvironmentId={props.contextEnvironmentId}
+              hostProjectId={props.contextProjectId}
+              inSheet={props.inSheet === true}
+              onLaunched={() => {
+                setFocusedColumn(null);
+                props.onScopeChange("project");
+              }}
+            />
+          ) : null}
         </>
       ) : mode.kind === "diff" ? (
         <div className="flex min-h-0 flex-1 flex-col bg-background">
