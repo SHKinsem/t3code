@@ -23,7 +23,10 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
-import { ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR } from "../antigravityCoordinatorProfile.ts";
+import {
+  ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR,
+  workerProfileDirectory,
+} from "../antigravityCoordinatorProfile.ts";
 import { resolveAntigravityInstanceDirectories } from "../antigravityAuthSupport.ts";
 import {
   ANTIGRAVITY_CACHE_FILE_NAME,
@@ -231,6 +234,7 @@ const make = Effect.gen(function* () {
       roots.push(
         path.join(dir, "antigravity-acp"),
         path.join(dir, ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR, "antigravity-acp"),
+        path.join(workerProfileDirectory(dir, path), "antigravity-acp"),
       );
     }
     const unreadProfiles = new Set<string>();
@@ -248,6 +252,7 @@ const make = Effect.gen(function* () {
         roots.push(
           path.join(profileDir, "antigravity-acp"),
           path.join(profileDir, ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR, "antigravity-acp"),
+          path.join(workerProfileDirectory(profileDir, path), "antigravity-acp"),
         );
       }
     }

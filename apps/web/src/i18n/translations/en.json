@@ -13229,5 +13229,6 @@
   "aed09961da58d8e8": "Select one environment to manage its profiles.",
   "8f3507f5db8db26e": ["Dispatch profile · ", ["name"]],
   "1ff4d04a78b5aa03": ["Delete “", ["name"], "”? Projects using it will switch to Balanced."],
+  "eb3272672429b10a": "Auto Pace",
   "d22b8c76a948336a": "Economy"
 }

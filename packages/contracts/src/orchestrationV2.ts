@@ -68,6 +68,7 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ModelTierId } from "./modelTiers.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -202,6 +203,7 @@ export type DelegationAssignment = typeof DelegationAssignment.Type;
 export const OrchestrationV2DelegatedFrom = Schema.Struct({
   assignment: Schema.optional(DelegationAssignment),
   ...taskAppearance,
+  modelTier: Schema.optional(ModelTierId),
   workerMcpServers: Schema.optional(WorkerMcpServers),
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -321,6 +323,7 @@ export type OrchestrationV2ProviderRef = typeof OrchestrationV2ProviderRef.Type;
 export const OrchestrationV2AppThreadLineage = Schema.Struct({
   assignment: Schema.optional(DelegationAssignment),
   ...taskAppearance,
+  modelTier: Schema.optional(ModelTierId),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
@@ -853,6 +856,11 @@ export const isDelegatedAppThread = (
 export const delegatedAppThreadRole = (
   thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">,
 ): OrchestratorMcpTaskRole | undefined => thread.delegatedFrom?.role ?? thread.lineage.role;
+
+/** Requested model tier (T1-T9) for local subagents and remote delegated threads. */
+export const delegatedAppThreadModelTier = (
+  thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">,
+): ModelTierId | undefined => thread.delegatedFrom?.modelTier ?? thread.lineage.modelTier;
 
 /** Provider-native children cannot receive messages; T3 delegate_task children can. */
 export function isProviderNativeSubagentThread(thread: {
@@ -2420,6 +2428,7 @@ export const ProjectManualAction = Schema.Literals([
   "memory",
   "library",
   "delegate",
+  "model_tiers",
 ]);
 export type ProjectManualAction = typeof ProjectManualAction.Type;
 
@@ -4555,6 +4564,7 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("delegated_task.request"),
     assignment: Schema.optional(DelegationAssignment),
     ...taskAppearance,
+    modelTier: Schema.optional(ModelTierId),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,

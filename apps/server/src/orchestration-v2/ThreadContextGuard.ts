@@ -1,4 +1,8 @@
 import { NonNegativeInt } from "@t3tools/contracts/baseSchemas";
+import {
+  DEFAULT_COORDINATOR_ROLLOVER_SETTINGS,
+  type CoordinatorRolloverSettings,
+} from "@t3tools/contracts/coordinatorRollover";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
@@ -13,18 +17,100 @@ import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
 import { latestContextUsage } from "./ContextUsage.ts";
+import { resolveCoordinatorCacheTtlMs } from "./CoordinatorRollover.ts";
 
 export const HOT_THREAD_RUN_COUNT_THRESHOLD = 5;
-export const LARGE_CONTEXT_TOKENS_THRESHOLD = 120_000;
-export const COLD_LARGE_CONTEXT_TOKENS_THRESHOLD = 150_000;
 
-const DEFAULT_CACHE_WARM_WINDOW_MS = 5 * 60_000;
-const EXTENDED_CACHE_WARM_WINDOW_MS = 10 * 60_000;
+const WARM_TO_COLD_THRESHOLD_RATIO = 0.8;
+const LARGE_WINDOW_FLOOR_RATIO = 0.25;
+const SMALL_WINDOW_CEILING_RATIO = 0.7;
+const MIN_DYNAMIC_THRESHOLD_TOKENS = 5_000;
 
-function defaultCacheWarmWindowMs(driver: ProviderDriverKind | string | null | undefined): number {
-  return driver === "antigravity" || driver === "codex"
-    ? EXTENDED_CACHE_WARM_WINDOW_MS
-    : DEFAULT_CACHE_WARM_WINDOW_MS;
+export interface ThreadContextThresholds {
+  readonly warmLargeContextTokens: number;
+  readonly coldLargeContextTokens: number;
+  readonly maxTokens: number | null;
+}
+
+/**
+ * Computes dynamic high-context thresholds from:
+ * 1. Effective global/project `coordinatorRollover` (`softThresholdTokens`, `hardThresholdRatio`),
+ * 2. Model real context window `maxTokens` (and `autoCompactThreshold`) floor/ceiling bounds,
+ * 3. Safe fallback to `coordinatorRollover.softThresholdTokens` when `maxTokens` is unknown.
+ */
+export function resolveThreadContextThresholds(input: {
+  readonly maxTokens?: number | null | undefined;
+  readonly autoCompactThreshold?: number | null | undefined;
+  readonly rolloverSettings?: CoordinatorRolloverSettings | undefined;
+}): ThreadContextThresholds {
+  const settings = input.rolloverSettings ?? DEFAULT_COORDINATOR_ROLLOVER_SETTINGS;
+  const softBase = Math.max(MIN_DYNAMIC_THRESHOLD_TOKENS, Math.round(settings.softThresholdTokens));
+  const rawMax =
+    input.maxTokens != null && Number.isFinite(input.maxTokens) && input.maxTokens > 0
+      ? Math.round(input.maxTokens)
+      : null;
+  const rawAutoCompact =
+    input.autoCompactThreshold != null &&
+    Number.isFinite(input.autoCompactThreshold) &&
+    input.autoCompactThreshold > 0
+      ? Math.round(input.autoCompactThreshold)
+      : null;
+
+  const effectiveWindow =
+    rawMax !== null && rawAutoCompact !== null
+      ? Math.min(rawMax, rawAutoCompact)
+      : (rawMax ?? rawAutoCompact);
+
+  let coldLargeContextTokens = softBase;
+  if (effectiveWindow !== null) {
+    const ceilingRatio = Math.min(settings.hardThresholdRatio, SMALL_WINDOW_CEILING_RATIO);
+    const windowCeiling = Math.max(
+      MIN_DYNAMIC_THRESHOLD_TOKENS,
+      Math.floor(effectiveWindow * ceilingRatio),
+    );
+    const windowFloor = Math.min(
+      windowCeiling,
+      Math.max(
+        MIN_DYNAMIC_THRESHOLD_TOKENS,
+        Math.floor(effectiveWindow * LARGE_WINDOW_FLOOR_RATIO),
+      ),
+    );
+    coldLargeContextTokens = Math.min(windowCeiling, Math.max(windowFloor, softBase));
+  }
+
+  const warmLargeContextTokens = Math.max(
+    MIN_DYNAMIC_THRESHOLD_TOKENS,
+    Math.floor(coldLargeContextTokens * WARM_TO_COLD_THRESHOLD_RATIO),
+  );
+
+  return {
+    warmLargeContextTokens,
+    coldLargeContextTokens,
+    maxTokens: rawMax,
+  };
+}
+
+/**
+ * Resolves the prompt-cache warm TTL window in milliseconds, unifying ThreadContextGuard
+ * with CoordinatorRollover: explicit provider telemetry TTL first, otherwise
+ * `resolveCoordinatorCacheTtlMs(driver, rolloverSettings)`.
+ */
+export function resolveThreadContextWarmWindowMs(input: {
+  readonly driver: ProviderDriverKind | null | undefined;
+  readonly promptCacheTtlMs?: number | null | undefined;
+  readonly rolloverSettings?: CoordinatorRolloverSettings | undefined;
+}): number {
+  if (
+    input.promptCacheTtlMs != null &&
+    Number.isFinite(input.promptCacheTtlMs) &&
+    input.promptCacheTtlMs > 0
+  ) {
+    return Math.round(input.promptCacheTtlMs);
+  }
+  return resolveCoordinatorCacheTtlMs(
+    input.driver,
+    input.rolloverSettings ?? DEFAULT_COORDINATOR_ROLLOVER_SETTINGS,
+  );
 }
 
 function isTerminalStatus(status: OrchestrationV2Run["status"]): boolean {
@@ -64,6 +150,8 @@ export interface ThreadContextGuardInput {
   readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem> | undefined;
+  /** Effective global/project coordinatorRollover settings for dynamic thresholds and cache TTL. */
+  readonly rolloverSettings?: CoordinatorRolloverSettings | undefined;
   /**
    * Optional authoritative ordinal of the latest valid completed compaction run on the active
    * provider session (used when `runs` is a tail slice that omits older runs).
@@ -77,6 +165,11 @@ export interface ThreadContextGuardInput {
   /** True ONLY when evaluating immediately for a genuinely new run (never for steer or retry). */
   readonly includeUpcomingRun?: boolean | undefined;
   readonly nowMs: number;
+}
+
+export interface ThreadContextGuardEvaluation {
+  readonly signal: OrchestratorMcpThreadContextSignal;
+  readonly thresholds: ThreadContextThresholds;
 }
 
 /**
@@ -143,12 +236,11 @@ export function countRunsSinceLastCompaction(input: {
 }
 
 /**
- * Computes compact context-load and baton-pass signals for a thread's current uncompacted session.
- * Purely advisory: never blocks calls; guards against 15–20 run warm/cold prefix snowballing.
+ * Evaluates context-load signals along with the dynamic thresholds applied for this thread.
  */
-export function evaluateThreadContextSignal(
+export function evaluateThreadContextGuard(
   input: ThreadContextGuardInput,
-): OrchestratorMcpThreadContextSignal {
+): ThreadContextGuardEvaluation {
   const activeProviderThread =
     input.thread.activeProviderThreadId === null
       ? undefined
@@ -171,6 +263,11 @@ export function evaluateThreadContextSignal(
 
   const telemetry = latestContextUsage(activeProviderThread, input.providerTurns);
   const usedTokens = telemetry.usedTokens;
+  const thresholds = resolveThreadContextThresholds({
+    maxTokens: telemetry.maxTokens,
+    autoCompactThreshold: telemetry.autoCompactThreshold,
+    rolloverSettings: input.rolloverSettings,
+  });
 
   const hasActiveRun = sessionRuns.some((run) => !isTerminalStatus(run.status));
   let latestCompletedMs: number | null = null;
@@ -197,44 +294,64 @@ export function evaluateThreadContextSignal(
   } else if (hasActiveRun) {
     cacheState = runsOnSession > 0 ? "warm" : "unknown";
   } else if (idleSeconds !== null) {
-    cacheState =
-      idleSeconds * 1000 >= defaultCacheWarmWindowMs(activeProviderThread?.driver)
-        ? "cold"
-        : "warm";
+    const warmWindowMs = resolveThreadContextWarmWindowMs({
+      driver: activeProviderThread?.driver,
+      promptCacheTtlMs: telemetry.promptCacheTtlMs,
+      rolloverSettings: input.rolloverSettings,
+    });
+    cacheState = idleSeconds * 1000 >= warmWindowMs ? "cold" : "warm";
   }
 
   const rolloverReasons: Array<ThreadContextRolloverReason> = [];
   if (
     cacheState === "cold" &&
     usedTokens !== null &&
-    usedTokens >= COLD_LARGE_CONTEXT_TOKENS_THRESHOLD
+    usedTokens >= thresholds.coldLargeContextTokens
   ) {
     rolloverReasons.push("cold_large_context");
   }
-  if (usedTokens !== null && usedTokens >= LARGE_CONTEXT_TOKENS_THRESHOLD) {
+  if (usedTokens !== null && usedTokens >= thresholds.warmLargeContextTokens) {
     rolloverReasons.push("large_context");
   }
   if (runsOnSession >= HOT_THREAD_RUN_COUNT_THRESHOLD) {
     rolloverReasons.push("hot_run_count");
   }
 
+  const formatContextDetail = (tokens: number) =>
+    thresholds.maxTokens !== null && thresholds.maxTokens > 0
+      ? `${formatCompactTokens(tokens)}/${formatCompactTokens(thresholds.maxTokens)} (${Math.round((tokens / thresholds.maxTokens) * 100)}%)`
+      : `${formatCompactTokens(tokens)} tokens`;
+
   let advisory: string | undefined;
   if (rolloverReasons.includes("cold_large_context") && usedTokens !== null) {
     const idlePart = idleSeconds === null ? "" : `, idle ${formatCompactIdle(idleSeconds)}`;
-    advisory = `Cold large context (~${formatCompactTokens(usedTokens)} tokens${idlePart}, ${runsOnSession} runs on session): summarize handoff and pass freshContext: true or start a new delegate_task instead of cold-rereading.`;
+    advisory = `Cold large context (~${formatContextDetail(usedTokens)}${idlePart}, ${runsOnSession} runs on session): summarize handoff and pass freshContext: true or start a new delegate_task instead of cold-rereading.`;
   } else if (rolloverReasons.length > 0) {
-    const tokenPart = usedTokens === null ? "" : `, ~${formatCompactTokens(usedTokens)} ctx`;
+    const tokenPart = usedTokens === null ? "" : `, ~${formatContextDetail(usedTokens)} ctx`;
     advisory = `Baton-pass suggested (${runsOnSession} runs on session${tokenPart}): summarize handoff and continue with freshContext: true or start a new delegate_task to prevent prefix snowballing.`;
   }
 
   return {
-    runsOnSession: NonNegativeInt.make(runsOnSession),
-    usedTokens: usedTokens === null ? null : NonNegativeInt.make(usedTokens),
-    idleSeconds: idleSeconds === null ? null : NonNegativeInt.make(idleSeconds),
-    cacheState,
-    rolloverReasons,
-    ...(advisory === undefined ? {} : { advisory }),
+    thresholds,
+    signal: {
+      runsOnSession: NonNegativeInt.make(runsOnSession),
+      usedTokens: usedTokens === null ? null : NonNegativeInt.make(usedTokens),
+      idleSeconds: idleSeconds === null ? null : NonNegativeInt.make(idleSeconds),
+      cacheState,
+      rolloverReasons,
+      ...(advisory === undefined ? {} : { advisory }),
+    },
   };
+}
+
+/**
+ * Computes compact context-load and baton-pass signals for a thread's current uncompacted session.
+ * Purely advisory: never blocks calls; guards against warm/cold prefix snowballing.
+ */
+export function evaluateThreadContextSignal(
+  input: ThreadContextGuardInput,
+): OrchestratorMcpThreadContextSignal {
+  return evaluateThreadContextGuard(input).signal;
 }
 
 /** True when a thread's context load is non-trivial enough to surface on MCP read/send/status results. */

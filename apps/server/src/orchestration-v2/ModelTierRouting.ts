@@ -1,7 +1,9 @@
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderQuotaPaceSnapshot } from "@t3tools/contracts/quotaPacing";
 import { isProviderAvailable, type ServerProviderModel } from "@t3tools/contracts/server";
+import { quotaPaceBucketForModel } from "@t3tools/shared/quotaPacing";
 import { modelTierUsage, type ModelTierSignals } from "./ModelTierUsage.ts";
 
 const tierIds = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"] as const;
@@ -38,6 +40,8 @@ export interface ModelTierRoutingInput extends ModelTierSignals {
   readonly providerInstanceId?: ProviderInstanceId;
   /** The current DelegateLaunches.quotaBlocks snapshot, scoped by instance and optional model. */
   readonly quotaBlocks?: readonly (readonly [ProviderInstanceId, string | null])[];
+  /** Optional real-time Pace Engine snapshots (#80): avoids `critical` buckets and breaks weighted ties. */
+  readonly quotaPaceSnapshots?: readonly ProviderQuotaPaceSnapshot[];
   readonly cooldowns?: readonly {
     readonly instanceId: ProviderInstanceId;
     readonly model?: string;
@@ -182,14 +186,35 @@ function assess(
     advertised.slug,
     tier.minRemainingPercent,
   );
+  const paceSnapshot = input.quotaPaceSnapshots?.find(
+    (snapshot) => snapshot.providerInstanceId === instanceId,
+  );
+  const paceBucket = quotaPaceBucketForModel(paceSnapshot, advertised.slug);
+  const paceRetryAt =
+    paceBucket?.resetsAt && Number.isFinite(Date.parse(paceBucket.resetsAt))
+      ? Date.parse(paceBucket.resetsAt)
+      : null;
+  const paceCritical = paceBucket?.tier === "critical";
   const exhausted = hardLimit || (remainingPercent !== null && remainingPercent <= 0);
-  if (exhausted || (remainingPercent !== null && remainingPercent < tier.minRemainingPercent)) {
+  if (
+    exhausted ||
+    paceCritical ||
+    (remainingPercent !== null && remainingPercent < tier.minRemainingPercent)
+  ) {
+    const effectiveRetry =
+      retryAt !== null && paceRetryAt !== null
+        ? Math.max(until, Math.min(retryAt, paceRetryAt))
+        : retryAt !== null
+          ? Math.max(until, retryAt)
+          : paceRetryAt !== null
+            ? Math.max(until, paceRetryAt)
+            : null;
     return {
       id,
       remainingPercent,
       score: null,
       reason: exhausted ? "quota_exhausted" : "low_quota",
-      retryAt: retryAt === null ? null : Math.max(until, retryAt),
+      retryAt: effectiveRetry,
     };
   }
   if (until > input.now) return { ...skip("cooldown"), retryAt: until, remainingPercent };
@@ -198,6 +223,7 @@ function assess(
 
 const quotaWeight = { economy: 0.25, balanced: 0.5, performance: 1 };
 const affordability = { low: 100, medium: 50, high: 0 };
+const paceBonus = { turbo: 15, balanced: 5, tight: -10, critical: -50, unmeasured: 0 } as const;
 
 function rankTier(
   tier: Tier,
@@ -228,8 +254,13 @@ function rankTier(
           const candidate = pool.get(entry.id);
           if (!candidate || entry.reason !== "eligible" || entry.remainingPercent === null)
             return entry;
+          const snapshot = input.quotaPaceSnapshots?.find(
+            (item) => item.providerInstanceId === candidate.selection.instanceId,
+          );
+          const bucket = quotaPaceBucketForModel(snapshot, candidate.selection.model);
+          const bonus = bucket ? paceBonus[bucket.tier] : 0;
           const score =
-            entry.remainingPercent * weight + affordability[candidate.cost] * (1 - weight);
+            entry.remainingPercent * weight + affordability[candidate.cost] * (1 - weight) + bonus;
           return { ...entry, score };
         })
         .sort((a, b) => (b.score ?? -1) - (a.score ?? -1))

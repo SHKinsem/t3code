@@ -486,6 +486,7 @@ export function applyServerSettingsPatch(
   const {
     selectCoordinatorProfile,
     coordinatorProfiles,
+    modelTiers: modelTiersPatch,
     migrateModelPreferences,
     setModelFavorites,
     setModelsHidden,
@@ -829,6 +830,7 @@ export function applyServerSettingsPatch(
   );
   const updated = {
     ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
+    ...(modelTiersPatch !== undefined ? { modelTiers: modelTiersPatch } : {}),
     codexMcpToolApprovals,
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
     backgroundActivity: normalizedBackgroundActivity,

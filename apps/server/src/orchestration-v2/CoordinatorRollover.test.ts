@@ -1204,11 +1204,11 @@ describe("CoordinatorRollover", () => {
       });
 
       expect(startedTurns).toHaveLength(1);
-      expect(startedTurns[0]?.text).toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
+      expect(startedTurns[0]?.text).toContain(DEFAULT_COORDINATOR_PROMPTS.auto);
       expect(startedTurns[0]?.text).toContain("<system_prompt_update>");
       expect(sessions[0]?.runtimePolicy.coordinatorReadOnly).toBe(true);
       expect(JSON.stringify(sessions[0]?.runtimePolicy)).not.toContain(
-        DEFAULT_COORDINATOR_PROMPTS.balanced,
+        DEFAULT_COORDINATOR_PROMPTS.auto,
       );
       expect(startedTurns[0]?.text).toContain("<project_context>");
       expect(startedTurns[0]?.text).toContain("<project_manual_actions>");
@@ -1324,7 +1324,7 @@ describe("CoordinatorRollover", () => {
         rolloverTurn.text.indexOf("</coordinator_handoff>"),
       );
       expect(rolloverTurn.text).toContain("Keep replies short.");
-      expect(rolloverTurn.text).toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
+      expect(rolloverTurn.text).toContain(DEFAULT_COORDINATOR_PROMPTS.auto);
       expect(rolloverTurn.text.endsWith("User message:\n可以")).toBe(true);
       expect(rolloverTurn.inlineContextLength).toBe(rolloverTurn.text.length - "可以".length);
       yield* actions.cloud({
@@ -1401,7 +1401,7 @@ describe("CoordinatorRollover", () => {
       expect(startedTurns[4]?.text).toContain('<project_context_reanchor reason="compaction">');
       expect(startedTurns[4]?.text).not.toContain("<project_context_index>");
       expect(startedTurns[4]?.text).toContain("Use diagrams.");
-      expect(startedTurns[4]?.text).toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
+      expect(startedTurns[4]?.text).toContain(DEFAULT_COORDINATOR_PROMPTS.auto);
 
       yield* dispatchAndWaitForTerminal(6, {
         type: "message.dispatch",
@@ -1425,7 +1425,7 @@ describe("CoordinatorRollover", () => {
       yield* settings.updateSettings({
         selectCoordinatorProfile: {
           projectId: coordProjectId,
-          previousId: "balanced",
+          previousId: "auto",
           id: "turbo",
         },
       });
@@ -1462,7 +1462,7 @@ describe("CoordinatorRollover", () => {
       expect(sessions).toHaveLength(beforeSwitch);
       expect(startedTurns[10]?.text).toContain("<system_prompt_update>");
       expect(startedTurns[10]?.text).toContain(DEFAULT_COORDINATOR_PROMPTS.turbo);
-      expect(startedTurns[10]?.text).not.toContain(DEFAULT_COORDINATOR_PROMPTS.balanced);
+      expect(startedTurns[10]?.text).not.toContain(DEFAULT_COORDINATOR_PROMPTS.auto);
       expect(startedTurns[11]?.text).not.toContain("调度策略");
     });
     await Effect.gen(function* () {

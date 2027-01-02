@@ -28,11 +28,16 @@ import {
   independentReviewSchema,
 } from "../../delegationPolicy.ts";
 import type * as Tool from "effect/ai/Tool";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as DelegateLaunches from "../../../orchestration-v2/DelegateLaunches.ts";
+import { resolveModelTierCandidate } from "../../../orchestration-v2/ModelTierResolution.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import * as QuotaPacingService from "../../../usage/QuotaPacingService.ts";
+import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -506,24 +511,65 @@ const launchesThread = McpToolAccess.startsThreads(
       } else {
         workspaceStrategy = input.workspaceStrategy;
       }
-      const projectSettings =
+      const rawServerSettings =
         replaying || project === undefined
           ? undefined
           : yield* ServerSettings.ServerSettingsService.pipe(
               Effect.flatMap((settings) => settings.getSettings),
               Effect.mapError(unavailable),
-              Effect.map(
-                (settings) => resolveProjectSettings(settings, projectId, project).settings,
-              ),
             );
+      const projectSettings =
+        rawServerSettings === undefined || project === undefined
+          ? undefined
+          : resolveProjectSettings(rawServerSettings, projectId, project).settings;
       // The thread runs in this folder, whose own provider config can add models and options.
       const cwd =
         workspaceStrategy?.type === "existing_worktree"
           ? workspaceStrategy.worktreePath
           : project?.workspaceRoot;
-      let validatedModelSelection = input.modelSelection;
-      if (!replaying && input.modelSelection !== undefined) {
-        const requestedSelection = input.modelSelection;
+      let requestedModelSelection = input.modelSelection;
+      if (!replaying && requestedModelSelection === undefined && input.modelTier !== undefined) {
+        if (rawServerSettings === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Model tier ${input.modelTier} requires a project on the target environment.`,
+          });
+        }
+        const registry = yield* ProviderRegistry.ProviderRegistry;
+        const providers = OrchestrationMcp.withWorkspaceModels(yield* registry.getProviders, cwd);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const usageLimitSourcesOpt = yield* Effect.serviceOption(
+          UsageLimitSources.UsageLimitSources,
+        );
+        const delegateLaunchesOpt = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
+        const quotaPacingOpt = yield* Effect.serviceOption(QuotaPacingService.QuotaPacingService);
+        const usageSources = Option.isSome(usageLimitSourcesOpt)
+          ? yield* usageLimitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        const quotaBlocks = Option.isSome(delegateLaunchesOpt)
+          ? yield* delegateLaunchesOpt.value.quotaBlocks.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        const quotaPaceSnapshots = Option.isSome(quotaPacingOpt)
+          ? yield* quotaPacingOpt.value
+              .evaluateProviders({ providers, usageSources, projectId, nowMs })
+              .pipe(Effect.orElseSucceed(() => []))
+          : [];
+        const picked = yield* resolveModelTierCandidate({
+          projectId,
+          tier: input.modelTier,
+          policyVersion: input.modelTierPolicyVersion,
+          settings: rawServerSettings,
+          providers,
+          usageSources,
+          quotaBlocks,
+          quotaPaceSnapshots,
+          nowMs,
+        });
+        requestedModelSelection = picked.selection;
+      }
+      let validatedModelSelection = requestedModelSelection;
+      if (!replaying && requestedModelSelection !== undefined) {
+        const requestedSelection = requestedModelSelection;
         const { instanceId, model } = requestedSelection;
         const registry = yield* ProviderRegistry.ProviderRegistry;
         const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (

@@ -86,16 +86,47 @@ function delegateChanges(before: ServerSettings, after: ServerSettings, ids: rea
   });
 }
 
+function modelTierChanges(before: ServerSettings, after: ServerSettings, ids: readonly string[]) {
+  const globalChanged = !Equal.equals(before.modelTiers, after.modelTiers);
+  const candidateIds = new Set<string>(ids);
+  if (globalChanged) {
+    for (const id of Object.keys(before.projectSettingsOverrides)) candidateIds.add(id);
+    for (const id of Object.keys(after.projectSettingsOverrides)) candidateIds.add(id);
+  }
+  const changed: Array<{ readonly projectId: ProjectId; readonly message: string }> = [];
+  for (const id of candidateIds) {
+    const projectId = ProjectId.make(id);
+    const beforeOverride = before.projectSettingsOverrides[projectId]?.modelTierOverrides;
+    const afterOverride = after.projectSettingsOverrides[projectId]?.modelTierOverrides;
+    if (!globalChanged && Equal.equals(beforeOverride, afterOverride)) continue;
+    changed.push({
+      projectId,
+      message: "项目模型分层配置已更新",
+    });
+  }
+  return changed;
+}
+
 export function manualActionContext(items: readonly OrchestrationV2TurnItem[], since: number) {
-  const updates = items
-    .flatMap((item) =>
-      item.type === "system_notice" &&
-      item.manualAction &&
-      DateTime.toEpochMillis(item.updatedAt) > since
-        ? [{ category: item.manualAction, change: compact(item.message) }]
-        : [],
-    )
-    .slice(-12);
+  const raw = items.flatMap((item) =>
+    item.type === "system_notice" &&
+    item.manualAction &&
+    DateTime.toEpochMillis(item.updatedAt) > since
+      ? [{ category: item.manualAction, change: compact(item.message) }]
+      : [],
+  );
+  // Coalesce repeated model_tiers updates between turns into one single compact notice (#59).
+  let seenModelTiers = false;
+  const deduped: Array<{ readonly category: ProjectManualAction; readonly change: string }> = [];
+  for (let index = raw.length - 1; index >= 0; index -= 1) {
+    const entry = raw[index]!;
+    if (entry.category === "model_tiers") {
+      if (seenModelTiers) continue;
+      seenModelTiers = true;
+    }
+    deduped.unshift(entry);
+  }
+  const updates = deduped.slice(-12);
   if (!updates.length) return "";
   return [
     "<project_manual_actions>",
@@ -220,5 +251,38 @@ export function makeManualActions<SettingsError, SendError>(
         (change) => record(change.projectId, "delegate", change.message),
         { discard: true },
       ),
+    modelTiers: Effect.fn("ProjectManualActions.modelTiers")(function* (
+      before: ServerSettings,
+      after: ServerSettings,
+      ids: readonly string[],
+    ) {
+      const globalChanged = !Equal.equals(before.modelTiers, after.modelTiers);
+      const changes = modelTierChanges(before, after, ids);
+      const notifiedProjects = new Set<ProjectId>(changes.map((change) => change.projectId));
+      // Global modelTiers edits affect every active Coordinator project, including ones without projectSettingsOverrides.
+      if (globalChanged) {
+        const { threads } = yield* engine
+          .getShellSnapshot({ location: "active" })
+          .pipe(Effect.orElseSucceed(() => ({ threads: [] })));
+        for (const thread of threads) {
+          if (
+            thread.archivedAt === null &&
+            thread.deletedAt === null &&
+            isCoordinatorThread(
+              thread,
+              after.providerInstances[thread.modelSelection.instanceId]?.displayName,
+            )
+          ) {
+            notifiedProjects.add(thread.projectId);
+          }
+        }
+      }
+      if (notifiedProjects.size === 0) return;
+      yield* Effect.forEach(
+        [...notifiedProjects],
+        (projectId) => record(projectId, "model_tiers", "项目模型分层配置已更新"),
+        { discard: true },
+      );
+    }),
   };
 }

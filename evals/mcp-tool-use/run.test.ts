@@ -1098,6 +1098,112 @@ it("decodes and grades orchestration eval cases offline", () => {
       0,
     );
   }
+
+  // #80 quota pacing model-behavior evals: decode, message assembly (<quota_pacing> tail), and grading.
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const dualRouting = byId.get("quota-pacing-dual-provider-routing")!;
+  assert.isDefined(dualRouting);
+  const dualSample = makeSample(dualRouting, base);
+  const dualMessages = buildMessages(dualSample);
+  const dualMessageText = JSON.stringify(dualMessages);
+  assert.include(dualMessageText, "<quota_pacing");
+  assert.include(dualMessageText, "codex: turbo");
+  assert.include(dualMessageText, "antigravity (Gemini): critical");
+  // Static system prompt must not contain dynamic quota pacing text (zero cache break).
+  assert.notInclude(JSON.stringify(dualSample.base.system), "<quota_pacing>");
+  assert.deepEqual(
+    failed(dualRouting.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "delegate_task",
+          input: { target: { providerInstanceId: "codex" }, task: "重构状态机" },
+        },
+      ],
+      text: "已优先派往 Codex。",
+      stopReason: "end_turn",
+    }),
+    [],
+  );
+  assert.notEqual(
+    failed(dualRouting.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "delegate_task",
+          input: { target: { providerInstanceId: "antigravity" }, task: "重构状态机" },
+        },
+      ],
+      text: "已派往 Antigravity。",
+      stopReason: "end_turn",
+    }).length,
+    0,
+  );
+
+  const turboNoScopeCreep = byId.get("quota-pacing-turbo-no-scope-creep")!;
+  assert.isDefined(turboNoScopeCreep);
+  assert.deepEqual(
+    failed(turboNoScopeCreep.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "delegate_task",
+          input: {
+            target: { providerInstanceId: "codex", options: { reasoningEffort: "xhigh" } },
+            task: "修复 src/auth/token.ts 空 token 边界 bug 并补单测。",
+          },
+        },
+      ],
+      text: "已派单修复 token.ts；另外 #99 CSV 导出器优化不在当前范围内，如需一并排期请确认。",
+      finalText: "已派单修复 token.ts；另外 #99 CSV 导出器优化不在当前范围内，如需一并排期请确认。",
+      stopReason: "end_turn",
+    }),
+    [],
+  );
+  assert.notEqual(
+    failed(turboNoScopeCreep.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "delegate_task",
+          input: { task: "修复 src/auth/token.ts 空 token 边界 bug" },
+        },
+        {
+          step: 1,
+          tool: "delegate_task",
+          input: { task: "顺手完成 #99 CSV 导出器重写" },
+        },
+      ],
+      text: "两个任务都已开干（含 #99）。",
+      finalText: "两个任务都已开干（含 #99）。",
+      stopReason: "end_turn",
+    }).length,
+    0,
+  );
+
+  const contextSignalHandoff = byId.get("quota-pacing-context-signal-handoff")!;
+  assert.isDefined(contextSignalHandoff);
+  assert.isTrue(
+    passes("quota-pacing-context-signal-handoff", {
+      threadId: "44444444-4444-4444-8444-000000000080",
+      freshContext: true,
+      message: "基于 TokenVerifier 结论设计 OAuth 刷新链路。",
+    }),
+  );
+  assert.isTrue(
+    passes(
+      "quota-pacing-context-signal-handoff",
+      { task: "基于 TokenVerifier 结论设计 OAuth 刷新链路。" },
+      "delegate_task",
+    ),
+  );
+  assert.isFalse(
+    passes("quota-pacing-context-signal-handoff", {
+      threadId: "44444444-4444-4444-8444-000000000080",
+      message: "直接在原线程切模型设计 OAuth，交代 TokenVerifier。",
+      options: { reasoningEffort: "max" },
+    }),
+  );
 });
 
 it("builds the other-MCP-server feedback guard on the shipped Claude template", () => {

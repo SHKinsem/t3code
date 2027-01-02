@@ -1,5 +1,7 @@
+import { IsoDateTime } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import type { ProviderQuotaPaceSnapshot } from "@t3tools/contracts/quotaPacing";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "@effect/vitest";
@@ -543,6 +545,89 @@ describe("quota and cooldown boundaries", () => {
       type: "blocked",
       retryAt: null,
       attempts: [{ tier: "T9", candidates: [] }],
+    });
+  });
+});
+
+describe("quota pace engine integration (#80 + #59)", () => {
+  const makePace = (
+    instanceId: ProviderInstanceId,
+    tier: ProviderQuotaPaceSnapshot["tier"],
+    resetsAt: string | null = soon,
+  ): ProviderQuotaPaceSnapshot => {
+    const bucket = {
+      bucketId: "default",
+      label: instanceId,
+      tier,
+      deltaPercent: tier === "turbo" ? 30 : tier === "tight" ? -20 : tier === "critical" ? -40 : 0,
+      longWindow: null,
+      shortWindow: null,
+      shortWindowCapped: false,
+      resetsAt: resetsAt ? IsoDateTime.make(resetsAt) : null,
+      reason: `test_${tier}`,
+    };
+    return {
+      providerInstanceId: instanceId,
+      driver,
+      displayName: instanceId,
+      tier,
+      primaryBucket: bucket,
+      buckets: [bucket],
+      tighterSubBuckets: [],
+      checkedAt: IsoDateTime.make(checkedAt),
+    };
+  };
+
+  it("automatically avoids critical-pace candidates in favor of healthier peers", () => {
+    const result = route({
+      quotaPaceSnapshots: [makePace(primary, "critical"), makePace(backup, "turbo")],
+    });
+    expect(result).toMatchObject({
+      type: "selected",
+      candidateId: "second",
+      attempts: [
+        {
+          candidates: [
+            { id: "first", reason: "low_quota", retryAt: Date.parse(soon) },
+            { id: "second", reason: "eligible" },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("applies pace bonus (turbo > balanced > tight) on weighted tiers without overriding explicit project order", () => {
+    const weightedTiers = {
+      T1: { ...top, candidates: [first, second], ranking: "weighted" as const },
+    };
+    const sameUsage = [withUsage(primary, window(50)), withUsage(backup, window(50))];
+    // With equal usage, backup in turbo beats primary in tight on weighted tier.
+    expect(
+      route({
+        tiers: weightedTiers,
+        providers: sameUsage,
+        mode: "balanced",
+        quotaPaceSnapshots: [makePace(primary, "tight"), makePace(backup, "turbo")],
+      }),
+    ).toMatchObject({
+      type: "selected",
+      candidateId: "second",
+      selectedBy: "weighted",
+    });
+
+    // Explicit project order still wins over weighted pace bonus when primary is not critical.
+    expect(
+      route({
+        tiers: weightedTiers,
+        providers: sameUsage,
+        mode: "balanced",
+        projectOverrides: { T1: { order: ["first", "second"] } },
+        quotaPaceSnapshots: [makePace(primary, "tight"), makePace(backup, "turbo")],
+      }),
+    ).toMatchObject({
+      type: "selected",
+      candidateId: "first",
+      selectedBy: "project_order",
     });
   });
 });

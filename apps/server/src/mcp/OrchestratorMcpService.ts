@@ -99,9 +99,15 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts/server";
 import {
+  resolveCoordinatorRolloverSettings,
   resolveProjectProviderInstanceEnabled,
   type ServerSettings as ServerSettingsValues,
 } from "@t3tools/contracts/settings";
+import {
+  listConfiguredModelTiers,
+  type ModelTierId,
+  type ModelTierRouteSnapshot,
+} from "@t3tools/contracts/modelTiers";
 import {
   childAssignment,
   delegationDepth,
@@ -170,11 +176,14 @@ import {
   monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { isCoordinatorThread } from "../orchestration-v2/CoordinatorRollover.ts";
+import * as DelegateLaunches from "../orchestration-v2/DelegateLaunches.ts";
+import { resolveModelTierCandidate } from "../orchestration-v2/ModelTierResolution.ts";
 import {
-  evaluateThreadContextSignal,
-  LARGE_CONTEXT_TOKENS_THRESHOLD,
+  evaluateThreadContextGuard,
   shouldSurfaceThreadContextSignal,
 } from "../orchestration-v2/ThreadContextGuard.ts";
+import * as QuotaPacingService from "../usage/QuotaPacingService.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -2014,6 +2023,9 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const usageLimitSourcesOpt = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+  const delegateLaunchesOpt = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
+  const quotaPacingOpt = yield* Effect.serviceOption(QuotaPacingService.QuotaPacingService);
   const envelopes = yield* DelegationEnvelope.make;
   const sql = yield* SqlClient.SqlClient;
 
@@ -2409,22 +2421,45 @@ const make = Effect.gen(function* () {
     );
   };
 
+  const resolveModelTierSignals = Effect.fn("OrchestratorMcpService.resolveModelTierSignals")(
+    function* (projectId: ProjectId, providers: ReadonlyArray<ServerProvider>) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const usageSources = Option.isSome(usageLimitSourcesOpt)
+        ? yield* usageLimitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
+        : [];
+      const quotaBlocks = Option.isSome(delegateLaunchesOpt)
+        ? yield* delegateLaunchesOpt.value.quotaBlocks.pipe(Effect.orElseSucceed(() => []))
+        : [];
+      const quotaPaceSnapshots = Option.isSome(quotaPacingOpt)
+        ? yield* quotaPacingOpt.value
+            .evaluateProviders({ providers, usageSources, projectId, nowMs })
+            .pipe(Effect.orElseSucceed(() => []))
+        : [];
+      return { nowMs, usageSources, quotaBlocks, quotaPaceSnapshots };
+    },
+  );
+
   /**
-   * Resolve the target for `delegate_task`, applying `settings.defaultDelegateModelSelection`
-   * when the caller omits provider/model, and falling back to parent inheritance with a warning
-   * when the default provider is disabled or its model is unavailable.
+   * Resolve the target for `delegate_task`, applying Model Tiers (#59) when `tier` is requested
+   * (without explicit `target.model`), else `settings.defaultDelegateModelSelection`, and falling
+   * back to parent inheritance with a warning when the default provider is disabled or unavailable.
    */
   const resolveDelegateTarget = Effect.fn("OrchestratorMcpService.resolveDelegateTarget")(
     function* (input: {
       readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
       readonly target: OrchestratorMcpTarget | undefined;
+      readonly tier?: ModelTierId | undefined;
       readonly providers: ReadonlyArray<ServerProvider>;
       readonly cwd: string | undefined;
       readonly skipProjectEnablementFilter?: boolean;
       readonly skipAgentModeRefusal?: boolean;
       readonly skipAdvertisedModelCheck?: boolean;
     }): Effect.fn.Return<
-      { readonly target: ResolvedTarget; readonly warning: string | undefined },
+      {
+        readonly target: ResolvedTarget;
+        readonly warning: string | undefined;
+        readonly modelTierRoute?: ModelTierRouteSnapshot | undefined;
+      },
       OrchestratorMcpFailure
     > {
       const resolveDefault = () =>
@@ -2453,8 +2488,57 @@ const make = Effect.gen(function* () {
       ).settings;
       const defaultDelegate = effectiveSettings.defaultDelegateModelSelection;
       const hasExplicitModel = input.target?.model !== undefined;
+      const requestedTier = input.target?.tier ?? input.tier;
       const hasExplicitProvider =
         input.target?.providerInstanceId !== undefined || input.target?.driverKind !== undefined;
+
+      // Model Tiers (#59): explicit `target.model` always takes precedence; otherwise route by `tier`.
+      if (
+        !hasExplicitModel &&
+        requestedTier !== undefined &&
+        input.skipProjectEnablementFilter !== true
+      ) {
+        const workspaceProviders = withWorkspaceModels(input.providers, input.cwd);
+        const signals = yield* resolveModelTierSignals(
+          input.parent.thread.projectId,
+          workspaceProviders,
+        );
+        const picked = yield* resolveModelTierCandidate({
+          projectId: input.parent.thread.projectId,
+          tier: requestedTier,
+          policyVersion: input.target?.policyVersion,
+          providerInstanceId: input.target?.providerInstanceId,
+          driverKind: input.target?.driverKind,
+          settings,
+          providers: workspaceProviders,
+          usageSources: signals.usageSources,
+          quotaBlocks: signals.quotaBlocks,
+          quotaPaceSnapshots: signals.quotaPaceSnapshots,
+          nowMs: signals.nowMs,
+        });
+        const resolved = yield* resolveTargetRechecking({
+          parent: input.parent,
+          target: {
+            ...input.target,
+            providerInstanceId: picked.selection.instanceId,
+            model: picked.selection.model,
+            options: input.target?.options ?? picked.selection.options,
+          },
+          providers: input.providers,
+          cwd: input.cwd,
+          ...(input.skipAdvertisedModelCheck === undefined
+            ? {}
+            : { skipAdvertisedModelCheck: input.skipAdvertisedModelCheck }),
+          ...(input.skipAgentModeRefusal === undefined
+            ? {}
+            : { skipAgentModeRefusal: input.skipAgentModeRefusal }),
+        });
+        return {
+          target: resolved,
+          warning: picked.warning,
+          modelTierRoute: picked.route,
+        };
+      }
 
       if (
         defaultDelegate === null ||
@@ -2797,6 +2881,7 @@ const make = Effect.gen(function* () {
     const pick = jsonText([
       input.providerInstanceId,
       input.model,
+      input.tier,
       options,
       input.freshContext === true,
     ]);
@@ -2830,11 +2915,42 @@ const make = Effect.gen(function* () {
         "Changing provider instances requires freshContext: true. Include a handoff summary in the message.",
       );
     }
+    const providers = yield* loadProviders;
+    const cwd = yield* parentWorkspaceCwd(target);
+    let sendTarget: OrchestratorMcpTarget = input;
+    if (input.tier !== undefined && input.model === undefined) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const workspaceProviders = withWorkspaceModels(providers, cwd);
+      const signals = yield* resolveModelTierSignals(target.thread.projectId, workspaceProviders);
+      // Without freshContext, constrain tier routing to the thread's current provider instance.
+      const constrainedInstanceId = input.freshContext
+        ? input.providerInstanceId
+        : (input.providerInstanceId ?? target.thread.modelSelection.instanceId);
+      const picked = yield* resolveModelTierCandidate({
+        projectId: target.thread.projectId,
+        tier: input.tier,
+        providerInstanceId: constrainedInstanceId,
+        settings,
+        providers: workspaceProviders,
+        usageSources: signals.usageSources,
+        quotaBlocks: signals.quotaBlocks,
+        quotaPaceSnapshots: signals.quotaPaceSnapshots,
+        nowMs: signals.nowMs,
+      });
+      sendTarget = {
+        ...input,
+        providerInstanceId: picked.selection.instanceId,
+        model: picked.selection.model,
+        options: input.options ?? picked.selection.options,
+      };
+    }
     const resolved = yield* resolveTargetRechecking({
       parent: target,
-      target: input,
-      providers: yield* loadProviders,
-      cwd: yield* parentWorkspaceCwd(target),
+      target: sendTarget,
+      providers,
+      cwd,
       requireCatalog: true,
     });
     yield* resolveRuntimeMode(target.thread.runtimeMode, target.thread.runtimeMode, resolved);
@@ -2843,15 +2959,23 @@ const make = Effect.gen(function* () {
       !input.cacheBreakReason?.trim() &&
       !modelSelectionsEqual(target.thread.modelSelection, resolved.modelSelection)
     ) {
-      const signal = yield* computeThreadContextSignal({ thread: target.thread });
+      const guard = yield* computeThreadContextGuard({ thread: target.thread });
       if (
-        signal?.cacheState === "warm" &&
-        signal.usedTokens !== null &&
-        signal.usedTokens >= LARGE_CONTEXT_TOKENS_THRESHOLD
+        guard !== undefined &&
+        guard.signal.cacheState === "warm" &&
+        guard.signal.usedTokens !== null &&
+        guard.signal.usedTokens >= guard.thresholds.warmLargeContextTokens
       ) {
+        const usedTokens = guard.signal.usedTokens;
+        const maxTokens = guard.thresholds.maxTokens;
+        const threshold = guard.thresholds.warmLargeContextTokens;
+        const budgetDetail =
+          maxTokens !== null && maxTokens > 0
+            ? `${usedTokens} tokens (${Math.round((usedTokens / maxTokens) * 100)}% of ${maxTokens} window, dynamic threshold ${threshold})`
+            : `${usedTokens} tokens (dynamic threshold ${threshold})`;
         return yield* failure(
           "invalid_request",
-          `Nothing sent. Changing model or options may invalidate the warm prefix cache and recompute ${signal.usedTokens} tokens, increasing cost and latency. ` +
+          `Nothing sent. Changing model or options may invalidate the warm prefix cache and recompute ${budgetDetail}, increasing cost and latency. ` +
             "Omit model and options to continue unchanged, hand off a summary with freshContext: true or delegate_task, or retry with cacheBreakReason explaining why an in-place switch is essential.",
         );
       }
@@ -2899,11 +3023,11 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const computeThreadContextSignal = Effect.fn("OrchestratorMcpService.computeThreadContextSignal")(
+  const computeThreadContextGuard = Effect.fn("OrchestratorMcpService.computeThreadContextGuard")(
     function* (input: {
       readonly thread: Pick<
         OrchestrationV2ThreadProjection["thread"],
-        "id" | "activeProviderThreadId" | "providerInstanceId"
+        "id" | "projectId" | "activeProviderThreadId" | "providerInstanceId"
       >;
       readonly runs?: ReadonlyArray<OrchestrationV2Run>;
       readonly runsSliced?: boolean;
@@ -2913,7 +3037,7 @@ const make = Effect.gen(function* () {
       readonly reloadThread?: boolean;
       readonly newlyCreatedRun?: OrchestrationV2Run;
       readonly nowMs?: number;
-    }): Effect.fn.Return<OrchestratorMcpThreadContextSignal | undefined> {
+    }) {
       const needsFullRuns = input.runs === undefined || input.runsSliced === true;
       const missing: Array<ProjectionRecordField> = [];
       if (needsFullRuns) missing.push("runs");
@@ -2956,15 +3080,32 @@ const make = Effect.gen(function* () {
           ? (loaded?.providerTurns ?? [])
           : (input.providerTurns ?? loaded?.providerTurns ?? []);
       const compactionItems = input.turnItems ?? loaded?.turnItems ?? [];
-      const signal = evaluateThreadContextSignal({
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const rolloverSettings =
+        settings === undefined
+          ? undefined
+          : resolveCoordinatorRolloverSettings(settings, effectiveThread.projectId);
+      return evaluateThreadContextGuard({
         thread: effectiveThread,
         runs,
         providerThreads,
         providerTurns,
         turnItems: compactionItems,
+        ...(rolloverSettings === undefined ? {} : { rolloverSettings }),
         nowMs: input.nowMs ?? (yield* Clock.currentTimeMillis),
       });
-      return shouldSurfaceThreadContextSignal(signal) ? signal : undefined;
+    },
+  );
+
+  const computeThreadContextSignal = Effect.fn("OrchestratorMcpService.computeThreadContextSignal")(
+    function* (
+      input: Parameters<typeof computeThreadContextGuard>[0],
+    ): Effect.fn.Return<OrchestratorMcpThreadContextSignal | undefined> {
+      const evaluated = yield* computeThreadContextGuard(input);
+      if (evaluated === undefined) return undefined;
+      return shouldSurfaceThreadContextSignal(evaluated.signal) ? evaluated.signal : undefined;
     },
   );
   type TaskRead = "task_status" | "delegate_task" | "t3_thread_read";
@@ -4223,6 +4364,15 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         ...(workspace === undefined ? {} : { workspace }),
+        ...(effectiveSettings.modelTiers.enabled
+          ? {
+              modelTiers: {
+                enabled: true,
+                version: effectiveSettings.modelTiers.version,
+                tiers: [...listConfiguredModelTiers(effectiveSettings.modelTiers)],
+              },
+            }
+          : {}),
         providers: providers.map((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const constraints = providerConstraints(
@@ -4359,6 +4509,15 @@ const make = Effect.gen(function* () {
           ? PeerForwarding.remoteTarget(callerScope, defaultDelegateEnv.environmentId)
           : undefined;
 
+      const requestedRemoteTier = input.target?.tier ?? input.tier;
+      const remotePolicyVersion =
+        input.target?.policyVersion ??
+        (effectiveSettings.modelTiers.enabled &&
+        input.target?.model === undefined &&
+        requestedRemoteTier !== undefined
+          ? effectiveSettings.modelTiers.version
+          : undefined);
+
       if (explicitRemoteEnvId !== undefined) {
         const effectiveProjectId =
           input.target?.projectId ??
@@ -4376,6 +4535,8 @@ const make = Effect.gen(function* () {
             ...input.target,
             environmentId: explicitRemoteEnvId,
             ...(effectiveProjectId === undefined ? {} : { projectId: effectiveProjectId }),
+            ...(requestedRemoteTier === undefined ? {} : { tier: requestedRemoteTier }),
+            ...(remotePolicyVersion === undefined ? {} : { policyVersion: remotePolicyVersion }),
           },
           defaultModelSelection: effectiveSettings.defaultDelegateModelSelection,
         });
@@ -4427,6 +4588,10 @@ const make = Effect.gen(function* () {
                 ...input.target,
                 environmentId: defaultRemoteEnvId,
                 ...(effectiveProjectId === undefined ? {} : { projectId: effectiveProjectId }),
+                ...(requestedRemoteTier === undefined ? {} : { tier: requestedRemoteTier }),
+                ...(remotePolicyVersion === undefined
+                  ? {}
+                  : { policyVersion: remotePolicyVersion }),
               },
               defaultModelSelection: effectiveSettings.defaultDelegateModelSelection,
               alreadyReachable: true,
@@ -4468,9 +4633,14 @@ const make = Effect.gen(function* () {
         );
       }
       const providers = yield* loadProviders;
-      const { target, warning: targetWarning } = yield* resolveDelegateTarget({
+      const {
+        target,
+        warning: targetWarning,
+        modelTierRoute,
+      } = yield* resolveDelegateTarget({
         parent,
         target: input.target,
+        tier: input.tier,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
@@ -4858,6 +5028,7 @@ const make = Effect.gen(function* () {
               task: input.task,
               assignment,
               role: input.role,
+              ...(modelTierRoute === undefined ? {} : { modelTier: modelTierRoute.requestedTier }),
               icon: delegatedTaskIcon(input),
               childPrompt: envelope.text,
               childContext: envelope.context,
@@ -4922,9 +5093,11 @@ const make = Effect.gen(function* () {
             isolationFallback === undefined || taskResult.isolationFallback !== undefined
               ? taskResult
               : { ...taskResult, isolationFallback };
+          const withTier =
+            modelTierRoute === undefined ? withFallback : { ...withFallback, modelTierRoute };
           return combinedWarning === undefined
-            ? withFallback
-            : { ...withFallback, warning: combinedWarning };
+            ? withTier
+            : { ...withTier, warning: combinedWarning };
         }),
       );
     }),
@@ -5978,6 +6151,7 @@ const make = Effect.gen(function* () {
         const changesSelection =
           input.providerInstanceId !== undefined ||
           input.model !== undefined ||
+          input.tier !== undefined ||
           input.options !== undefined;
         const selection = changesSelection
           ? yield* resolveSendSelection(target, input, commandId)

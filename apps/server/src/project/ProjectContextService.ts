@@ -65,7 +65,10 @@ import * as SqlSchema from "effect/sql/SqlSchema";
 import {
   CoordinatorPromptState,
   prepareCoordinatorPrompt,
+  prepareQuotaPacingPrompt,
+  QuotaPacingPromptState,
 } from "../orchestration-v2/CoordinatorPrompt.ts";
+import type { QuotaPaceMode } from "@t3tools/contracts/quotaPacing";
 import { selectCheapestSummaryModel } from "../orchestration-v2/CoordinatorRollover.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -147,6 +150,7 @@ type DeliveredProjectContextItems = typeof DeliveredProjectContextItems.Type;
 
 const ProjectContextAnchorState = Schema.Struct({
   coordinatorPrompt: Schema.optionalKey(CoordinatorPromptState),
+  quotaPacing: Schema.optionalKey(QuotaPacingPromptState),
   version: Schema.Literal(1),
   deliveredTurnCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   l0AnchoredAtTurn: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -256,6 +260,7 @@ export interface ProjectContextDeliveryWatermark {
 
 export interface PreparedProjectContextDelivery {
   readonly systemPromptUpdate?: string | undefined;
+  readonly quotaPacingUpdate?: string | undefined;
   readonly text: string;
   readonly watermark: ProjectContextDeliveryWatermark;
   readonly reanchoredReason?: ProjectContextReanchorReason | undefined;
@@ -495,6 +500,13 @@ export class ProjectContextService extends Context.Service<
             readonly classicView?: boolean | undefined;
             readonly recentTurnsToKeep: number;
             readonly priorDeliveryKeys: ReadonlyArray<string>;
+            readonly quotaPacing?:
+              | {
+                  readonly mode: QuotaPaceMode;
+                  readonly signature: string;
+                  readonly block: string;
+                }
+              | undefined;
           }
         | undefined;
       readonly remoteHome?: ProjectContextPromptHome | undefined;
@@ -2295,6 +2307,7 @@ const make = Effect.gen(function* () {
       // Project memory starts fresh on rollover. Prompt changes follow the thread across native sessions.
       const coordinator = input.coordinator;
       let prompt: ReturnType<typeof prepareCoordinatorPrompt> | undefined;
+      let quotaPacing: ReturnType<typeof prepareQuotaPacingPrompt> | undefined;
       if (coordinator) {
         const previous =
           Option.isSome(priorDelivery) &&
@@ -2308,17 +2321,30 @@ const make = Effect.gen(function* () {
         const anchor = Option.isSome(previous)
           ? Option.getOrUndefined(decodeAnchorState(previous.value.anchorStateJson))
           : undefined;
+        const rebuilt =
+          Option.isNone(priorDelivery) ||
+          (Option.isSome(previous) &&
+            previous.value.deliveryKey !== priorDelivery.value.deliveryKey) ||
+          (anchor !== undefined &&
+            (compactionOrdinal > anchor.lastCompactionOrdinal ||
+              tokensDroppedAfterCompaction(anchor, usedTokens)));
         prompt = prepareCoordinatorPrompt({
           ...coordinator,
+          overridesAutoPace:
+            coordinator.quotaPacing?.mode === "manual" && anchor?.quotaPacing?.mode === "auto",
           prior: anchor?.coordinatorPrompt,
-          rebuilt:
-            Option.isNone(priorDelivery) ||
-            (Option.isSome(previous) &&
-              previous.value.deliveryKey !== priorDelivery.value.deliveryKey) ||
-            (anchor !== undefined &&
-              (compactionOrdinal > anchor.lastCompactionOrdinal ||
-                tokensDroppedAfterCompaction(anchor, usedTokens))),
+          rebuilt,
         });
+        if (coordinator.quotaPacing !== undefined) {
+          quotaPacing = prepareQuotaPacingPrompt({
+            prior: anchor?.quotaPacing,
+            rebuilt,
+            mode: coordinator.quotaPacing.mode,
+            signature: coordinator.quotaPacing.signature,
+            block: coordinator.quotaPacing.block,
+            classicView: coordinator.classicView,
+          });
+        }
       }
 
       const buildWatermark = (
@@ -2334,6 +2360,7 @@ const make = Effect.gen(function* () {
         anchorStateJson: encodeAnchorState({
           ...anchorState,
           ...(prompt?.state ? { coordinatorPrompt: prompt.state } : {}),
+          ...(quotaPacing?.state ? { quotaPacing: quotaPacing.state } : {}),
         }),
       });
 
@@ -2379,6 +2406,7 @@ const make = Effect.gen(function* () {
         return {
           text: formatted.text,
           systemPromptUpdate: prompt?.text,
+          quotaPacingUpdate: quotaPacing?.text,
           watermark: buildWatermark(nextDeliveredItems, nextAnchorState),
         };
       }
@@ -2644,6 +2672,7 @@ const make = Effect.gen(function* () {
       return {
         text: sections.join("\n\n"),
         systemPromptUpdate: prompt?.text,
+        quotaPacingUpdate: quotaPacing?.text,
         watermark: buildWatermark(nextDeliveredItems, nextAnchorState),
         ...(reanchorReason === null ? {} : { reanchoredReason: reanchorReason }),
       };

@@ -30,6 +30,7 @@ import {
   PreviewAutomationUnavailableError,
 } from "@t3tools/contracts/previewAutomation";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderQuotaPaceSnapshot } from "@t3tools/contracts/quotaPacing";
 import { PullRequestOperationError, PullRequestState } from "@t3tools/contracts/pullRequest";
 import { AgentFeedbackMode, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as NodeChildProcess from "node:child_process";
@@ -81,7 +82,11 @@ import {
   COORDINATOR_SESSION_PROMPT,
   splitCoordinatorPromptSections,
 } from "@t3tools/provider-core/server/coordinatorReadOnly";
-import { prepareCoordinatorPrompt } from "../../apps/server/src/orchestration-v2/CoordinatorPrompt.ts";
+import { formatQuotaPacingPromptBlock, quotaPacingSignature } from "@t3tools/shared/quotaPacing";
+import {
+  prepareCoordinatorPrompt,
+  prepareQuotaPacingPrompt,
+} from "../../apps/server/src/orchestration-v2/CoordinatorPrompt.ts";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -451,6 +456,8 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     coordinatorProfile: Schema.optional(Schema.Literals(Contracts.COORDINATOR_PROFILE_IDS)),
+    /** Real-time per-provider quota pacing snapshots injected as a tail `<quota_pacing>` block (#80). */
+    quotaPacing: Schema.optional(Schema.Array(ProviderQuotaPaceSnapshot)),
     /** The linked thread that delegated here, and this environment's name, for T3's sender note. */
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     context: Schema.optional(Schema.String),
@@ -1249,7 +1256,11 @@ type Sample = {
 
 const SHELL_TOOLS = new Set(["Bash", "Read", "Edit", "Write", "WebFetch"]);
 
-function withCoordinatorProfile(base: Base, profile: Contracts.CoordinatorBuiltinId): Base {
+function withCoordinatorProfile(
+  base: Base,
+  profile: Contracts.CoordinatorBuiltinId,
+  quotaPacing?: ReadonlyArray<ProviderQuotaPaceSnapshot>,
+): Base {
   const strategy = prepareCoordinatorPrompt({
     strategy: Contracts.DEFAULT_COORDINATOR_PROMPTS[profile],
     guide: null,
@@ -1257,7 +1268,22 @@ function withCoordinatorProfile(base: Base, profile: Contracts.CoordinatorBuilti
     rebuilt: false,
     recentTurnsToKeep: 0,
   }).text;
-  const reminders = [...base.reminders, reminder(strategy)];
+  const pacingMode = profile === "auto" ? "auto" : "manual";
+  const pacingText =
+    quotaPacing && quotaPacing.length > 0
+      ? prepareQuotaPacingPrompt({
+          prior: undefined,
+          rebuilt: false,
+          mode: pacingMode,
+          signature: quotaPacingSignature(pacingMode, quotaPacing),
+          block: formatQuotaPacingPromptBlock(quotaPacing, pacingMode),
+        }).text
+      : "";
+  const reminders = [
+    ...base.reminders,
+    reminder(strategy),
+    ...(pacingText ? [reminder(pacingText)] : []),
+  ];
   if (!base.codex) {
     return { ...base, reminders, system: [...base.system, text(COORDINATOR_SESSION_PROMPT)] };
   }
@@ -1302,7 +1328,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     .map(({ tool, input, result }) => ({ tool, input, output: valueText(result) }));
   return {
     testCase,
-    base: profile ? withCoordinatorProfile(base, profile) : base,
+    base: profile ? withCoordinatorProfile(base, profile, testCase.setup.quotaPacing) : base,
     tools: [...base.nativeTools],
     repo: testCase.setup.world?.repo ?? "acme/app",
     shell,

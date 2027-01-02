@@ -269,15 +269,19 @@ describe("readAntigravityUsage", () => {
   );
 
   it.effect(
-    "prices Antigravity Gemini -b variants and their unnamed model id at the base rate",
+    "prices Antigravity Gemini -b/-s variants and their unnamed model id at the base rate",
     () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
         const dir = yield* tempDir;
-        yield* seedDatabase(path.join(dir, "neon-b.db"), (db) =>
+        yield* seedDatabase(path.join(dir, "neon-variants.db"), (db) =>
           Effect.gen(function* () {
             yield* createTables(db);
-            for (const [idx, name] of ["gemini-4-neon", "gemini-4-neon-b"].entries()) {
+            for (const [idx, name] of [
+              "gemini-4-neon",
+              "gemini-4-neon-b",
+              "gemini-4-neon-s",
+            ].entries()) {
               yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
                 idx,
                 new Uint8Array(
@@ -299,13 +303,40 @@ describe("readAntigravityUsage", () => {
                 ]),
               ),
             ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              6,
+              new Uint8Array(
+                protoBytes(9, [
+                  ...protoNumber(1, 1535),
+                  ...protoNumber(2, 15),
+                  ...protoText(11, "unnamed-1535"),
+                ]),
+              ),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              7,
+              new Uint8Array(
+                protoBytes(9, [
+                  ...protoNumber(1, 1556),
+                  ...protoNumber(2, 12),
+                  ...protoText(11, "unnamed-1556"),
+                ]),
+              ),
+            ]);
           }),
         );
         const result = yield* readAntigravityUsage(dir, 0);
         assert.deepStrictEqual(result.errors, []);
         assert.deepStrictEqual(
           records(result).map((record) => record.rateModel ?? record.model),
-          ["gemini-4-neon", "gemini-4-neon", "gemini-4-neon"],
+          [
+            "gemini-4-neon",
+            "gemini-4-neon",
+            "gemini-4-helium",
+            "gemini-4-neon",
+            "gemini-4-neon",
+            "gemini-4-neon",
+          ],
         );
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -1120,5 +1151,121 @@ describe("readAntigravityUsage", () => {
       assert.strictEqual(yield* liveModel(4000), "gemini-3-pro");
       assert.strictEqual(yield* liveModel(6000), "antigravity-model-9002");
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "scans coordinator-worker Antigravity subprofile conversations while respecting unread instances",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.realPath(yield* tempDir);
+        const emptyDataDir = yield* fs.realPath(yield* tempDir);
+        const { resolveAntigravityInstanceDirectories } = yield* Effect.promise(
+          () => import("../antigravityAuthSupport.ts"),
+        );
+        const allowedId = ProviderInstanceId.make("antigravity");
+        const unreadId = ProviderInstanceId.make("antigravity-disabled");
+        const allowedProfile = (yield* resolveAntigravityInstanceDirectories(
+          stateDir,
+          allowedId,
+        ).pipe(Effect.provide(NodeCrypto.layer))).profile;
+        const unreadProfile = (yield* resolveAntigravityInstanceDirectories(
+          stateDir,
+          unreadId,
+        ).pipe(Effect.provide(NodeCrypto.layer))).profile;
+        const allowedWorkerDir = path.join(
+          allowedProfile,
+          "coordinator-worker",
+          "antigravity-acp",
+          "conversations",
+        );
+        const unreadWorkerDir = path.join(
+          unreadProfile,
+          "coordinator-worker",
+          "antigravity-acp",
+          "conversations",
+        );
+        yield* fs.makeDirectory(allowedWorkerDir, { recursive: true });
+        yield* fs.makeDirectory(unreadWorkerDir, { recursive: true });
+
+        const stamp = protoNumber(1, 1_786_000_000);
+        yield* seedDatabase(path.join(allowedWorkerDir, "worker-allowed.db"), (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoText(19, "gemini-4-neon"),
+                  ...protoBytes(4, [
+                    ...protoNumber(2, 12_000),
+                    ...protoNumber(3, 1_500),
+                    ...protoNumber(5, 80_000),
+                    ...protoText(11, "worker-allowed-req"),
+                  ]),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+          }),
+        );
+        yield* seedDatabase(path.join(unreadWorkerDir, "worker-unread.db"), (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoText(19, "gemini-4-neon"),
+                  ...protoBytes(4, [
+                    ...protoNumber(2, 99_000),
+                    ...protoNumber(3, 9_000),
+                    ...protoText(11, "worker-unread-req"),
+                  ]),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+          }),
+        );
+
+        const hostLayer = Layer.succeed(ProviderHost.ProviderHost, {
+          paths: { stateDir },
+        } as unknown as ProviderHost.ProviderHost["Service"]);
+
+        const scans = yield* Effect.gen(function* () {
+          const usage = yield* AntigravityUsage.AntigravityUsage;
+          const result = yield* usage.scan({
+            instances: [
+              {
+                instanceId: allowedId,
+                config: undefined,
+                environment: { ANTIGRAVITY_DATA_DIR: emptyDataDir },
+                configured: true,
+              },
+            ],
+            unreadInstanceIds: [unreadId],
+            windowStartMs: 0,
+            retentionCutoffMs: 0,
+          });
+          yield* usage.awaitPersisted;
+          return result;
+        }).pipe(
+          Effect.provide(
+            AntigravityUsage.layer.pipe(
+              Layer.provide(hostLayer),
+              Layer.provide(NodeCrypto.layer),
+              Layer.provide(Layer.succeed(HostProcess.HomeDirectory, stateDir)),
+            ),
+          ),
+        );
+
+        const found = scans.flatMap((scan) => (scan.files ?? []).flatMap((file) => file.records));
+        assert.deepStrictEqual(
+          found.map((record) => [record.sessionId, record.totals.uncachedInputTokens]),
+          [["worker-allowed", 12_000]],
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

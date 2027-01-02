@@ -9,6 +9,7 @@ import {
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ModelTierId } from "@t3tools/contracts/modelTiers";
 import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
@@ -218,6 +219,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
+    modelTier: Schema.optional(ModelTierId),
+    modelTierPolicyVersion: Schema.optional(NonNegativeInt),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(

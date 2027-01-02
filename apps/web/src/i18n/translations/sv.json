@@ -13503,5 +13503,6 @@
   "aed09961da58d8e8": "Välj en miljö för att hantera dess profiler.",
   "8f3507f5db8db26e": ["Fördelningsprofil · ", ["name"]],
   "1ff4d04a78b5aa03": ["Vill du ta bort ”", ["name"], "”? Projekt som använder profilen växlar till Balanserad."],
+  "eb3272672429b10a": "Auto-tempo",
   "d22b8c76a948336a": "Sparläge"
 }

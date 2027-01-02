@@ -91,6 +91,7 @@ import {
 } from "@t3tools/contracts/providerPolicy";
 import {
   type ServerSettings as ServerSettingsValue,
+  resolveCoordinatorRolloverSettings,
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
   resolveIdleCompaction,
@@ -12820,6 +12821,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...makeSubagentChildThread({
           icon: command.icon,
           role: command.role,
+          ...(command.modelTier === undefined ? {} : { modelTier: command.modelTier }),
           assignment: command.assignment,
           parentThread: parentProjection.thread,
           childThreadId,
@@ -20097,6 +20099,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { providerTurnThreadIds: [activeChildPtId], latestProviderTurnUsageOnly: true }),
         },
       );
+      const childSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
       const childContextSignal = evaluateThreadContextSignal({
         thread: childControls.thread,
         runs: childGuardRecords.runs,
@@ -20106,6 +20111,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? childGuardRecords.providerTurns
             : childProjection.providerTurns,
         turnItems: childGuardRecords.turnItems,
+        ...(childSettings === undefined
+          ? {}
+          : {
+              rolloverSettings: resolveCoordinatorRolloverSettings(
+                childSettings,
+                childControls.thread.projectId,
+              ),
+            }),
         nowMs: DateTime.toEpochMillis(now),
       });
       const childContextGuardrailNote = formatThreadContextGuardrailNote(childContextSignal);

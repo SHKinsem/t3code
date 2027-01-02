@@ -73,6 +73,7 @@ import {
   ProviderOptionSelectionValue,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ModelTierCapabilitySummary, ModelTierId, ModelTierRouteSnapshot } from "./modelTiers.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
@@ -150,6 +151,17 @@ export const OrchestratorMcpTarget = Schema.Struct({
     }),
   ),
   model: Schema.optional(TrimmedNonEmptyString),
+  tier: Schema.optional(
+    ModelTierId.annotate({
+      description:
+        "Model tier id (T1-T9) from `orchestrator_capabilities.modelTiers`. Explicit `model` takes precedence.",
+    }),
+  ),
+  policyVersion: Schema.optional(
+    NonNegativeInt.annotate({
+      description: "Optional model-tier policy version for cross-machine routing consistency.",
+    }),
+  ),
   options: Schema.optional(
     OrchestratorMcpTargetOptions.annotate({
       description:
@@ -241,6 +253,12 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   ...envelopeFields,
+  tier: Schema.optional(
+    ModelTierId.annotate({
+      description:
+        "Model tier id (T1-T9) from `orchestrator_capabilities.modelTiers`. Explicit `target.model` takes precedence.",
+    }),
+  ),
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
@@ -383,6 +401,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   model: Schema.optional(Schema.NullOr(Schema.String)),
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+  modelTierRoute: Schema.optional(ModelTierRouteSnapshot),
   summary: Schema.optional(Schema.NullOr(Schema.String)),
   resultContextTransferId: Schema.optional(Schema.NullOr(ContextTransferId)),
   hasPendingQuestion: Schema.Boolean.annotate({
@@ -840,6 +859,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     description:
       "Choose at delegate_task. Omit on follow-ups to keep the warm prefix cache. Switch only in exceptional cases.",
   }),
+  tier: Schema.optional(
+    ModelTierId.annotate({
+      description:
+        "Optional model tier (T1-T9) to switch on a new turn (never steer). Omit on routine follow-ups to keep the warm prefix cache.",
+    }),
+  ),
   options: Schema.optional(OrchestratorMcpTargetOptions).annotate({
     description:
       "Set effort at delegate_task. Omit on follow-ups to preserve cache. Exceptional overrides merge by id (see orchestrator_capabilities). [] or {} clears.",
@@ -1246,6 +1271,14 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   /** Absent outside a thread scope or from linked environments on older versions. */
   workspace: Schema.optional(OrchestratorMcpWorkspaceCapability),
+  /** Compact T1-T9 model tiers when enabled; full provider catalog remains available on demand. */
+  modelTiers: Schema.optional(
+    Schema.Struct({
+      enabled: Schema.Boolean,
+      version: NonNegativeInt,
+      tiers: Schema.Array(ModelTierCapabilitySummary),
+    }),
+  ),
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,

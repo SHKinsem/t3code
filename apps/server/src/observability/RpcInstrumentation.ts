@@ -323,6 +323,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.coordinatorRolloverGetStatus]: "coordinator-rollover",
   [WS_METHODS.coordinatorRolloverSubscribeChanges]: "coordinator-rollover",
   [WS_METHODS.coordinatorRolloverTrigger]: "coordinator-rollover",
+  [WS_METHODS.quotaPacingGetSnapshot]: "quota-pacing",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 /** Every RPC method name. A method tag outside this set is not a name from the code. */

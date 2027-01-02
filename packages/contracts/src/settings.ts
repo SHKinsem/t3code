@@ -1,8 +1,14 @@
 import {
   CoordinatorProfiles,
   DEFAULT_COORDINATOR_PROFILES,
+  DEFAULT_COORDINATOR_PROFILE_ID,
   SelectCoordinatorProfile,
 } from "./coordinatorProfiles.ts";
+import {
+  DEFAULT_MODEL_TIERS_CONFIG,
+  ModelTiersConfig,
+  ProjectModelTierOverrides,
+} from "./modelTiers.ts";
 import { ReadAloudPreference } from "./readAloud.ts";
 import {
   CoordinatorRolloverSettings,
@@ -1515,6 +1521,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   coordinatorRollover: Schema.optionalKey(CoordinatorRolloverSettings),
   coordinatorProfileId: ForwardCompatibleOptional(Schema.String),
   activeCoordinator: ForwardCompatibleOptional(ProjectCoordinatorBinding),
+  modelTierOverrides: ForwardCompatibleOptional(ProjectModelTierOverrides),
   providerInstances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
@@ -1522,7 +1529,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
 } satisfies Record<
-  ProjectScopedServerSettingKey | "providerInstances" | "activeCoordinator",
+  ProjectScopedServerSettingKey | "providerInstances" | "activeCoordinator" | "modelTierOverrides",
   unknown
 >);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
@@ -1854,7 +1861,13 @@ export const ServerSettings = Schema.Struct({
   coordinatorProfiles: CoordinatorProfiles.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_PROFILES)),
   ),
-  coordinatorProfileId: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("balanced"))),
+  coordinatorProfileId: Schema.String.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_PROFILE_ID)),
+  ),
+  /** Global T1-T9 model tier definitions and routing policy (#59). */
+  modelTiers: ModelTiersConfig.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_MODEL_TIERS_CONFIG)),
+  ),
   /** Rolling session management for long-lived Coordinator threads. */
   coordinatorRollover: CoordinatorRolloverSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_ROLLOVER_SETTINGS)),
@@ -2669,6 +2682,7 @@ export const ServerSettingsPatch = Schema.Struct({
   coordinatorProfiles: Schema.optionalKey(CoordinatorProfiles),
   coordinatorProfileId: Schema.optionalKey(TrimmedNonEmptyString),
   selectCoordinatorProfile: Schema.optionalKey(SelectCoordinatorProfile),
+  modelTiers: Schema.optionalKey(ModelTiersConfig),
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
   eagerMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
   setMcpServerEager: Schema.optionalKey(

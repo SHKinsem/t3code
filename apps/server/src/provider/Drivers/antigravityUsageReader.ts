@@ -158,17 +158,21 @@ const MODEL_IDS: Record<number, string> = {
   1527: "gemini-4-hydrogen",
   1532: "gemini-4-neon",
   1533: "gemini-4-neon",
+  1535: "gemini-4-neon",
   1537: "gemini-pro-orchestrator-neon",
+  1556: "gemini-4-helium",
+  1557: "gemini-4-helium",
+  1558: "gemini-4-helium",
   1667: "gemini-pro-orchestrator",
   1669: "gemini-4-hydrogen-orchestrator",
   1681: "gemini-pro-orchestrator-argon",
 };
 
-// Effort and routing variants share the base model's price. `-h` is
-// Gemini-only: LiteLLM prices other `-h` ids (e.g. glm-4.7-h) separately.
+// Effort and routing variants share the base model's price. Single-letter `-b/-h/-s`
+// suffixes are Gemini-only: LiteLLM prices other `-h` ids (e.g. glm-4.7-h) separately.
 export const antigravityRateModel = (model: string) => {
   const base =
-    model.startsWith("gemini-") && /-[bh]$/.test(model)
+    model.startsWith("gemini-") && /-[bhs]$/.test(model)
       ? model.slice(0, -2)
       : model.replace(
           /-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r)$/,

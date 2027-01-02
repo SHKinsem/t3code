@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import { COORDINATOR_SESSION_PROMPT } from "@t3tools/provider-core/server/coordinatorReadOnly";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { QuotaPaceMode } from "@t3tools/contracts/quotaPacing";
 import * as Schema from "effect/Schema";
 
 export const CoordinatorPromptState = Schema.Struct({
@@ -16,6 +17,12 @@ export const CoordinatorPromptState = Schema.Struct({
     }),
   ),
 });
+
+export const QuotaPacingPromptState = Schema.Struct({
+  mode: QuotaPaceMode,
+  signature: Schema.String,
+});
+export type QuotaPacingPromptState = typeof QuotaPacingPromptState.Type;
 
 function digest(text: string) {
   return NodeCrypto.createHash("sha256").update(text).digest("base64url").slice(0, 16);
@@ -42,9 +49,12 @@ const hostRules = promptRules(
   [COORDINATOR_SESSION_PROMPT, PULL_REQUEST_LINKING_INSTRUCTIONS].join("\n"),
 );
 
-function coordinatorStrategyRule(prompt: string) {
+function coordinatorStrategyRule(prompt: string, overridesAutoPace = false) {
+  const heading = overridesAutoPace
+    ? "调度策略（手动覆盖当前自动配速）："
+    : "调度策略（替换上一档）：";
   return (
-    "调度策略（替换上一档）：" +
+    heading +
     prompt.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") +
     "\n仅在现有权限、项目规则、可用模型、预算和并发上限内执行。"
   );
@@ -56,6 +66,7 @@ export function prepareCoordinatorPrompt(input: {
   readonly rebuilt: boolean;
   readonly recentTurnsToKeep: number;
   readonly strategy?: string | undefined;
+  readonly overridesAutoPace?: boolean | undefined;
   readonly classicView?: boolean | undefined;
 }) {
   const { prior, guide, strategy } = input;
@@ -132,8 +143,50 @@ export function prepareCoordinatorPrompt(input: {
         ? ["部分旧规则已移除，请以当前系统指令为准。"]
         : snippets),
       ...(omitted > 0 ? [`其余 ${omitted} 条变更已省略，请以最新系统指令为准。`] : []),
-      ...(includeStrategy ? ["- " + coordinatorStrategyRule(strategy)] : []),
+      ...(includeStrategy
+        ? ["- " + coordinatorStrategyRule(strategy, input.overridesAutoPace === true)]
+        : []),
       "</system_prompt_update>",
     ].join("\n"),
+  };
+}
+
+/**
+ * Prepares the tail `<quota_pacing>` block without mutating static prefixes.
+ * Injects only on turn 1, rollover/compaction rebuild, or discrete tier/mode transition.
+ */
+export function prepareQuotaPacingPrompt(input: {
+  readonly prior: QuotaPacingPromptState | undefined;
+  readonly rebuilt: boolean;
+  readonly mode: QuotaPaceMode;
+  readonly signature: string;
+  readonly block: string;
+  readonly classicView?: boolean | undefined;
+}): {
+  readonly state: QuotaPacingPromptState | undefined;
+  readonly text: string;
+} {
+  if (input.classicView) {
+    return { state: input.rebuilt ? undefined : input.prior, text: "" };
+  }
+  const nextState: QuotaPacingPromptState = {
+    mode: input.mode,
+    signature: input.signature,
+  };
+  if (input.mode === "manual") {
+    return { state: nextState, text: "" };
+  }
+  const trimmedBlock = input.block.trim();
+  if (trimmedBlock.length === 0) {
+    return { state: nextState, text: "" };
+  }
+  const shouldInject =
+    input.prior === undefined ||
+    input.rebuilt ||
+    input.prior.mode !== "auto" ||
+    input.prior.signature !== input.signature;
+  return {
+    state: nextState,
+    text: shouldInject ? trimmedBlock : "",
   };
 }

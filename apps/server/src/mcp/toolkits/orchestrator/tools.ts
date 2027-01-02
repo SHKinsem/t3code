@@ -311,7 +311,7 @@ const PeerChannelTool = Tool.make("t3_peer_channel", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Send to a same-project thread within your modes. Peer runs wake you on completion. External actions still need user authorization. For readOnly use parent. Auto starts, steers or queues. Choose model and effort at delegate_task. Omit model and options here to keep the warm prefix cache. Changes apply to a new turn, never steer, and may invalidate the cache. Switch only if context is critical, scope or difficulty changed substantially and a new thread is impractical. At 120k+ tokens finish unchanged or hand off a summary via freshContext: true or delegate_task. Restart interrupts. Finished child starts a new task. Follow next, never poll.",
+    "Send to a same-project thread within your modes. Peer runs wake you on completion. External actions still need user authorization. For readOnly use parent. Auto starts, steers or queues. Choose model and effort at delegate_task. Omit model and options here to keep the warm prefix cache. Changes apply to a new turn, never steer, and may invalidate the cache. Switch only if context is critical, scope or difficulty changed substantially and a new thread is impractical. When contextSignal warns of high context or cold cache, finish unchanged or hand off a summary via freshContext: true or delegate_task. Restart interrupts. Finished child starts a new task. Follow next, never poll.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

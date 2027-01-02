@@ -34,6 +34,7 @@ export const profileCopy = {
   current: msg("Current"),
   default: msg("Default"),
   custom: msg("Custom"),
+  auto: msg("Auto Pace"),
   economy: msg("Economy"),
   balanced: msg("Balanced"),
   turbo: msg("Turbo"),
@@ -206,7 +207,7 @@ export function profilePickerItems(list: ReturnType<typeof coordinatorProfileLis
 }
 
 export function mobileProfileHint(list: ReturnType<typeof coordinatorProfileList> | null, m: M) {
-  if (!list || list.current.id === "balanced") return null;
+  if (!list || list.current.id === "auto") return null;
   const icon =
     list.current.builtin === "economy"
       ? "leaf"
