@@ -15,6 +15,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useDeadlinePassed } from "../../lib/clock";
 import { openStorePage, storePlatform, storeUpdateAtom } from "../app-store/storeUpdate";
+import { openMobileWhatsNewHistory } from "../whatsNew/WhatsNewHost";
 import {
   type AppUpdateCheckState,
   isAppUpdateCheckAvailable,
@@ -134,6 +135,7 @@ function AppSettingsSection() {
 
   return (
     <SettingsSection title={gt({ context: "settings section about this mobile app" })`App`}>
+      <SettingsRow icon="bell.badge" label={gt`What's New`} onPress={openMobileWhatsNewHistory} />
       {storeUpdate === null ? null : (
         <SettingsRow
           icon="arrow.down.circle"

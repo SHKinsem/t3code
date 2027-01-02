@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { sameChangeRequestRoute } from "@t3tools/client-runtime/change-request-routes";
+import type { WhatsNewNitroRoute } from "@t3tools/client-runtime/whats-new";
 import {
   EnvironmentId,
   ProjectId,
@@ -244,6 +245,19 @@ export function openNewChatWithDraft(): void {
 /** Opens Arrange threads in Chats, or in Settings when Chats is in the overflow. */
 export function openThreadArrangement(): void {
   openTabDetail(hasTab("Chats") ? "Chats" : "SettingsTab", "ThreadArrangement");
+}
+
+/** Opens the target Settings page chosen from a What's New highlight. */
+export function openWhatsNewSettingsDestination(destination: WhatsNewNitroRoute): void {
+  if (container === null || !container.isReady()) return;
+  const target =
+    "params" in destination
+      ? { name: destination.name, params: destination.params }
+      : { name: destination.name };
+  showDetailInTab("SettingsTab", target, [], (route) => {
+    if (route.name !== target.name) return false;
+    return JSON.stringify(route.params ?? {}) === JSON.stringify(target.params ?? {});
+  });
 }
 
 /** Opens a scheduled task in Settings, with the ScheduledTasks list underneath it. */

@@ -23,6 +23,7 @@ import squircleDotIcon from "./ui/icons/pierre/squircle-dot.svg";
 import { installStoreUpdateChecks } from "./features/appStore/storeUpdate.ts";
 import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectDeviceApprovalCoordinator.tsx";
 import { WelcomeCoordinator } from "./features/connection/WelcomeCoordinator.tsx";
+import { WhatsNewCoordinator } from "./features/whatsNew/WhatsNewCoordinator.tsx";
 import { HomeScreen } from "./features/home/HomeScreen.tsx";
 import { IssuesScreen } from "./features/issues/IssuesScreen.tsx";
 import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKeyboardCommandProvider.tsx";
@@ -221,6 +222,7 @@ export function App() {
         </RootStack.Navigator>
       </NavigationContainer>
       <WelcomeCoordinator />
+      <WhatsNewCoordinator />
       <GlobalVoiceInputControl />
       <HardwareKeyboardCommandProvider />
     </RegistryContext.Provider>

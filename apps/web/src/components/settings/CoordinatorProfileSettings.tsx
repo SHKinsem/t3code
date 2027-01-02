@@ -35,7 +35,10 @@ export function CoordinatorProfileSettings() {
   const environment = environments.length === 1 ? environments[0] : undefined;
   if (!environment?.serverConfig) {
     return (
-      <SettingsSection {...setting("coordinator-profiles")}>
+      <SettingsSection
+        {...setting("coordinator-profiles")}
+        data-whats-new-target="coordinator-profile-selector"
+      >
         <SettingsRow
           title={m(environment ? profileCopy.unavailable : profileCopy.chooseEnvironment)}
         />
@@ -171,6 +174,7 @@ function ProfileLibrary({
   return (
     <SettingsSection
       {...setting("coordinator-profiles")}
+      data-whats-new-target="coordinator-profile-selector"
       description={lock.reason ?? m(profileCopy.description)}
       headerAction={
         <Button

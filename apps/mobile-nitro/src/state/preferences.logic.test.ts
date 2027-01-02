@@ -163,6 +163,7 @@ describe("decodePreferences", () => {
         },
       ],
       dismissedStoreUpdate: "2.7.0",
+      lastSeenModReleaseVersion: "mod-v0.1.28",
       openedWrapped2026: true,
       reviewPrompt: {
         startedAt: 1_750_000_000_000,

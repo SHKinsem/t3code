@@ -118,6 +118,8 @@ describe("mobile preferences state", () => {
       expect(persisted.streamingHapticsEnabled).toBeUndefined();
       yield* Effect.promise(() => savePreferences({ streamingHapticsEnabled: true }));
       expect(persisted.streamingHapticsEnabled).toBe(true);
+      yield* Effect.promise(() => savePreferences({ lastSeenModReleaseVersion: "mod-v0.1.28" }));
+      expect(persisted.lastSeenModReleaseVersion).toBe("mod-v0.1.28");
       yield* Effect.promise(() => savePreferences({ streamingHapticsEnabled: false }));
       expect(persisted.streamingHapticsEnabled).toBe(false);
 

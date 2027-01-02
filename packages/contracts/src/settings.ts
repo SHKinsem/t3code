@@ -725,6 +725,10 @@ export const ClientSettingsSchema = Schema.Struct({
   onboardingCompletedAt: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Highest T3 Code Mod release version whose What's New highlights this client has seen. */
+  lastSeenModReleaseVersion: Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   // Mirrors ServerSettings.githubStarPromptDismissed; synced directly rather than via UnifiedSettings.
   githubStarPromptDismissed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   labsWarningAccepted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),

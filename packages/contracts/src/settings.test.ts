@@ -529,3 +529,15 @@ describe("boringSidebarEnabled client default", () => {
     ).toBe(false);
   });
 });
+
+describe("lastSeenModReleaseVersion client setting", () => {
+  it("defaults to null and round-trips acknowledged release versions", () => {
+    expect(decodeClientSettings({}).lastSeenModReleaseVersion).toBeNull();
+    const decoded = decodeClientSettings({ lastSeenModReleaseVersion: "mod-v0.1.28" });
+    expect(decoded.lastSeenModReleaseVersion).toBe("mod-v0.1.28");
+    expect(decodeClientSettings(encodeClientSettings(decoded)).lastSeenModReleaseVersion).toBe(
+      "mod-v0.1.28",
+    );
+    expect(() => decodeClientSettings({ lastSeenModReleaseVersion: "v".repeat(65) })).toThrow();
+  });
+});

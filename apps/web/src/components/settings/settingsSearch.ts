@@ -1260,6 +1260,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("about check for updates download install upgrade release")],
   },
   {
+    id: "whats-new",
+    title: msg("What's New"),
+    to: "/settings/about",
+    searchTerms: [msg("changelog release notes updates highlights spotlight guide mod")],
+  },
+  {
     id: "update-track",
     title: msg("Update track"),
     to: "/settings/about",
@@ -2097,7 +2103,7 @@ const SETTINGS_SUBSECTIONS = {
   "hidden-settings": { title: hiddenSettingsTitle, rows: ["fold-background-updates"] },
   about: {
     title: msg("App"),
-    rows: ["app-version", "update-track", "cli-command", "mobile-app", "welcome-page"],
+    rows: ["app-version", "whats-new", "update-track", "cli-command", "mobile-app", "welcome-page"],
   },
 } satisfies Record<string, { title: string | Msg; rows: SettingsSearchItemId[] }>;
 

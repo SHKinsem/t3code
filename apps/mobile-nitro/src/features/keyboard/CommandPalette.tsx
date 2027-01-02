@@ -60,6 +60,7 @@ import {
 } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { openNitroWhatsNewHistory } from "../whatsNew/WhatsNewCoordinator.tsx";
 import {
   activeNavigationRouteAtom,
   canToggleActiveInspector,
@@ -545,6 +546,14 @@ function OpenCommandPaletteContent() {
         m(msg("Boring sidebar (group by project)")),
       ],
       run: () => setNitroSyncedBoringSidebarEnabled(!boringSidebarEnabled),
+    });
+
+    actions.push({
+      key: "whatsNew",
+      kind: "action",
+      title: m(msg("What's New")),
+      searchTerms: ["changelog", "release notes", "updates", "highlights", "mod"],
+      run: () => openNitroWhatsNewHistory(),
     });
 
     if (canTriage && triageEnvironmentId !== null) {
