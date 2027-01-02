@@ -9,6 +9,7 @@ import {
   ModelTiersConfig,
   ProjectModelTierOverrides,
 } from "./modelTiers.ts";
+import { DEFAULT_QUOTA_PACE_ACTION_MODE, QuotaPaceActionMode } from "./quotaPacing.ts";
 import { ReadAloudPreference } from "./readAloud.ts";
 import {
   CoordinatorRolloverSettings,
@@ -1543,6 +1544,7 @@ const PeerRounds = Schema.Struct({ warn: peerRoundCount, limit: peerRoundCount }
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
+  "defaultCoordinatorModelSelection",
   "defaultDelegateModelSelection",
   "defaultDelegateEnvironment",
   "peerRounds",
@@ -1573,6 +1575,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "coordinatorRollover",
   "coordinatorProfileId",
+  "quotaPacingActionMode",
   "mcpServers",
   "disabledSkills",
 ] as const;
@@ -1597,6 +1600,7 @@ export type ProjectCoordinatorBinding = typeof ProjectCoordinatorBinding.Type;
 export const ProjectSettingsOverrides = Schema.Struct({
   worktreeCleanup: Schema.optionalKey(WorktreeCleanup),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  defaultCoordinatorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultDelegateModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultDelegateEnvironment: Schema.optionalKey(Schema.NullOr(DefaultDelegateEnvironment)),
   peerRounds: Schema.optionalKey(PeerRounds),
@@ -1627,6 +1631,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   coordinatorRollover: Schema.optionalKey(CoordinatorRolloverSettings),
   coordinatorProfileId: ForwardCompatibleOptional(Schema.String),
+  quotaPacingActionMode: ForwardCompatibleOptional(QuotaPaceActionMode),
   activeCoordinator: ForwardCompatibleOptional(ProjectCoordinatorBinding),
   modelTierOverrides: ForwardCompatibleOptional(ProjectModelTierOverrides),
   providerInstances: Schema.optionalKey(
@@ -1661,6 +1666,7 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
   }[ProjectScopedServerSettingKey]
 >([
   "defaultModelSelection",
+  "defaultCoordinatorModelSelection",
   "defaultDelegateModelSelection",
   "defaultDelegateEnvironment",
   "sourceControlWriterModelSelection",
@@ -1880,6 +1886,9 @@ export const ServerSettings = Schema.Struct({
   defaultModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  defaultCoordinatorModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1970,6 +1979,10 @@ export const ServerSettings = Schema.Struct({
   ),
   coordinatorProfileId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_PROFILE_ID)),
+  ),
+  /** Auto Pace dispatch action mode when Auto Pace profile is active (#78/#80). */
+  quotaPacingActionMode: QuotaPaceActionMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_QUOTA_PACE_ACTION_MODE)),
   ),
   /** Global T1-T9 model tier definitions and routing policy (#59). */
   modelTiers: ModelTiersConfig.pipe(
@@ -2743,6 +2756,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  defaultCoordinatorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultDelegateModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
@@ -2793,6 +2807,7 @@ export const ServerSettingsPatch = Schema.Struct({
   coordinatorRollover: Schema.optionalKey(CoordinatorRolloverSettingsPatch),
   coordinatorProfiles: Schema.optionalKey(CoordinatorProfiles),
   coordinatorProfileId: Schema.optionalKey(TrimmedNonEmptyString),
+  quotaPacingActionMode: Schema.optionalKey(QuotaPaceActionMode),
   selectCoordinatorProfile: Schema.optionalKey(SelectCoordinatorProfile),
   modelTiers: Schema.optionalKey(ModelTiersConfig),
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),

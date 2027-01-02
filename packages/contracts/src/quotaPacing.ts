@@ -9,6 +9,10 @@ export type QuotaPaceTier = typeof QuotaPaceTier.Type;
 export const QuotaPaceMode = Schema.Literals(["auto", "manual"]);
 export type QuotaPaceMode = typeof QuotaPaceMode.Type;
 
+export const QuotaPaceActionMode = Schema.Literals(["advisory", "auto_downgrade"]);
+export type QuotaPaceActionMode = typeof QuotaPaceActionMode.Type;
+export const DEFAULT_QUOTA_PACE_ACTION_MODE: QuotaPaceActionMode = "advisory";
+
 export const QuotaPaceWindowKind = Schema.Literals(["session", "weekly", "monthly", "other"]);
 export type QuotaPaceWindowKind = typeof QuotaPaceWindowKind.Type;
 

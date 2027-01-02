@@ -19,25 +19,50 @@ import { isCoordinatorInstance } from "./unstartedThreadModel.ts";
 export const profileCopy = {
   picker: msg("Dispatch profile"),
   back: msg("Back"),
-  title: msg("Dispatch profiles and prompt presets"),
+  title: msg("Dispatch profile"),
   description: msg(
-    "Switch profiles in the Coordinator model menu. The new strategy applies on the next turn. Running tasks continue.",
+    "Choose how the Coordinator paces quota, parallelism, and model choices. Changes apply on the next turn while running tasks continue.",
   ),
   manage: msg("Manage profile prompts…"),
-  add: msg("Add profile"),
+  add: msg("Custom profile"),
   name: msg("Profile name"),
-  prompt: msg("System prompt"),
+  prompt: msg("Dispatch prompt"),
+  editPrompt: msg("Edit prompt"),
+  hidePrompt: msg("Hide editor"),
   reset: msg("Restore default"),
   remove: msg("Delete"),
   cancel: msg("Cancel"),
   save: msg("Save"),
   current: msg("Current"),
-  default: msg("Default"),
+  default: msg("Recommended"),
+  recommended: msg("Recommended"),
   custom: msg("Custom"),
   auto: msg("Auto Pace"),
   economy: msg("Economy"),
   balanced: msg("Balanced"),
   turbo: msg("Turbo"),
+  autoDescription: msg(
+    "Tracks live provider quota windows against an even burn baseline and adapts dispatch intensity automatically.",
+  ),
+  economyDescription: msg(
+    "Conserves quota by favoring lighter models, reusing prior results, and keeping concurrency low.",
+  ),
+  balancedDescription: msg("Matches model strength and parallelism to task difficulty and risk."),
+  turboDescription: msg(
+    "Maximizes speed and depth with stronger models, parallel work, and independent review within scope.",
+  ),
+  paceActionLabel: msg("Auto Pace action"),
+  paceActionDescription: msg(
+    "Controls whether tight or critical quota windows only guide the Coordinator or automatically downgrade exhausted model tiers.",
+  ),
+  paceActionAdvisory: msg("Advisory only"),
+  paceActionAdvisoryDescription: msg(
+    "Injects live quota pacing guidance into the Coordinator prompt without overriding tier exhaustion policies.",
+  ),
+  paceActionAutoDowngrade: msg("Auto downgrade"),
+  paceActionAutoDowngradeDescription: msg(
+    "Allows exhausted or quota-critical model tiers to downgrade automatically instead of pausing to ask.",
+  ),
   failed: msg(
     "Could not save the profile. Check the connection and the latest settings, then try again.",
   ),
@@ -47,7 +72,7 @@ export const profileCopy = {
   invalid: msg("Enter a valid name and a non-empty prompt of up to 8,000 characters."),
   duplicate: msg("A profile with this name already exists."),
   unavailable: msg("Reconnect with permission to edit settings to change profiles."),
-  chooseEnvironment: msg("Select one environment to manage its profiles."),
+  chooseEnvironment: msg("Select one environment to edit profile prompts."),
 };
 
 export const profileLabel = (name: string) => msg`Dispatch profile · ${{ name }}`;

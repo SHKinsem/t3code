@@ -166,7 +166,8 @@ function resolveProjectOverrides(
       (key === "textGenerationModelSelection" ||
         key === "sourceControlWriterModelSelection" ||
         key === "reviewGuideModelSelection" ||
-        key === "defaultModelSelection") &&
+        key === "defaultModelSelection" ||
+        key === "defaultCoordinatorModelSelection") &&
       value !== undefined &&
       value !== null &&
       !(

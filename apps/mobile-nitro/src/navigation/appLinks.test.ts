@@ -76,6 +76,14 @@ describe("parseAppLink", () => {
       kind: "settings",
       screen: { name: "Diagnostics" },
     });
+    expect(parseAppLink("t3nitro://settings/coordinator")).toEqual({
+      kind: "settings",
+      screen: { name: "ServerSettings", page: "coordinator" },
+    });
+    expect(parseAppLink("t3code://settings/coordinator")).toEqual({
+      kind: "settings",
+      screen: { name: "ServerSettings", page: "coordinator" },
+    });
   });
 
   it("parses workflow runs and all thread sub-routes", () => {

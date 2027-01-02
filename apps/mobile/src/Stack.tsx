@@ -143,6 +143,7 @@ import { SettingsFollowUpRouteScreen } from "./features/settings/SettingsFollowU
 import { SettingsLinkEnvironmentRouteScreen } from "./features/settings/SettingsLinkEnvironmentRouteScreen";
 import { SettingsLanguageRouteScreen } from "./features/settings/SettingsLanguageRouteScreen";
 import {
+  SettingsCoordinatorRouteScreen,
   SettingsEnvironmentMaintenanceRouteScreen,
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
@@ -243,6 +244,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsEnvironmentMaintenance: msg("Maintenance"),
   SettingsNotifications: msg("Notifications"),
   SettingsThreads: msg("Threads"),
+  SettingsCoordinator: msg("Coordinator"),
   SettingsAbout: msg("About"),
   SettingsEnvironmentNew: msg("Add Environment"),
   SettingsArchive: msg({ context: "noun, settings page of archived threads" })`Archive`,
@@ -446,6 +448,11 @@ const SETTINGS_SCREENS = {
   SettingsThreads: createNativeStackScreen({
     screen: SettingsThreadsRouteScreen,
     linking: "settings/thread-preferences",
+    options: settingsPage(),
+  }),
+  SettingsCoordinator: createNativeStackScreen({
+    screen: SettingsCoordinatorRouteScreen,
+    linking: "settings/coordinator",
     options: settingsPage(),
   }),
   SettingsAbout: createNativeStackScreen({

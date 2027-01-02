@@ -322,7 +322,12 @@ export type DetailRoutes = AddProjectRoutes & {
   };
 };
 
-export type ServerSettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
+export type ServerSettingsPage =
+  | "threads"
+  | "coordinator"
+  | "source-control"
+  | "worktrees"
+  | "maintenance";
 
 export type WritingInstructions = "sourceControlWritingStyle" | "reviewGuideInstructions";
 

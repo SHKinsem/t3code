@@ -166,3 +166,21 @@ it("navigates from a section label in the compact search overlay and closes on b
   await userEvent.keyboard("{Escape}");
   expect(documentEscapes).toBe(1);
 });
+
+it("lists Coordinator under Agents and navigates directly to /settings/coordinator", async () => {
+  setup();
+  await using screen = await render(
+    <SidebarProvider defaultOpen>
+      <SettingsSidebarNav pathname="/settings/threads" />
+    </SidebarProvider>,
+    { router: "/settings/threads" },
+  );
+
+  const coordinatorButton = page.getByRole("button", { name: "Coordinator" });
+  await expect.element(coordinatorButton).toBeVisible();
+  await userEvent.click(coordinatorButton);
+
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/settings/coordinator"),
+  );
+});

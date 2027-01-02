@@ -447,6 +447,7 @@ describe("resolveCoordinatorProviderCandidate", () => {
     projectId: PROJ,
     preferredInstanceId: "codex",
     settings: {
+      defaultCoordinatorModelSelection: null,
       providerInstances: {
         [instanceId]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
         codex: { driver: ProviderDriverKind.make("codex"), enabled: true },
@@ -483,6 +484,7 @@ describe("resolveCoordinatorProviderCandidate", () => {
       projectId: PROJ,
       preferredInstanceId: null,
       settings: {
+        defaultCoordinatorModelSelection: null,
         providerInstances: {
           [regularAntigravity]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
           [instanceId]: {
@@ -530,6 +532,24 @@ describe("resolveCoordinatorProviderCandidate", () => {
         resolveCoordinatorProviderCandidate({ ...input, ...override }).defaultModelSelection,
       ).toEqual({ instanceId: "codex", model: "base" });
     }
+  });
+
+  it("prefers defaultCoordinatorModelSelection over defaultModelSelection", () => {
+    const codexId = ProviderInstanceId.make("codex");
+    const coordinatorDefault = {
+      instanceId: codexId,
+      model: "project-model",
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    };
+    const result = resolveCoordinatorProviderCandidate({
+      ...input,
+      settings: {
+        ...input.settings,
+        defaultCoordinatorModelSelection: coordinatorDefault,
+      },
+    });
+    expect(result.selectedEntry?.instanceId).toBe(codexId);
+    expect(result.defaultModelSelection).toEqual(coordinatorDefault);
   });
 });
 
@@ -586,6 +606,7 @@ describe("coordinatorHub.logic", () => {
       projectId: PROJ,
       preferredInstanceId: null,
       settings: {
+        defaultCoordinatorModelSelection: null,
         providerInstances: {
           [singleAntigravity]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
         },

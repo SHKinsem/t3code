@@ -84,7 +84,20 @@ export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveC
 
     const projectOverrides =
       input.settings.projectSettingsOverrides[input.projectId]?.modelTierOverrides;
+    const activeProfile = resolveCoordinatorProfile(input.settings, input.projectId);
     const mode = routingModeFromCoordinatorProfile(input.settings, input.projectId);
+    const quotaPacingActionMode =
+      input.settings.projectSettingsOverrides[input.projectId]?.quotaPacingActionMode ??
+      input.settings.quotaPacingActionMode;
+    const autoDowngrade = activeProfile.id === "auto" && quotaPacingActionMode === "auto_downgrade";
+    const effectiveTiers = autoDowngrade
+      ? Object.fromEntries(
+          Object.entries(modelTiers.tiers).map(([tierId, tier]) => [
+            tierId,
+            tier === undefined ? undefined : { ...tier, onExhausted: "downgrade" as const },
+          ]),
+        )
+      : modelTiers.tiers;
 
     const decision = decideModelTierRoute({
       now: input.nowMs,
@@ -95,7 +108,7 @@ export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveC
       ...(input.quotaPaceSnapshots === undefined
         ? {}
         : { quotaPaceSnapshots: input.quotaPaceSnapshots }),
-      tiers: modelTiers.tiers,
+      tiers: effectiveTiers,
       ...(projectOverrides === undefined ? {} : { projectOverrides }),
       mode,
       ...(input.providerInstanceId === undefined

@@ -173,7 +173,7 @@ export function CoordinatorProfileMenu({
           variant="ghost"
           onClick={() =>
             void navigate({
-              to: "/settings/threads",
+              to: "/settings/coordinator",
               search: { machine: picker.environmentId, profileProject: picker.projectId },
               hash: "coordinator-profiles",
               hashScrollIntoView: false,

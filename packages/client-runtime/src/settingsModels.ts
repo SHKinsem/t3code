@@ -17,6 +17,8 @@ import { resolveProviderInstanceDisplayName } from "./state/providerInstanceDisp
 /** The settings that save a model, on the pages where one row edits every selected environment. */
 export type ModelSettingKey =
   | "defaultModelSelection"
+  | "defaultCoordinatorModelSelection"
+  | "defaultDelegateModelSelection"
   | "fallbackModelSelection"
   | "textGenerationModelSelection";
 
@@ -32,6 +34,8 @@ export interface ModelSettingTarget {
 /** How a model setting reads while no model is chosen. */
 export const UNSET_MODEL_LABELS: Readonly<Record<ModelSettingKey, string | Msg>> = {
   defaultModelSelection: msg("Automatic"),
+  defaultCoordinatorModelSelection: msg("Automatic"),
+  defaultDelegateModelSelection: msg("Inherit Coordinator model"),
   fallbackModelSelection: msg({ context: "no fallback model" })`None`,
   textGenerationModelSelection: msg("Automatic"),
 };

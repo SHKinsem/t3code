@@ -1,11 +1,14 @@
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   COORDINATOR_PROFILE_NAME_LIMIT,
   COORDINATOR_PROMPT_LIMIT,
   DEFAULT_COORDINATOR_PROFILE_ID,
+  type CoordinatorBuiltinId,
 } from "@t3tools/contracts/coordinatorProfiles";
-import type { ServerSettings } from "@t3tools/contracts/settings";
-import { useSearch } from "@tanstack/react-router";
+import {
+  DEFAULT_QUOTA_PACE_ACTION_MODE,
+  type QuotaPaceActionMode,
+} from "@t3tools/contracts/quotaPacing";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import {
   confirmProfileDeletion,
   coordinatorProfileList,
@@ -14,120 +17,153 @@ import {
   profileDraft,
   type ProfileDraft,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
-import { useMessages } from "gt-react";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
-import { useState } from "react";
+import { useSearch } from "@tanstack/react-router";
+import { useGT, useMessages, type Msg } from "gt-react";
+import { PlusIcon } from "lucide-react";
+import { Fragment, useState } from "react";
+
 import { ensureLocalApi } from "../../localApi";
+import { cn } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProfileIcon } from "../coordinator/CoordinatorProfilePicker";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
-import { SettingsRow, SettingsSection, useSettingsControlLock } from "./settingsLayout";
+import {
+  SettingResetButton,
+  SettingsRow,
+  SettingsSection,
+  useSettingsControlLock,
+} from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
+import {
+  useScopedSettings,
+  useScopedSettingsMixed,
+  useUpdateScopedSettings,
+} from "./useScopedSettings";
 
-export function CoordinatorProfileSettings() {
-  const m = useMessages();
-  const setting = useSearchableSetting();
-  const { target, environments } = useSettingsScope();
-  const project = useSearch({ strict: false, select: (search) => search.profileProject });
-  const environment = environments.length === 1 ? environments[0] : undefined;
-  if (!environment?.serverConfig) {
-    return (
-      <SettingsSection
-        {...setting("coordinator-profiles")}
-        data-whats-new-target="coordinator-profile-selector"
-      >
-        <SettingsRow
-          title={m(environment ? profileCopy.unavailable : profileCopy.chooseEnvironment)}
-        />
-      </SettingsSection>
-    );
-  }
-  return (
-    <ProfileLibrary
-      key={environment.environmentId}
-      environmentId={environment.environmentId}
-      settings={environment.serverConfig.settings}
-      projectId={target?.projectId ?? project ?? null}
-    />
-  );
+const BUILTIN_DESCRIPTIONS: Readonly<Record<CoordinatorBuiltinId, string | Msg>> = {
+  auto: profileCopy.autoDescription,
+  economy: profileCopy.economyDescription,
+  balanced: profileCopy.balancedDescription,
+  turbo: profileCopy.turboDescription,
+};
+
+export interface CoordinatorProfileListViewProps {
+  readonly list: ReturnType<typeof coordinatorProfileList>;
+  readonly activeProfileId: string | null;
+  readonly mixedActionMode: boolean;
+  readonly actionMode: QuotaPaceActionMode;
+  readonly selectionWritable: boolean;
+  readonly selectionLockReason?: string | null | undefined;
+  readonly canEditPrompts: boolean;
+  readonly serverScoped?: boolean;
+  readonly multiEnvironmentHint?: boolean;
+  readonly draftScopeKey: string | null;
+  readonly onSelectProfile: (profileId: string) => void;
+  readonly onSelectActionMode: (mode: QuotaPaceActionMode) => void;
+  readonly onSaveLibraryPatch: (patch: ServerSettingsPatch) => Promise<boolean>;
+  readonly onConfirmDelete?: (message: string) => Promise<boolean>;
 }
 
-function ProfileLibrary({
-  settings,
-  environmentId,
-  projectId,
-}: {
-  settings: ServerSettings;
-  environmentId: EnvironmentId;
-  projectId: ProjectId | null;
-}) {
+export function CoordinatorProfileListView({
+  list,
+  activeProfileId,
+  mixedActionMode,
+  actionMode,
+  selectionWritable,
+  selectionLockReason,
+  canEditPrompts,
+  serverScoped = true,
+  multiEnvironmentHint = false,
+  draftScopeKey,
+  onSelectProfile,
+  onSelectActionMode,
+  onSaveLibraryPatch,
+  onConfirmDelete,
+}: CoordinatorProfileListViewProps) {
+  const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
-  const lock = useSettingsControlLock({ serverScoped: true, settingKeys: ["coordinatorProfiles"] });
-  const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
-  const [draft, setDraft] = useState<ProfileDraft | null>(null);
+  const [draftState, setDraftState] = useState<{
+    readonly scopeKey: string | null;
+    readonly draft: ProfileDraft | null;
+  }>({ scopeKey: draftScopeKey, draft: null });
   const [failure, setFailure] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const list = coordinatorProfileList(settings, projectId, m);
-  const disabled = !lock.writable || saving;
-  const open = (value: ProfileDraft | null) => {
+  const [savingPrompt, setSavingPrompt] = useState(false);
+
+  const draft = draftState.scopeKey === draftScopeKey ? draftState.draft : null;
+  const setDraft = (next: ProfileDraft | null) => {
     setFailure(false);
-    setDraft(value);
+    setDraftState({ scopeKey: draftScopeKey, draft: next });
   };
-  const save = async (resetOrDelete: boolean) => {
-    if (!draft || disabled) return;
+
+  const resolvedActiveId =
+    activeProfileId !== null && list.profiles.some((profile) => profile.id === activeProfileId)
+      ? activeProfileId
+      : activeProfileId === null
+        ? null
+        : list.current.id;
+  const isAutoSelected = resolvedActiveId === "auto";
+  const promptEditorDisabled = !canEditPrompts || savingPrompt;
+
+  const savePrompt = async (resetOrDelete: boolean) => {
+    if (!draft || promptEditorDisabled) return;
     const edit = editProfile(list, draft, resetOrDelete);
     if (!edit.patch || edit.unchanged) return;
-    if (
-      resetOrDelete &&
-      draft.profile &&
-      !draft.profile.builtin &&
-      !(await ensureLocalApi().dialogs.confirm(m(confirmProfileDeletion(draft.profile.name)), {
-        variant: "destructive",
-      }))
-    )
-      return;
-    setSaving(true);
-    const result = await update({ environmentId, input: { patch: edit.patch } });
-    setSaving(false);
-    if (result._tag === "Success") open(null);
+    if (resetOrDelete && draft.profile && !draft.profile.builtin) {
+      const confirmed = onConfirmDelete
+        ? await onConfirmDelete(m(confirmProfileDeletion(draft.profile.name)))
+        : await ensureLocalApi().dialogs.confirm(m(confirmProfileDeletion(draft.profile.name)), {
+            variant: "destructive",
+          });
+      if (!confirmed) return;
+    }
+    setSavingPrompt(true);
+    const saved = await onSaveLibraryPatch(edit.patch);
+    setSavingPrompt(false);
+    if (saved) setDraft(null);
     else setFailure(true);
   };
+
   const validation = draft?.dirty ? editProfile(list, draft) : null;
-  const editor = draft && (
+
+  const renderEditor = (currentDraft: ProfileDraft) => (
     <form
-      className="space-y-3 py-3"
+      className="space-y-3 border-t border-border/50 px-3 py-3 sm:px-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!draft.dirty) setDraft({ ...draft, dirty: true });
-        void save(false);
+        if (!currentDraft.dirty) setDraft({ ...currentDraft, dirty: true });
+        void savePrompt(false);
       }}
     >
-      {!draft.profile?.builtin ? (
+      {!currentDraft.profile?.builtin ? (
         <label className="block space-y-1 text-xs text-muted-foreground">
           <span>{m(profileCopy.name)}</span>
           <Input
-            autoFocus
-            value={draft.name}
+            size="sm"
+            value={currentDraft.name}
             maxLength={COORDINATOR_PROFILE_NAME_LIMIT}
-            disabled={disabled}
-            onChange={(event) => setDraft({ ...draft, dirty: true, name: event.target.value })}
+            disabled={promptEditorDisabled}
+            onChange={(event) =>
+              setDraft({ ...currentDraft, dirty: true, name: event.target.value })
+            }
           />
         </label>
       ) : null}
       <label className="block space-y-1 text-xs text-muted-foreground">
         <span>{m(profileCopy.prompt)}</span>
         <Textarea
-          autoFocus={!!draft.profile?.builtin}
           rows={4}
-          value={draft.prompt}
+          value={currentDraft.prompt}
           maxLength={COORDINATOR_PROMPT_LIMIT}
-          disabled={disabled}
-          onChange={(event) => setDraft({ ...draft, dirty: true, prompt: event.target.value })}
+          disabled={promptEditorDisabled}
+          onChange={(event) =>
+            setDraft({ ...currentDraft, dirty: true, prompt: event.target.value })
+          }
         />
       </label>
       {validation?.error || failure ? (
@@ -136,20 +172,20 @@ function ProfileLibrary({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {draft.profile ? (
+        {currentDraft.profile ? (
           <div className="me-auto">
             <Button
               type="button"
-              variant={draft.profile.builtin ? "ghost" : "destructive"}
+              variant={currentDraft.profile.builtin ? "ghost" : "destructive"}
               size="sm"
               disabled={
-                disabled ||
-                (draft.profile.builtin !== undefined &&
-                  !list.library.overrides[draft.profile.builtin])
+                promptEditorDisabled ||
+                (currentDraft.profile.builtin !== undefined &&
+                  !list.library.overrides[currentDraft.profile.builtin])
               }
-              onClick={() => void save(true)}
+              onClick={() => void savePrompt(true)}
             >
-              {m(draft.profile.builtin ? profileCopy.reset : profileCopy.remove)}
+              {m(currentDraft.profile.builtin ? profileCopy.reset : profileCopy.remove)}
             </Button>
           </div>
         ) : null}
@@ -157,91 +193,282 @@ function ProfileLibrary({
           type="button"
           variant="ghost"
           size="sm"
-          disabled={saving}
-          onClick={() => open(null)}
+          disabled={savingPrompt}
+          onClick={() => setDraft(null)}
         >
           {m(profileCopy.cancel)}
         </Button>
         <Button
           type="submit"
           size="sm"
-          disabled={disabled || !validation?.patch || validation.unchanged}
+          disabled={promptEditorDisabled || !validation?.patch || validation.unchanged}
         >
           {m(profileCopy.save)}
         </Button>
       </div>
     </form>
   );
+
   return (
     <SettingsSection
       {...setting("coordinator-profiles")}
-      data-whats-new-target="coordinator-profile-selector"
-      description={lock.reason ?? m(profileCopy.description)}
+      title={m(profileCopy.title)}
+      description={selectionLockReason ?? m(profileCopy.description)}
       headerAction={
         <Button
+          type="button"
           size="xs"
           variant="outline"
-          disabled={disabled}
-          onClick={() => open(profileDraft(list.library))}
+          disabled={promptEditorDisabled}
+          onClick={() => setDraft(profileDraft(list.library))}
         >
           <PlusIcon className="size-3" aria-hidden="true" />
           {m(profileCopy.add)}
         </Button>
       }
     >
-      {draft && !draft.profile ? <div className="px-4">{editor}</div> : null}
-      {list.profiles.map((profile) => {
-        const expanded = profile.id === draft?.profile?.id;
-        return (
-          <SettingsRow
-            key={profile.id}
-            className="relative"
-            title={
-              <button
-                type="button"
-                className="flex max-w-full cursor-pointer items-center gap-2 text-start after:absolute after:inset-0 after:rounded-xl hover:text-primary"
-                disabled={saving}
-                aria-expanded={expanded}
-                onClick={() => open(expanded ? null : profileDraft(list.library, profile))}
-              >
-                <ProfileIcon profile={profile} />
-                <span className="truncate" dir="auto">
-                  {profile.name}
-                </span>
-                {profile.id === DEFAULT_COORDINATOR_PROFILE_ID || !profile.builtin ? (
-                  <span className="text-xs font-normal text-muted-foreground">
-                    {m(profile.builtin ? profileCopy.default : profileCopy.custom)}
-                  </span>
-                ) : null}
-              </button>
-            }
-            description={
-              !expanded && (
-                <span dir="auto" className="block truncate">
-                  {profile.prompt}
-                </span>
-              )
-            }
-            control={
-              <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                {list.current.id === profile.id ? (
-                  <>
-                    <CheckIcon className="size-3.5" />
-                    {m(profileCopy.current)}
-                  </>
-                ) : null}
-                {expanded ? (
-                  <ChevronDownIcon className="size-4" />
-                ) : (
-                  <ChevronRightIcon className="size-4" />
+      <div role="radiogroup" aria-label={m(profileCopy.title)}>
+        {list.profiles.map((profile, index) => {
+          const selected = resolvedActiveId === profile.id;
+          const expanded = profile.id === draft?.profile?.id;
+          const description = profile.builtin
+            ? m(BUILTIN_DESCRIPTIONS[profile.builtin])
+            : profile.prompt;
+          return (
+            <Fragment key={profile.id}>
+              <div
+                data-whats-new-target={index === 0 ? "coordinator-profile-selector" : undefined}
+                data-testid={`coordinator-profile-row-${profile.id}`}
+                className={cn(
+                  "flex items-start justify-between gap-3 px-3 py-3 sm:px-4",
+                  index > 0 && "border-t border-border/50",
                 )}
-              </span>
-            }
-          >
-            {expanded ? <div className="relative">{editor}</div> : null}
-          </SettingsRow>
-        );
-      })}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={!selectionWritable}
+                  onClick={() => {
+                    if (selectionWritable && resolvedActiveId !== profile.id) {
+                      onSelectProfile(profile.id);
+                    }
+                  }}
+                  className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border",
+                      selected ? "border-foreground" : "border-muted-foreground/45",
+                    )}
+                  >
+                    {selected ? <span className="size-2 rounded-full bg-foreground" /> : null}
+                  </span>
+                  <span className="min-w-0 flex-1 space-y-1">
+                    <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-foreground">
+                      <ProfileIcon profile={profile} />
+                      <span className="truncate" dir="auto">
+                        {profile.name}
+                      </span>
+                      {profile.id === DEFAULT_COORDINATOR_PROFILE_ID ? (
+                        <span className="text-xs font-normal text-muted-foreground">
+                          ({m(profileCopy.recommended)})
+                        </span>
+                      ) : !profile.builtin ? (
+                        <span className="text-xs font-normal text-muted-foreground">
+                          ({m(profileCopy.custom)})
+                        </span>
+                      ) : null}
+                    </span>
+                    {!expanded ? (
+                      <span
+                        dir="auto"
+                        className="block max-w-2xl truncate text-xs leading-normal text-muted-foreground"
+                      >
+                        {description}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={!canEditPrompts && !expanded}
+                    aria-expanded={expanded}
+                    onClick={() => setDraft(expanded ? null : profileDraft(list.library, profile))}
+                  >
+                    {m(expanded ? profileCopy.hidePrompt : profileCopy.editPrompt)}
+                  </Button>
+                </div>
+              </div>
+
+              {profile.id === "auto" && isAutoSelected ? (
+                <div
+                  className="border-t border-border/50 bg-muted/20"
+                  data-testid="auto-pace-action-row"
+                >
+                  <SettingsRow
+                    {...(serverScoped
+                      ? { serverScoped: true, settingKeys: ["quotaPacingActionMode"] as const }
+                      : {})}
+                    mixed={mixedActionMode}
+                    id="quota-pacing-action"
+                    title={m(profileCopy.paceActionLabel)}
+                    description={m(profileCopy.paceActionDescription)}
+                    resetAction={
+                      actionMode !== DEFAULT_SERVER_SETTINGS.quotaPacingActionMode ? (
+                        <SettingResetButton
+                          ariaLabel={gt`Reset Auto Pace action to default`}
+                          onClick={() => onSelectActionMode(DEFAULT_QUOTA_PACE_ACTION_MODE)}
+                        />
+                      ) : null
+                    }
+                    control={
+                      <Select
+                        value={mixedActionMode ? null : actionMode}
+                        disabled={!selectionWritable}
+                        onValueChange={(value) => {
+                          if (value === "advisory" || value === "auto_downgrade") {
+                            onSelectActionMode(value);
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="w-full sm:w-48"
+                          aria-label={m(profileCopy.paceActionLabel)}
+                        >
+                          <SelectValue>
+                            {mixedActionMode
+                              ? gt({ context: "values differ across targets" })`Mixed`
+                              : actionMode === "auto_downgrade"
+                                ? m(profileCopy.paceActionAutoDowngrade)
+                                : m(profileCopy.paceActionAdvisory)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="end" alignItemWithTrigger={false}>
+                          <SelectItem value="advisory">
+                            <div className="grid gap-0.5">
+                              <span className="font-medium">
+                                {m(profileCopy.paceActionAdvisory)}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {m(profileCopy.paceActionAdvisoryDescription)}
+                              </span>
+                            </div>
+                          </SelectItem>
+                          <SelectItem value="auto_downgrade">
+                            <div className="grid gap-0.5">
+                              <span className="font-medium">
+                                {m(profileCopy.paceActionAutoDowngrade)}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {m(profileCopy.paceActionAutoDowngradeDescription)}
+                              </span>
+                            </div>
+                          </SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    }
+                  />
+                </div>
+              ) : null}
+
+              {expanded && draft ? renderEditor(draft) : null}
+            </Fragment>
+          );
+        })}
+      </div>
+
+      {draft && !draft.profile ? renderEditor(draft) : null}
+
+      {multiEnvironmentHint ? (
+        <p className="border-t border-border/50 px-3 py-2 text-xs text-muted-foreground sm:px-4">
+          {m(profileCopy.chooseEnvironment)}
+        </p>
+      ) : null}
     </SettingsSection>
+  );
+}
+
+export function CoordinatorProfileSettings() {
+  const m = useMessages();
+  const setting = useSearchableSetting();
+  const { scope, target, environments, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateScopedSettings = useUpdateScopedSettings();
+  const routeProject = useSearch({ strict: false, select: (search) => search.profileProject });
+  const mixedProfile = useScopedSettingsMixed(["coordinatorProfileId"]);
+  const mixedActionMode = useScopedSettingsMixed(["quotaPacingActionMode"]);
+
+  const profileSelectionLock = useSettingsControlLock({
+    serverScoped: true,
+    settingKeys: ["coordinatorProfileId"],
+  });
+  const libraryLock = useSettingsControlLock({
+    serverScoped: true,
+    settingKeys: ["coordinatorProfiles"],
+  });
+  const updateEnvironmentSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
+
+  const singleEnvironment =
+    connectedEnvironments.length === 1
+      ? connectedEnvironments[0]
+      : environments.length === 1 && environments[0]?.serverConfig
+        ? environments[0]
+        : undefined;
+  const effectiveProjectId =
+    scope.kind === "project" || scope.kind === "checkout"
+      ? (target?.projectId ?? null)
+      : (routeProject ?? null);
+
+  if (connectedEnvironments.length === 0) {
+    return (
+      <SettingsSection {...setting("coordinator-profiles")} title={m(profileCopy.title)}>
+        <SettingsRow
+          data-whats-new-target="coordinator-profile-selector"
+          title={m(profileCopy.unavailable)}
+        />
+      </SettingsSection>
+    );
+  }
+
+  const list = coordinatorProfileList(
+    singleEnvironment?.serverConfig?.settings ?? settings,
+    effectiveProjectId,
+    m,
+  );
+  const activeProfileId = mixedProfile ? null : settings.coordinatorProfileId;
+  const actionMode: QuotaPaceActionMode =
+    settings.quotaPacingActionMode ?? DEFAULT_QUOTA_PACE_ACTION_MODE;
+
+  return (
+    <CoordinatorProfileListView
+      list={list}
+      activeProfileId={activeProfileId}
+      mixedActionMode={mixedActionMode}
+      actionMode={actionMode}
+      selectionWritable={profileSelectionLock.writable}
+      selectionLockReason={profileSelectionLock.reason}
+      canEditPrompts={singleEnvironment?.serverConfig != null && libraryLock.writable}
+      multiEnvironmentHint={!singleEnvironment && connectedEnvironments.length > 1}
+      draftScopeKey={singleEnvironment?.environmentId ?? null}
+      onSelectProfile={(profileId) => updateScopedSettings({ coordinatorProfileId: profileId })}
+      onSelectActionMode={(mode) => updateScopedSettings({ quotaPacingActionMode: mode })}
+      onSaveLibraryPatch={async (patch) => {
+        if (!singleEnvironment) return false;
+        const result = await updateEnvironmentSettings({
+          environmentId: singleEnvironment.environmentId,
+          input: { patch },
+        });
+        return result._tag === "Success";
+      }}
+    />
   );
 }

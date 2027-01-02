@@ -179,9 +179,9 @@ describe("settingInheritanceLayers agent feedback", () => {
         layer.effective,
       ]),
     ).toEqual([
-      ["project", "Inherit parent model", true],
+      ["project", "Inherit Coordinator model", true],
       ["environment", "gemini-4-neon", false],
-      ["built-in", "Inherit parent model", false],
+      ["built-in", "Inherit Coordinator model", false],
     ]);
     expect(
       settingInheritanceLayers(target, settings, "defaultDelegateEnvironment").map((layer) => [

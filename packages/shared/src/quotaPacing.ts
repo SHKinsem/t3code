@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts/providerUsageLimits";
 import type {
   ProviderQuotaPaceSnapshot,
+  QuotaPaceActionMode,
   QuotaPaceBucketSnapshot,
   QuotaPaceMode,
   QuotaPaceTier,
@@ -765,6 +766,7 @@ function providerPromptLabel(snapshot: ProviderQuotaPaceSnapshot): string {
 export function formatQuotaPacingPromptBlock(
   snapshots: ReadonlyArray<ProviderQuotaPaceSnapshot>,
   mode: QuotaPaceMode = "auto",
+  actionMode: QuotaPaceActionMode = "advisory",
 ): string {
   const measured = snapshots.filter(
     (
@@ -794,7 +796,9 @@ export function formatQuotaPacingPromptBlock(
     return `- ${label}: ${snapshot.tier}（${reason}${subBucketHint}）→ ${guidance}`;
   });
 
-  return [`<quota_pacing mode="${mode}">`, ...lines, "</quota_pacing>"].join("\n");
+  const actionAttr =
+    mode === "auto" && actionMode === "auto_downgrade" ? ' action="auto_downgrade"' : "";
+  return [`<quota_pacing mode="${mode}"${actionAttr}>`, ...lines, "</quota_pacing>"].join("\n");
 }
 
 /**
@@ -805,6 +809,7 @@ export function formatQuotaPacingPromptBlock(
 export function quotaPacingSignature(
   mode: QuotaPaceMode,
   snapshots: ReadonlyArray<ProviderQuotaPaceSnapshot>,
+  actionMode: QuotaPaceActionMode = "advisory",
 ): string {
   const parts = snapshots
     .filter((snapshot) => snapshot.tier !== "unmeasured")
@@ -816,5 +821,6 @@ export function quotaPacingSignature(
         .join(",");
       return `${snapshot.providerInstanceId}:${snapshot.tier}${sub ? `[${sub}]` : ""}`;
     });
-  return `${mode}|${parts.join(";")}`;
+  const actionSuffix = mode === "auto" && actionMode === "auto_downgrade" ? "|auto_downgrade" : "";
+  return `${mode}${actionSuffix}|${parts.join(";")}`;
 }

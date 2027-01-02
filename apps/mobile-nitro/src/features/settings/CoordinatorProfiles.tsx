@@ -3,8 +3,14 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   COORDINATOR_PROFILE_NAME_LIMIT,
   COORDINATOR_PROMPT_LIMIT,
+  DEFAULT_COORDINATOR_PROFILE_ID,
+  type CoordinatorBuiltinId,
 } from "@t3tools/contracts/coordinatorProfiles";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import {
+  DEFAULT_QUOTA_PACE_ACTION_MODE,
+  type QuotaPaceActionMode,
+} from "@t3tools/contracts/quotaPacing";
 import { environmentPresentations } from "../../state/environments.ts";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -13,19 +19,30 @@ import {
   editProfile,
   profileCopy,
   profileDraft,
+  type CoordinatorProfile,
   type ProfileDraft,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { msg, type Msg } from "gt-i18n";
 import { Fragment, useState } from "react";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { Button } from "../../ui/Button.tsx";
+import { Button, RowButton } from "../../ui/Button.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
-import { Note } from "./controls.tsx";
+import { ChoiceMenuRow, Note } from "./controls.tsx";
+
+const BUILTIN_DESCRIPTIONS: Readonly<Record<CoordinatorBuiltinId, string | Msg>> = {
+  auto: profileCopy.autoDescription,
+  economy: profileCopy.economyDescription,
+  balanced: profileCopy.balancedDescription,
+  turbo: profileCopy.turboDescription,
+};
 
 export function useProfileWriteAccess(environmentId: EnvironmentId) {
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
@@ -37,9 +54,23 @@ export function useProfileWriteAccess(environmentId: EnvironmentId) {
 export function CoordinatorProfilesSection({
   environmentId,
   projectId = null,
+  activeProfileId: controlledProfileId,
+  actionMode: controlledActionMode,
+  mixedProfile = false,
+  mixedActionMode = false,
+  selectionDisabled = false,
+  onSelectProfile,
+  onSelectActionMode,
 }: {
-  environmentId: EnvironmentId;
-  projectId?: ProjectId | null;
+  readonly environmentId: EnvironmentId;
+  readonly projectId?: ProjectId | null;
+  readonly activeProfileId?: string | null;
+  readonly actionMode?: QuotaPaceActionMode;
+  readonly mixedProfile?: boolean;
+  readonly mixedActionMode?: boolean;
+  readonly selectionDisabled?: boolean;
+  readonly onSelectProfile?: (profileId: string) => void;
+  readonly onSelectActionMode?: (mode: QuotaPaceActionMode) => void;
 }) {
   const m = useMessages();
   const theme = useTheme();
@@ -49,15 +80,94 @@ export function CoordinatorProfilesSection({
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState(false);
   if (!config) return <Note>{m(profileCopy.unavailable)}</Note>;
+
+  const projectOverrides =
+    projectId !== null ? config.settings.projectSettingsOverrides[projectId] : undefined;
   const list = coordinatorProfileList(config.settings, projectId, m);
-  const locked = !canWrite || isManagedSettingPath(config.managedPolicy, "coordinatorProfiles");
-  const disabled = saving || locked;
+  const promptLocked =
+    !canWrite || isManagedSettingPath(config.managedPolicy, "coordinatorProfiles");
+  const selectLocked =
+    selectionDisabled ||
+    !canWrite ||
+    isManagedSettingPath(config.managedPolicy, "coordinatorProfileId");
+  const actionModeLocked =
+    selectionDisabled ||
+    !canWrite ||
+    isManagedSettingPath(config.managedPolicy, "quotaPacingActionMode");
+  const promptDisabled = saving || promptLocked;
+
+  const activeProfileId = mixedProfile
+    ? null
+    : (controlledProfileId ??
+      projectOverrides?.coordinatorProfileId ??
+      config.settings.coordinatorProfileId);
+  const resolvedActiveId =
+    activeProfileId !== null && list.profiles.some((profile) => profile.id === activeProfileId)
+      ? activeProfileId
+      : activeProfileId === null
+        ? null
+        : list.current.id;
+  const isAutoSelected = resolvedActiveId === "auto";
+  const actionMode: QuotaPaceActionMode =
+    controlledActionMode ??
+    projectOverrides?.quotaPacingActionMode ??
+    config.settings.quotaPacingActionMode ??
+    DEFAULT_QUOTA_PACE_ACTION_MODE;
+
+  const writeScopedPatch = async (patch: {
+    readonly coordinatorProfileId?: string;
+    readonly quotaPacingActionMode?: QuotaPaceActionMode;
+  }) => {
+    setSaving(true);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      {
+        environmentId,
+        input: {
+          patch:
+            projectId !== null
+              ? {
+                  projectSettingsOverrides: {
+                    [projectId]: {
+                      ...config.settings.projectSettingsOverrides[projectId],
+                      ...patch,
+                    },
+                  },
+                }
+              : patch,
+        },
+      },
+      { reportFailure: false },
+    );
+    setSaving(false);
+    if (result._tag !== "Success") setFailure(true);
+  };
+
+  const selectProfile = (profile: CoordinatorProfile) => {
+    if (selectLocked || saving || resolvedActiveId === profile.id) return;
+    if (onSelectProfile) {
+      onSelectProfile(profile.id);
+      return;
+    }
+    void writeScopedPatch({ coordinatorProfileId: profile.id });
+  };
+
+  const selectActionMode = (mode: QuotaPaceActionMode) => {
+    if (actionModeLocked || saving || (!mixedActionMode && actionMode === mode)) return;
+    if (onSelectActionMode) {
+      onSelectActionMode(mode);
+      return;
+    }
+    void writeScopedPatch({ quotaPacingActionMode: mode });
+  };
+
   const open = (value: ProfileDraft | null) => {
     setFailure(false);
     setDraft(value);
   };
   const save = async (remove: boolean) => {
-    if (!draft || disabled) return;
+    if (!draft || promptDisabled) return;
     const edit = editProfile(list, draft, remove);
     if (!edit.patch || edit.unchanged) return;
     if (
@@ -87,7 +197,7 @@ export function CoordinatorProfilesSection({
   const editor = draft && (
     <View
       key={draft.profile?.id ?? "new"}
-      layout={{ gap: 10, paddingLeft: 16, paddingRight: 16, paddingBottom: 14 }}
+      layout={{ gap: 10, paddingLeft: 16, paddingRight: 16, paddingTop: 10, paddingBottom: 14 }}
     >
       {(["name", "prompt"] as const).map((field) => {
         if (field === "name" && draft.profile?.builtin) return null;
@@ -106,7 +216,7 @@ export function CoordinatorProfilesSection({
                 multiline={multiline}
                 placeholder={m(profileCopy[field])}
                 onBeforeTextChange={(event) =>
-                  disabled ||
+                  promptDisabled ||
                   event.proposedText.length >
                     (multiline ? COORDINATOR_PROMPT_LIMIT : COORDINATOR_PROFILE_NAME_LIMIT)
                     ? event.text
@@ -128,7 +238,7 @@ export function CoordinatorProfilesSection({
           tone={draft.profile.builtin ? "secondary" : "danger"}
           label={m(draft.profile.builtin ? profileCopy.reset : profileCopy.remove)}
           disabled={
-            disabled ||
+            promptDisabled ||
             (draft.profile.builtin !== undefined && !list.library.overrides[draft.profile.builtin])
           }
           onPress={() => void save(true)}
@@ -146,40 +256,114 @@ export function CoordinatorProfilesSection({
           compact
           tone="primary"
           label={m(profileCopy.save)}
-          disabled={disabled || !validation?.patch || validation.unchanged}
+          disabled={promptDisabled || !validation?.patch || validation.unchanged}
           onPress={() => void save(false)}
         />
       </View>
     </View>
   );
+
   return (
     <GroupedSection
+      separated
       title={m(profileCopy.title)}
-      footer={m(locked ? profileCopy.unavailable : profileCopy.description)}
+      footer={m(selectLocked && promptLocked ? profileCopy.unavailable : profileCopy.description)}
     >
-      <GroupedRow
-        title={m(profileCopy.add)}
-        icon="plus"
-        disabled={disabled}
-        onPress={() => open(profileDraft(list.library))}
-      />
-      {draft && !draft.profile ? editor : null}
       {list.profiles.map((profile) => {
+        const selected = resolvedActiveId === profile.id;
         const expanded = profile.id === draft?.profile?.id;
+        const description = profile.builtin
+          ? m(BUILTIN_DESCRIPTIONS[profile.builtin])
+          : profile.prompt;
+        const badge =
+          profile.id === DEFAULT_COORDINATOR_PROFILE_ID
+            ? ` (${m(profileCopy.recommended)})`
+            : !profile.builtin
+              ? ` (${m(profileCopy.custom)})`
+              : "";
         return (
           <Fragment key={profile.id}>
-            <GroupedRow
-              title={profile.name}
-              {...(profile.id === list.current.id ? { detail: m(profileCopy.current) } : {})}
-              {...(expanded ? {} : { subtitle: profile.prompt.slice(0, 80) })}
-              chevron
-              disabled={saving}
-              onPress={() => open(expanded ? null : profileDraft(list.library, profile))}
-            />
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 10,
+                paddingLeft: 16,
+                paddingRight: 16,
+                paddingTop: 12,
+                paddingBottom: 12,
+              }}
+            >
+              <Pressable
+                disabled={selectLocked || saving}
+                onPress={() => selectProfile(profile)}
+                layout={{ flex: 1, flexDirection: "row", alignItems: "flex-start", gap: 12 }}
+                style={{ opacity: selectLocked || saving ? 0.5 : 1 }}
+              >
+                <View layout={{ paddingTop: 2 }}>
+                  <Icon
+                    name={selected ? "checkmark.circle.fill" : "circle"}
+                    size={20}
+                    color={selected ? theme.primaryText : theme.iconMuted}
+                  />
+                </View>
+                <View layout={{ flex: 1, gap: 3 }}>
+                  <Text
+                    fontSize={16}
+                    fontWeight="medium"
+                    color={theme.foreground}
+                    numberOfLines={1}
+                  >
+                    {`${profile.name}${badge}`}
+                  </Text>
+                  {!expanded ? (
+                    <Text fontSize={13} color={theme.muted} numberOfLines={2}>
+                      {description}
+                    </Text>
+                  ) : null}
+                </View>
+              </Pressable>
+              <RowButton
+                label={m(profileCopy.editPrompt)}
+                disabled={saving}
+                onPress={() => open(expanded ? null : profileDraft(list.library, profile))}
+              />
+            </View>
             {expanded ? editor : null}
           </Fragment>
         );
       })}
+
+      <GroupedRow
+        title={m(profileCopy.add)}
+        icon="plus"
+        disabled={promptDisabled}
+        onPress={() => open(profileDraft(list.library))}
+      />
+      {draft && !draft.profile ? editor : null}
+
+      {isAutoSelected ? (
+        <ChoiceMenuRow
+          icon="slider.horizontal.3"
+          label={m(profileCopy.paceActionLabel)}
+          selected={mixedActionMode ? null : actionMode}
+          unselected={m(msg({ context: "values differ across targets" })`Mixed`)}
+          disabled={actionModeLocked || saving}
+          options={[
+            {
+              id: "advisory" as const,
+              title: profileCopy.paceActionAdvisory,
+              description: profileCopy.paceActionAdvisoryDescription,
+            },
+            {
+              id: "auto_downgrade" as const,
+              title: profileCopy.paceActionAutoDowngrade,
+              description: profileCopy.paceActionAutoDowngradeDescription,
+            },
+          ]}
+          onSelect={(mode) => selectActionMode(mode)}
+        />
+      ) : null}
     </GroupedSection>
   );
 }

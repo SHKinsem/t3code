@@ -89,15 +89,15 @@ it("dismisses an active spotlight on Escape without leaving a scrim behind", asy
       </div>
       <WhatsNewSpotlightOverlay resolveTimeoutMs={50} />
     </ToastProvider>,
-    { router: "/settings/threads" },
+    { router: "/settings/coordinator" },
   );
 
   startWhatsNewSpotlight({
     anchor: "coordinator-profile-selector",
-    targetPath: "/settings/threads",
+    targetPath: "/settings/coordinator",
     title: "Coordinator dispatch profiles",
     body: "Switch Economy, Balanced, or Turbo here.",
-    fallbackHint: "Opened Threads settings.",
+    fallbackHint: "Opened Coordinator settings.",
   });
 
   await expect.element(page.getByRole("dialog", { name: "Feature highlight guide" })).toBeVisible();
@@ -115,12 +115,12 @@ it("gracefully degrades to a non-blocking toast when the target anchor is missin
       <div className="p-12">Settings page without anchor</div>
       <WhatsNewSpotlightOverlay resolveTimeoutMs={30} />
     </ToastProvider>,
-    { router: "/settings/threads" },
+    { router: "/settings/coordinator" },
   );
 
   startWhatsNewSpotlight({
     anchor: "unrendered-hidden-anchor",
-    targetPath: "/settings/threads",
+    targetPath: "/settings/coordinator",
     title: "Advanced rules",
     body: "Hidden inside collapsed section.",
     fallbackHint: "Anchor unavailable in this view; expand Advanced rules.",
@@ -162,15 +162,15 @@ it("dismisses an active spotlight when clicking an outer frosted scrim block", a
       </div>
       <WhatsNewSpotlightOverlay resolveTimeoutMs={50} />
     </ToastProvider>,
-    { router: "/settings/threads" },
+    { router: "/settings/coordinator" },
   );
 
   startWhatsNewSpotlight({
     anchor: "coordinator-rollover",
-    targetPath: "/settings/threads",
+    targetPath: "/settings/coordinator",
     title: "Coordinator rolling sessions",
     body: "Tune cold-cache rollover thresholds.",
-    fallbackHint: "Opened Threads settings.",
+    fallbackHint: "Opened Coordinator settings.",
   });
 
   await expect.element(page.getByRole("dialog", { name: "Feature highlight guide" })).toBeVisible();
@@ -219,15 +219,15 @@ it("rebinds the spotlight when the attached target is replaced by a new node and
       <ReplacingTargetFixture />
       <WhatsNewSpotlightOverlay resolveTimeoutMs={50} />
     </ToastProvider>,
-    { router: "/settings/threads" },
+    { router: "/settings/coordinator" },
   );
 
   startWhatsNewSpotlight({
     anchor: "coordinator-profile-selector",
-    targetPath: "/settings/threads",
+    targetPath: "/settings/coordinator",
     title: "Coordinator dispatch profiles",
     body: "Switch Economy, Balanced, or Turbo here.",
-    fallbackHint: "Opened Threads settings.",
+    fallbackHint: "Opened Coordinator settings.",
   });
 
   await expect.element(page.getByRole("dialog", { name: "Feature highlight guide" })).toBeVisible();
@@ -278,15 +278,15 @@ it("immediately clears the spotlight overlay when the attached target unmounts",
       <UnmountingTargetFixture />
       <WhatsNewSpotlightOverlay resolveTimeoutMs={50} />
     </ToastProvider>,
-    { router: "/settings/threads" },
+    { router: "/settings/coordinator" },
   );
 
   startWhatsNewSpotlight({
     anchor: "coordinator-profile-selector",
-    targetPath: "/settings/threads",
+    targetPath: "/settings/coordinator",
     title: "Coordinator dispatch profiles",
     body: "Switch Economy, Balanced, or Turbo here.",
-    fallbackHint: "Opened Threads settings.",
+    fallbackHint: "Opened Coordinator settings.",
   });
 
   await expect.element(page.getByRole("dialog", { name: "Feature highlight guide" })).toBeVisible();
@@ -345,4 +345,49 @@ it("waits out transient zero-sized targets and skips hidden duplicates instead o
 
   await expect.element(page.getByRole("dialog", { name: "Feature highlight guide" })).toBeVisible();
   expect(document.body.textContent).not.toContain("Fallback should not fire early.");
+});
+
+it("navigates Coordinator What's New highlights directly to /settings/coordinator", async () => {
+  setup();
+  await using screen = await render(
+    <ToastProvider>
+      <div className="p-12">
+        <div data-whats-new-target="coordinator-profile-selector" className="h-12 w-72">
+          Auto Pace
+        </div>
+        <div data-whats-new-target="coordinator-rollover" className="mt-4 h-12 w-72">
+          Coordinator rolling sessions
+        </div>
+      </div>
+      <WhatsNewDialog />
+      <WhatsNewSpotlightOverlay resolveTimeoutMs={50} />
+    </ToastProvider>,
+    { router: "/settings/about", locale: "zh" },
+  );
+
+  openWhatsNewHistory("0.1.28");
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+
+  const buttons = page.getByRole("button", { name: "带我去看看" });
+  // Highlight 0 is mod-v0.1.28 (boring-sidebar-grouping), highlight 1 is mod-v0.1.27 (coordinator-rollover),
+  // highlight 2 is mod-v0.1.26 (coordinator-profile-selector).
+  await userEvent.click(buttons.nth(1));
+
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe("/settings/coordinator");
+  });
+  await expect.element(page.getByRole("dialog", { name: "功能引导" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="whats-new-spotlight"]')).toBeNull();
+  });
+
+  openWhatsNewHistory("0.1.28");
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "带我去看看" }).nth(2));
+
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe("/settings/coordinator");
+  });
+  await expect.element(page.getByRole("dialog", { name: "功能引导" })).toBeVisible();
 });

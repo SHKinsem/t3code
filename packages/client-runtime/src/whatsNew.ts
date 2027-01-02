@@ -3,13 +3,24 @@ import { msg, type Msg } from "gt-i18n";
 
 export type WhatsNewCopy = string | Msg;
 
-export type WhatsNewSettingsWebPath = "/settings/general" | "/settings/threads" | "/settings/about";
+export type WhatsNewSettingsWebPath =
+  | "/settings/general"
+  | "/settings/threads"
+  | "/settings/coordinator"
+  | "/settings/about";
 
-export type WhatsNewMobileRoute = "SettingsProjectGrouping" | "SettingsThreads" | "SettingsAbout";
+export type WhatsNewMobileRoute =
+  | "SettingsProjectGrouping"
+  | "SettingsThreads"
+  | "SettingsCoordinator"
+  | "SettingsAbout";
 
 export type WhatsNewNitroRoute =
   | { readonly name: "General" }
-  | { readonly name: "ServerSettings"; readonly params: { readonly page: "threads" } }
+  | {
+      readonly name: "ServerSettings";
+      readonly params: { readonly page: "threads" | "coordinator" };
+    }
   | { readonly name: "About" };
 
 export interface WhatsNewDestination {
@@ -146,9 +157,9 @@ export const MOD_WHATS_NEW_RELEASES: ReadonlyArray<WhatsNewRelease> = [
         action: {
           destination: {
             kind: "settings",
-            webPath: "/settings/threads",
-            mobileRoute: "SettingsThreads",
-            nitroRoute: { name: "ServerSettings", params: { page: "threads" } },
+            webPath: "/settings/coordinator",
+            mobileRoute: "SettingsCoordinator",
+            nitroRoute: { name: "ServerSettings", params: { page: "coordinator" } },
           },
           spotlightAnchor: "coordinator-rollover",
           coachmarkTitle: msg("Coordinator rolling sessions"),
@@ -156,7 +167,7 @@ export const MOD_WHATS_NEW_RELEASES: ReadonlyArray<WhatsNewRelease> = [
             "Tune cold-cache thresholds, context limits, and provider cache TTLs without losing UI history or running workers.",
           ),
           fallbackHint: msg(
-            "Opened Threads settings. Scroll to “Coordinator rolling sessions” to configure rollover thresholds.",
+            "Opened Coordinator settings. Scroll to “Rollover & context” to configure rollover thresholds.",
           ),
         },
       },
@@ -182,17 +193,17 @@ export const MOD_WHATS_NEW_RELEASES: ReadonlyArray<WhatsNewRelease> = [
         action: {
           destination: {
             kind: "settings",
-            webPath: "/settings/threads",
-            mobileRoute: "SettingsThreads",
-            nitroRoute: { name: "ServerSettings", params: { page: "threads" } },
+            webPath: "/settings/coordinator",
+            mobileRoute: "SettingsCoordinator",
+            nitroRoute: { name: "ServerSettings", params: { page: "coordinator" } },
           },
           spotlightAnchor: "coordinator-profile-selector",
           coachmarkTitle: msg("Coordinator dispatch profiles"),
           coachmarkBody: msg(
-            "Pick Economy, Balanced, or Turbo, edit built-in prompts, or add custom dispatch profiles here.",
+            "Pick Auto Pace, Economy, Balanced, or Turbo, edit built-in prompts inline, or add custom dispatch profiles here.",
           ),
           fallbackHint: msg(
-            "Opened Threads settings. Select an environment to view “Dispatch profiles and prompt presets”.",
+            "Opened Coordinator settings. Scroll to “Dispatch profile” to pick a strategy or edit prompts.",
           ),
         },
       },

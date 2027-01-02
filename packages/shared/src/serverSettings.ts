@@ -320,7 +320,10 @@ function mergeProjectSettingsOverridesPatch(
     if (Object.hasOwn(entry, "activeCoordinator") && entry.activeCoordinator === undefined) {
       delete merged.activeCoordinator;
     }
-    if (Object.hasOwn(entry, "modelTierOverrides") && entry.modelTierOverrides === undefined) {
+    if (
+      Object.hasOwn(entry, "modelTierOverrides") &&
+      (entry.modelTierOverrides === undefined || Object.keys(entry.modelTierOverrides).length === 0)
+    ) {
       delete merged.modelTierOverrides;
     }
     next.set(projectId, merged as ProjectSettingsOverrides);
@@ -881,6 +884,9 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.defaultModelSelection !== undefined
       ? { defaultModelSelection: patch.defaultModelSelection }
+      : {}),
+    ...(patch.defaultCoordinatorModelSelection !== undefined
+      ? { defaultCoordinatorModelSelection: patch.defaultCoordinatorModelSelection }
       : {}),
     ...(patch.fallbackModelSelection !== undefined
       ? { fallbackModelSelection: patch.fallbackModelSelection }
