@@ -24,10 +24,16 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { settingSwitch } from "@t3tools/client-runtime/scoped-switch";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import { AppText as Text } from "../../components/ui/AppText";
+import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ScopedSwitchRow } from "../../components/ui/ScopedSwitchRow";
 import { useEnvironments } from "../../state/environments";
-import { resolveBoringSidebarEnabled } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import {
+  setMobileSidebarSyncAnchor,
+  setMobileSidebarSyncCollapseState,
+  setMobileSyncedBoringSidebarEnabled,
+  useMobileSidebarLayout,
+} from "../../state/sidebar-layout-sync";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
@@ -318,10 +324,29 @@ export function SidebarSettings() {
   const gt = useGT();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const sidebarLayout = useMobileSidebarLayout();
+  const { environments } = useEnvironments();
   const workingShelfEnabled =
     AsyncResult.isSuccess(preferences) && preferences.value.workingShelfEnabled !== false;
-  const boringSidebarEnabled =
-    AsyncResult.isSuccess(preferences) && resolveBoringSidebarEnabled(preferences.value);
+  const boringSidebarEnabled = sidebarLayout.loaded && sidebarLayout.boringSidebarEnabled;
+  const syncCollapseState = sidebarLayout.syncCollapseState;
+  const syncEnvironments = environments.filter(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      environment.serverConfig?.environment.capabilities.sidebarLayoutSync === true,
+  );
+  const preferredAnchorId = sidebarLayout.preferredAnchorEnvironmentId;
+  const pinnedOfflineAnchor =
+    preferredAnchorId !== null &&
+    !syncEnvironments.some((environment) => environment.environmentId === preferredAnchorId)
+      ? {
+          environmentId: preferredAnchorId,
+          label:
+            environments.find((environment) => environment.environmentId === preferredAnchorId)
+              ?.label ?? String(preferredAnchorId),
+        }
+      : null;
+  const showSyncAnchorSection = syncEnvironments.length > 1 || preferredAnchorId !== null;
 
   return (
     <View className="gap-3">
@@ -348,13 +373,66 @@ export function SidebarSettings() {
           label={gt`Boring sidebar (group by project)`}
           value={boringSidebarEnabled}
           onValueChange={(value) => {
-            void savePreferences({ boringSidebarEnabled: value });
+            setMobileSyncedBoringSidebarEnabled(value);
           }}
         />
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
         {gt`Organize threads into project folders, similar to ${{ claudeCode: "Claude Code" }} and ${{ codex: "Codex" }}.`}
       </Text>
+      <SettingsSection>
+        <SettingsSwitchRow
+          icon="arrow.triangle.2.circlepath"
+          label={gt`Sync sidebar collapse state`}
+          value={syncCollapseState}
+          onValueChange={(value) => {
+            setMobileSidebarSyncCollapseState(value);
+          }}
+        />
+      </SettingsSection>
+      <Text className="px-2 text-sm text-foreground-muted">
+        {gt`Keep collapsed project folders and custom sections in sync across devices. Turn off to manage collapse state only on this device.`}
+      </Text>
+      {showSyncAnchorSection ? (
+        <>
+          <SettingsSection title={gt`Sidebar sync environment`}>
+            <SettingsChoiceRow
+              label={gt`Automatic`}
+              description={gt`Pick an available connected environment automatically.`}
+              selected={sidebarLayout.preferredAnchorEnvironmentId === null}
+              onPress={() => {
+                setMobileSidebarSyncAnchor(null);
+              }}
+            />
+            {syncEnvironments.map((environment) => (
+              <SettingsChoiceRow
+                key={environment.environmentId}
+                label={environment.label}
+                selected={preferredAnchorId === environment.environmentId}
+                separated
+                onPress={() => {
+                  setMobileSidebarSyncAnchor(environment.environmentId);
+                }}
+              />
+            ))}
+            {pinnedOfflineAnchor ? (
+              <SettingsChoiceRow
+                key={pinnedOfflineAnchor.environmentId}
+                label={pinnedOfflineAnchor.label}
+                description={gt`Offline`}
+                selected
+                separated
+                onPress={() => {
+                  setMobileSidebarSyncAnchor(pinnedOfflineAnchor.environmentId);
+                }}
+              />
+            ) : null}
+          </SettingsSection>
+          <Text className="px-2 text-sm text-foreground-muted">
+            {gt`Choose which environment stores your synced sidebar layout on this device.`}
+          </Text>
+        </>
+      ) : null}
     </View>
   );
 }

@@ -23,7 +23,7 @@ import {
   sidebarProjectSectionStorageKey,
   updateSidebarProjectSection,
   type SidebarSectionStatusDot,
-} from "./sidebarProjectSections";
+} from "./sidebarProjectSections.ts";
 
 interface TestProject {
   readonly key: string;

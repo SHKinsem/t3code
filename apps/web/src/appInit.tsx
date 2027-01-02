@@ -59,6 +59,7 @@ import {
   startModelPreferencesMigration,
   subscribeClientSettings,
 } from "./hooks/useSettings";
+import { startSidebarLayoutSync } from "./hooks/useSidebarLayoutSync";
 import { syncBrowserChromeTheme } from "./hooks/useTheme";
 import { startThreadVisitedMigration } from "./hooks/useThreadVisitedMigration";
 import { installDesktopPasteAsText } from "./lib/desktopPasteAsText";
@@ -351,6 +352,7 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
+  startSidebarLayoutSync();
   startFollowingWorkspaceDefaults();
   startGitHubStarPromptSync();
   startAgentOpenedPreviews((host) => {

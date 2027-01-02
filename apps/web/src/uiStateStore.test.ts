@@ -175,6 +175,51 @@ describe("uiStateStore persistence", () => {
     });
   });
 
+  it("removes deleted project and section collapse keys from localStorage while keeping sibling tab keys", async () => {
+    persistState(
+      makeUiState({
+        projectExpandedById: { "github.com/org/alpha": false, "github.com/org/keep": false },
+        sidebarSectionExpandedById: { "sec-1": false, "sec-keep": false },
+      }),
+    );
+    const tab = Object.assign(new EventTarget(), { localStorage: localStorageStub });
+    vi.stubGlobal("window", tab);
+    vi.resetModules();
+    const { useUiStateStore } = await import("./uiStateStore");
+
+    // Simulate mirroring a server update where alpha & sec-1 were expanded remotely (removed from sparse map).
+    useUiStateStore.setState({
+      projectExpandedById: { "github.com/org/keep": false },
+      sidebarSectionExpandedById: { "sec-keep": false },
+    });
+    // Another tab adds an unrelated collapsed project before flush.
+    persistState(
+      makeUiState({
+        projectExpandedById: {
+          "github.com/org/alpha": false,
+          "github.com/org/keep": false,
+          "github.com/org/other-tab": false,
+        },
+        sidebarSectionExpandedById: {
+          "sec-1": false,
+          "sec-keep": false,
+          "sec-other-tab": false,
+        },
+      }),
+    );
+    tab.dispatchEvent(new Event("beforeunload"));
+
+    const persisted = JSON.parse(localStorageStub.getItem(PERSISTED_STATE_KEY)!);
+    expect(persisted.projectExpandedById).toEqual({
+      "github.com/org/keep": false,
+      "github.com/org/other-tab": false,
+    });
+    expect(persisted.sidebarSectionExpandedById).toEqual({
+      "sec-keep": false,
+      "sec-other-tab": false,
+    });
+  });
+
   it("restores each tab's own project filter after a reload", async () => {
     const openTab = () =>
       Object.assign(new EventTarget(), {

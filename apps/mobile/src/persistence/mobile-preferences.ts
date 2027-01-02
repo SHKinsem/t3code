@@ -7,6 +7,7 @@ import { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import {
   type DiffColorScheme,
   type SidebarProjectGroupingMode,
+  type SidebarProjectSortOrder,
   ToolCallVisibility,
 } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
@@ -200,6 +201,11 @@ export interface Preferences {
   readonly rawAudioEnabled?: boolean;
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
+  readonly projectGroupingOverrides?: Readonly<Record<string, SidebarProjectGroupingMode>>;
+  readonly projectSortOrder?: SidebarProjectSortOrder;
+  readonly projectOrder?: readonly string[];
+  readonly sidebarSyncCollapseState?: boolean;
+  readonly sidebarSyncAnchorEnvironmentId?: EnvironmentId | null;
   readonly toolCallVisibility?: ToolCallVisibility;
   /** Unset means off; on, a thread opens at its last user message instead of its end. */
   readonly openThreadsAtLastUserMessage?: boolean;
@@ -228,6 +234,7 @@ export interface Preferences {
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
+  readonly threadListCollapsedSections?: readonly string[];
   /** Thread groups collapsed or expanded away from how their section starts. */
   readonly threadListToggledGroups?: readonly string[];
   readonly threadListFilters?: ThreadListFilters;
@@ -332,6 +339,11 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     rawAudioEnabled?: boolean;
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
+    projectGroupingOverrides?: Readonly<Record<string, SidebarProjectGroupingMode>>;
+    projectSortOrder?: SidebarProjectSortOrder;
+    projectOrder?: readonly string[];
+    sidebarSyncCollapseState?: boolean;
+    sidebarSyncAnchorEnvironmentId?: EnvironmentId | null;
     toolCallVisibility?: ToolCallVisibility;
     openThreadsAtLastUserMessage?: boolean;
     threadSwipes?: ThreadSwipePreferences;
@@ -350,6 +362,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
+    threadListCollapsedSections?: readonly string[];
     threadListToggledGroups?: readonly string[];
     threadListFilters?: ThreadListFilters;
     threadSearchHistory?: ReadonlyArray<string>;
@@ -593,10 +606,50 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   const uniqueKeys = (keys: readonly unknown[]) => [
     ...new Set(keys.filter((key): key is string => typeof key === "string" && key.length > 0)),
   ];
+  const isGroupingMode = (value: unknown): value is SidebarProjectGroupingMode =>
+    value === "repository" || value === "repository_path" || value === "separate";
+  if (
+    parsed.projectGroupingOverrides &&
+    typeof parsed.projectGroupingOverrides === "object" &&
+    !Array.isArray(parsed.projectGroupingOverrides)
+  ) {
+    preferences.projectGroupingOverrides = Object.fromEntries(
+      Object.entries(parsed.projectGroupingOverrides).filter(
+        (entry): entry is [string, SidebarProjectGroupingMode] =>
+          entry[0].length > 0 && isGroupingMode(entry[1]),
+      ),
+    );
+  }
+  if (
+    parsed.projectSortOrder === "updated_at" ||
+    parsed.projectSortOrder === "created_at" ||
+    parsed.projectSortOrder === "manual"
+  ) {
+    preferences.projectSortOrder = parsed.projectSortOrder;
+  }
+  if (Array.isArray(parsed.projectOrder)) {
+    preferences.projectOrder = uniqueKeys(parsed.projectOrder);
+  }
+  if (typeof parsed.sidebarSyncCollapseState === "boolean") {
+    preferences.sidebarSyncCollapseState = parsed.sidebarSyncCollapseState;
+  }
+  if (parsed.sidebarSyncAnchorEnvironmentId === null) {
+    preferences.sidebarSyncAnchorEnvironmentId = null;
+  } else if (
+    typeof parsed.sidebarSyncAnchorEnvironmentId === "string" &&
+    parsed.sidebarSyncAnchorEnvironmentId.trim().length > 0
+  ) {
+    preferences.sidebarSyncAnchorEnvironmentId = EnvironmentId.make(
+      parsed.sidebarSyncAnchorEnvironmentId.trim(),
+    );
+  }
   if (Array.isArray(parsed.threadListCollapsedProjectFolders)) {
     preferences.threadListCollapsedProjectFolders = uniqueKeys(
       parsed.threadListCollapsedProjectFolders,
     );
+  }
+  if (Array.isArray(parsed.threadListCollapsedSections)) {
+    preferences.threadListCollapsedSections = uniqueKeys(parsed.threadListCollapsedSections);
   }
   if (Array.isArray(parsed.threadListToggledGroups)) {
     preferences.threadListToggledGroups = uniqueKeys(parsed.threadListToggledGroups);

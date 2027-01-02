@@ -160,6 +160,103 @@ export const DEFAULT_SIDEBAR_PROJECT_SECTIONS: SidebarProjectSectionsConfig = {
   sections: [],
   projectSectionByKey: {},
 };
+
+export const SIDEBAR_PROJECT_ORDER_MAX_COUNT = 2000;
+export const SIDEBAR_PROJECT_GROUPING_OVERRIDES_MAX_COUNT = 2000;
+export const SIDEBAR_COLLAPSED_ITEMS_MAX_COUNT = 2000;
+
+export const SidebarLayoutSettings = Schema.Struct({
+  /** Distinguishes uninitialized servers eligible for one-time local migration from explicit empty state. */
+  initialized: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** ISO timestamp of the latest sync write; helps pick a deterministic multi-environment anchor. */
+  updatedAt: Schema.String.check(Schema.isMaxLength(64)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  /** Null inherits each client's default; boolean records an explicit synced choice. */
+  boringSidebarEnabled: Schema.NullOr(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Null inherits the default grouping mode (`repository`). */
+  projectGroupingMode: Schema.NullOr(SidebarProjectGroupingMode).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Repository-key-first per-project grouping overrides. */
+  projectGroupingOverrides: Schema.Record(
+    SidebarProjectSectionProjectKey,
+    SidebarProjectGroupingMode,
+  )
+    .check(
+      Schema.makeFilter(
+        (entries) =>
+          Object.keys(entries).length <= SIDEBAR_PROJECT_GROUPING_OVERRIDES_MAX_COUNT ||
+          `At most ${SIDEBAR_PROJECT_GROUPING_OVERRIDES_MAX_COUNT} project grouping overrides are allowed.`,
+      ),
+    )
+    .pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** Null inherits the default sort order (`updated_at`). */
+  projectSortOrder: Schema.NullOr(SidebarProjectSortOrder).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Ordered project keys (logical repo key preferred, physical key fallback) for manual sort. */
+  projectOrder: Schema.Array(SidebarProjectSectionProjectKey)
+    .check(Schema.isMaxLength(SIDEBAR_PROJECT_ORDER_MAX_COUNT))
+    .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Sparse map of collapsed section IDs (`true` = collapsed; absent = expanded). */
+  collapsedSections: Schema.Record(SidebarProjectSectionId, Schema.Boolean)
+    .check(
+      Schema.makeFilter(
+        (entries) =>
+          Object.keys(entries).length <= SIDEBAR_COLLAPSED_ITEMS_MAX_COUNT ||
+          `At most ${SIDEBAR_COLLAPSED_ITEMS_MAX_COUNT} collapsed section entries are allowed.`,
+      ),
+    )
+    .pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** Sparse map of collapsed project keys (`true` = collapsed; absent = expanded). */
+  collapsedProjects: Schema.Record(SidebarProjectSectionProjectKey, Schema.Boolean)
+    .check(
+      Schema.makeFilter(
+        (entries) =>
+          Object.keys(entries).length <= SIDEBAR_COLLAPSED_ITEMS_MAX_COUNT ||
+          `At most ${SIDEBAR_COLLAPSED_ITEMS_MAX_COUNT} collapsed project entries are allowed.`,
+      ),
+    )
+    .pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+});
+export type SidebarLayoutSettings = typeof SidebarLayoutSettings.Type;
+
+export const DEFAULT_SIDEBAR_LAYOUT_SETTINGS: SidebarLayoutSettings = Schema.decodeSync(
+  SidebarLayoutSettings,
+)({});
+
+export const SidebarLayoutSettingsPatch = Schema.Struct({
+  initialized: Schema.optionalKey(Schema.Boolean),
+  updatedAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  boringSidebarEnabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  projectGroupingMode: Schema.optionalKey(Schema.NullOr(SidebarProjectGroupingMode)),
+  /** Per-key sparse merge: `null` clears that entry; omitted keys stay untouched. */
+  projectGroupingOverrides: Schema.optionalKey(
+    Schema.Record(SidebarProjectSectionProjectKey, Schema.NullOr(SidebarProjectGroupingMode)),
+  ),
+  /** Full replacement of grouping overrides when clearing/resetting the whole map. */
+  replaceProjectGroupingOverrides: Schema.optionalKey(
+    Schema.Record(SidebarProjectSectionProjectKey, SidebarProjectGroupingMode),
+  ),
+  projectSortOrder: Schema.optionalKey(Schema.NullOr(SidebarProjectSortOrder)),
+  projectOrder: Schema.optionalKey(
+    Schema.Array(SidebarProjectSectionProjectKey).check(
+      Schema.isMaxLength(SIDEBAR_PROJECT_ORDER_MAX_COUNT),
+    ),
+  ),
+  /** Per-key sparse merge: `true` marks collapsed, `false` or `null` clears it (expanded). */
+  collapsedSections: Schema.optionalKey(
+    Schema.Record(SidebarProjectSectionId, Schema.NullOr(Schema.Boolean)),
+  ),
+  /** Per-key sparse merge: `true` marks collapsed, `false` or `null` clears it (expanded). */
+  collapsedProjects: Schema.optionalKey(
+    Schema.Record(SidebarProjectSectionProjectKey, Schema.NullOr(Schema.Boolean)),
+  ),
+});
+export type SidebarLayoutSettingsPatch = typeof SidebarLayoutSettingsPatch.Type;
 export const MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS = 1;
 export const MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS = 90;
 export const SidebarAutoSettleAfterDays = Schema.Number.check(
@@ -714,6 +811,12 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   sidebarThreadSortOrder: SidebarThreadSortOrder.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_THREAD_SORT_ORDER)),
+  ),
+  /** Device-local opt-out for syncing sidebar folder/section collapse state across devices. */
+  sidebarSyncCollapseState: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Optional explicit anchor environment for cross-device sidebar sync when multiple environments are connected. */
+  sidebarSyncAnchorEnvironmentId: Schema.NullOr(EnvironmentId).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
@@ -2008,6 +2111,10 @@ export const ServerSettings = Schema.Struct({
   sidebarProjectSections: SidebarProjectSectionsConfig.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_PROJECT_SECTIONS)),
   ),
+  /** Cross-device sidebar grouping, manual order, and sparse collapse preferences. */
+  sidebarLayout: SidebarLayoutSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_LAYOUT_SETTINGS)),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2045,6 +2152,7 @@ const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "observability",
   "sourceControlWritingStyle",
   "coordinatorRollover",
+  "sidebarLayout",
 ]);
 
 const LEGACY_PROJECT_OVERRIDE_KEYS = [
@@ -2781,6 +2889,9 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
   sidebarProjectSections: Schema.optionalKey(SidebarProjectSectionsConfig),
+  sidebarLayout: Schema.optionalKey(SidebarLayoutSettingsPatch),
+  /** Applied under the settings write lock only while `sidebarLayout.initialized` is still false. */
+  migrateSidebarLayout: Schema.optionalKey(SidebarLayoutSettingsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

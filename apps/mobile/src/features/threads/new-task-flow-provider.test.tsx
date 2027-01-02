@@ -70,7 +70,18 @@ vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("../../state/threads", () => ({ olderSettledThreads: {}, threadFamilies: {} }));
 vi.mock("../../state/pull-requests", () => ({ composerPullRequests: {} }));
 vi.mock("../../state/project-grouping", () => ({
-  useMobileProjectGroupingSettings: () => ({ sidebarProjectGroupingMode: "none" }),
+  useMobileProjectGroupingSettings: () => ({
+    sidebarProjectGroupingMode: "none",
+    sidebarProjectGroupingOverrides: {},
+  }),
+}));
+vi.mock("../../state/sidebar-layout-sync", () => ({
+  useMobileSidebarLayout: () => ({
+    projectGroupingMode: "separate",
+    projectGroupingOverrides: {},
+    projectSortOrder: "updated_at",
+    projectOrder: [],
+  }),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.openScratch }));

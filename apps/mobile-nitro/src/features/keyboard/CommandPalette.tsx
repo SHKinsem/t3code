@@ -71,7 +71,10 @@ import {
 import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
-import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
+import {
+  nitroSidebarLayoutAtom,
+  setNitroSyncedBoringSidebarEnabled,
+} from "../../state/sidebarLayoutSync.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
@@ -314,7 +317,10 @@ function OpenCommandPaletteContent() {
   const projects = useAtomValue(environmentProjects.projectsAtom);
   const threads = useAtomValue(paletteThreadShellsAtom);
   const draft = useAtomValue(newChatDraftAtom);
-  const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.boringSidebarEnabled);
+  const boringSidebarEnabled = useAtomValue(
+    nitroSidebarLayoutAtom,
+    (layout) => layout.boringSidebarEnabled,
+  );
 
   const selection = useAtomValue(selectionAtom);
   const inputRef = useRef<TextInputRef | null>(null);
@@ -538,7 +544,7 @@ function OpenCommandPaletteContent() {
         "project folders",
         m(msg("Boring sidebar (group by project)")),
       ],
-      run: () => void savePreferences({ boringSidebarEnabled: !boringSidebarEnabled }),
+      run: () => setNitroSyncedBoringSidebarEnabled(!boringSidebarEnabled),
     });
 
     if (canTriage && triageEnvironmentId !== null) {
@@ -979,19 +985,23 @@ const NO_THREAD_SHELL = Atom.make(null);
 // Home's project order, from the rows Home lists. Shells change on every agent tick but the order
 // rarely does; the equality check keeps the open palette from rebuilding its items on each tick.
 export const projectOrderFamily = Atom.family((m: MessageResolver) =>
-  Atom.make((get) =>
-    homeProjectGroupOrder(
+  Atom.make((get) => {
+    const sidebarLayout = get(nitroSidebarLayoutAtom);
+    return homeProjectGroupOrder(
       {
         projects: get(environmentProjects.projectsAtom),
         threads: withLaunchingThreads(
           get(steadyNavigationThreadShellsAtom),
           get(launchingChatsAtom),
         ),
-        projectGroupingMode: get(preferencesAtom).projectGroupingMode,
+        projectGroupingMode: sidebarLayout.projectGroupingMode,
+        projectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+        projectSortOrder: sidebarLayout.projectSortOrder,
+        projectOrder: sidebarLayout.projectOrder,
       },
       m,
-    ),
-  ).pipe(Atom.withEquality(sameProjectGroupOrder)),
+    );
+  }).pipe(Atom.withEquality(sameProjectGroupOrder)),
 );
 
 const paletteThreadShellsAtom = quietThreadShellList(

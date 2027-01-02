@@ -251,17 +251,25 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           projects,
           environmentId: options.selectedEnvironmentId,
           projectGroupingMode: options.projectGroupingMode,
+          projectGroupingOverrides: options.projectGroupingOverrides,
         },
         messages,
       ),
-    [projects, options.selectedEnvironmentId, options.projectGroupingMode, messages],
+    [
+      projects,
+      options.selectedEnvironmentId,
+      options.projectGroupingMode,
+      options.projectGroupingOverrides,
+      messages,
+    ],
   );
   const projectFilterOptions = pickableProjectGroups(
     sortHomeProjectScopes({
       scopes: projectScopes,
       threads,
       pendingTasks: [],
-      projectSortOrder: "updated_at",
+      projectSortOrder: options.projectSortOrder,
+      projectOrder: options.projectOrder,
     }),
   ).map((scope) => ({
     key: scope.key,
@@ -327,17 +335,28 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     workingShelfExpanded,
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
+    collapsedProjectsMap,
+    collapsedSectionIds,
+    sectionsConfig,
+    canEditSections,
+    projectSortOrder,
+    projectOrder,
     toggledGroupKeys,
     toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    toggleProjectSection,
+    reorderProjectFolders,
+    saveSectionsConfig,
   } = useThreadListShelfPreferences();
   const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
   const listedThreadGroups = readListedThreadGroups(launchingThreads);
   const {
     projectFolders,
+    orderedScopes: orderedFolderScopes,
+    allStorageKeys: allFolderStorageKeys,
     scopeByKey: folderScopeByKey,
     preferredProjectKey: preferredFolderProjectKey,
     toggleShowAll: toggleProjectFolderShowAll,
@@ -348,6 +367,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     threads: launchingThreads,
     filterScope: selectedProjectScope,
     collapsedKeys: collapsedProjectFolderKeys,
+    collapsedProjectsMap,
+    projectSortOrder,
+    projectOrder,
+    sectionsConfig,
+    collapsedSectionIds,
+    hideEmptySections: searching || selectedProjectScope !== null,
     selectedThreadKey,
   });
   const now = useThreadListNow(threads);
@@ -545,6 +570,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     selectedThreadKeys,
     preferredFolderProjectKey,
     folderScopeByKey,
+    orderedFolderScopes,
+    allFolderStorageKeys,
+    sectionsConfig,
+    canEditSections,
+    projectSortOrder,
     projectByKey,
     projectIconFallbacksByKey,
     projectDisplayNameByKey,
@@ -744,11 +774,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pane="sidebar"
           />
         );
+      case "list-project-section":
       case "list-project-folder":
       case "list-project-folder-more":
         return renderThreadListProjectFolderRow({
           item,
           scopeByKey: folderScopeByKey,
+          orderedScopes: orderedFolderScopes,
+          allStorageKeys: allFolderStorageKeys,
+          sectionsConfig,
+          canEditSections,
+          onSaveSectionsConfig: saveSectionsConfig,
+          manualProjectOrder: projectSortOrder === "manual",
+          onReorderProjectFolders: reorderProjectFolders,
           resolveNewThreadProject: (scope) =>
             resolveNewThreadProject(
               scope,
@@ -756,6 +794,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             ),
           onNewThreadInProject,
           onToggle: toggleProjectFolder,
+          onToggleSection: toggleProjectSection,
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });

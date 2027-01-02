@@ -8,7 +8,7 @@ import type {
 import {
   deriveLogicalProjectKeyFromSettings,
   type ProjectGroupingSettings,
-} from "@t3tools/client-runtime/state/project-grouping";
+} from "./projectGrouping.ts";
 
 /** Maximum number of nesting levels allowed in the section tree (depths 0..15). */
 export const SIDEBAR_PROJECT_SECTION_MAX_DEPTH = 16;
@@ -201,7 +201,7 @@ function normalizeSiblingOrders(
 ): SidebarProjectSection[] {
   const siblings = sections
     .filter((section) => section.parentId === parentId)
-    .toSorted(compareSections);
+    .sort(compareSections);
   const orderById = new Map<string, number>();
   siblings.forEach((section, index) => {
     orderById.set(section.id, index);
@@ -338,14 +338,15 @@ export function moveSidebarProjectSection(
 
   const targetSiblings = config.sections
     .filter((section) => section.parentId === targetParentId && section.id !== sectionId)
-    .toSorted(compareSections);
+    .sort(compareSections);
 
   const clampedIndex =
     targetIndex === undefined
       ? targetSiblings.length
       : Math.max(0, Math.min(targetIndex, targetSiblings.length));
 
-  const reorderedSiblings = targetSiblings.toSpliced(clampedIndex, 0, {
+  const reorderedSiblings = [...targetSiblings];
+  reorderedSiblings.splice(clampedIndex, 0, {
     ...moving,
     parentId: targetParentId,
   });
@@ -387,17 +388,14 @@ export function reorderSidebarProjectSection(
   if (dragged.parentId === target.parentId) {
     const siblings = config.sections
       .filter((section) => section.parentId === target.parentId)
-      .toSorted(compareSections);
+      .sort(compareSections);
     const targetIndex = siblings.findIndex((section) => section.id === targetSectionId);
     if (targetIndex < 0) return config;
     const withoutDragged = siblings.filter((section) => section.id !== draggedSectionId);
     const draggedIndex = siblings.findIndex((section) => section.id === draggedSectionId);
     const insertIndex = draggedIndex < targetIndex ? targetIndex : targetIndex;
-    const reordered = withoutDragged.toSpliced(
-      Math.min(insertIndex, withoutDragged.length),
-      0,
-      dragged,
-    );
+    const reordered = [...withoutDragged];
+    reordered.splice(Math.min(insertIndex, withoutDragged.length), 0, dragged);
     const orderById = new Map(reordered.map((section, index) => [section.id, index] as const));
     return {
       ...config,
@@ -428,7 +426,7 @@ export function deleteSidebarProjectSection(
   const remaining = config.sections.filter((section) => section.id !== sectionId);
   const promotedChildren = remaining
     .filter((section) => section.parentId === sectionId)
-    .toSorted(compareSections)
+    .sort(compareSections)
     .map((section) => ({ ...section, parentId: promotedParentId }));
 
   const promotedChildById = new Map(promotedChildren.map((child) => [child.id, child] as const));
@@ -436,7 +434,7 @@ export function deleteSidebarProjectSection(
   // Place promoted children right where the deleted section stood among its siblings.
   const parentSiblings = config.sections
     .filter((section) => section.parentId === promotedParentId)
-    .toSorted(compareSections);
+    .sort(compareSections);
   const nextParentOrder: SidebarProjectSection[] = [];
   for (const sibling of parentSiblings) {
     if (sibling.id === sectionId) {

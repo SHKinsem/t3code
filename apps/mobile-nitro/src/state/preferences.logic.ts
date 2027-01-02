@@ -18,6 +18,7 @@ import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import {
   DiffColorScheme,
   SidebarProjectGroupingMode,
+  SidebarProjectSortOrder,
   ToolCallVisibility,
 } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -278,6 +279,9 @@ const Preferences = Schema.Struct({
   reviewDefaultSection: ReviewDefaultSection,
   composerEnterBehavior: ComposerEnterBehavior,
   projectGroupingMode: SidebarProjectGroupingMode,
+  projectGroupingOverrides: Schema.Record(Schema.String, SidebarProjectGroupingMode),
+  projectSortOrder: SidebarProjectSortOrder,
+  projectOrder: Schema.Array(Schema.String),
   threadListFilters: ThreadListFilters,
   /** Recent Chats searches, newest first, as apps/mobile saves them. */
   threadSearchHistory: Schema.Array(Schema.String),
@@ -307,6 +311,9 @@ const Preferences = Schema.Struct({
   connectionTracesEnabled: Schema.Boolean,
   threadListWorkingShelfExpanded: Schema.Boolean,
   threadListCollapsedProjectFolders: Schema.Array(Schema.String),
+  threadListCollapsedSections: Schema.Array(Schema.String),
+  sidebarSyncCollapseState: Schema.Boolean,
+  sidebarSyncAnchorEnvironmentId: Schema.NullOr(EnvironmentId),
   /** Thread groups collapsed or expanded away from how their section starts. */
   threadListToggledGroups: Schema.Array(Schema.String),
   threadListSnoozedShelfExpanded: Schema.Boolean,
@@ -363,6 +370,9 @@ export const DEFAULT_PREFERENCES: Preferences = {
   reviewDefaultSection: "branch-range",
   composerEnterBehavior: "send",
   projectGroupingMode: "repository",
+  projectGroupingOverrides: {},
+  projectSortOrder: "updated_at",
+  projectOrder: [],
   threadListFilters: { environmentId: null, projectKey: null },
   threadSearchHistory: [],
   pullRequestListFilters: { environmentId: null, controls: {} },
@@ -387,6 +397,9 @@ export const DEFAULT_PREFERENCES: Preferences = {
   connectionTracesEnabled: true,
   threadListWorkingShelfExpanded: false,
   threadListCollapsedProjectFolders: [],
+  threadListCollapsedSections: [],
+  sidebarSyncCollapseState: true,
+  sidebarSyncAnchorEnvironmentId: null,
   threadListToggledGroups: [],
   threadListSnoozedShelfExpanded: false,
   threadListSettledShelfExpanded: false,
@@ -458,6 +471,20 @@ function decodeThreadRowLayout(value: unknown): Readonly<Record<string, Readonly
       Array.isArray(ids) ? [[line, ids.filter((id): id is string => typeof id === "string")]] : [],
     ),
   );
+}
+
+function decodeProjectGroupingOverrides(
+  value: unknown,
+): Readonly<Record<string, SidebarProjectGroupingMode>> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const isMode = cachedSchemaIs(SidebarProjectGroupingMode);
+  const result: Record<string, SidebarProjectGroupingMode> = {};
+  for (const [key, mode] of Object.entries(value as Record<string, unknown>)) {
+    if (key.length > 0 && isMode(mode)) {
+      result[key] = mode;
+    }
+  }
+  return result;
 }
 
 function decodeUniqueKeys(value: unknown, fallback: ReadonlyArray<string>): ReadonlyArray<string> {
@@ -533,6 +560,13 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.projectGroupingMode,
       DEFAULT_PREFERENCES.projectGroupingMode,
     ),
+    projectGroupingOverrides: decodeProjectGroupingOverrides(record.projectGroupingOverrides),
+    projectSortOrder: fieldOr(
+      SidebarProjectSortOrder,
+      record.projectSortOrder,
+      DEFAULT_PREFERENCES.projectSortOrder,
+    ),
+    projectOrder: decodeUniqueKeys(record.projectOrder, DEFAULT_PREFERENCES.projectOrder),
     threadListFilters: fieldOr(
       ThreadListFilters,
       record.threadListFilters,
@@ -620,6 +654,19 @@ export function decodePreferences(raw: string | undefined): Preferences {
     threadListCollapsedProjectFolders: decodeUniqueKeys(
       record.threadListCollapsedProjectFolders,
       DEFAULT_PREFERENCES.threadListCollapsedProjectFolders,
+    ),
+    threadListCollapsedSections: decodeUniqueKeys(
+      record.threadListCollapsedSections,
+      DEFAULT_PREFERENCES.threadListCollapsedSections,
+    ),
+    sidebarSyncCollapseState: boolOr(
+      record.sidebarSyncCollapseState,
+      DEFAULT_PREFERENCES.sidebarSyncCollapseState,
+    ),
+    sidebarSyncAnchorEnvironmentId: nullableFieldOr(
+      EnvironmentId,
+      record.sidebarSyncAnchorEnvironmentId,
+      DEFAULT_PREFERENCES.sidebarSyncAnchorEnvironmentId,
     ),
     threadListToggledGroups: decodeUniqueKeys(
       record.threadListToggledGroups,

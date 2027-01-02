@@ -117,6 +117,7 @@ import { useServerBrowserEnabled, useThreadServerBrowserTabCount } from "../../s
 import { appAtomRegistry } from "../../state/registry.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
+import { nitroSidebarLayoutAtom } from "../../state/sidebarLayoutSync.ts";
 import {
   readEnvironmentScope,
   serverEnvironment,
@@ -554,7 +555,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
   const projectId = shell?.projectId ?? thread?.projection.thread.projectId ?? null;
   const project = useAtomValue(projectAtomOrNone(environmentId, projectId));
-  const projectGroupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
+  const sidebarLayout = useAtomValue(nitroSidebarLayoutAtom);
+  const projectGroupingMode = sidebarLayout.projectGroupingMode;
+  const projectGroupingOverrides = sidebarLayout.projectGroupingOverrides;
   const m = useMessages();
   // A stable selector runs once per change to the project list, not once per render.
   const selectProjectTitle = useCallback(
@@ -564,9 +567,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         : (scratchProjectDefaultLabel(project, m) ??
           resolveProjectDisplayTitle(project, projects, {
             sidebarProjectGroupingMode: projectGroupingMode,
-            sidebarProjectGroupingOverrides: {},
+            sidebarProjectGroupingOverrides: projectGroupingOverrides,
           })),
-    [m, project, projectGroupingMode],
+    [m, project, projectGroupingMode, projectGroupingOverrides],
   );
   // The route's subtitle stands in until the project reaches this client.
   const projectTitle =

@@ -41,9 +41,9 @@ import {
   flattenSidebarSectionTree,
   type FlatSidebarSectionTreeRow,
   type SidebarSectionTreeNode,
-} from "~/sidebarProjectSections";
+} from "@t3tools/client-runtime/state/sidebar-project-sections";
 import { textDirection } from "~/textDirection";
-import { useUiStateStore } from "~/uiStateStore";
+import { setSyncedSectionExpanded, useSidebarLayout } from "~/hooks/useSidebarLayoutSync";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { SidebarEnvironmentFilter } from "./SidebarEnvironmentFilter";
 import { sidebarSectionIndentPx } from "./SidebarProjectSectionHeader";
@@ -195,8 +195,8 @@ export function SidebarProjectScopeMenu({
   const baseFilter = ComboboxPrimitive.useFilter();
   const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
   const combobox = useVirtualizedCombobox();
-  const sidebarSectionExpandedById = useUiStateStore((store) => store.sidebarSectionExpandedById);
-  const setSidebarSectionExpanded = useUiStateStore((store) => store.setSidebarSectionExpanded);
+  const { sectionExpandedById: sidebarSectionExpandedById } = useSidebarLayout();
+  const setSidebarSectionExpanded = setSyncedSectionExpanded;
   // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
   const suppressNextScopeChangeRef = useRef(false);
 

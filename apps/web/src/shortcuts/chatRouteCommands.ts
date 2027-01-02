@@ -24,12 +24,12 @@ import {
   resolveDefaultProjectRef,
 } from "../hooks/useHandleNewThread";
 import { createScratchProjectActions } from "../hooks/useScratchProject";
-import { getClientSettings } from "../hooks/useSettings";
+import { readSidebarLayoutState } from "../hooks/useSidebarLayoutSync";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import {
   pickableProjectGroups,
-  selectProjectGroupingSettings,
+  type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -98,33 +98,43 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         ? drafts.getDraftThread(target.threadRef)
         : drafts.getDraftSession(target.draftId)
       : null;
+    const sidebarLayout = readSidebarLayoutState();
+    const groupingSettings: ProjectGroupingSettings = {
+      sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+      sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+    };
     return {
       excludedEnvironmentIds: useUiStateStore.getState().sidebarExcludedEnvironmentIds,
       activeDraftThread,
       activeThread: activeThread ?? undefined,
       defaultProjectRef: resolveDefaultProjectRef(
         readProjects(),
-        useUiStateStore.getState().projectOrder,
+        sidebarLayout.projectOrder,
         lastUsedProjectKey,
         appAtomRegistry.get(defaultProjectFallbackReadyAtom(lastUsedProjectKey)),
-        selectProjectGroupingSettings(getClientSettings()),
+        groupingSettings,
       ),
       handleNewThread: (ref: ScopedProjectRef) => handleNewThread(readNewThreadProjectRef(ref)),
     };
   };
   // Grouped like the sidebar, so the shortcut and the New thread button agree.
-  const readProjectGroups = (excludedEnvironmentIds: ReadonlySet<EnvironmentId>) =>
-    buildSidebarProjectSnapshots(
+  const readProjectGroups = (excludedEnvironmentIds: ReadonlySet<EnvironmentId>) => {
+    const sidebarLayout = readSidebarLayoutState();
+    return buildSidebarProjectSnapshots(
       {
         projects: readProjects(),
         excludedEnvironmentIds,
         groupScratchProjects: true,
-        settings: selectProjectGroupingSettings(getClientSettings()),
+        settings: {
+          sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+          sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+        },
         primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),
         resolveEnvironmentLabel: () => null,
       },
       m,
     );
+  };
   const canOperatePreview = (environmentId: EnvironmentId) =>
     readEnvironmentScope(environmentId, AuthPreviewOperateScope);
 
@@ -175,11 +185,14 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
           useUiStateStore.getState();
         const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
         const groups = readProjectGroups(excludedEnvironmentIds);
-        const settings = getClientSettings();
+        const sidebarLayout = readSidebarLayoutState();
         const scopeKeys = resolveSidebarProjectScopeKeys({
           groups,
           keys: sidebarProjectScopeKeys,
-          settings: selectProjectGroupingSettings(settings),
+          settings: {
+            sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+            sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+          },
         });
         const { activeThread, activeDraftThread } = readThreadContext();
         const visibleGroups = pickableProjectGroups(groups);
@@ -192,7 +205,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
             ? [hub]
             : hasEnvironmentFilter && visibleGroups.length === 1
               ? visibleGroups
-              : settings.boringSidebarEnabled
+              : sidebarLayout.boringSidebarEnabled
                 ? []
                 : visibleGroups.filter((group) => scopeKeys.includes(group.projectKey)),
           viewed: activeThread ?? activeDraftThread,

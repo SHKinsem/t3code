@@ -133,7 +133,8 @@ import {
   restoreWorkspaceFocusFromPalette,
 } from "../lib/workspaceFocus";
 import { composerPromptLink, copyPromptLink } from "./promptLinks/copyPromptLink";
-import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { useClientSettings } from "../hooks/useSettings";
+import { setSyncedBoringSidebarEnabled, useSidebarLayout } from "../hooks/useSidebarLayoutSync";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
@@ -503,7 +504,7 @@ function OpenCommandPaletteDialog(props: {
     if (value === "action:open-thread-pull-requests") preloadThreadPullRequestsPanel();
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
-  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const { boringSidebarEnabled } = useSidebarLayout();
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -1997,7 +1998,7 @@ function OpenCommandPaletteDialog(props: {
       gt`Boring sidebar (group by project)`,
     ],
     icon: <FolderIcon className={ITEM_ICON_CLASS} />,
-    run: () => updateClientSettings({ boringSidebarEnabled: !boringSidebarEnabled }),
+    run: () => setSyncedBoringSidebarEnabled(!boringSidebarEnabled),
   });
 
   if (environments.some((environment) => environment.serverConfig !== null)) {

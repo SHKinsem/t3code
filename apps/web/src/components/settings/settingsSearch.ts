@@ -608,6 +608,20 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("boring sidebar folder rows multiline branch pull request details")],
   },
   {
+    id: "sidebar-sync-collapse-state",
+    title: msg("Sync sidebar collapse state"),
+    to: "/settings/general",
+    searchTerms: [msg("sync collapse expand project folder section across devices sidebar")],
+  },
+  {
+    id: "sidebar-sync-anchor",
+    title: msg("Sidebar sync environment"),
+    to: "/settings/general",
+    // Only shown when multiple sync-capable environments are connected.
+    targetId: "sidebar-sync-collapse-state",
+    searchTerms: [msg("sync anchor environment sidebar sections order preferences host")],
+  },
+  {
     id: "broadcast-mode",
     title: msg("Broadcast mode"),
     to: "/settings/labs",
@@ -1893,6 +1907,8 @@ const SETTINGS_SUBSECTIONS = {
       "working-shelf",
       "boring-sidebar",
       "boring-sidebar-multiline",
+      "sidebar-sync-collapse-state",
+      "sidebar-sync-anchor",
     ],
   },
   confirmations: {

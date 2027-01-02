@@ -45,7 +45,7 @@ function connectedSettingsTargets(environments: readonly EnvironmentPresentation
 
 function settingsProjectGroups(
   projects: Parameters<typeof buildProjectGroups>[0]["projects"],
-  groupingMode: Parameters<typeof buildProjectGroups>[0]["settings"]["sidebarProjectGroupingMode"],
+  groupingSettings: Parameters<typeof buildProjectGroups>[0]["settings"],
   resolve: MessageResolver,
   locale: string,
 ) {
@@ -53,21 +53,19 @@ function settingsProjectGroups(
   if (!byLocale) groupsCache.set(projects, (byLocale = new Map()));
   let byMode = byLocale.get(locale);
   if (!byMode) byLocale.set(locale, (byMode = new Map()));
-  let groups = byMode.get(groupingMode);
+  const cacheKey = `${groupingSettings.sidebarProjectGroupingMode}:${JSON.stringify(groupingSettings.sidebarProjectGroupingOverrides)}`;
+  let groups = byMode.get(cacheKey);
   if (!groups) {
     groups = [
       ...buildProjectGroups(
         {
           projects,
-          settings: {
-            sidebarProjectGroupingMode: groupingMode,
-            sidebarProjectGroupingOverrides: {},
-          },
+          settings: groupingSettings,
         },
         resolve,
       ),
     ].sort((left, right) => left.label.localeCompare(right.label, locale));
-    byMode.set(groupingMode, groups);
+    byMode.set(cacheKey, groups);
   }
   return groups;
 }
@@ -132,10 +130,9 @@ export function useSettingsEnvironmentFilter() {
   const { environments } = useEnvironments();
   const projects = useProjects();
   const groupingSettings = useMobileProjectGroupingSettings();
-  const groupingMode = groupingSettings.sidebarProjectGroupingMode;
   const messages = useMessages();
   const locale = useLocale();
-  const projectGroups = settingsProjectGroups(projects, groupingMode, messages, locale);
+  const projectGroups = settingsProjectGroups(projects, groupingSettings, messages, locale);
   const availableTargets = connectedSettingsTargets(environments);
   const selectedTargets = useMemo(
     () =>

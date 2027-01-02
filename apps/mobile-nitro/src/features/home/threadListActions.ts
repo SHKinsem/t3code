@@ -19,6 +19,7 @@ import { msg, part, plural } from "gt-i18n";
 
 import { m } from "../../i18n/messages.ts";
 import { readPreferences } from "../../state/preferences.ts";
+import { readNitroSidebarLayout } from "../../state/sidebarLayoutSync.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession, readEnvironmentScope } from "../../state/server.ts";
@@ -779,7 +780,8 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
     return settled;
   }
   const prefs = readPreferences();
-  if (section === "active" && (prefs.boringSidebarEnabled || prefs.workingShelfEnabled)) {
+  const boringSidebarEnabled = readNitroSidebarLayout().boringSidebarEnabled;
+  if (section === "active" && (boringSidebarEnabled || prefs.workingShelfEnabled)) {
     if (!configLoaded(thread)) return false;
     const lifecycle = threadDropLifecycle(thread, "active", new Date().toISOString());
     if (!lifecycle.unpin && !lifecycle.unsettle && !lifecycle.unsnooze) return false;
