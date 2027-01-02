@@ -1,6 +1,7 @@
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_COORDINATOR_ROLLOVER_SETTINGS } from "@t3tools/contracts/coordinatorRollover";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { DEFAULT_QUOTA_PACE_ACTION_MODE } from "@t3tools/contracts/quotaPacing";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
@@ -18,6 +19,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, RotateCcwIcon } from "lucide-react";
+import { useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentsWithScope } from "../../state/session";
@@ -25,6 +27,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import { toastManager } from "../ui/toast";
 import { PeerRoundsRow } from "./CoordinatorAdvancedRulesSettings";
 import { CoordinatorDefaultsRows } from "./CoordinatorDefaultsSettings";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -34,6 +37,69 @@ import {
   useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
+
+export function ProjectModelTiersSummaryRow({
+  modelTiersEnabled,
+  overriddenTierCount,
+  canClearTierOverrides,
+  onResetAllTierOverrides,
+  onOpenConfigureTiers,
+}: {
+  readonly modelTiersEnabled: boolean;
+  readonly overriddenTierCount: number;
+  readonly canClearTierOverrides: boolean;
+  readonly onResetAllTierOverrides: () => Promise<boolean>;
+  readonly onOpenConfigureTiers: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const [resettingTiers, setResettingTiers] = useState(false);
+
+  const handleReset = async () => {
+    if (!canClearTierOverrides || resettingTiers) return;
+    setResettingTiers(true);
+    const ok = await onResetAllTierOverrides().catch(() => false);
+    setResettingTiers(false);
+    if (!ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not save project model tier overrides`,
+      });
+    }
+  };
+
+  return (
+    <SettingsRow
+      title={m(coordinatorSettingsCopy.modelTiersOverrideTitle)}
+      description={
+        !modelTiersEnabled
+          ? m(coordinatorSettingsCopy.modelTiersDisabledSummary)
+          : overriddenTierCount > 0
+            ? formatModelTiersOverrideCount(overriddenTierCount, m)
+            : m(coordinatorSettingsCopy.modelTiersInheritedSummary)
+      }
+      control={
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {canClearTierOverrides ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={resettingTiers}
+              onClick={() => void handleReset()}
+            >
+              <RotateCcwIcon className="size-3" aria-hidden="true" />
+              {m(modelTierCopy.restoreInherited)}
+            </Button>
+          ) : null}
+          <Button type="button" size="xs" variant="outline" onClick={onOpenConfigureTiers}>
+            {m(coordinatorSettingsCopy.modelTiersManageAction)}
+          </Button>
+        </div>
+      }
+    />
+  );
+}
 
 export function ProjectCoordinatorOverridesSection({
   projectKey,
@@ -76,8 +142,12 @@ function ProjectCoordinatorOverridesContent({ projectKey }: { readonly projectKe
           ?.serverConfig?.settings.projectSettingsOverrides[target.projectId]?.modelTierOverrides
       : undefined;
   const overriddenTierCount = countProjectModelTierOverrides(projectTierOverrides);
+  const modelTiersManaged = connectedEnvironments.some((env) =>
+    isManagedSettingPath(env.serverConfig?.managedPolicy, "modelTiers"),
+  );
   const canClearTierOverrides =
     overriddenTierCount > 0 &&
+    !modelTiersManaged &&
     targets.length > 0 &&
     targets.every((entry) => entry.projectId !== null && writableIds.has(entry.environmentId));
 
@@ -95,8 +165,7 @@ function ProjectCoordinatorOverridesContent({ projectKey }: { readonly projectKe
     });
   };
 
-  const resetAllTierOverrides = async () => {
-    if (!canClearTierOverrides) return;
+  const resetAllTierOverrides = async (): Promise<boolean> => {
     const byEnv = new Map<
       EnvironmentId,
       Record<ProjectId, ServerSettings["projectSettingsOverrides"][ProjectId]>
@@ -112,7 +181,7 @@ function ProjectCoordinatorOverridesContent({ projectKey }: { readonly projectKe
       existing[candidate.projectId] = { ...currentEntry, modelTierOverrides: {} };
       byEnv.set(candidate.environmentId, existing);
     }
-    await Promise.all(
+    const results = await Promise.all(
       [...byEnv.entries()].map(([environmentId, projectSettingsOverrides]) =>
         updateEnvironmentSettings({
           environmentId,
@@ -120,6 +189,7 @@ function ProjectCoordinatorOverridesContent({ projectKey }: { readonly projectKe
         }),
       ),
     );
+    return !results.some((result) => result._tag === "Failure");
   };
 
   return (
@@ -201,38 +271,12 @@ function ProjectCoordinatorOverridesContent({ projectKey }: { readonly projectKe
         />
       ) : null}
 
-      <SettingsRow
-        title={m(coordinatorSettingsCopy.modelTiersOverrideTitle)}
-        description={
-          !settings.modelTiers.enabled
-            ? m(coordinatorSettingsCopy.modelTiersDisabledSummary)
-            : overriddenTierCount > 0
-              ? formatModelTiersOverrideCount(overriddenTierCount, m)
-              : m(coordinatorSettingsCopy.modelTiersInheritedSummary)
-        }
-        control={
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
-            {canClearTierOverrides ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => void resetAllTierOverrides()}
-              >
-                <RotateCcwIcon className="size-3" aria-hidden="true" />
-                {m(modelTierCopy.restoreInherited)}
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => openCoordinatorSettings("model-tiers")}
-            >
-              {m(coordinatorSettingsCopy.modelTiersManageAction)}
-            </Button>
-          </div>
-        }
+      <ProjectModelTiersSummaryRow
+        modelTiersEnabled={settings.modelTiers.enabled}
+        overriddenTierCount={overriddenTierCount}
+        canClearTierOverrides={canClearTierOverrides}
+        onResetAllTierOverrides={resetAllTierOverrides}
+        onOpenConfigureTiers={() => openCoordinatorSettings("model-tiers")}
       />
 
       <SettingsRow

@@ -5,7 +5,8 @@ import { CoordinatorProfileSettings } from "./CoordinatorProfileSettings";
 import { CoordinatorRolloverSettingsSection } from "./CoordinatorRolloverSettings";
 import { SettingsPageContainer } from "./settingsLayout";
 
-const COORDINATOR_SEARCH_TARGET_FALLBACKS: Readonly<Record<string, string>> = {
+export const COORDINATOR_SEARCH_TARGET_FALLBACKS: Readonly<Record<string, string>> = {
+  "model-tiers": "model-tiers-section",
   "peer-rounds": "coordinator-advanced-rules",
   "coordinator-wake-commands": "coordinator-advanced-rules",
   "coordinator-context-guardrails": "coordinator-advanced-rules",

@@ -30,6 +30,25 @@ export function routingModeFromCoordinatorProfile(
   return "balanced";
 }
 
+export function autoDowngradeOnQuotaPressureFromSettings(
+  settings: Pick<
+    ServerSettings,
+    | "coordinatorProfiles"
+    | "coordinatorProfileId"
+    | "quotaPacingActionMode"
+    | "projectSettingsOverrides"
+  >,
+  projectId: ProjectId | null,
+): boolean {
+  const active = resolveCoordinatorProfile(settings, projectId);
+  const quotaPacingActionMode =
+    (projectId === null
+      ? undefined
+      : settings.projectSettingsOverrides[projectId]?.quotaPacingActionMode) ??
+    settings.quotaPacingActionMode;
+  return active.id === "auto" && quotaPacingActionMode === "auto_downgrade";
+}
+
 export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveCandidate")(
   function* (input: {
     readonly projectId: ProjectId;
@@ -84,20 +103,11 @@ export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveC
 
     const projectOverrides =
       input.settings.projectSettingsOverrides[input.projectId]?.modelTierOverrides;
-    const activeProfile = resolveCoordinatorProfile(input.settings, input.projectId);
     const mode = routingModeFromCoordinatorProfile(input.settings, input.projectId);
-    const quotaPacingActionMode =
-      input.settings.projectSettingsOverrides[input.projectId]?.quotaPacingActionMode ??
-      input.settings.quotaPacingActionMode;
-    const autoDowngrade = activeProfile.id === "auto" && quotaPacingActionMode === "auto_downgrade";
-    const effectiveTiers = autoDowngrade
-      ? Object.fromEntries(
-          Object.entries(modelTiers.tiers).map(([tierId, tier]) => [
-            tierId,
-            tier === undefined ? undefined : { ...tier, onExhausted: "downgrade" as const },
-          ]),
-        )
-      : modelTiers.tiers;
+    const autoDowngradeOnQuotaPressure = autoDowngradeOnQuotaPressureFromSettings(
+      input.settings,
+      input.projectId,
+    );
 
     const decision = decideModelTierRoute({
       now: input.nowMs,
@@ -108,9 +118,10 @@ export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveC
       ...(input.quotaPaceSnapshots === undefined
         ? {}
         : { quotaPaceSnapshots: input.quotaPaceSnapshots }),
-      tiers: effectiveTiers,
+      tiers: modelTiers.tiers,
       ...(projectOverrides === undefined ? {} : { projectOverrides }),
       mode,
+      autoDowngradeOnQuotaPressure,
       ...(input.providerInstanceId === undefined
         ? {}
         : { providerInstanceId: input.providerInstanceId }),

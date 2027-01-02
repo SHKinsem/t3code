@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { textGenerationConfig } from "@t3tools/client-runtime/settings-models";
 import {
   coordinatorProfileList,
   profileCopy,
@@ -15,6 +16,7 @@ import {
   listConfiguredWakeCommands,
   PEER_ROUNDS_OPTIONS,
   QUESTION_TRIAGE_TIMEOUT_SECONDS,
+  selectDelegateEnvironment,
   updatePeerRoundsLimit,
   updatePeerRoundsWarn,
 } from "@t3tools/client-runtime/state/coordinator-settings";
@@ -23,21 +25,24 @@ import {
   addModelTierDefinition,
   addProjectTierCandidate,
   clearProjectTierOverride,
+  commitQueuedGlobalModelTiers,
+  commitQueuedProjectModelTierOverrides,
   formatSelectionOptionsSummary,
   isProjectTierOverrideActive,
   listEditableModelTiers,
-  MODEL_TIER_RESERVE_PERCENT_OPTIONS,
   modelTierCopy,
+  modelTierReservePercentChoices,
   moveModelTierCandidate,
   moveProjectTierCandidate,
   nextAvailableModelTierId,
   removeModelTierCandidate,
   removeModelTierDefinition,
   removeProjectTierAddition,
+  resolveModelTiersLocks,
   resolveProjectTierCandidates,
   setModelTiersEnabled,
+  toggleModelTierCandidateEnabled,
   toggleProjectTierCandidateDisabled,
-  updateModelTierCandidate,
   updateModelTierDefinition,
 } from "@t3tools/client-runtime/state/model-tiers";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
@@ -46,7 +51,6 @@ import {
   DEFAULT_COORDINATOR_ROLLOVER_SETTINGS,
   type CoordinatorRolloverSettings,
 } from "@t3tools/contracts/coordinatorRollover";
-import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   DEFAULT_MODEL_TIERS_CONFIG,
@@ -81,6 +85,7 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { CoordinatorProfilesSection } from "./CoordinatorProfiles";
 import { ModelSettingRow } from "./ModelSetting";
 import type { ScopedMobileSettingsTarget } from "./settings-scoped-server";
+import { queueSettingsSave } from "./useSettingsWriter";
 
 const LOCAL_EXECUTION_ENV_ID = "__local__";
 const AUTO_SUMMARY_MODEL_ID = "__auto__";
@@ -124,6 +129,17 @@ export function CoordinatorSettingsSections(props: {
     reportFailure: true,
   });
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [tiersDraft, setTiersDraft] = useState<{
+    readonly scopeKey: string;
+    readonly value: ModelTiersConfig;
+    readonly pending: number;
+  } | null>(null);
+  const [overridesDraft, setOverridesDraft] = useState<{
+    readonly scopeKey: string;
+    readonly base: ProjectModelTierOverrides;
+    readonly value: ProjectModelTierOverrides;
+    readonly pending: number;
+  } | null>(null);
 
   const reference = props.targets[0] ?? null;
   const uniqueEnvIds = [
@@ -188,49 +204,121 @@ export function CoordinatorSettingsSections(props: {
     })),
   ];
 
-  const tiersConfig: ModelTiersConfig =
+  const serverTiersConfig: ModelTiersConfig =
     singleEnvConfig?.settings.modelTiers ?? DEFAULT_MODEL_TIERS_CONFIG;
-  const tiersLocked =
-    singleEnvId === null ||
-    !canWriteSingleEnv ||
-    props.pending ||
-    isManagedSettingPath(singleEnvConfig?.managedPolicy, "modelTiers");
   const activeProjectId = reference.projectId;
-  const projectTierOverrides: ProjectModelTierOverrides =
+  const tierScopeKey = `${singleEnvId ?? ""}:${activeProjectId ?? ""}`;
+  const tiersConfig: ModelTiersConfig =
+    tiersDraft !== null &&
+    tiersDraft.scopeKey === tierScopeKey &&
+    (tiersDraft.pending > 0 || serverTiersConfig.version < tiersDraft.value.version)
+      ? tiersDraft.value
+      : serverTiersConfig;
+  const { globalTiersLocked: tiersLocked, projectOverridesLocked } = resolveModelTiersLocks({
+    singleEnvironment: singleEnvId !== null,
+    projectId: activeProjectId,
+    canWriteGlobal: canWriteSingleEnv,
+    canWriteProject: props.canWriteSettings,
+    pending: props.pending,
+    managedPolicy: singleEnvConfig?.managedPolicy,
+  });
+  const serverProjectTierOverrides: ProjectModelTierOverrides =
     activeProjectId !== null
       ? (singleEnvConfig?.settings.projectSettingsOverrides[activeProjectId]?.modelTierOverrides ??
         {})
       : {};
-  const projectOverridesLocked =
-    singleEnvId === null ||
-    activeProjectId === null ||
-    !canWriteSingleEnv ||
-    !props.canWriteSettings ||
-    props.pending ||
-    isManagedSettingPath(singleEnvConfig?.managedPolicy, "projectSettingsOverrides");
+  const projectTierOverrides: ProjectModelTierOverrides =
+    overridesDraft !== null &&
+    overridesDraft.scopeKey === tierScopeKey &&
+    (overridesDraft.pending > 0 || overridesDraft.base === serverProjectTierOverrides)
+      ? overridesDraft.value
+      : serverProjectTierOverrides;
 
-  const commitGlobalTiers = (next: ModelTiersConfig) => {
-    if (singleEnvId === null || tiersLocked) return;
-    void updateEnvSettings({
+  const commitGlobalTiers = (transform: (current: ModelTiersConfig) => ModelTiersConfig) => {
+    if (singleEnvId === null || singleEnvConfig === null || tiersLocked) return;
+    setTiersDraft((prev) => {
+      const current =
+        prev !== null &&
+        prev.scopeKey === tierScopeKey &&
+        (prev.pending > 0 || serverTiersConfig.version < prev.value.version)
+          ? prev.value
+          : serverTiersConfig;
+      return {
+        scopeKey: tierScopeKey,
+        value: transform(current),
+        pending: prev?.scopeKey === tierScopeKey ? prev.pending + 1 : 1,
+      };
+    });
+    void commitQueuedGlobalModelTiers({
       environmentId: singleEnvId,
-      input: { patch: { modelTiers: next } },
+      fallbackSettings: singleEnvConfig.settings,
+      queue: queueSettingsSave,
+      transform,
+      persist: (patch) =>
+        updateEnvSettings({
+          environmentId: singleEnvId,
+          input: { patch },
+        }),
+    }).then((result) => {
+      setTiersDraft((prev) => {
+        if (prev === null || prev.scopeKey !== tierScopeKey) return prev;
+        const nextPending = Math.max(0, prev.pending - 1);
+        if (nextPending > 0) return { ...prev, pending: nextPending };
+        return result.ok && result.value !== null
+          ? { scopeKey: tierScopeKey, value: result.value, pending: 0 }
+          : null;
+      });
     });
   };
 
-  const commitProjectOverrides = (next: ProjectModelTierOverrides) => {
-    if (singleEnvId === null || activeProjectId === null || projectOverridesLocked) return;
-    void updateEnvSettings({
+  const commitProjectOverrides = (
+    transform: (
+      tiers: ModelTiersConfig,
+      currentOverrides: ProjectModelTierOverrides,
+    ) => ProjectModelTierOverrides,
+  ) => {
+    if (
+      singleEnvId === null ||
+      singleEnvConfig === null ||
+      activeProjectId === null ||
+      projectOverridesLocked
+    ) {
+      return;
+    }
+    setOverridesDraft((prev) => {
+      const current =
+        prev !== null &&
+        prev.scopeKey === tierScopeKey &&
+        (prev.pending > 0 || prev.base === serverProjectTierOverrides)
+          ? prev.value
+          : serverProjectTierOverrides;
+      return {
+        scopeKey: tierScopeKey,
+        base: prev?.scopeKey === tierScopeKey ? prev.base : serverProjectTierOverrides,
+        value: transform(tiersConfig, current),
+        pending: prev?.scopeKey === tierScopeKey ? prev.pending + 1 : 1,
+      };
+    });
+    void commitQueuedProjectModelTierOverrides({
       environmentId: singleEnvId,
-      input: {
-        patch: {
-          projectSettingsOverrides: {
-            [activeProjectId]: {
-              ...singleEnvConfig?.settings.projectSettingsOverrides[activeProjectId],
-              modelTierOverrides: next,
-            },
-          },
-        },
-      },
+      projectId: activeProjectId,
+      fallbackSettings: singleEnvConfig.settings,
+      queue: queueSettingsSave,
+      transform,
+      persist: (patch) =>
+        updateEnvSettings({
+          environmentId: singleEnvId,
+          input: { patch },
+        }),
+    }).then((result) => {
+      setOverridesDraft((prev) => {
+        if (prev === null || prev.scopeKey !== tierScopeKey) return prev;
+        const nextPending = Math.max(0, prev.pending - 1);
+        if (nextPending > 0) return { ...prev, pending: nextPending };
+        return result.ok && result.value !== null
+          ? { scopeKey: tierScopeKey, base: prev.base, value: result.value, pending: 0 }
+          : null;
+      });
     });
   };
 
@@ -250,7 +338,14 @@ export function CoordinatorSettingsSections(props: {
   const updateRollover = (next: CoordinatorRolloverSettings) => {
     void props.write({ coordinatorRollover: next });
   };
-  const summaryModelOptions = availableModelOptions;
+  const summaryModelOptions = singleEnvConfig
+    ? buildModelOptions(
+        textGenerationConfig(singleEnvConfig),
+        null,
+        undefined,
+        singleEnvTarget?.projectId ?? null,
+      ).filter((option) => !option.isUnavailable && !option.isRetired)
+    : [];
   const currentSummaryValue =
     rollover.summaryModelSelection === null
       ? AUTO_SUMMARY_MODEL_ID
@@ -311,14 +406,12 @@ export function CoordinatorSettingsSections(props: {
           disabled={props.disabledFor("defaultDelegateEnvironment") || singleEnvId === null}
           actions={execEnvActions}
           onSelect={(id) => {
-            if (id === LOCAL_EXECUTION_ENV_ID) {
-              void props.write({ defaultDelegateEnvironment: null });
-              return;
-            }
             void props.write({
-              defaultDelegateEnvironment: {
-                environmentId: id as EnvironmentId,
-              },
+              defaultDelegateEnvironment: selectDelegateEnvironment(
+                currentExecEnv,
+                id === LOCAL_EXECUTION_ENV_ID ? null : (id as EnvironmentId),
+                { mixed: mixedExecEnv },
+              ),
             });
           }}
         />
@@ -372,8 +465,8 @@ export function CoordinatorSettingsSections(props: {
                           label={m(modelTierCopy.restoreInherited)}
                           disabled={projectOverridesLocked}
                           onPress={() =>
-                            commitProjectOverrides(
-                              clearProjectTierOverride(projectTierOverrides, tierId),
+                            commitProjectOverrides((_tiers, current) =>
+                              clearProjectTierOverride(current, tierId),
                             )
                           }
                         />
@@ -410,10 +503,10 @@ export function CoordinatorSettingsSections(props: {
                             disabled={projectOverridesLocked || idx === 0}
                             className="p-1.5 disabled:opacity-35"
                             onPress={() =>
-                              commitProjectOverrides(
+                              commitProjectOverrides((latestTiers, current) =>
                                 moveProjectTierCandidate(
-                                  tier,
-                                  projectTierOverrides,
+                                  latestTiers.tiers[tierId] ?? tier,
+                                  current,
                                   tierId,
                                   entry.candidate.id,
                                   "up",
@@ -433,10 +526,10 @@ export function CoordinatorSettingsSections(props: {
                             disabled={projectOverridesLocked || idx === resolved.length - 1}
                             className="p-1.5 disabled:opacity-35"
                             onPress={() =>
-                              commitProjectOverrides(
+                              commitProjectOverrides((latestTiers, current) =>
                                 moveProjectTierCandidate(
-                                  tier,
-                                  projectTierOverrides,
+                                  latestTiers.tiers[tierId] ?? tier,
+                                  current,
                                   tierId,
                                   entry.candidate.id,
                                   "down",
@@ -461,10 +554,10 @@ export function CoordinatorSettingsSections(props: {
                               disabled={projectOverridesLocked}
                               className="p-1.5 disabled:opacity-35"
                               onPress={() =>
-                                commitProjectOverrides(
+                                commitProjectOverrides((latestTiers, current) =>
                                   toggleProjectTierCandidateDisabled(
-                                    tier,
-                                    projectTierOverrides,
+                                    latestTiers.tiers[tierId] ?? tier,
+                                    current,
                                     tierId,
                                     entry.candidate.id,
                                   ),
@@ -485,10 +578,10 @@ export function CoordinatorSettingsSections(props: {
                               disabled={projectOverridesLocked}
                               className="p-1.5 disabled:opacity-35"
                               onPress={() =>
-                                commitProjectOverrides(
+                                commitProjectOverrides((latestTiers, current) =>
                                   removeProjectTierAddition(
-                                    tier,
-                                    projectTierOverrides,
+                                    latestTiers.tiers[tierId] ?? tier,
+                                    current,
                                     tierId,
                                     entry.candidate.id,
                                   ),
@@ -517,10 +610,10 @@ export function CoordinatorSettingsSections(props: {
                             (option) => encodeSelection(option.selection) === id,
                           );
                           if (picked) {
-                            commitProjectOverrides(
+                            commitProjectOverrides((latestTiers, current) =>
                               addProjectTierCandidate(
-                                tier,
-                                projectTierOverrides,
+                                latestTiers.tiers[tierId] ?? tier,
+                                current,
                                 tierId,
                                 picked.selection,
                                 "medium",
@@ -543,7 +636,7 @@ export function CoordinatorSettingsSections(props: {
               value={tiersConfig.enabled}
               disabled={tiersLocked}
               onValueChange={(enabled) =>
-                commitGlobalTiers(setModelTiersEnabled(tiersConfig, enabled, m))
+                commitGlobalTiers((current) => setModelTiersEnabled(current, enabled, m))
               }
             />
             {tiersConfig.enabled ? (
@@ -575,7 +668,9 @@ export function CoordinatorSettingsSections(props: {
                             disabled={tiersLocked}
                             className="p-1.5 disabled:opacity-35"
                             onPress={() =>
-                              commitGlobalTiers(removeModelTierDefinition(tiersConfig, tierId))
+                              commitGlobalTiers((current) =>
+                                removeModelTierDefinition(current, tierId),
+                              )
                             }
                           >
                             <SymbolView name="trash" size={15} tintColorClassName="accent-icon" />
@@ -612,8 +707,8 @@ export function CoordinatorSettingsSections(props: {
                                 disabled={tiersLocked || idx === 0}
                                 className="p-1.5 disabled:opacity-35"
                                 onPress={() =>
-                                  commitGlobalTiers(
-                                    moveModelTierCandidate(tiersConfig, tierId, candidate.id, "up"),
+                                  commitGlobalTiers((current) =>
+                                    moveModelTierCandidate(current, tierId, candidate.id, "up"),
                                   )
                                 }
                               >
@@ -629,13 +724,8 @@ export function CoordinatorSettingsSections(props: {
                                 disabled={tiersLocked || idx === tier.candidates.length - 1}
                                 className="p-1.5 disabled:opacity-35"
                                 onPress={() =>
-                                  commitGlobalTiers(
-                                    moveModelTierCandidate(
-                                      tiersConfig,
-                                      tierId,
-                                      candidate.id,
-                                      "down",
-                                    ),
+                                  commitGlobalTiers((current) =>
+                                    moveModelTierCandidate(current, tierId, candidate.id, "down"),
                                   )
                                 }
                               >
@@ -655,10 +745,8 @@ export function CoordinatorSettingsSections(props: {
                                 disabled={tiersLocked}
                                 className="p-1.5 disabled:opacity-35"
                                 onPress={() =>
-                                  commitGlobalTiers(
-                                    updateModelTierCandidate(tiersConfig, tierId, candidate.id, {
-                                      enabled: isDisabled,
-                                    }),
+                                  commitGlobalTiers((current) =>
+                                    toggleModelTierCandidateEnabled(current, tierId, candidate.id),
                                   )
                                 }
                               >
@@ -674,8 +762,8 @@ export function CoordinatorSettingsSections(props: {
                                 disabled={tiersLocked}
                                 className="p-1.5 disabled:opacity-35"
                                 onPress={() =>
-                                  commitGlobalTiers(
-                                    removeModelTierCandidate(tiersConfig, tierId, candidate.id),
+                                  commitGlobalTiers((current) =>
+                                    removeModelTierCandidate(current, tierId, candidate.id),
                                   )
                                 }
                               >
@@ -706,13 +794,8 @@ export function CoordinatorSettingsSections(props: {
                               (option) => encodeSelection(option.selection) === id,
                             );
                             if (picked) {
-                              commitGlobalTiers(
-                                addModelTierCandidate(
-                                  tiersConfig,
-                                  tierId,
-                                  picked.selection,
-                                  "medium",
-                                ),
+                              commitGlobalTiers((current) =>
+                                addModelTierCandidate(current, tierId, picked.selection, "medium"),
                               );
                             }
                           }}
@@ -738,8 +821,8 @@ export function CoordinatorSettingsSections(props: {
                         ]}
                         onSelect={(id) => {
                           if (id === "ask" || id === "downgrade") {
-                            commitGlobalTiers(
-                              updateModelTierDefinition(tiersConfig, tierId, {
+                            commitGlobalTiers((current) =>
+                              updateModelTierDefinition(current, tierId, {
                                 onExhausted: id,
                               }),
                             );
@@ -752,16 +835,18 @@ export function CoordinatorSettingsSections(props: {
                         label={m(modelTierCopy.minRemainingLabel)}
                         value={`${tier.minRemainingPercent}%`}
                         disabled={tiersLocked}
-                        actions={MODEL_TIER_RESERVE_PERCENT_OPTIONS.map((pct) => ({
-                          id: String(pct),
-                          title: `${pct}%`,
-                          state: tier.minRemainingPercent === pct ? "on" : "off",
-                        }))}
+                        actions={modelTierReservePercentChoices(tier.minRemainingPercent).map(
+                          (pct) => ({
+                            id: String(pct),
+                            title: `${pct}%`,
+                            state: tier.minRemainingPercent === pct ? "on" : "off",
+                          }),
+                        )}
                         onSelect={(id) => {
                           const parsed = Number(id);
                           if (Number.isFinite(parsed)) {
-                            commitGlobalTiers(
-                              updateModelTierDefinition(tiersConfig, tierId, {
+                            commitGlobalTiers((current) =>
+                              updateModelTierDefinition(current, tierId, {
                                 minRemainingPercent: parsed,
                               }),
                             );
@@ -781,7 +866,9 @@ export function CoordinatorSettingsSections(props: {
                       label={`${m(modelTierCopy.addTier)} (${nextTierId})`}
                       disabled={tiersLocked}
                       onPress={() =>
-                        commitGlobalTiers(addModelTierDefinition(tiersConfig, nextTierId, m))
+                        commitGlobalTiers((current) =>
+                          addModelTierDefinition(current, nextTierId, m),
+                        )
                       }
                     />
                   </View>
@@ -803,6 +890,7 @@ export function CoordinatorSettingsSections(props: {
           mixedProfile={mixedProfile}
           mixedActionMode={mixedActionMode}
           selectionDisabled={props.disabledFor("coordinatorProfileId")}
+          actionModeDisabled={props.disabledFor("quotaPacingActionMode")}
           onSelectProfile={(profileId) => void props.write({ coordinatorProfileId: profileId })}
           onSelectActionMode={(mode) => void props.write({ quotaPacingActionMode: mode })}
         />

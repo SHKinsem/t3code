@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { linkedEnvironmentNames } from "@t3tools/client-runtime/link-request";
-import { coordinatorSettingsCopy } from "@t3tools/client-runtime/state/coordinator-settings";
+import {
+  coordinatorSettingsCopy,
+  selectDelegateEnvironment,
+} from "@t3tools/client-runtime/state/coordinator-settings";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
@@ -484,12 +487,12 @@ export function CoordinatorDefaultsRows() {
               }
               onValueChange={(value) => {
                 if (!value) return;
-                if (value === LOCAL_EXECUTION_ENVIRONMENT_VALUE) {
-                  updateSettings({ defaultDelegateEnvironment: null });
-                  return;
-                }
                 updateSettings({
-                  defaultDelegateEnvironment: { environmentId: value as EnvironmentId },
+                  defaultDelegateEnvironment: selectDelegateEnvironment(
+                    settings.defaultDelegateEnvironment,
+                    value === LOCAL_EXECUTION_ENVIRONMENT_VALUE ? null : (value as EnvironmentId),
+                    { mixed: mixedExecutionEnvironment },
+                  ),
                 });
               }}
             >

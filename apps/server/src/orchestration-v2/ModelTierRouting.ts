@@ -53,6 +53,12 @@ export interface ModelTierRoutingInput extends ModelTierSignals {
   readonly taskTiers?: Partial<
     Record<OrchestratorMcpTaskRole | "default", Partial<Record<Complexity, TierId>>>
   >;
+  /**
+   * When true (Auto Pace + auto_downgrade), allows an `onExhausted: "ask"` tier to downgrade to
+   * the next tier ONLY when the requested tier failed due to quota exhaustion or low quota
+   * (never for disabled, unavailable, mismatched, or invalid candidates).
+   */
+  readonly autoDowngradeOnQuotaPressure?: boolean;
   readonly resume?: {
     readonly selection: ModelSelection;
     readonly tier: TierId;
@@ -310,28 +316,52 @@ export function decideModelTierRoute(input: ModelTierRoutingInput): Decision {
   };
   const quota = modelTierUsage(input);
   const next = tierIds[tierIds.indexOf(requestedTier) + 1];
-  const allowed =
-    first.onExhausted === "downgrade" && next ? [requestedTier, next] : [requestedTier];
-  for (const id of allowed) {
-    const tier = tiers[id];
-    if (!tier) break;
+
+  const evaluateTier = (id: TierId, tier: Tier) => {
     const override = input.projectOverrides?.[id];
     const { candidates, selected, selectedBy } = rankTier(tier, override, mode, input, quota);
-    attempts.push({
+    const attempt: Attempt = {
       tier: id,
       source: override ? "project" : "global",
       minRemainingPercent: tier.minRemainingPercent,
       candidates,
-    });
-    if (selected) {
+    };
+    attempts.push(attempt);
+    return { attempt, selected, selectedBy };
+  };
+
+  const firstResult = evaluateTier(requestedTier, first);
+  if (firstResult.selected) {
+    return {
+      ...trace,
+      type: "selected",
+      tier: requestedTier,
+      candidateId: firstResult.selected.id,
+      selection: firstResult.selected.selection,
+      downgraded: false,
+      selectedBy: firstResult.selectedBy,
+    };
+  }
+
+  const hasQuotaPressure = firstResult.attempt.candidates.some(
+    (candidate) => candidate.reason === "quota_exhausted" || candidate.reason === "low_quota",
+  );
+  const downgradeAllowed =
+    first.onExhausted === "downgrade" ||
+    (input.autoDowngradeOnQuotaPressure === true && hasQuotaPressure);
+
+  const nextTier = downgradeAllowed && next ? tiers[next] : undefined;
+  if (next && nextTier) {
+    const nextResult = evaluateTier(next, nextTier);
+    if (nextResult.selected) {
       return {
         ...trace,
         type: "selected",
-        tier: id,
-        candidateId: selected.id,
-        selection: selected.selection,
-        downgraded: id !== requestedTier,
-        selectedBy,
+        tier: next,
+        candidateId: nextResult.selected.id,
+        selection: nextResult.selected.selection,
+        downgraded: true,
+        selectedBy: nextResult.selectedBy,
       };
     }
   }
@@ -341,7 +371,7 @@ export function decideModelTierRoute(input: ModelTierRoutingInput): Decision {
   return {
     ...trace,
     type: "blocked",
-    reason: first.onExhausted === "ask" ? "ask" : "exhausted",
+    reason: downgradeAllowed ? "exhausted" : "ask",
     retryAt: retries.length ? Math.min(...retries) : null,
   };
 }

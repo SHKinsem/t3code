@@ -1,17 +1,24 @@
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  ModelTierCandidate,
-  ModelTierCost,
-  ModelTierDefinition,
-  ModelTierExhaustedPolicy,
-  ModelTierId,
-  ModelTierMap,
-  ModelTiersConfig,
-  ProjectModelTierOverride,
-  ProjectModelTierOverrides,
+import {
+  DEFAULT_MODEL_TIERS_CONFIG,
+  type ModelTierCandidate,
+  type ModelTierCost,
+  type ModelTierDefinition,
+  type ModelTierExhaustedPolicy,
+  type ModelTierId,
+  type ModelTierMap,
+  type ModelTiersConfig,
+  type ProjectModelTierOverride,
+  type ProjectModelTierOverrides,
 } from "@t3tools/contracts/modelTiers";
+import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/settings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import { mSource, msg, type M, type Msg } from "gt-i18n";
+
+import type { createSettingsSaveQueue } from "../settingsSaveQueue.ts";
 
 export const ALL_MODEL_TIER_IDS: ReadonlyArray<ModelTierId> = [
   "T1",
@@ -28,6 +35,12 @@ export const ALL_MODEL_TIER_IDS: ReadonlyArray<ModelTierId> = [
 export const STARTER_MODEL_TIER_IDS: ReadonlyArray<ModelTierId> = ["T1", "T2", "T3"];
 
 export const MODEL_TIER_RESERVE_PERCENT_OPTIONS = [0, 5, 10, 15, 20, 25] as const;
+
+export function modelTierReservePercentChoices(current: number): ReadonlyArray<number> {
+  return (MODEL_TIER_RESERVE_PERCENT_OPTIONS as readonly number[]).includes(current)
+    ? MODEL_TIER_RESERVE_PERCENT_OPTIONS
+    : [...MODEL_TIER_RESERVE_PERCENT_OPTIONS, current].sort((a, b) => a - b);
+}
 
 export const MODEL_TIER_COST_OPTIONS: ReadonlyArray<ModelTierCost> = ["low", "medium", "high"];
 
@@ -584,6 +597,164 @@ export function clearProjectTierOverride(
   tierId: ModelTierId,
 ): ProjectModelTierOverrides {
   return withProjectTierOverride(overrides, tierId, undefined);
+}
+
+export function toggleModelTierCandidateEnabled(
+  config: ModelTiersConfig,
+  tierId: ModelTierId,
+  candidateId: string,
+): ModelTiersConfig {
+  const candidate = config.tiers[tierId]?.candidates.find((entry) => entry.id === candidateId);
+  if (candidate === undefined) return config;
+  return updateModelTierCandidate(config, tierId, candidateId, {
+    enabled: candidate.enabled === false,
+  });
+}
+
+export type SettingsSaveQueuer = ReturnType<typeof createSettingsSaveQueue>;
+
+export interface ModelTierCommitResult<Value> {
+  readonly ok: boolean;
+  readonly value: Value | null;
+}
+
+/**
+ * Serializes global model tier mutations through a per-environment save queue so rapid taps
+ * apply transforms against the latest committed config and increment `version` monotonically.
+ */
+export async function commitQueuedGlobalModelTiers(input: {
+  readonly environmentId: EnvironmentId;
+  readonly fallbackSettings: ServerSettings;
+  readonly queue: SettingsSaveQueuer;
+  readonly transform: (current: ModelTiersConfig) => ModelTiersConfig;
+  readonly persist: (
+    patch: ServerSettingsPatch,
+  ) => Promise<{ readonly _tag: string; readonly value?: ServerSettings }>;
+}): Promise<ModelTierCommitResult<ModelTiersConfig>> {
+  let baseForSave: ServerSettings = input.fallbackSettings;
+  let computed: ModelTiersConfig | null = null;
+  let changed = false;
+  const result = await input.queue(
+    input.environmentId,
+    (latest) => {
+      const base = latest ?? input.fallbackSettings;
+      baseForSave = base;
+      const current = base.modelTiers ?? DEFAULT_MODEL_TIERS_CONFIG;
+      const next = input.transform(current);
+      computed = next;
+      changed = !Equal.equals(current, next);
+      return changed ? { modelTiers: next } : {};
+    },
+    async (patch) => {
+      if (!changed) {
+        return { _tag: "Success", value: baseForSave };
+      }
+      const persisted = await input.persist(patch);
+      if (persisted._tag === "Success" && persisted.value === undefined) {
+        return { ...persisted, value: applyServerSettingsPatch(baseForSave, patch) };
+      }
+      return persisted;
+    },
+  );
+  return {
+    ok: result._tag === "Success",
+    value:
+      result._tag === "Success"
+        ? (result.value?.modelTiers ?? computed)
+        : (baseForSave.modelTiers ?? DEFAULT_MODEL_TIERS_CONFIG),
+  };
+}
+
+/**
+ * Serializes per-project model tier override mutations through a per-environment save queue so
+ * rapid reorders, toggles, or additions never overwrite sibling edits or stale project entries.
+ */
+export async function commitQueuedProjectModelTierOverrides(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly fallbackSettings: ServerSettings;
+  readonly queue: SettingsSaveQueuer;
+  readonly transform: (
+    tiers: ModelTiersConfig,
+    currentOverrides: ProjectModelTierOverrides,
+  ) => ProjectModelTierOverrides;
+  readonly persist: (
+    patch: ServerSettingsPatch,
+  ) => Promise<{ readonly _tag: string; readonly value?: ServerSettings }>;
+}): Promise<ModelTierCommitResult<ProjectModelTierOverrides>> {
+  let baseForSave: ServerSettings = input.fallbackSettings;
+  let computed: ProjectModelTierOverrides | null = null;
+  let changed = false;
+  const result = await input.queue(
+    input.environmentId,
+    (latest) => {
+      const base = latest ?? input.fallbackSettings;
+      baseForSave = base;
+      const currentEntry = base.projectSettingsOverrides[input.projectId];
+      const currentOverrides = currentEntry?.modelTierOverrides ?? {};
+      const nextOverrides = input.transform(
+        base.modelTiers ?? DEFAULT_MODEL_TIERS_CONFIG,
+        currentOverrides,
+      );
+      computed = nextOverrides;
+      changed = !Equal.equals(currentOverrides, nextOverrides);
+      if (!changed) return {};
+      return {
+        projectSettingsOverrides: {
+          [input.projectId]: {
+            ...currentEntry,
+            modelTierOverrides: nextOverrides,
+          },
+        },
+      };
+    },
+    async (patch) => {
+      if (!changed) {
+        return { _tag: "Success", value: baseForSave };
+      }
+      const persisted = await input.persist(patch);
+      if (persisted._tag === "Success" && persisted.value === undefined) {
+        return { ...persisted, value: applyServerSettingsPatch(baseForSave, patch) };
+      }
+      return persisted;
+    },
+  );
+  return {
+    ok: result._tag === "Success",
+    value:
+      result._tag === "Success"
+        ? (result.value?.projectSettingsOverrides[input.projectId]?.modelTierOverrides ??
+          (changed
+            ? computed
+            : (baseForSave.projectSettingsOverrides[input.projectId]?.modelTierOverrides ?? {})))
+        : (baseForSave.projectSettingsOverrides[input.projectId]?.modelTierOverrides ?? {}),
+  };
+}
+
+export function resolveModelTiersLocks(input: {
+  readonly singleEnvironment: boolean;
+  readonly projectId: ProjectId | null;
+  readonly canWriteGlobal: boolean;
+  readonly canWriteProject?: boolean;
+  readonly pending?: boolean;
+  readonly managedPolicy: ManagedPolicySummary | undefined;
+}): {
+  readonly globalTiersLocked: boolean;
+  readonly projectOverridesLocked: boolean;
+} {
+  const managedLocked = isManagedSettingPath(input.managedPolicy, "modelTiers");
+  const pending = input.pending === true;
+  return {
+    globalTiersLocked:
+      !input.singleEnvironment || !input.canWriteGlobal || pending || managedLocked,
+    projectOverridesLocked:
+      !input.singleEnvironment ||
+      input.projectId === null ||
+      !input.canWriteGlobal ||
+      input.canWriteProject === false ||
+      pending ||
+      managedLocked,
+  };
 }
 
 export function formatSelectionOptionsSummary(selection: ModelSelection): string | null {

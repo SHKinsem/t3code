@@ -1,5 +1,6 @@
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   DEFAULT_MODEL_TIERS_CONFIG,
@@ -20,8 +21,8 @@ import {
   isProjectTierOverrideActive,
   listEditableModelTiers,
   MODEL_TIER_COST_OPTIONS,
-  MODEL_TIER_RESERVE_PERCENT_OPTIONS,
   modelTierCopy,
+  modelTierReservePercentChoices,
   moveModelTierCandidate,
   moveProjectTierCandidate,
   nextAvailableModelTierId,
@@ -109,7 +110,9 @@ function CandidateAdder({
   const [draftSelection, setDraftSelection] = useState<ModelSelection | null>(null);
   const [cost, setCost] = useState<ModelTierCost>("medium");
 
-  const firstSelectable = entries.find((entry) => entry.enabled && entry.isAvailable) ?? entries[0];
+  const firstSelectable =
+    entries.find((entry) => entry.enabled && entry.isAvailable && entry.models.length > 0) ??
+    entries.find((entry) => entry.models.length > 0);
   const fallbackSelection: ModelSelection | null =
     firstSelectable && firstSelectable.models[0]
       ? { instanceId: firstSelectable.instanceId, model: firstSelectable.models[0].slug }
@@ -180,7 +183,7 @@ function CandidateAdder({
               if (value === "low" || value === "medium" || value === "high") setCost(value);
             }}
           >
-            <SelectTrigger size="sm" aria-label={gt`Candidate cost`}>
+            <SelectTrigger size="sm" className="w-auto min-w-0" aria-label={gt`Candidate cost`}>
               <SelectValue>{m(modelTierCopy.costLabel(cost))}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end">
@@ -270,14 +273,12 @@ export function GlobalTierRow({
               variant="ghost"
               disabled={disabled}
               onClick={() => {
-                if (!editingMeta) {
-                  setNameDraft(tier.name);
-                  setScenarioDraft(tier.scenario);
-                }
+                setNameDraft(tier.name);
+                setScenarioDraft(tier.scenario);
                 setEditingMeta(!editingMeta);
               }}
             >
-              {editingMeta ? gt`Done` : gt`Rename`}
+              {editingMeta ? gt`Cancel` : gt`Rename`}
             </Button>
           </div>
           {tier.scenario ? (
@@ -297,7 +298,11 @@ export function GlobalTierRow({
               }
             }}
           >
-            <SelectTrigger size="sm" aria-label={gt`${{ id: tierId }} exhaustion policy`}>
+            <SelectTrigger
+              size="sm"
+              className="w-auto min-w-0"
+              aria-label={gt`${{ id: tierId }} exhaustion policy`}
+            >
               <SelectValue>{m(modelTierCopy.exhaustedPolicyLabel(tier.onExhausted))}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end">
@@ -316,11 +321,15 @@ export function GlobalTierRow({
               }
             }}
           >
-            <SelectTrigger size="sm" aria-label={gt`${{ id: tierId }} minimum quota reserve`}>
+            <SelectTrigger
+              size="sm"
+              className="w-auto min-w-0"
+              aria-label={gt`${{ id: tierId }} minimum quota reserve`}
+            >
               <SelectValue>{gt`Reserve ${{ percent: tier.minRemainingPercent }}%`}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end">
-              {MODEL_TIER_RESERVE_PERCENT_OPTIONS.map((percent) => (
+              {modelTierReservePercentChoices(tier.minRemainingPercent).map((percent) => (
                 <SelectItem key={percent} value={String(percent)}>
                   {gt`Reserve ${{ percent }}%`}
                 </SelectItem>
@@ -418,7 +427,11 @@ export function GlobalTierRow({
                       }
                     }}
                   >
-                    <SelectTrigger size="sm" aria-label={gt`Cost for ${{ model: label.primary }}`}>
+                    <SelectTrigger
+                      size="sm"
+                      className="w-auto min-w-0"
+                      aria-label={gt`Cost for ${{ model: label.primary }}`}
+                    >
                       <SelectValue>{m(modelTierCopy.costLabel(candidate.cost))}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup align="end">
@@ -685,10 +698,156 @@ export function ProjectTierRow({
   );
 }
 
-export function CoordinatorModelTiersSettings() {
+export interface CoordinatorModelTiersSectionViewProps {
+  readonly isProjectScope: boolean;
+  readonly requiresSingleEnvironment: boolean;
+  readonly modelTiers: ModelTiersConfig;
+  readonly activeProjectOverrides: ProjectModelTierOverrides | undefined;
+  readonly environmentId: EnvironmentId | null;
+  readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly providers: typeof EMPTY_SERVER_PROVIDERS;
+  readonly settings: UnifiedSettings;
+  readonly globalWritable: boolean;
+  readonly projectOverridesWritable: boolean;
+  readonly modelTiersManagedBy?: string | undefined;
+  readonly serverScoped?: boolean;
+  readonly onSaveGlobalTiers: (next: ModelTiersConfig) => void;
+  readonly onSaveProjectOverrides: (next: ProjectModelTierOverrides) => void;
+}
+
+export function CoordinatorModelTiersSectionView({
+  isProjectScope,
+  requiresSingleEnvironment,
+  modelTiers,
+  activeProjectOverrides,
+  environmentId,
+  entries,
+  providers,
+  settings,
+  globalWritable,
+  projectOverridesWritable,
+  modelTiersManagedBy,
+  serverScoped = true,
+  onSaveGlobalTiers,
+  onSaveProjectOverrides,
+}: CoordinatorModelTiersSectionViewProps) {
   const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
+  const editableTiers = listEditableModelTiers(modelTiers);
+  const nextTierId = nextAvailableModelTierId(modelTiers);
+
+  return (
+    <SettingsSection
+      id="model-tiers-section"
+      title={m(modelTierCopy.sectionTitle)}
+      description={
+        isProjectScope
+          ? modelTiersManagedBy !== undefined
+            ? gt`Managed by ${{ organization: modelTiersManagedBy }}.`
+            : m(modelTierCopy.projectScopeHint)
+          : undefined
+      }
+      headerAction={
+        !isProjectScope &&
+        !requiresSingleEnvironment &&
+        modelTiers.enabled &&
+        nextTierId !== null ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={!globalWritable}
+            onClick={() => onSaveGlobalTiers(addModelTierDefinition(modelTiers, nextTierId, m))}
+          >
+            <PlusIcon className="size-3" aria-hidden="true" />
+            {m(modelTierCopy.addTier)} ({nextTierId})
+          </Button>
+        ) : null
+      }
+    >
+      {requiresSingleEnvironment ? (
+        <SettingsRow
+          title={m(modelTierCopy.enableTitle)}
+          description={m(modelTierCopy.globalOnlyNotice)}
+        />
+      ) : !isProjectScope ? (
+        <SettingsRow
+          {...(serverScoped ? { serverScoped: true, settingKeys: ["modelTiers"] as const } : {})}
+          {...setting("model-tiers")}
+          title={m(modelTierCopy.enableTitle)}
+          description={m(modelTierCopy.enableDescription)}
+          control={
+            <Switch
+              checked={modelTiers.enabled}
+              disabled={!globalWritable}
+              aria-label={m(modelTierCopy.enableTitle)}
+              onCheckedChange={(checked) =>
+                onSaveGlobalTiers(setModelTiersEnabled(modelTiers, Boolean(checked), m))
+              }
+            />
+          }
+        />
+      ) : null}
+
+      {requiresSingleEnvironment ? null : modelTiers.enabled ? (
+        editableTiers.length === 0 ? (
+          <SettingsRow title={m(modelTierCopy.noConfiguredTiers)} />
+        ) : isProjectScope ? (
+          editableTiers.map(({ id, tier }) => (
+            <ProjectTierRow
+              key={id}
+              tierId={id}
+              tier={tier}
+              overrides={activeProjectOverrides}
+              environmentId={environmentId}
+              entries={entries}
+              providers={providers}
+              settings={settings}
+              disabled={!projectOverridesWritable}
+              onSaveOverrides={onSaveProjectOverrides}
+            />
+          ))
+        ) : (
+          editableTiers.map(({ id, tier }) => (
+            <GlobalTierRow
+              key={id}
+              tierId={id}
+              tier={tier}
+              environmentId={environmentId}
+              entries={entries}
+              providers={providers}
+              settings={settings}
+              disabled={!globalWritable}
+              canRemoveTier={editableTiers.length > 1}
+              onUpdateTier={(patch) =>
+                onSaveGlobalTiers(updateModelTierDefinition(modelTiers, id, patch))
+              }
+              onRemoveTier={() => onSaveGlobalTiers(removeModelTierDefinition(modelTiers, id))}
+              onAddCandidate={(selection, cost) =>
+                onSaveGlobalTiers(addModelTierCandidate(modelTiers, id, selection, cost))
+              }
+              onMoveCandidate={(candidateId, direction) =>
+                onSaveGlobalTiers(moveModelTierCandidate(modelTiers, id, candidateId, direction))
+              }
+              onUpdateCandidate={(candidateId, patch) =>
+                onSaveGlobalTiers(updateModelTierCandidate(modelTiers, id, candidateId, patch))
+              }
+              onRemoveCandidate={(candidateId) =>
+                onSaveGlobalTiers(removeModelTierCandidate(modelTiers, id, candidateId))
+              }
+            />
+          ))
+        )
+      ) : isProjectScope ? (
+        <SettingsRow title={m(modelTierCopy.noConfiguredTiers)} />
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+export function CoordinatorModelTiersSettings() {
+  const gt = useGT();
   const { scope, target, targets, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
   const updateScopedSettings = useUpdateScopedSettings();
@@ -700,6 +859,7 @@ export function CoordinatorModelTiersSettings() {
   const writableIds = useEnvironmentsWithScope(connectedEnvironments, AuthSettingsWriteScope);
 
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
+  const requiresSingleEnvironment = !isProjectScope && targets.length > 1;
   const globalLock = useSettingsControlLock({ serverScoped: true, settingKeys: ["modelTiers"] });
   const representative = target
     ? environments.find((environment) => environment.environmentId === target.environmentId)
@@ -711,16 +871,19 @@ export function CoordinatorModelTiersSettings() {
   const entries = providerInstanceEntriesFor(providers, settings, target?.projectId ?? null);
 
   const modelTiers: ModelTiersConfig = settings.modelTiers ?? DEFAULT_MODEL_TIERS_CONFIG;
-  const editableTiers = listEditableModelTiers(modelTiers);
-  const nextTierId = nextAvailableModelTierId(modelTiers);
-
+  const modelTiersManagedBy = connectedEnvironments
+    .map((env) => env.serverConfig?.managedPolicy)
+    .find((policy) => isManagedSettingPath(policy, "modelTiers"))?.organization;
   const canWriteProjectOverrides =
     isProjectScope &&
+    modelTiersManagedBy === undefined &&
     targets.length > 0 &&
     targets.every((entry) => entry.projectId !== null && writableIds.has(entry.environmentId));
   const [savingOverrides, setSavingOverrides] = useState(false);
 
   const saveGlobalTiers = (next: ModelTiersConfig) => {
+    if (isProjectScope || requiresSingleEnvironment || targets.length !== 1 || !globalLock.writable)
+      return;
     updateScopedSettings({ modelTiers: next });
   };
 
@@ -770,97 +933,20 @@ export function CoordinatorModelTiersSettings() {
       : undefined;
 
   return (
-    <SettingsSection
-      id="model-tiers-section"
-      title={m(modelTierCopy.sectionTitle)}
-      description={isProjectScope ? m(modelTierCopy.projectScopeHint) : undefined}
-      headerAction={
-        !isProjectScope && modelTiers.enabled && nextTierId !== null ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={!globalLock.writable}
-            onClick={() => saveGlobalTiers(addModelTierDefinition(modelTiers, nextTierId, m))}
-          >
-            <PlusIcon className="size-3" aria-hidden="true" />
-            {m(modelTierCopy.addTier)} ({nextTierId})
-          </Button>
-        ) : null
-      }
-    >
-      {!isProjectScope ? (
-        <SettingsRow
-          serverScoped
-          settingKeys={["modelTiers"]}
-          {...setting("model-tiers")}
-          title={m(modelTierCopy.enableTitle)}
-          description={m(modelTierCopy.enableDescription)}
-          control={
-            <Switch
-              checked={modelTiers.enabled}
-              disabled={!globalLock.writable}
-              aria-label={m(modelTierCopy.enableTitle)}
-              onCheckedChange={(checked) =>
-                saveGlobalTiers(setModelTiersEnabled(modelTiers, Boolean(checked), m))
-              }
-            />
-          }
-        />
-      ) : null}
-
-      {modelTiers.enabled ? (
-        editableTiers.length === 0 ? (
-          <SettingsRow title={m(modelTierCopy.noConfiguredTiers)} />
-        ) : isProjectScope ? (
-          editableTiers.map(({ id, tier }) => (
-            <ProjectTierRow
-              key={id}
-              tierId={id}
-              tier={tier}
-              overrides={activeProjectOverrides}
-              environmentId={representative?.environmentId ?? null}
-              entries={entries}
-              providers={providers}
-              settings={settings}
-              disabled={!canWriteProjectOverrides || savingOverrides}
-              onSaveOverrides={(next) => void saveProjectOverrides(next)}
-            />
-          ))
-        ) : (
-          editableTiers.map(({ id, tier }) => (
-            <GlobalTierRow
-              key={id}
-              tierId={id}
-              tier={tier}
-              environmentId={representative?.environmentId ?? null}
-              entries={entries}
-              providers={providers}
-              settings={settings}
-              disabled={!globalLock.writable}
-              canRemoveTier={editableTiers.length > 1}
-              onUpdateTier={(patch) =>
-                saveGlobalTiers(updateModelTierDefinition(modelTiers, id, patch))
-              }
-              onRemoveTier={() => saveGlobalTiers(removeModelTierDefinition(modelTiers, id))}
-              onAddCandidate={(selection, cost) =>
-                saveGlobalTiers(addModelTierCandidate(modelTiers, id, selection, cost))
-              }
-              onMoveCandidate={(candidateId, direction) =>
-                saveGlobalTiers(moveModelTierCandidate(modelTiers, id, candidateId, direction))
-              }
-              onUpdateCandidate={(candidateId, patch) =>
-                saveGlobalTiers(updateModelTierCandidate(modelTiers, id, candidateId, patch))
-              }
-              onRemoveCandidate={(candidateId) =>
-                saveGlobalTiers(removeModelTierCandidate(modelTiers, id, candidateId))
-              }
-            />
-          ))
-        )
-      ) : isProjectScope ? (
-        <SettingsRow title={m(modelTierCopy.noConfiguredTiers)} />
-      ) : null}
-    </SettingsSection>
+    <CoordinatorModelTiersSectionView
+      isProjectScope={isProjectScope}
+      requiresSingleEnvironment={requiresSingleEnvironment}
+      modelTiers={modelTiers}
+      activeProjectOverrides={activeProjectOverrides}
+      environmentId={representative?.environmentId ?? null}
+      entries={entries}
+      providers={providers}
+      settings={settings}
+      globalWritable={globalLock.writable}
+      projectOverridesWritable={canWriteProjectOverrides && !savingOverrides}
+      modelTiersManagedBy={modelTiersManagedBy}
+      onSaveGlobalTiers={saveGlobalTiers}
+      onSaveProjectOverrides={(next) => void saveProjectOverrides(next)}
+    />
   );
 }

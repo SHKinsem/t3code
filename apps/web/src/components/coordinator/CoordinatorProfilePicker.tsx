@@ -1,4 +1,5 @@
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_COORDINATOR_PROFILE_ID } from "@t3tools/contracts/coordinatorProfiles";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useAtomValue } from "@effect/atom-react";
@@ -22,8 +23,17 @@ import {
 } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 
-import { useQuietThreadShell } from "../../state/entities";
-import { useEnvironmentConnected } from "../../state/environments";
+import { readSidebarLayoutState } from "../../hooks/useSidebarLayoutSync";
+import {
+  buildSidebarProjectSnapshots,
+  type SidebarProjectSnapshot,
+} from "../../sidebarProjectGrouping";
+import { readProjects, useQuietThreadShell } from "../../state/entities";
+import {
+  readEnvironment,
+  readPrimaryEnvironmentId,
+  useEnvironmentConnected,
+} from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -93,10 +103,53 @@ export function useCoordinatorPicker(ref: ScopedThreadRef | null) {
   };
 }
 
+export function resolveCoordinatorProfileManageSearch(
+  groups: ReadonlyArray<SidebarProjectSnapshot>,
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+):
+  | {
+      readonly project: string;
+      readonly machine: EnvironmentId;
+      readonly checkout?: string;
+    }
+  | {
+      readonly machine: EnvironmentId;
+      readonly profileProject: ProjectId;
+    } {
+  const matchedGroup = groups.find((group) =>
+    group.memberProjects.some(
+      (member) => member.environmentId === environmentId && member.id === projectId,
+    ),
+  );
+  const matchedMember = matchedGroup?.memberProjects.find(
+    (member) => member.environmentId === environmentId && member.id === projectId,
+  );
+  const sharesEnvironment =
+    matchedGroup !== undefined &&
+    matchedMember !== undefined &&
+    matchedGroup.memberProjects.some(
+      (member) =>
+        member.environmentId === environmentId &&
+        member.physicalProjectKey !== matchedMember.physicalProjectKey,
+    );
+  return matchedGroup !== undefined
+    ? {
+        project: matchedGroup.projectKey,
+        machine: environmentId,
+        ...(sharesEnvironment && matchedMember
+          ? { checkout: matchedMember.physicalProjectKey }
+          : {}),
+      }
+    : { machine: environmentId, profileProject: projectId };
+}
+
 export function CoordinatorProfileMenu({
   picker,
+  resolveManageSearch,
 }: {
   picker: NonNullable<ReturnType<typeof useCoordinatorPicker>>;
+  resolveManageSearch?: () => ReturnType<typeof resolveCoordinatorProfileManageSearch>;
 }) {
   const m = useMessages();
   const navigate = useNavigate();
@@ -171,16 +224,38 @@ export function CoordinatorProfileMenu({
         ) : null}
         <MenuItem
           variant="ghost"
-          onClick={() =>
+          onClick={() => {
+            const search = resolveManageSearch
+              ? resolveManageSearch()
+              : (() => {
+                  const sidebarLayout = readSidebarLayoutState();
+                  const groups = buildSidebarProjectSnapshots(
+                    {
+                      projects: readProjects(),
+                      settings: {
+                        sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+                        sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+                      },
+                      primaryEnvironmentId: readPrimaryEnvironmentId(),
+                      resolveEnvironmentLabel: (id) => readEnvironment(id)?.label ?? null,
+                    },
+                    m,
+                  );
+                  return resolveCoordinatorProfileManageSearch(
+                    groups,
+                    picker.environmentId,
+                    picker.projectId,
+                  );
+                })();
             void navigate({
               to: "/settings/coordinator",
-              search: { machine: picker.environmentId, profileProject: picker.projectId },
+              search,
               hash: "coordinator-profiles",
               hashScrollIntoView: false,
               resetScroll: false,
               state: { settingsTargetHighlight: true },
-            })
-          }
+            });
+          }}
         >
           <span className="text-xs text-muted-foreground">{m(profileCopy.manage)}</span>
         </MenuItem>

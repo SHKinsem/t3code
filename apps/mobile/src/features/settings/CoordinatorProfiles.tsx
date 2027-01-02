@@ -6,7 +6,6 @@ import {
   DEFAULT_COORDINATOR_PROFILE_ID,
   type CoordinatorBuiltinId,
 } from "@t3tools/contracts/coordinatorProfiles";
-import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
   DEFAULT_QUOTA_PACE_ACTION_MODE,
   type QuotaPaceActionMode,
@@ -19,6 +18,7 @@ import {
   editProfile,
   profileCopy,
   profileDraft,
+  resolveCoordinatorProfileLocks,
   type CoordinatorProfile,
   type ProfileDraft,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
@@ -59,6 +59,7 @@ export function CoordinatorProfilesSection({
   mixedProfile = false,
   mixedActionMode = false,
   selectionDisabled = false,
+  actionModeDisabled = false,
   onSelectProfile,
   onSelectActionMode,
 }: {
@@ -69,6 +70,7 @@ export function CoordinatorProfilesSection({
   readonly mixedProfile?: boolean;
   readonly mixedActionMode?: boolean;
   readonly selectionDisabled?: boolean;
+  readonly actionModeDisabled?: boolean;
   readonly onSelectProfile?: (profileId: string) => void;
   readonly onSelectActionMode?: (mode: QuotaPaceActionMode) => void;
 }) {
@@ -85,16 +87,13 @@ export function CoordinatorProfilesSection({
   const projectOverrides =
     projectId !== null ? config.settings.projectSettingsOverrides[projectId] : undefined;
   const list = coordinatorProfileList(config.settings, projectId, m);
-  const promptLocked =
-    !canWrite || isManagedSettingPath(config.managedPolicy, "coordinatorProfiles");
-  const selectLocked =
-    selectionDisabled ||
-    !canWrite ||
-    isManagedSettingPath(config.managedPolicy, "coordinatorProfileId");
-  const actionModeLocked =
-    selectionDisabled ||
-    !canWrite ||
-    isManagedSettingPath(config.managedPolicy, "quotaPacingActionMode");
+  const { promptLocked, selectLocked, actionModeLocked } = resolveCoordinatorProfileLocks({
+    canWrite,
+    managedPolicy: config.managedPolicy,
+    selectionDisabled,
+    actionModeDisabled,
+    projectId,
+  });
   const promptDisabled = saving || promptLocked;
 
   const activeProfileId = mixedProfile
@@ -246,7 +245,11 @@ export function CoordinatorProfilesSection({
   return (
     <SettingsSection
       title={m(profileCopy.title)}
-      footer={m(selectLocked && promptLocked ? profileCopy.unavailable : profileCopy.description)}
+      footer={m(
+        selectLocked && promptLocked && actionModeLocked
+          ? profileCopy.unavailable
+          : profileCopy.description,
+      )}
     >
       {list.profiles.map((profile, index) => {
         const selected = resolvedActiveId === profile.id;

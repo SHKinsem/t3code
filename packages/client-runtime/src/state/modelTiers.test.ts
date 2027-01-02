@@ -1,22 +1,35 @@
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_MODEL_TIERS_CONFIG } from "@t3tools/contracts/modelTiers";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { describe, expect, it } from "vite-plus/test";
 
+import { createSettingsSaveQueue } from "../settingsSaveQueue.ts";
 import {
   addModelTierCandidate,
   addModelTierDefinition,
   addProjectTierCandidate,
   clearProjectTierOverride,
+  commitQueuedGlobalModelTiers,
+  commitQueuedProjectModelTierOverrides,
   countProjectModelTierOverrides,
   listEditableModelTiers,
+  modelTierReservePercentChoices,
   moveModelTierCandidate,
   moveProjectTierCandidate,
   nextAvailableModelTierId,
   removeModelTierCandidate,
   removeModelTierDefinition,
   removeProjectTierAddition,
+  resolveModelTiersLocks,
   resolveProjectTierCandidates,
   setModelTiersEnabled,
+  toggleModelTierCandidateEnabled,
   toggleProjectTierCandidateDisabled,
   updateModelTierCandidate,
   updateModelTierDefinition,
@@ -123,5 +136,188 @@ describe("modelTiers helpers", () => {
 
     overrides = clearProjectTierOverride(overrides, "T1");
     expect(countProjectModelTierOverrides(overrides)).toBe(0);
+  });
+
+  it("includes non-preset reserve percent values in sorted dropdown order", () => {
+    expect(modelTierReservePercentChoices(10)).toEqual([0, 5, 10, 15, 20, 25]);
+    expect(modelTierReservePercentChoices(12)).toEqual([0, 5, 10, 12, 15, 20, 25]);
+    expect(modelTierReservePercentChoices(40)).toEqual([0, 5, 10, 15, 20, 25, 40]);
+  });
+
+  it("serializes rapid global model tier commits without lost writes or duplicate versions", async () => {
+    const envId = EnvironmentId.make("env-mobile");
+    let initialTiers = setModelTiersEnabled(DEFAULT_MODEL_TIERS_CONFIG, true);
+    initialTiers = addModelTierCandidate(
+      initialTiers,
+      "T1",
+      { instanceId: codex, model: "gpt-5.4" },
+      "high",
+    );
+    initialTiers = addModelTierCandidate(
+      initialTiers,
+      "T1",
+      { instanceId: claude, model: "claude-opus-4-6" },
+      "high",
+    );
+    initialTiers = addModelTierCandidate(
+      initialTiers,
+      "T1",
+      { instanceId: gemini, model: "gemini-4-neon" },
+      "high",
+    );
+    const [first, , third] = initialTiers.tiers.T1!.candidates;
+
+    // Client snapshot stays frozen at the pre-click settings while three taps fire rapidly.
+    const staleClientCopy: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      modelTiers: initialTiers,
+    };
+    let serverStored: ServerSettings = staleClientCopy;
+    const seenVersions: number[] = [];
+    const queue = createSettingsSaveQueue(() => staleClientCopy);
+    const firstGate = Promise.withResolvers<void>();
+
+    const persist = async (patch: ServerSettingsPatch) => {
+      if (seenVersions.length === 0) {
+        await firstGate.promise;
+      }
+      if (patch.modelTiers) seenVersions.push(patch.modelTiers.version);
+      serverStored = applyServerSettingsPatch(serverStored, patch);
+      return { _tag: "Success" as const, value: serverStored };
+    };
+
+    const p1 = commitQueuedGlobalModelTiers({
+      environmentId: envId,
+      fallbackSettings: staleClientCopy,
+      queue,
+      transform: (current) => moveModelTierCandidate(current, "T1", third!.id, "up"),
+      persist,
+    });
+    const p2 = commitQueuedGlobalModelTiers({
+      environmentId: envId,
+      fallbackSettings: staleClientCopy,
+      queue,
+      transform: (current) => moveModelTierCandidate(current, "T1", third!.id, "up"),
+      persist,
+    });
+    const p3 = commitQueuedGlobalModelTiers({
+      environmentId: envId,
+      fallbackSettings: staleClientCopy,
+      queue,
+      transform: (current) => toggleModelTierCandidateEnabled(current, "T1", first!.id),
+      persist,
+    });
+
+    firstGate.resolve();
+    const results = await Promise.all([p1, p2, p3]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(seenVersions).toEqual([
+      initialTiers.version + 1,
+      initialTiers.version + 2,
+      initialTiers.version + 3,
+    ]);
+    expect(serverStored.modelTiers.tiers.T1?.candidates.map((c) => c.id)).toEqual([
+      third!.id,
+      first!.id,
+      initialTiers.tiers.T1!.candidates[1]!.id,
+    ]);
+    expect(
+      serverStored.modelTiers.tiers.T1?.candidates.find((c) => c.id === first!.id)?.enabled,
+    ).toBe(false);
+  });
+
+  it("serializes rapid project model tier override commits while preserving sibling overrides", async () => {
+    const envId = EnvironmentId.make("env-mobile");
+    const projectId = ProjectId.make("proj-mobile");
+    let initialTiers = setModelTiersEnabled(DEFAULT_MODEL_TIERS_CONFIG, true);
+    initialTiers = addModelTierCandidate(
+      initialTiers,
+      "T1",
+      { instanceId: codex, model: "gpt-5.4" },
+      "high",
+    );
+    initialTiers = addModelTierCandidate(
+      initialTiers,
+      "T1",
+      { instanceId: claude, model: "claude-opus-4-6" },
+      "high",
+    );
+    const [first, second] = initialTiers.tiers.T1!.candidates;
+
+    const staleClientCopy: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      modelTiers: initialTiers,
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: true },
+      },
+    };
+    let serverStored: ServerSettings = staleClientCopy;
+    const queue = createSettingsSaveQueue(() => staleClientCopy);
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+
+    const persist = async (patch: ServerSettingsPatch) => {
+      calls += 1;
+      if (calls === 1) await gate.promise;
+      serverStored = applyServerSettingsPatch(serverStored, patch);
+      return { _tag: "Success" as const, value: serverStored };
+    };
+
+    const p1 = commitQueuedProjectModelTierOverrides({
+      environmentId: envId,
+      projectId,
+      fallbackSettings: staleClientCopy,
+      queue,
+      transform: (tiers, overrides) =>
+        moveProjectTierCandidate(tiers.tiers.T1!, overrides, "T1", second!.id, "up"),
+      persist,
+    });
+    const p2 = commitQueuedProjectModelTierOverrides({
+      environmentId: envId,
+      projectId,
+      fallbackSettings: staleClientCopy,
+      queue,
+      transform: (tiers, overrides) =>
+        toggleProjectTierCandidateDisabled(tiers.tiers.T1!, overrides, "T1", first!.id),
+      persist,
+    });
+
+    gate.resolve();
+    const results = await Promise.all([p1, p2]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(serverStored.projectSettingsOverrides[projectId]?.defaultAutoPull).toBe(true);
+    expect(serverStored.projectSettingsOverrides[projectId]?.modelTierOverrides?.T1).toEqual({
+      order: [second!.id, first!.id],
+      disabled: [first!.id],
+    });
+  });
+
+  it("locks both global and project model tiers on modelTiers managed policy (not projectSettingsOverrides)", () => {
+    const projectId = ProjectId.make("proj-policy");
+    const unlocked = resolveModelTiersLocks({
+      singleEnvironment: true,
+      projectId,
+      canWriteGlobal: true,
+      canWriteProject: true,
+      managedPolicy: { organization: "Acme", lockedSettings: ["projectSettingsOverrides"] },
+    });
+    expect(unlocked).toEqual({ globalTiersLocked: false, projectOverridesLocked: false });
+
+    const lockedByModelTiers = resolveModelTiersLocks({
+      singleEnvironment: true,
+      projectId,
+      canWriteGlobal: true,
+      canWriteProject: true,
+      managedPolicy: { organization: "Acme", lockedSettings: ["modelTiers"] },
+    });
+    expect(lockedByModelTiers).toEqual({ globalTiersLocked: true, projectOverridesLocked: true });
+
+    const multiEnv = resolveModelTiersLocks({
+      singleEnvironment: false,
+      projectId: null,
+      canWriteGlobal: true,
+      managedPolicy: undefined,
+    });
+    expect(multiEnv).toEqual({ globalTiersLocked: true, projectOverridesLocked: true });
   });
 });

@@ -8,7 +8,7 @@ import {
   resolveCoordinatorProfile,
   type CoordinatorBuiltinId,
 } from "@t3tools/contracts/coordinatorProfiles";
-import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
@@ -106,7 +106,10 @@ export function coordinatorProfileList(
   return { profiles, current, library };
 }
 
-export function profileSelectionLocked(config: ServerConfig, projectId: ProjectId) {
+export function profileSelectionLocked(
+  config: { readonly managedPolicy?: ManagedPolicySummary | undefined },
+  projectId: ProjectId,
+) {
   return (
     isManagedSettingPath(config.managedPolicy, "coordinatorProfileId") ||
     isManagedSettingPath(
@@ -114,6 +117,49 @@ export function profileSelectionLocked(config: ServerConfig, projectId: ProjectI
       `projectSettingsOverrides.${projectId}.coordinatorProfileId`,
     )
   );
+}
+
+/**
+ * Computes independent managed/permission locks for dispatch profile prompts, profile selection,
+ * and Auto Pace action mode so locking one never accidentally locks another.
+ */
+export function resolveCoordinatorProfileLocks(input: {
+  readonly canWrite: boolean;
+  readonly managedPolicy: ManagedPolicySummary | undefined;
+  readonly selectionDisabled?: boolean;
+  readonly actionModeDisabled?: boolean;
+  readonly projectId?: ProjectId | null;
+}): {
+  readonly promptLocked: boolean;
+  readonly selectLocked: boolean;
+  readonly actionModeLocked: boolean;
+} {
+  const projectProfileLocked =
+    input.projectId != null &&
+    isManagedSettingPath(
+      input.managedPolicy,
+      `projectSettingsOverrides.${input.projectId}.coordinatorProfileId`,
+    );
+  const projectActionModeLocked =
+    input.projectId != null &&
+    isManagedSettingPath(
+      input.managedPolicy,
+      `projectSettingsOverrides.${input.projectId}.quotaPacingActionMode`,
+    );
+  return {
+    promptLocked:
+      !input.canWrite || isManagedSettingPath(input.managedPolicy, "coordinatorProfiles"),
+    selectLocked:
+      input.selectionDisabled === true ||
+      !input.canWrite ||
+      projectProfileLocked ||
+      isManagedSettingPath(input.managedPolicy, "coordinatorProfileId"),
+    actionModeLocked:
+      input.actionModeDisabled === true ||
+      !input.canWrite ||
+      projectActionModeLocked ||
+      isManagedSettingPath(input.managedPolicy, "quotaPacingActionMode"),
+  };
 }
 
 export function selectProfile(

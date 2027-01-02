@@ -1,6 +1,7 @@
-import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { IsoDateTime, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelTiersConfig } from "@t3tools/contracts/modelTiers";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderQuotaPaceSnapshot } from "@t3tools/contracts/quotaPacing";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { ServerSettings } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "@effect/vitest";
@@ -12,7 +13,10 @@ import {
   isTierHandoffCommandId,
   planModelTierHardLimitHandoff,
 } from "./ModelTierHandoff.ts";
-import { resolveModelTierCandidate } from "./ModelTierResolution.ts";
+import {
+  autoDowngradeOnQuotaPressureFromSettings,
+  resolveModelTierCandidate,
+} from "./ModelTierResolution.ts";
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 
@@ -176,6 +180,151 @@ describe("ModelTierResolution (#59)", () => {
       expect(disabledErr.code).toBe("invalid_request");
       expect(disabledErr.message).toContain("disabled");
     }),
+  );
+
+  it.effect(
+    "auto-downgrades ask-policy tiers only under Auto Pace + auto_downgrade and only for quota exhaustion or low quota",
+    () =>
+      Effect.gen(function* () {
+        const projectAdvisory = ProjectId.make("project-advisory");
+        const projectAutoDowngrade = ProjectId.make("project-auto-downgrade");
+        const baseSettings = decodeServerSettings({
+          modelTiers: sampleModelTiers,
+          coordinatorProfileId: "auto",
+          quotaPacingActionMode: "advisory",
+          providerInstances: {
+            [lite]: { driver: "antigravity", enabled: true },
+          },
+          projectSettingsOverrides: {
+            [projectAutoDowngrade]: { quotaPacingActionMode: "auto_downgrade" },
+          },
+        });
+
+        expect(autoDowngradeOnQuotaPressureFromSettings(baseSettings, projectAdvisory)).toBe(false);
+        expect(autoDowngradeOnQuotaPressureFromSettings(baseSettings, projectAutoDowngrade)).toBe(
+          true,
+        );
+
+        // 1. Advisory mode: T2 (onExhausted: "ask") stays blocked on quota exhaustion.
+        const advisoryErr = yield* Effect.flip(
+          resolveModelTierCandidate({
+            projectId: projectAdvisory,
+            tier: "T2",
+            settings: baseSettings,
+            providers,
+            quotaBlocks: [[primary, null]],
+            nowMs: NOW_MS,
+          }),
+        );
+        expect(advisoryErr.code).toBe("model_unavailable");
+        expect(advisoryErr.message).toContain("(ask)");
+
+        // 2. Auto Pace + auto_downgrade: T2 auto-downgrades to T3 on quota_exhausted.
+        const downgradedExhausted = yield* resolveModelTierCandidate({
+          projectId: projectAutoDowngrade,
+          tier: "T2",
+          settings: baseSettings,
+          providers,
+          quotaBlocks: [[primary, null]],
+          nowMs: NOW_MS,
+        });
+        expect(downgradedExhausted.route.requestedTier).toBe("T2");
+        expect(downgradedExhausted.route.resolvedTier).toBe("T3");
+        expect(downgradedExhausted.route.downgraded).toBe(true);
+        expect(downgradedExhausted.selection).toEqual({
+          instanceId: lite,
+          model: "gemini-4-helium",
+        });
+
+        // 3. Auto Pace + auto_downgrade: T2 auto-downgrades to T3 on low_quota (critical pace bucket).
+        const criticalBucket = {
+          bucketId: "default",
+          label: "default",
+          tier: "critical" as const,
+          deltaPercent: -45,
+          longWindow: null,
+          shortWindow: null,
+          shortWindowCapped: false,
+          resetsAt: IsoDateTime.make("2026-12-28T15:00:00.000Z"),
+          reason: "5h 余 5%",
+        };
+        const criticalSnapshot: ProviderQuotaPaceSnapshot = {
+          providerInstanceId: primary,
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Codex",
+          tier: "critical",
+          primaryBucket: criticalBucket,
+          buckets: [criticalBucket],
+          tighterSubBuckets: [],
+          checkedAt: IsoDateTime.make(NOW_ISO),
+        };
+        const downgradedLowQuota = yield* resolveModelTierCandidate({
+          projectId: projectAutoDowngrade,
+          tier: "T2",
+          settings: baseSettings,
+          providers,
+          quotaPaceSnapshots: [criticalSnapshot],
+          nowMs: NOW_MS,
+        });
+        expect(downgradedLowQuota.route.resolvedTier).toBe("T3");
+        expect(downgradedLowQuota.route.downgraded).toBe(true);
+
+        // 4. Non-quota skips (provider_unavailable, disabled, instance_mismatch) NEVER auto-downgrade an ask tier.
+        const unavailableProviders = [
+          makeProvider(primary, "codex", ["gpt-6.1-sol"], { installed: false }),
+          makeProvider(backup, "claudeAgent", ["claude-opus-5-5"]),
+          makeProvider(lite, "antigravity", ["gemini-4-helium"]),
+        ];
+        const unavailableErr = yield* Effect.flip(
+          resolveModelTierCandidate({
+            projectId: projectAutoDowngrade,
+            tier: "T2",
+            settings: baseSettings,
+            providers: unavailableProviders,
+            nowMs: NOW_MS,
+          }),
+        );
+        expect(unavailableErr.code).toBe("model_unavailable");
+        expect(unavailableErr.message).toContain("(ask)");
+
+        const mismatchErr = yield* Effect.flip(
+          resolveModelTierCandidate({
+            projectId: projectAutoDowngrade,
+            tier: "T2",
+            providerInstanceId: backup,
+            settings: baseSettings,
+            providers,
+            nowMs: NOW_MS,
+          }),
+        );
+        expect(mismatchErr.code).toBe("model_unavailable");
+        expect(mismatchErr.message).toContain("(ask)");
+
+        // 5. Non-Auto profile (e.g. Balanced) ignores quotaPacingActionMode: "auto_downgrade".
+        const balancedSettings = decodeServerSettings({
+          modelTiers: sampleModelTiers,
+          coordinatorProfileId: "balanced",
+          quotaPacingActionMode: "auto_downgrade",
+          providerInstances: {
+            [lite]: { driver: "antigravity", enabled: true },
+          },
+        });
+        expect(autoDowngradeOnQuotaPressureFromSettings(balancedSettings, projectAdvisory)).toBe(
+          false,
+        );
+        const balancedErr = yield* Effect.flip(
+          resolveModelTierCandidate({
+            projectId: projectAdvisory,
+            tier: "T2",
+            settings: balancedSettings,
+            providers,
+            quotaBlocks: [[primary, null]],
+            nowMs: NOW_MS,
+          }),
+        );
+        expect(balancedErr.code).toBe("model_unavailable");
+        expect(balancedErr.message).toContain("(ask)");
+      }),
   );
 });
 
@@ -359,6 +508,30 @@ describe("ModelTierHandoff (#59)", () => {
     expect(askPlan.action).toBe("blocked");
     if (askPlan.action === "blocked") {
       expect(askPlan.reason).toBe("ask");
+    }
+
+    // With Auto Pace + auto_downgrade enabled, hard-limit recovery on T2 downgrades to T3.
+    const autoDowngradePlan = planModelTierHardLimitHandoff({
+      threadId,
+      failedRunId,
+      modelTier: "T2",
+      currentSelection: { instanceId: primary, model: "gpt-6.1-sol" },
+      failure,
+      alreadyHandedOff: false,
+      modelTiers: sampleModelTiers,
+      autoDowngradeOnQuotaPressure: true,
+      providers,
+      nowMs: NOW_MS,
+    });
+    expect(autoDowngradePlan.action).toBe("handoff");
+    if (autoDowngradePlan.action === "handoff") {
+      expect(autoDowngradePlan.requestedTier).toBe("T2");
+      expect(autoDowngradePlan.resolvedTier).toBe("T3");
+      expect(autoDowngradePlan.downgraded).toBe(true);
+      expect(autoDowngradePlan.toSelection).toEqual({
+        instanceId: lite,
+        model: "gemini-4-helium",
+      });
     }
 
     const exhaustedPlan = planModelTierHardLimitHandoff({

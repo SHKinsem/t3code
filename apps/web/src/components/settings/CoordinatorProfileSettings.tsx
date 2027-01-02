@@ -1,29 +1,40 @@
+import { patchProjectOverrides } from "@t3tools/client-runtime/scoped-settings";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   COORDINATOR_PROFILE_NAME_LIMIT,
   COORDINATOR_PROMPT_LIMIT,
   DEFAULT_COORDINATOR_PROFILE_ID,
   type CoordinatorBuiltinId,
 } from "@t3tools/contracts/coordinatorProfiles";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import {
   DEFAULT_QUOTA_PACE_ACTION_MODE,
   type QuotaPaceActionMode,
 } from "@t3tools/contracts/quotaPacing";
-import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
 import {
   confirmProfileDeletion,
   coordinatorProfileList,
   editProfile,
   profileCopy,
   profileDraft,
+  profileSelectionLocked,
+  selectProfile,
   type ProfileDraft,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useSearch } from "@tanstack/react-router";
-import { useGT, useMessages, type Msg } from "gt-react";
+import { useGT, useMessages, type M, type Msg } from "gt-react";
 import { PlusIcon } from "lucide-react";
 import { Fragment, useState } from "react";
 
 import { ensureLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
+import { readEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProfileIcon } from "../coordinator/CoordinatorProfilePicker";
@@ -31,6 +42,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
 import {
   SettingResetButton,
   SettingsRow,
@@ -59,6 +71,8 @@ export interface CoordinatorProfileListViewProps {
   readonly actionMode: QuotaPaceActionMode;
   readonly selectionWritable: boolean;
   readonly selectionLockReason?: string | null | undefined;
+  readonly actionModeWritable?: boolean;
+  readonly actionModeLockReason?: string | null | undefined;
   readonly canEditPrompts: boolean;
   readonly serverScoped?: boolean;
   readonly multiEnvironmentHint?: boolean;
@@ -76,6 +90,8 @@ export function CoordinatorProfileListView({
   actionMode,
   selectionWritable,
   selectionLockReason,
+  actionModeWritable = selectionWritable,
+  actionModeLockReason,
   canEditPrompts,
   serverScoped = true,
   multiEnvironmentHint = false,
@@ -315,11 +331,13 @@ export function CoordinatorProfileListView({
                     {...(serverScoped
                       ? { serverScoped: true, settingKeys: ["quotaPacingActionMode"] as const }
                       : {})}
+                    {...(actionModeLockReason ? { managed: actionModeLockReason } : {})}
                     mixed={mixedActionMode}
                     id="quota-pacing-action"
                     title={m(profileCopy.paceActionLabel)}
                     description={m(profileCopy.paceActionDescription)}
                     resetAction={
+                      actionModeWritable &&
                       actionMode !== DEFAULT_SERVER_SETTINGS.quotaPacingActionMode ? (
                         <SettingResetButton
                           ariaLabel={gt`Reset Auto Pace action to default`}
@@ -330,7 +348,7 @@ export function CoordinatorProfileListView({
                     control={
                       <Select
                         value={mixedActionMode ? null : actionMode}
-                        disabled={!selectionWritable}
+                        disabled={!actionModeWritable}
                         onValueChange={(value) => {
                           if (value === "advisory" || value === "auto_downgrade") {
                             onSelectActionMode(value);
@@ -395,6 +413,90 @@ export function CoordinatorProfileListView({
   );
 }
 
+export function resolveRouteScopedProfileState(input: {
+  readonly scopeKind: "all" | "environment" | "project" | "checkout" | "unavailable";
+  readonly scopedProjectId: ProjectId | null;
+  readonly routeProjectId: ProjectId | undefined;
+  readonly scopedSettings: ServerSettings;
+  readonly singleEnvironmentConfig:
+    | {
+        readonly settings: ServerSettings;
+        readonly managedPolicy?: ManagedPolicySummary | undefined;
+      }
+    | undefined;
+  readonly mixedProfile: boolean;
+  readonly mixedActionMode: boolean;
+  readonly profileSelectionWritable: boolean;
+  readonly actionModeLockWritable: boolean;
+  readonly m: M;
+}) {
+  const isScopedProject = input.scopeKind === "project" || input.scopeKind === "checkout";
+  const routeScopedProjectId =
+    !isScopedProject && input.singleEnvironmentConfig != null
+      ? (input.routeProjectId ?? null)
+      : null;
+  const effectiveProjectId = isScopedProject ? input.scopedProjectId : routeScopedProjectId;
+  const routeProjectSettings =
+    routeScopedProjectId !== null && input.singleEnvironmentConfig != null
+      ? resolveProjectSettings(input.singleEnvironmentConfig.settings, routeScopedProjectId)
+          .settings
+      : null;
+  const list = coordinatorProfileList(
+    input.singleEnvironmentConfig?.settings ?? input.scopedSettings,
+    effectiveProjectId,
+    input.m,
+  );
+  const activeProfileId =
+    routeScopedProjectId !== null
+      ? list.current.id
+      : input.mixedProfile
+        ? null
+        : input.scopedSettings.coordinatorProfileId;
+  const actionMode: QuotaPaceActionMode =
+    (routeProjectSettings ?? input.scopedSettings).quotaPacingActionMode ??
+    DEFAULT_QUOTA_PACE_ACTION_MODE;
+  const routeSelectionLocked =
+    routeScopedProjectId !== null &&
+    input.singleEnvironmentConfig != null &&
+    profileSelectionLocked(input.singleEnvironmentConfig, routeScopedProjectId);
+  const routeActionModeLocked =
+    routeScopedProjectId !== null &&
+    input.singleEnvironmentConfig != null &&
+    isManagedSettingPath(
+      input.singleEnvironmentConfig.managedPolicy,
+      `projectSettingsOverrides.${routeScopedProjectId}.quotaPacingActionMode`,
+    );
+
+  return {
+    routeScopedProjectId,
+    list,
+    activeProfileId,
+    actionMode,
+    mixedActionMode: routeScopedProjectId !== null ? false : input.mixedActionMode,
+    selectionWritable: input.profileSelectionWritable && !routeSelectionLocked,
+    actionModeWritable: input.actionModeLockWritable && !routeActionModeLocked,
+    buildProfilePatch: (profileId: string): ServerSettingsPatch =>
+      routeScopedProjectId !== null
+        ? selectProfile(routeScopedProjectId, list.current.id, profileId)
+        : { coordinatorProfileId: profileId },
+    buildActionModePatch: (
+      mode: QuotaPaceActionMode,
+      latestSettings?: ServerSettings,
+    ): ServerSettingsPatch =>
+      routeScopedProjectId !== null && input.singleEnvironmentConfig != null
+        ? {
+            projectSettingsOverrides: {
+              [routeScopedProjectId]: patchProjectOverrides(
+                latestSettings ?? input.singleEnvironmentConfig.settings,
+                routeScopedProjectId,
+                { quotaPacingActionMode: mode },
+              ),
+            },
+          }
+        : { quotaPacingActionMode: mode },
+  };
+}
+
 export function CoordinatorProfileSettings() {
   const m = useMessages();
   const setting = useSearchableSetting();
@@ -408,6 +510,10 @@ export function CoordinatorProfileSettings() {
   const profileSelectionLock = useSettingsControlLock({
     serverScoped: true,
     settingKeys: ["coordinatorProfileId"],
+  });
+  const actionModeLock = useSettingsControlLock({
+    serverScoped: true,
+    settingKeys: ["quotaPacingActionMode"],
   });
   const libraryLock = useSettingsControlLock({
     serverScoped: true,
@@ -423,10 +529,6 @@ export function CoordinatorProfileSettings() {
       : environments.length === 1 && environments[0]?.serverConfig
         ? environments[0]
         : undefined;
-  const effectiveProjectId =
-    scope.kind === "project" || scope.kind === "checkout"
-      ? (target?.projectId ?? null)
-      : (routeProject ?? null);
 
   if (connectedEnvironments.length === 0) {
     return (
@@ -439,28 +541,63 @@ export function CoordinatorProfileSettings() {
     );
   }
 
-  const list = coordinatorProfileList(
-    singleEnvironment?.serverConfig?.settings ?? settings,
-    effectiveProjectId,
+  const resolved = resolveRouteScopedProfileState({
+    scopeKind: scope.kind,
+    scopedProjectId: target?.projectId ?? null,
+    routeProjectId: routeProject,
+    scopedSettings: settings,
+    singleEnvironmentConfig: singleEnvironment?.serverConfig ?? undefined,
+    mixedProfile,
+    mixedActionMode,
+    profileSelectionWritable: profileSelectionLock.writable,
+    actionModeLockWritable: actionModeLock.writable,
     m,
-  );
-  const activeProfileId = mixedProfile ? null : settings.coordinatorProfileId;
-  const actionMode: QuotaPaceActionMode =
-    settings.quotaPacingActionMode ?? DEFAULT_QUOTA_PACE_ACTION_MODE;
+  });
+
+  const saveRouteProjectPatch = async (patch: ServerSettingsPatch) => {
+    if (!singleEnvironment) return;
+    const result = await updateEnvironmentSettings({
+      environmentId: singleEnvironment.environmentId,
+      input: { patch },
+    });
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: m(profileCopy.failed) });
+    }
+  };
 
   return (
     <CoordinatorProfileListView
-      list={list}
-      activeProfileId={activeProfileId}
-      mixedActionMode={mixedActionMode}
-      actionMode={actionMode}
-      selectionWritable={profileSelectionLock.writable}
+      list={resolved.list}
+      activeProfileId={resolved.activeProfileId}
+      mixedActionMode={resolved.mixedActionMode}
+      actionMode={resolved.actionMode}
+      selectionWritable={resolved.selectionWritable}
       selectionLockReason={profileSelectionLock.reason}
+      actionModeWritable={resolved.actionModeWritable}
+      actionModeLockReason={
+        resolved.routeScopedProjectId !== null ? actionModeLock.reason : undefined
+      }
       canEditPrompts={singleEnvironment?.serverConfig != null && libraryLock.writable}
+      serverScoped={resolved.routeScopedProjectId === null}
       multiEnvironmentHint={!singleEnvironment && connectedEnvironments.length > 1}
       draftScopeKey={singleEnvironment?.environmentId ?? null}
-      onSelectProfile={(profileId) => updateScopedSettings({ coordinatorProfileId: profileId })}
-      onSelectActionMode={(mode) => updateScopedSettings({ quotaPacingActionMode: mode })}
+      onSelectProfile={(profileId) => {
+        if (resolved.routeScopedProjectId !== null && singleEnvironment) {
+          void saveRouteProjectPatch(resolved.buildProfilePatch(profileId));
+          return;
+        }
+        updateScopedSettings({ coordinatorProfileId: profileId });
+      }}
+      onSelectActionMode={(mode) => {
+        if (resolved.routeScopedProjectId !== null && singleEnvironment?.serverConfig) {
+          const latestSettings =
+            readEnvironment(singleEnvironment.environmentId)?.serverConfig?.settings ??
+            singleEnvironment.serverConfig.settings;
+          void saveRouteProjectPatch(resolved.buildActionModePatch(mode, latestSettings));
+          return;
+        }
+        updateScopedSettings({ quotaPacingActionMode: mode });
+      }}
       onSaveLibraryPatch={async (patch) => {
         if (!singleEnvironment) return false;
         const result = await updateEnvironmentSettings({

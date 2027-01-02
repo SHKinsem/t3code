@@ -154,3 +154,19 @@ export function formatModelTiersOverrideCount(count: number, resolve: M = mSourc
     )}`,
   );
 }
+
+/**
+ * Selects a default execution environment while preserving an existing remote `projectId`
+ * whenever the same remote environment is re-selected (and clearing it only on environment change).
+ */
+export function selectDelegateEnvironment(
+  current: ServerSettings["defaultDelegateEnvironment"],
+  nextEnvironmentId: EnvironmentId | null,
+  options?: { readonly mixed?: boolean },
+): ServerSettings["defaultDelegateEnvironment"] {
+  if (nextEnvironmentId === null) return null;
+  if (!options?.mixed && current !== null && current.environmentId === nextEnvironmentId) {
+    return current;
+  }
+  return { environmentId: nextEnvironmentId };
+}
