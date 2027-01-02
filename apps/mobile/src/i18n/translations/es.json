@@ -8660,6 +8660,7 @@
   "200041d44ec307c8": "Restaurar valor predeterminado",
   "fa8b82a342f63f95": "Actual",
   "bfe26ebd9eb97d4f": "Predeterminado",
+  "eb3272672429b10a": "Ritmo automático",
   "d22b8c76a948336a": "Ahorro",
   "61918b75e76d6335": "Equilibrado",
   "0435d8adcde2c770": "Turbo",
@@ -8670,5 +8671,5 @@
   "24075f7379bf1b6a": "Vuelve a conectarte con permiso para editar los ajustes y cambiar los perfiles.",
   "aed09961da58d8e8": "Selecciona un entorno para gestionar sus perfiles.",
   "8f3507f5db8db26e": ["Perfil de asignación · ", ["name"]],
-  "1ff4d04a78b5aa03": ["¿Eliminar «", ["name"], "»? Los proyectos que lo usan pasarán al perfil Equilibrado."]
+  "1bb30d539c9834ab": ["¿Eliminar «", ["name"], "»? Los proyectos que lo usan pasarán al perfil Ritmo automático."]
 }

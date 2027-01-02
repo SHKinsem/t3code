@@ -8680,6 +8680,7 @@
   "200041d44ec307c8": "Rétablir la valeur par défaut",
   "fa8b82a342f63f95": "Actuel",
   "bfe26ebd9eb97d4f": "Par défaut",
+  "eb3272672429b10a": "Rythme auto",
   "d22b8c76a948336a": "Économie",
   "61918b75e76d6335": "Équilibré",
   "0435d8adcde2c770": "Turbo",
@@ -8690,5 +8691,5 @@
   "24075f7379bf1b6a": "Reconnectez-vous avec le droit de modifier les paramètres pour changer les profils.",
   "aed09961da58d8e8": "Sélectionnez un environnement pour gérer ses profils.",
   "8f3507f5db8db26e": ["Profil de répartition · ", ["name"]],
-  "1ff4d04a78b5aa03": ["Supprimer « ", ["name"], " » ? Les projets qui l’utilisent passeront au profil Équilibré."]
+  "1bb30d539c9834ab": ["Supprimer « ", ["name"], " » ? Les projets qui l’utilisent passeront au profil Rythme auto."]
 }

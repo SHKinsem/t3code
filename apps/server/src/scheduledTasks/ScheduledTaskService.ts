@@ -1208,6 +1208,7 @@ export const layer = Layer.effect(
         candidate.status === "cancelled" &&
         candidate.startedAt === null &&
         (candidate.usageLimitContinuationOfRunId !== undefined ||
+          candidate.modelTierHandoffOfRunId !== undefined ||
           candidate.manualContinuationOfRunId !== undefined);
       const followContinuation = (
         start: OrchestrationV2Run,
@@ -1222,6 +1223,7 @@ export const layer = Layer.effect(
               !isUnsentCancelledRetry(candidate) &&
               (candidate.restartContinuationOfRunId === active.id ||
                 candidate.usageLimitContinuationOfRunId === active.id ||
+                candidate.modelTierHandoffOfRunId === active.id ||
                 (active.status === "failed" && candidate.manualContinuationOfRunId === active.id)),
           );
           if (next === undefined) return active;

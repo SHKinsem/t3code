@@ -8813,6 +8813,7 @@
   "200041d44ec307c8": "Standard wiederherstellen",
   "fa8b82a342f63f95": "Aktuell",
   "bfe26ebd9eb97d4f": "Standard",
+  "eb3272672429b10a": "Auto-Tempo",
   "d22b8c76a948336a": "Sparsam",
   "61918b75e76d6335": "Ausgewogen",
   "0435d8adcde2c770": "Turbo",
@@ -8823,5 +8824,5 @@
   "24075f7379bf1b6a": "Verbinde dich erneut mit Schreibzugriff auf die Einstellungen, um Profile zu ändern.",
   "aed09961da58d8e8": "Wähle eine Umgebung aus, um deren Profile zu verwalten.",
   "8f3507f5db8db26e": ["Aufgabenverteilung · ", ["name"]],
-  "1ff4d04a78b5aa03": ["„", ["name"], "“ löschen? Projekte mit diesem Profil wechseln zu „Ausgewogen“."]
+  "1bb30d539c9834ab": ["„", ["name"], "“ löschen? Projekte mit diesem Profil wechseln zu „Auto-Tempo“."]
 }

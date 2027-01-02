@@ -9997,6 +9997,30 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           (row) => row.id === threadId,
         ),
       );
+      // Tiered threads with resetAt: null still qualify when modelTierHandoff is enabled,
+      // even when autoResume and snooze are both false, until a handoff run exists.
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.lineage.modelTier', 'T1')
+        WHERE thread_id = ${threadId}`;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_set(payload_json, '$.failure.resetAt', json('null'))
+        WHERE turn_item_id = ${limitItem.id}`;
+      assert.isUndefined(
+        (yield* store.getLimitRecoveryCandidates(recoveryOptions)).find(
+          (row) => row.id === threadId,
+        ),
+      );
+      assert.isDefined(
+        (yield* store.getLimitRecoveryCandidates({
+          ...recoveryOptions,
+          modelTierHandoff: true,
+        })).find((row) => row.id === threadId),
+      );
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = ${originalRow!.payload_json} WHERE thread_id = ${threadId}`;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_set(payload_json, '$.failure.resetAt', ${limitResetAt})
+        WHERE turn_item_id = ${limitItem.id}`;
       const reset = DateTime.makeUnsafe(limitResetAt);
       const recovery = {
         runId: original.id,

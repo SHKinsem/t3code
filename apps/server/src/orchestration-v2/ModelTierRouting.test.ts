@@ -1,5 +1,7 @@
+import { IsoDateTime } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import type { ProviderQuotaPaceSnapshot } from "@t3tools/contracts/quotaPacing";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "@effect/vitest";
@@ -544,5 +546,249 @@ describe("quota and cooldown boundaries", () => {
       retryAt: null,
       attempts: [{ tier: "T9", candidates: [] }],
     });
+  });
+});
+
+describe("quota pace engine integration (#80 + #59)", () => {
+  const makePace = (
+    instanceId: ProviderInstanceId,
+    tier: ProviderQuotaPaceSnapshot["tier"],
+    resetsAt: string | null = soon,
+  ): ProviderQuotaPaceSnapshot => {
+    const bucket = {
+      bucketId: "default",
+      label: instanceId,
+      tier,
+      deltaPercent: tier === "turbo" ? 30 : tier === "tight" ? -20 : tier === "critical" ? -40 : 0,
+      longWindow: null,
+      shortWindow: null,
+      shortWindowCapped: false,
+      resetsAt: resetsAt ? IsoDateTime.make(resetsAt) : null,
+      reason: `test_${tier}`,
+    };
+    return {
+      providerInstanceId: instanceId,
+      driver,
+      displayName: instanceId,
+      tier,
+      primaryBucket: bucket,
+      buckets: [bucket],
+      tighterSubBuckets: [],
+      checkedAt: IsoDateTime.make(checkedAt),
+    };
+  };
+
+  it("automatically avoids critical-pace candidates in favor of healthier peers", () => {
+    const result = route({
+      quotaPaceSnapshots: [makePace(primary, "critical"), makePace(backup, "turbo")],
+    });
+    expect(result).toMatchObject({
+      type: "selected",
+      candidateId: "second",
+      attempts: [
+        {
+          candidates: [
+            { id: "first", reason: "low_quota", retryAt: Date.parse(soon) },
+            { id: "second", reason: "eligible" },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("applies pace bonus (turbo > balanced > tight) on weighted tiers without overriding explicit project order", () => {
+    const weightedTiers = {
+      T1: { ...top, candidates: [first, second], ranking: "weighted" as const },
+    };
+    const sameUsage = [withUsage(primary, window(50)), withUsage(backup, window(50))];
+    // With equal usage, backup in turbo beats primary in tight on weighted tier.
+    expect(
+      route({
+        tiers: weightedTiers,
+        providers: sameUsage,
+        mode: "balanced",
+        quotaPaceSnapshots: [makePace(primary, "tight"), makePace(backup, "turbo")],
+      }),
+    ).toMatchObject({
+      type: "selected",
+      candidateId: "second",
+      selectedBy: "weighted",
+    });
+
+    // Explicit project order still wins over weighted pace bonus when primary is not critical.
+    expect(
+      route({
+        tiers: weightedTiers,
+        providers: sameUsage,
+        mode: "balanced",
+        projectOverrides: { T1: { order: ["first", "second"] } },
+        quotaPaceSnapshots: [makePace(primary, "tight"), makePace(backup, "turbo")],
+      }),
+    ).toMatchObject({
+      type: "selected",
+      candidateId: "first",
+      selectedBy: "project_order",
+    });
+  });
+
+  it("resolves model aliases when scoring weighted pace bonus and spares non-Go OpenCode models from critical go_* buckets", () => {
+    const agId = ProviderInstanceId.make("antigravity");
+    const agProvider = provider(agId, {
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        {
+          name: "Gemini 4 Neon",
+          slug: "gemini-4-neon",
+          aliases: ["default"],
+          isCustom: false,
+          capabilities: null,
+        },
+        {
+          name: "Claude Opus",
+          slug: "claude-opus-4-6",
+          aliases: ["opus-alias"],
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      usageLimits: {
+        checkedAt,
+        windows: [
+          window(50, { id: "gemini-weekly", kind: "weekly", label: "Weekly" }),
+          window(50, { id: "3p-weekly", kind: "weekly", label: "Claude and GPT weekly" }),
+        ],
+      },
+    });
+    const agPace: ProviderQuotaPaceSnapshot = {
+      providerInstanceId: agId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity",
+      tier: "tight",
+      primaryBucket: {
+        bucketId: "gemini",
+        label: "Gemini",
+        tier: "tight",
+        deltaPercent: -20,
+        longWindow: null,
+        shortWindow: null,
+        shortWindowCapped: false,
+        resetsAt: IsoDateTime.make(soon),
+        reason: "gemini_tight",
+      },
+      buckets: [
+        {
+          bucketId: "gemini",
+          label: "Gemini",
+          tier: "tight",
+          deltaPercent: -20,
+          longWindow: null,
+          shortWindow: null,
+          shortWindowCapped: false,
+          resetsAt: IsoDateTime.make(soon),
+          reason: "gemini_tight",
+        },
+        {
+          bucketId: "3p",
+          label: "3P",
+          tier: "turbo",
+          deltaPercent: 30,
+          longWindow: null,
+          shortWindow: null,
+          shortWindowCapped: false,
+          resetsAt: IsoDateTime.make(soon),
+          reason: "3p_turbo",
+        },
+      ],
+      tighterSubBuckets: [],
+      checkedAt: IsoDateTime.make(checkedAt),
+    };
+    const aliasResult = decideModelTierRoute({
+      now,
+      maxUsageAgeMs: 600_000,
+      providers: [agProvider],
+      quotaPaceSnapshots: [agPace],
+      tiers: {
+        T1: {
+          minRemainingPercent: 10,
+          onExhausted: "ask",
+          ranking: "weighted",
+          candidates: [
+            { id: "c-gemini", cost: "high", selection: { instanceId: agId, model: "default" } },
+            { id: "c-3p", cost: "high", selection: { instanceId: agId, model: "opus-alias" } },
+          ],
+        },
+      },
+      tier: "T1",
+      mode: "balanced",
+    });
+    // `opus-alias` resolves to `claude-opus-4-6` -> 3P bucket (turbo +15) beats Gemini (tight -10).
+    expect(aliasResult).toMatchObject({ type: "selected", candidateId: "c-3p" });
+
+    const ocId = ProviderInstanceId.make("opencode");
+    const ocProvider = provider(ocId, {
+      driver: ProviderDriverKind.make("opencode"),
+      models: [
+        { name: "Big Pickle", slug: "opencode/big-pickle", isCustom: false, capabilities: null },
+        { name: "Go Pickle", slug: "opencode-go/big-pickle", isCustom: false, capabilities: null },
+      ],
+    });
+    const ocPace: ProviderQuotaPaceSnapshot = {
+      providerInstanceId: ocId,
+      driver: ProviderDriverKind.make("opencode"),
+      displayName: "OpenCode",
+      tier: "critical",
+      primaryBucket: {
+        bucketId: "go",
+        label: "Go",
+        tier: "critical",
+        deltaPercent: -45,
+        longWindow: null,
+        shortWindow: null,
+        shortWindowCapped: false,
+        resetsAt: IsoDateTime.make(soon),
+        reason: "go_critical",
+      },
+      buckets: [
+        {
+          bucketId: "go",
+          label: "Go",
+          tier: "critical",
+          deltaPercent: -45,
+          longWindow: null,
+          shortWindow: null,
+          shortWindowCapped: false,
+          resetsAt: IsoDateTime.make(soon),
+          reason: "go_critical",
+        },
+      ],
+      tighterSubBuckets: [],
+      checkedAt: IsoDateTime.make(checkedAt),
+    };
+    const ocResult = decideModelTierRoute({
+      now,
+      maxUsageAgeMs: 600_000,
+      providers: [ocProvider],
+      quotaPaceSnapshots: [ocPace],
+      tiers: {
+        T1: {
+          minRemainingPercent: 10,
+          onExhausted: "ask",
+          candidates: [
+            {
+              id: "c-go",
+              cost: "low",
+              selection: { instanceId: ocId, model: "opencode-go/big-pickle" },
+            },
+            {
+              id: "c-non-go",
+              cost: "low",
+              selection: { instanceId: ocId, model: "opencode/big-pickle" },
+            },
+          ],
+        },
+      },
+      tier: "T1",
+    });
+    expect(ocResult).toMatchObject({ type: "selected", candidateId: "c-non-go" });
   });
 });

@@ -1,4 +1,5 @@
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { DEFAULT_COORDINATOR_PROFILE_ID } from "@t3tools/contracts/coordinatorProfiles";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -11,7 +12,14 @@ import {
   type CoordinatorProfile,
 } from "@t3tools/client-runtime/state/coordinator-profiles";
 import { useMessages } from "gt-react";
-import { ChevronUpIcon, FlameIcon, LeafIcon, ScaleIcon, SlidersHorizontalIcon } from "lucide-react";
+import {
+  ChevronUpIcon,
+  FlameIcon,
+  GaugeIcon,
+  LeafIcon,
+  ScaleIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 
 import { useQuietThreadShell } from "../../state/entities";
@@ -33,6 +41,7 @@ import {
 import { toastManager } from "../ui/toast";
 
 const icons = {
+  auto: [GaugeIcon, "text-sky-500"],
   economy: [LeafIcon, "text-emerald-600 dark:text-emerald-400"],
   balanced: [ScaleIcon, "text-muted-foreground"],
   turbo: [FlameIcon, "text-orange-500"],
@@ -145,7 +154,7 @@ export function CoordinatorProfileMenu({
                   <span dir="auto" className="min-w-0 flex-1 truncate">
                     {profile.name}
                   </span>
-                  {profile.id === "balanced" || !profile.builtin ? (
+                  {profile.id === DEFAULT_COORDINATOR_PROFILE_ID || !profile.builtin ? (
                     <span className="text-xs text-muted-foreground">
                       {m(profile.builtin ? profileCopy.default : profileCopy.custom)}
                     </span>

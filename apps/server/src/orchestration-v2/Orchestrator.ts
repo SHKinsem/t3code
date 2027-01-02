@@ -91,6 +91,7 @@ import {
 } from "@t3tools/contracts/providerPolicy";
 import {
   type ServerSettings as ServerSettingsValue,
+  resolveCoordinatorRolloverSettings,
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
   resolveIdleCompaction,
@@ -139,6 +140,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
+import { isTierHandoffCommandId } from "./ModelTierHandoff.ts";
 import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
@@ -1259,7 +1261,8 @@ function mayStartSubagentFollowup(
   return (
     command.createdBy === "user" ||
     command.creationSource === "mcp" ||
-    command.usageLimitContinuationOfRunId !== undefined
+    command.usageLimitContinuationOfRunId !== undefined ||
+    command.modelTierHandoffOfRunId !== undefined
   );
 }
 
@@ -2138,7 +2141,10 @@ function dispatchProviderThread(
     OrchestrationV2ConversationMessage,
     "notification" | "delegatedCompletion" | "askingProviderThreadId"
   > &
-    Pick<OrchestrationV2Run, "manualContinuationOfRunId" | "usageLimitContinuationOfRunId">,
+    Pick<
+      OrchestrationV2Run,
+      "manualContinuationOfRunId" | "usageLimitContinuationOfRunId" | "modelTierHandoffOfRunId"
+    >,
   freshContext: boolean,
 ): OrchestrationV2ProviderThread | undefined {
   if (freshContext || message.notification !== undefined) {
@@ -2151,7 +2157,8 @@ function dispatchProviderThread(
   const parentRunId =
     message.delegatedCompletion?.parentRunId ??
     message.manualContinuationOfRunId ??
-    message.usageLimitContinuationOfRunId;
+    message.usageLimitContinuationOfRunId ??
+    message.modelTierHandoffOfRunId;
   const parentProviderThreadId =
     parentRunId === undefined
       ? undefined
@@ -3676,6 +3683,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...queuedMessage,
           manualContinuationOfRunId: queuedRun.manualContinuationOfRunId,
           usageLimitContinuationOfRunId: queuedRun.usageLimitContinuationOfRunId,
+          modelTierHandoffOfRunId: queuedRun.modelTierHandoffOfRunId,
         },
         freshContext,
       );
@@ -9441,6 +9449,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
+      command.modelTierHandoffOfRunId,
       command.steerFollowUpOfRunId,
       command.delegatedCompletion?.parentRunId,
       ...(command.dispatchMode.type === "steer_active" ||
@@ -9448,8 +9457,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? [command.dispatchMode.targetRunId]
         : []),
     ].flatMap((runId) => (runId === undefined ? [] : [runId]));
-    // The timer's busy check looks for a delegated result's message under any old run.
-    const readsWholeThread = command.idleCompaction === "beforeCacheExpires";
+    // The timer's busy check looks for a delegated result's message under any old run;
+    // model-tier hard-limit handoffs also need full thread history to enforce single-shot semantics.
+    const readsWholeThread =
+      command.idleCompaction === "beforeCacheExpires" ||
+      command.modelTierHandoffOfRunId !== undefined;
     let projection = yield* getProjectionWithPendingEvents(
       command.threadId,
       events,
@@ -9644,6 +9656,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? { limitRecovery: { ...recovery, requestId: command.commandId } }
               : {}),
           },
+        });
+        return;
+      }
+    }
+
+    if (command.modelTierHandoffOfRunId !== undefined) {
+      const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
+      const now = yield* DateTime.now;
+      const alreadyHandedOff =
+        projection.messages.some((message) => isTierHandoffCommandId(message.id)) ||
+        projection.runs.some((candidate) => candidate.modelTierHandoffOfRunId !== undefined);
+      if (
+        command.dispatchMode.type !== "start_immediately" ||
+        run?.id !== command.modelTierHandoffOfRunId ||
+        threadShellFromProjection(projection).lastErrorClass !== "usage_limit" ||
+        projection.thread.archivedAt !== null ||
+        projection.thread.deletedAt !== null ||
+        projection.thread.settledOverride === "settled" ||
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        alreadyHandedOff
+      ) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: command.threadId,
+          occurredAt: now,
+          payload: projection.thread,
         });
         return;
       }
@@ -10141,6 +10182,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !(yield* cutRunIsCarriedOn(projection.runs, answeredRun).pipe(mapDispatchError(command)));
     const continuedRunId =
       command.usageLimitContinuationOfRunId ??
+      command.modelTierHandoffOfRunId ??
       command.manualContinuationOfRunId ??
       (answersCutRun ? answeredRun.id : undefined);
     const continuedRun =
@@ -10841,6 +10883,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(command.modelTierHandoffOfRunId === undefined
+          ? {}
+          : { modelTierHandoffOfRunId: command.modelTierHandoffOfRunId }),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
@@ -11285,6 +11330,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(command.modelTierHandoffOfRunId === undefined
+          ? {}
+          : { modelTierHandoffOfRunId: command.modelTierHandoffOfRunId }),
         ...(dispatchMode.type === "defer_start" && dispatchMode.workspaceStrategy !== undefined
           ? { workspacePreparation: dispatchMode.workspaceStrategy }
           : {}),
@@ -12220,6 +12268,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.usageLimitContinuationOfRunId === undefined
         ? {}
         : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+      ...(command.modelTierHandoffOfRunId === undefined
+        ? {}
+        : { modelTierHandoffOfRunId: command.modelTierHandoffOfRunId }),
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       ...output,
@@ -12822,6 +12873,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...makeSubagentChildThread({
           icon: command.icon,
           role: command.role,
+          ...(command.modelTier === undefined ? {} : { modelTier: command.modelTier }),
           assignment: command.assignment,
           parentThread: parentProjection.thread,
           childThreadId,
@@ -13101,6 +13153,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.notification === undefined &&
         command.createdBy !== "user" &&
         command.usageLimitContinuationOfRunId === undefined &&
+        command.modelTierHandoffOfRunId === undefined &&
         command.senderThreadId === child.id)
     )
       return;
@@ -13108,6 +13161,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.notification === undefined &&
       command.createdBy !== "user" &&
       command.usageLimitContinuationOfRunId === undefined &&
+      command.modelTierHandoffOfRunId === undefined &&
       (command.linkedSender !== undefined ||
         (command.senderThreadId !== undefined && command.senderThreadId !== parentThreadId));
     const run =
@@ -20102,6 +20156,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { providerTurnThreadIds: [activeChildPtId], latestProviderTurnUsageOnly: true }),
         },
       );
+      const childSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
       const childContextSignal = evaluateThreadContextSignal({
         thread: childControls.thread,
         runs: childGuardRecords.runs,
@@ -20111,6 +20168,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? childGuardRecords.providerTurns
             : childProjection.providerTurns,
         turnItems: childGuardRecords.turnItems,
+        ...(childSettings === undefined
+          ? {}
+          : {
+              rolloverSettings: resolveCoordinatorRolloverSettings(
+                childSettings,
+                childControls.thread.projectId,
+              ),
+            }),
         nowMs: DateTime.toEpochMillis(now),
       });
       const childContextGuardrailNote = formatThreadContextGuardrailNote(childContextSignal);
@@ -21787,7 +21852,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             command.type === "message.dispatch" &&
             (command.steerFollowUpOfRunId !== undefined ||
               (isLaunchCompletion(command) && isPlanningReadFailure(cause)) ||
-              (command.usageLimitContinuationOfRunId !== undefined &&
+              ((command.usageLimitContinuationOfRunId !== undefined ||
+                command.modelTierHandoffOfRunId !== undefined) &&
                 isTemporaryResumeFailure(cause)))
           ) {
             return yield* cause;

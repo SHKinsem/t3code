@@ -587,6 +587,7 @@ import {
   CoordinatorRolloverTriggerInput,
   CoordinatorRolloverTriggerResult,
 } from "./coordinatorRollover.ts";
+import { QuotaPaceGetSnapshotInput, QuotaPaceReport, QuotaPacingError } from "./quotaPacing.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -617,6 +618,7 @@ export const WS_METHODS = {
   coordinatorRolloverGetStatus: "coordinatorRollover.getStatus",
   coordinatorRolloverSubscribeChanges: "coordinatorRollover.subscribeChanges",
   coordinatorRolloverTrigger: "coordinatorRollover.trigger",
+  quotaPacingGetSnapshot: "quotaPacing.getSnapshot",
   threadsMoveWorkspace: "threads.moveWorkspace",
 
   shellOpenInEditor: "shell.openInEditor",
@@ -2105,6 +2107,12 @@ const WsCoordinatorRolloverTriggerRpc = Rpc.make(WS_METHODS.coordinatorRolloverT
   error: Schema.Union([CoordinatorRolloverError, EnvironmentAuthorizationError]),
 });
 
+const WsQuotaPacingGetSnapshotRpc = Rpc.make(WS_METHODS.quotaPacingGetSnapshot, {
+  payload: QuotaPaceGetSnapshotInput,
+  success: QuotaPaceReport,
+  error: Schema.Union([QuotaPacingError, EnvironmentAuthorizationError]),
+});
+
 export const ThreadWorkspaceDestination = Schema.Union([
   Schema.Struct({ type: Schema.Literal("project"), projectId: ProjectId }),
   Schema.Struct({ type: Schema.Literal("scratch") }),
@@ -3239,6 +3247,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsCoordinatorRolloverGetStatusRpc,
   WsCoordinatorRolloverSubscribeChangesRpc,
   WsCoordinatorRolloverTriggerRpc,
+  WsQuotaPacingGetSnapshotRpc,
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,

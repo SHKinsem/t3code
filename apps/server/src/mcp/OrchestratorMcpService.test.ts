@@ -8901,7 +8901,7 @@ describe("OrchestratorMcpService thread stop", () => {
           yield* worker.drain();
           yield* Fiber.join(same);
           yield* finish(120_000);
-          yield* TestClock.adjust(Duration.minutes(11));
+          yield* TestClock.adjust(Duration.minutes(16));
           const cold = yield* running();
           const switched = yield* service.sendToThread(client, {
             threadId,

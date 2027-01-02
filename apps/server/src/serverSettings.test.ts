@@ -124,10 +124,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const projectId = ProjectId.make("co-a");
       const other = ProjectId.make("co-b");
       const old = yield* decodeServerSettings({});
+      assert.equal(resolveCoordinatorProfile(old, projectId).id, "auto");
       assert.equal(
         resolveCoordinatorProfile(old, projectId).prompt,
-        DEFAULT_COORDINATOR_PROMPTS.balanced,
+        DEFAULT_COORDINATOR_PROMPTS.auto,
       );
+      const explicitLegacy = yield* decodeServerSettings({
+        coordinatorProfileId: "balanced",
+      });
+      assert.equal(resolveCoordinatorProfile(explicitLegacy, projectId).id, "balanced");
       const custom = { id: "custom-1", name: "Review", prompt: "Independent review." };
       const coordinatorProfiles = {
         revision: 1,
@@ -141,7 +146,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           [other]: { coordinatorProfileId: "turbo" },
         },
       });
-      const selectCoordinatorProfile = { projectId, id: custom.id, previousId: "balanced" };
+      const selectCoordinatorProfile = { projectId, id: custom.id, previousId: "auto" };
       yield* service.updateSettings({ selectCoordinatorProfile });
       const read = fs.readFileString(settingsPath).pipe(Effect.flatMap(decodeServerSettingsJson));
       assert.deepEqual(resolveCoordinatorProfile(yield* read, projectId), custom);
@@ -153,13 +158,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         coordinatorProfiles: { revision: 2, overrides: {}, custom: [] },
       });
       const saved = yield* read;
+      assert.equal(resolveCoordinatorProfile(saved, projectId).id, "auto");
       assert.equal(
         resolveCoordinatorProfile(saved, projectId).prompt,
-        DEFAULT_COORDINATOR_PROMPTS.balanced,
+        DEFAULT_COORDINATOR_PROMPTS.auto,
       );
       assert.deepEqual(saved.projectSettingsOverrides[projectId], {
         defaultAutoPull: true,
-        coordinatorProfileId: "balanced",
+        coordinatorProfileId: "auto",
       });
       assert.equal(resolveCoordinatorProfile(saved, other).id, "turbo");
       assert.equal(

@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_COORDINATOR_PROFILE_ID } from "@t3tools/contracts/coordinatorProfiles";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -141,7 +142,7 @@ export function ComposerControlsBar(props: {
   const coordinator = isHubCoordinator(hub, routeThreadRef);
   const readOnly = hub?.readOnly && coordinator;
   const picker = useCoordinatorPicker(coordinator ? routeThreadRef : null);
-  const hint = picker && picker.active.id !== "balanced" ? picker : null;
+  const hint = picker && picker.active.id !== DEFAULT_COORDINATOR_PROFILE_ID ? picker : null;
   const pickerOpen = useStore(modelPickerOpen);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismiss the portaled menu before hidden composer controls paint
   useLayoutEffect(() => {

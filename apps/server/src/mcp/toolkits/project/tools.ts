@@ -8,7 +8,10 @@ import {
   RunId,
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
+import { ProviderOptionSelections } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ModelTierId } from "@t3tools/contracts/modelTiers";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
@@ -218,6 +221,11 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
+    modelTier: Schema.optional(ModelTierId),
+    modelTierPolicyVersion: Schema.optional(NonNegativeInt),
+    modelTierProviderInstanceId: Schema.optional(ProviderInstanceId),
+    modelTierDriverKind: Schema.optional(ProviderDriverKind),
+    modelTierOptions: Schema.optional(ProviderOptionSelections),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(
@@ -262,6 +270,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     modelSelection: ModelSelection,
     runId: Schema.NullOr(RunId),
     status: Schema.NullOr(OrchestrationV2RunStatus),
+    warning: Schema.optional(Schema.String),
     next: Schema.optional(Schema.String),
   }),
   dependencies: [

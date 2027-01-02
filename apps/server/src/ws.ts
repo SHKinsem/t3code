@@ -394,6 +394,8 @@ import {
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import * as QuotaPacingService from "./usage/QuotaPacingService.ts";
+import { QuotaPacingError } from "@t3tools/contracts/quotaPacing";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -2350,10 +2352,15 @@ export const layerServerConfigWsRpc = (options: {
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const hostResources = yield* HostResources.HostResources;
       const orchestrationEngineOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
-      const manualDelegate = Option.match(orchestrationEngineOpt, {
-        onNone: () => () => Effect.void,
-        onSome: (engine) =>
-          makeManualActions(engine, serverSettings.getSettings, () => Effect.void).delegate,
+      const manualActionsForSettings = Option.match(orchestrationEngineOpt, {
+        onNone: () => ({
+          delegate: () => Effect.void,
+          modelTiers: () => Effect.void,
+        }),
+        onSome: (engine) => {
+          const actions = makeManualActions(engine, serverSettings.getSettings, () => Effect.void);
+          return { delegate: actions.delegate, modelTiers: actions.modelTiers };
+        },
       });
       const deviceHostContext =
         yield* Effect.context<Effect.Services<ReturnType<typeof remoteSshDeviceHosts>>>();
@@ -2555,18 +2562,22 @@ export const layerServerConfigWsRpc = (options: {
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
-            const before = patch.projectSettingsOverrides
-              ? yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined))
-              : undefined;
+            const before =
+              patch.projectSettingsOverrides || patch.modelTiers
+                ? yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+                : undefined;
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
-            if (before)
-              yield* manualDelegate(
-                before,
-                settings,
-                Object.keys(patch.projectSettingsOverrides ?? {}),
-              );
+            if (before) {
+              const touchedProjectIds = Object.keys(patch.projectSettingsOverrides ?? {});
+              if (touchedProjectIds.length > 0) {
+                yield* manualActionsForSettings.delegate(before, settings, touchedProjectIds);
+              }
+              if (touchedProjectIds.length > 0 || patch.modelTiers !== undefined) {
+                yield* manualActionsForSettings.modelTiers(before, settings, touchedProjectIds);
+              }
+            }
             const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
@@ -3528,6 +3539,7 @@ const layerWsRpc = (
         const cloudEnv = yield* CloudProjectEnvService.CloudProjectEnvService;
         const projectContext = yield* ProjectContextService.ProjectContextService;
         const coordinatorRollover = yield* CoordinatorRolloverService.CoordinatorRolloverService;
+        const quotaPacingOpt = yield* Effect.serviceOption(QuotaPacingService.QuotaPacingService);
         const waitingThreadWatchdog =
           yield* WaitingThreadWatchdogService.WaitingThreadWatchdogService;
         const guestShares = yield* GuestShareService.GuestShareService;
@@ -4863,6 +4875,10 @@ const layerWsRpc = (
             coordinatorRollover.subscribeChanges(input.threadId),
           [WS_METHODS.coordinatorRolloverTrigger]: (input) =>
             coordinatorRollover.triggerRollover(input),
+          [WS_METHODS.quotaPacingGetSnapshot]: (input) =>
+            Option.isSome(quotaPacingOpt)
+              ? quotaPacingOpt.value.getSnapshot(input)
+              : Effect.fail(new QuotaPacingError({ operation: "unavailable" })),
           [WS_METHODS.projectContextSetInstructions]: (input) =>
             projectContext.setInstructions(input).pipe(
               Effect.tap(() => manual.instructions(input.projectId)),

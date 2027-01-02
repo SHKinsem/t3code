@@ -236,6 +236,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.coordinatorRolloverGetStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.coordinatorRolloverSubscribeChanges]: AuthOrchestrationReadScope,
   [WS_METHODS.coordinatorRolloverTrigger]: AuthOrchestrationOperateScope,
+  [WS_METHODS.quotaPacingGetSnapshot]: AuthOrchestrationReadScope,
   [WS_METHODS.shellOpenInEditor]: AuthOrchestrationOperateScope,
   [WS_METHODS.filesystemBrowse]: AuthFilesystemReadScope,
   [WS_METHODS.workspaceListFolders]: AuthFilesystemReadScope,

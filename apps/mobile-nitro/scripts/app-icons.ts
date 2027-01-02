@@ -28,6 +28,7 @@ const TABLER_GLYPHS: Record<string, string> = {
   robot: "IconRobot",
   leaf: "IconLeaf",
   flame: "IconFlame",
+  scalemass: "IconScale",
   "user.exclamation": "IconUserExclamation",
 };
 

@@ -3,11 +3,15 @@ import * as Schema from "effect/Schema";
 import { NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import type { ServerSettings } from "./settings.ts";
 
-export const COORDINATOR_PROFILE_IDS = ["economy", "balanced", "turbo"] as const;
+export const COORDINATOR_PROFILE_IDS = ["auto", "economy", "balanced", "turbo"] as const;
 export type CoordinatorBuiltinId = (typeof COORDINATOR_PROFILE_IDS)[number];
+export const DEFAULT_COORDINATOR_PROFILE_ID: CoordinatorBuiltinId = "auto";
 const followUpGuidance =
-  "续发默认省略 model 和 options，保留热缓存。仅当原上下文不可或缺、任务范围或难度显著变化且不便另开线程时才原地切换。达到 12 万 tokens 后优先保持原配置收尾或摘要交接。";
+  "续发默认省略 model 和 options，保留热缓存。仅当原上下文不可或缺、任务范围或难度显著变化且不便另开线程时才原地切换。收到高上下文或冷缓存 contextSignal 预警时，优先保持原配置收尾，或通过 freshContext: true / 新 delegate_task 摘要交接。";
 export const DEFAULT_COORDINATOR_PROMPTS = {
+  auto:
+    "默认遵循尾部 quota_pacing 块注入的各 Provider 实时配速档位差异化派单（未计量 Provider 按均衡处理）：盈余充裕（turbo）的 Provider 在当前任务内积极并行、优先高档模型并追加独立复核，范围外积压先简短提议绝不越权；收紧或告急（tight/critical）的 Provider 控制并发、常规活下探轻量档或改派其他充裕 Provider。" +
+    followUpGuidance,
   economy:
     "首次派单按风险选择模型和思考档位，常规任务用低档。优先复用已有结论，集中派单并保留必要验证。" +
     followUpGuidance,
@@ -15,7 +19,7 @@ export const DEFAULT_COORDINATOR_PROMPTS = {
     "首次派单按难度和风险选择模型和思考档位。独立且能明显缩短等待的任务可并行派发，有依赖的任务按顺序完成，验证关键结果。" +
     followUpGuidance,
   turbo:
-    "首次派单时为复杂推理选择更强模型和更高思考档位。在额度和并发限制内并行派发独立任务，对关键结果安排独立复核。" +
+    "首次派单时为复杂推理选择更强模型和更高思考档位。在额度和并发限制内并行派发独立任务，对关键结果安排独立复核。仅在当前任务范围内积极提效；若发现范围外积压或技术债，先向用户简短提议，获确认后再派单，绝不越权。" +
     followUpGuidance,
 } as const;
 export const COORDINATOR_PROFILE_NAME_LIMIT = 12;
@@ -42,6 +46,17 @@ export function coordinatorProfileNameKey(name: string) {
 
 // A custom name must remain unambiguous when another client changes the UI language.
 const reservedNames = new Set([
+  "智能配速",
+  "自动配速",
+  "auto",
+  "auto pace",
+  "auto-tempo",
+  "ritmo automático",
+  "rythme auto",
+  "自動ペース",
+  "자동 페이스",
+  "auto tempo",
+  "авто-темп",
   "省额度",
   "均衡",
   "狂烧额度",
@@ -77,6 +92,7 @@ export function isReservedCoordinatorProfileName(name: string) {
 export const CoordinatorProfiles = Schema.Struct({
   revision: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   overrides: Schema.Struct({
+    auto: Schema.optionalKey(Prompt),
     economy: Schema.optionalKey(Prompt),
     balanced: Schema.optionalKey(Prompt),
     turbo: Schema.optionalKey(Prompt),
@@ -115,7 +131,7 @@ export function coordinatorProfileId(library: CoordinatorProfiles, id: string) {
   return Object.hasOwn(DEFAULT_COORDINATOR_PROMPTS, id) ||
     library.custom.some((profile) => profile.id === id)
     ? id
-    : "balanced";
+    : DEFAULT_COORDINATOR_PROFILE_ID;
 }
 
 export function resolveCoordinatorProfile(settings: ProfileSettings, projectId?: ProjectId | null) {
@@ -129,6 +145,6 @@ export function resolveCoordinatorProfile(settings: ProfileSettings, projectId?:
     const profile = library.custom.find((item) => item.id === id);
     if (profile) return profile;
   }
-  const key = builtin ?? "balanced";
+  const key = builtin ?? DEFAULT_COORDINATOR_PROFILE_ID;
   return { id: key, prompt: library.overrides[key] ?? DEFAULT_COORDINATOR_PROMPTS[key] };
 }

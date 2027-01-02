@@ -8161,6 +8161,7 @@
   "200041d44ec307c8": "Restore default",
   "fa8b82a342f63f95": "Current",
   "bfe26ebd9eb97d4f": "Default",
+  "eb3272672429b10a": "Auto Pace",
   "d22b8c76a948336a": "Economy",
   "61918b75e76d6335": "Balanced",
   "0435d8adcde2c770": "Turbo",
@@ -8171,5 +8172,5 @@
   "24075f7379bf1b6a": "Reconnect with permission to edit settings to change profiles.",
   "aed09961da58d8e8": "Select one environment to manage its profiles.",
   "8f3507f5db8db26e": ["Dispatch profile · ", ["name"]],
-  "1ff4d04a78b5aa03": ["Delete “", ["name"], "”? Projects using it will switch to Balanced."]
+  "1bb30d539c9834ab": ["Delete “", ["name"], "”? Projects using it will switch to Auto Pace."]
 }

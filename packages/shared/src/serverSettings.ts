@@ -288,8 +288,8 @@ function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: bo
   );
 }
 
-// Older clients omit providerInstances and activeCoordinator during whole-entry replacement;
-// preserve both to avoid wiping overrides or persisted Coordinator bindings.
+// Older clients omit providerInstances, activeCoordinator, and modelTierOverrides during whole-entry
+// replacement; preserve them to avoid wiping overrides or persisted Coordinator bindings.
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
   patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
@@ -302,6 +302,7 @@ function mergeProjectSettingsOverridesPatch(
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
     const storedActiveCoordinator = current[projectId]?.activeCoordinator;
+    const storedModelTierOverrides = current[projectId]?.modelTierOverrides;
     const merged: Record<string, unknown> = {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
@@ -312,9 +313,15 @@ function mergeProjectSettingsOverridesPatch(
       ...(Object.hasOwn(entry, "activeCoordinator") || storedActiveCoordinator === undefined
         ? {}
         : { activeCoordinator: storedActiveCoordinator }),
+      ...(Object.hasOwn(entry, "modelTierOverrides") || storedModelTierOverrides === undefined
+        ? {}
+        : { modelTierOverrides: storedModelTierOverrides }),
     };
     if (Object.hasOwn(entry, "activeCoordinator") && entry.activeCoordinator === undefined) {
       delete merged.activeCoordinator;
+    }
+    if (Object.hasOwn(entry, "modelTierOverrides") && entry.modelTierOverrides === undefined) {
+      delete merged.modelTierOverrides;
     }
     next.set(projectId, merged as ProjectSettingsOverrides);
   }
@@ -595,6 +602,7 @@ export function applyServerSettingsPatch(
   const {
     selectCoordinatorProfile,
     coordinatorProfiles,
+    modelTiers: modelTiersPatch,
     migrateModelPreferences,
     setModelFavorites,
     setModelsHidden,
@@ -968,6 +976,7 @@ export function applyServerSettingsPatch(
   );
   const updated = {
     ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
+    ...(modelTiersPatch !== undefined ? { modelTiers: modelTiersPatch } : {}),
     codexMcpToolApprovals,
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
     backgroundActivity: normalizedBackgroundActivity,

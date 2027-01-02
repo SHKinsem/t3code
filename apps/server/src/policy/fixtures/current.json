@@ -78,6 +78,10 @@
     "idleCompactionMinTokens": { "value": 50000, "locked": true },
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "mcpServers": { "value": {}, "locked": true },
+    "modelTiers": {
+      "value": { "enabled": false, "version": 0, "tiers": {} },
+      "locked": true
+    },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
     "peerLinkWakeCommands": { "value": {}, "locked": true },

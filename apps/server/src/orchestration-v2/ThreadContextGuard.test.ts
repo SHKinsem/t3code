@@ -7,6 +7,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_COORDINATOR_ROLLOVER_SETTINGS } from "@t3tools/contracts/coordinatorRollover";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
@@ -18,11 +19,11 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
 import {
-  COLD_LARGE_CONTEXT_TOKENS_THRESHOLD,
   HOT_THREAD_RUN_COUNT_THRESHOLD,
-  LARGE_CONTEXT_TOKENS_THRESHOLD,
   evaluateThreadContextSignal,
   formatThreadContextGuardrailNote,
+  resolveThreadContextThresholds,
+  resolveThreadContextWarmWindowMs,
   shouldSurfaceThreadContextSignal,
 } from "./ThreadContextGuard.ts";
 
@@ -96,6 +97,85 @@ function makeProviderThread(
 }
 
 describe("ThreadContextGuard", () => {
+  it("scales thresholds dynamically across 128k, 200k, 1M windows, autoCompactThreshold, and unknown maxTokens", () => {
+    const small128k = resolveThreadContextThresholds({ maxTokens: 128_000 });
+    expect(small128k.coldLargeContextTokens).toBe(89_600);
+    expect(small128k.warmLargeContextTokens).toBe(71_680);
+
+    const mid200k = resolveThreadContextThresholds({ maxTokens: 200_000 });
+    expect(mid200k.coldLargeContextTokens).toBe(140_000);
+    expect(mid200k.warmLargeContextTokens).toBe(112_000);
+
+    // 1M window avoids tripping prematurely at legacy hardcoded 120k/150k.
+    const large1m = resolveThreadContextThresholds({ maxTokens: 1_000_000 });
+    expect(large1m.coldLargeContextTokens).toBe(250_000);
+    expect(large1m.warmLargeContextTokens).toBe(200_000);
+
+    // Custom rollover settings raise the threshold within the model window ceiling.
+    const custom1m = resolveThreadContextThresholds({
+      maxTokens: 1_000_000,
+      rolloverSettings: {
+        ...DEFAULT_COORDINATOR_ROLLOVER_SETTINGS,
+        softThresholdTokens: 400_000,
+      },
+    });
+    expect(custom1m.coldLargeContextTokens).toBe(400_000);
+    expect(custom1m.warmLargeContextTokens).toBe(320_000);
+
+    // Unknown maxTokens safely falls back to coordinatorRollover.softThresholdTokens.
+    const unknownWindow = resolveThreadContextThresholds({ maxTokens: null });
+    expect(unknownWindow.coldLargeContextTokens).toBe(
+      DEFAULT_COORDINATOR_ROLLOVER_SETTINGS.softThresholdTokens,
+    );
+    expect(unknownWindow.warmLargeContextTokens).toBe(
+      Math.floor(DEFAULT_COORDINATOR_ROLLOVER_SETTINGS.softThresholdTokens * 0.8),
+    );
+
+    // autoCompactThreshold tightens the effective window cap.
+    const autoCompact = resolveThreadContextThresholds({
+      maxTokens: 200_000,
+      autoCompactThreshold: 150_000,
+    });
+    expect(autoCompact.coldLargeContextTokens).toBe(105_000);
+    expect(autoCompact.warmLargeContextTokens).toBe(84_000);
+  });
+
+  it("unifies cache warm TTL with promptCacheTtlMs and resolveCoordinatorCacheTtlMs", () => {
+    expect(
+      resolveThreadContextWarmWindowMs({
+        driver: ProviderDriverKind.make("antigravity"),
+      }),
+    ).toBe(15 * MINUTE_MS);
+    expect(
+      resolveThreadContextWarmWindowMs({
+        driver: ProviderDriverKind.make("codex"),
+      }),
+    ).toBe(15 * MINUTE_MS);
+    expect(
+      resolveThreadContextWarmWindowMs({
+        driver: ProviderDriverKind.make("claudeAgent"),
+      }),
+    ).toBe(5 * MINUTE_MS);
+    expect(
+      resolveThreadContextWarmWindowMs({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        promptCacheTtlMs: 3600_000,
+      }),
+    ).toBe(3600_000);
+    expect(
+      resolveThreadContextWarmWindowMs({
+        driver: ProviderDriverKind.make("antigravity"),
+        rolloverSettings: {
+          ...DEFAULT_COORDINATOR_ROLLOVER_SETTINGS,
+          cacheTtlMinutes: {
+            ...DEFAULT_COORDINATOR_ROLLOVER_SETTINGS.cacheTtlMinutes,
+            antigravity: 25,
+          },
+        },
+      }),
+    ).toBe(25 * MINUTE_MS);
+  });
+
   it("stays quiet on fresh small warm threads", () => {
     const signal = evaluateThreadContextSignal({
       thread: { activeProviderThreadId: PROVIDER_THREAD_ID, providerInstanceId: INSTANCE_ID },
@@ -133,13 +213,30 @@ describe("ThreadContextGuard", () => {
     expect(formatThreadContextGuardrailNote(signal)).toContain("5 runs");
   });
 
-  it("triggers large_context on warm threads at >= 120k tokens and cold_large_context at >= 150k when cold", () => {
+  it("evaluates large_context and cold_large_context dynamically with unified 15m Antigravity TTL", () => {
+    // At 120k on a 1M model, dynamic threshold (200k warm / 250k cold) does NOT trip prematurely.
+    const quietOn1m = evaluateThreadContextSignal({
+      thread: { activeProviderThreadId: PROVIDER_THREAD_ID, providerInstanceId: INSTANCE_ID },
+      runs: makeRuns(2, { completedOffsetMs: -12 * MINUTE_MS }),
+      providerThreads: [
+        makeProviderThread({
+          contextUsage: { usedTokens: 120_000, maxTokens: 1_000_000 },
+        }),
+      ],
+      providerTurns: [],
+      nowMs: NOW_MS,
+    });
+    // 12 minutes idle on Antigravity is still WARM under unified 15m CoordinatorRollover TTL.
+    expect(quietOn1m.cacheState).toBe("warm");
+    expect(quietOn1m.rolloverReasons).toEqual([]);
+
+    // At 200k warm on 1M model -> large_context trips.
     const warmLarge = evaluateThreadContextSignal({
       thread: { activeProviderThreadId: PROVIDER_THREAD_ID, providerInstanceId: INSTANCE_ID },
       runs: makeRuns(2, { completedOffsetMs: -60_000 }),
       providerThreads: [
         makeProviderThread({
-          contextUsage: { usedTokens: LARGE_CONTEXT_TOKENS_THRESHOLD, maxTokens: 1_000_000 },
+          contextUsage: { usedTokens: 200_000, maxTokens: 1_000_000 },
         }),
       ],
       providerTurns: [],
@@ -149,21 +246,36 @@ describe("ThreadContextGuard", () => {
     expect(warmLarge.rolloverReasons).toEqual(["large_context"]);
     expect(warmLarge.advisory).toContain("Baton-pass suggested");
 
+    // At 250k cold (16m idle > 15m unified TTL) -> cold_large_context + large_context.
     const coldLarge = evaluateThreadContextSignal({
       thread: { activeProviderThreadId: PROVIDER_THREAD_ID, providerInstanceId: INSTANCE_ID },
-      runs: makeRuns(3, { completedOffsetMs: -12 * MINUTE_MS }),
+      runs: makeRuns(3, { completedOffsetMs: -16 * MINUTE_MS }),
       providerThreads: [
         makeProviderThread({
-          contextUsage: { usedTokens: COLD_LARGE_CONTEXT_TOKENS_THRESHOLD, maxTokens: 1_000_000 },
+          contextUsage: { usedTokens: 250_000, maxTokens: 1_000_000 },
         }),
       ],
       providerTurns: [],
       nowMs: NOW_MS,
     });
     expect(coldLarge.cacheState).toBe("cold");
-    expect(coldLarge.idleSeconds).toBe(720);
+    expect(coldLarge.idleSeconds).toBe(960);
     expect(coldLarge.rolloverReasons).toEqual(["cold_large_context", "large_context"]);
     expect(coldLarge.advisory).toContain("Cold large context");
+
+    // On a smaller 128k window, 90k cold already triggers early protection.
+    const smallWindowCold = evaluateThreadContextSignal({
+      thread: { activeProviderThreadId: PROVIDER_THREAD_ID, providerInstanceId: INSTANCE_ID },
+      runs: makeRuns(2, { completedOffsetMs: -16 * MINUTE_MS }),
+      providerThreads: [
+        makeProviderThread({
+          contextUsage: { usedTokens: 90_000, maxTokens: 128_000 },
+        }),
+      ],
+      providerTurns: [],
+      nowMs: NOW_MS,
+    });
+    expect(smallWindowCold.rolloverReasons).toEqual(["cold_large_context", "large_context"]);
   });
 
   it("resets runsOnSession after a freshContext session boundary or completed compaction", () => {

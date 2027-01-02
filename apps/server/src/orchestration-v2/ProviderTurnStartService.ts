@@ -45,6 +45,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import { formatQuotaPacingPromptBlock, quotaPacingSignature } from "@t3tools/shared/quotaPacing";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -79,6 +80,7 @@ import * as CoordinatorRolloverService from "./CoordinatorRolloverService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as QuotaPacingService from "../usage/QuotaPacingService.ts";
 import * as PeerActivity from "./PeerActivity.ts";
 import { manualActionContext } from "./ProjectManualActions.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -624,6 +626,7 @@ export const layer: Layer.Layer<
     const coordinatorRolloverService = yield* Effect.serviceOption(
       CoordinatorRolloverService.CoordinatorRolloverService,
     );
+    const quotaPacingService = yield* Effect.serviceOption(QuotaPacingService.QuotaPacingService);
     const sqlClient = yield* Effect.serviceOption(SqlClient.SqlClient);
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     // Optional so the orchestration core keeps running without the provider registry in tests.
@@ -4021,6 +4024,7 @@ export const layer: Layer.Layer<
                 );
           let projectContextBlock = "";
           let systemPromptUpdate = "";
+          let quotaPacingUpdate = "";
           let manualActions = "";
           let preparedProjectContextWatermark: ProjectContextService.ProjectContextDeliveryWatermark | null =
             null;
@@ -4290,18 +4294,44 @@ export const layer: Layer.Layer<
             const classicView =
               providerMessage.createdBy === "user" &&
               providerMessage.context?.coordinatorThreadId !== projection.thread.id;
+            const activeProfile =
+              !classicView &&
+              !providerMessage.context?.guest &&
+              providerMessage.scheduledTaskId === undefined &&
+              settingsForPolicy
+                ? resolveCoordinatorProfile(settingsForPolicy, projection.thread.projectId)
+                : undefined;
+            const coordinatorQuotaPacing =
+              coordinatorReadOnly &&
+              !isDelegatedAppThread(projection.thread) &&
+              activeProfile !== undefined
+                ? activeProfile.id === "auto"
+                  ? Option.isSome(quotaPacingService)
+                    ? yield* quotaPacingService.value
+                        .getSnapshot({ projectId: projection.thread.projectId })
+                        .pipe(
+                          Effect.map((report) => ({
+                            mode: "auto" as const,
+                            signature: quotaPacingSignature("auto", report.providers),
+                            block: formatQuotaPacingPromptBlock(report.providers, "auto"),
+                          })),
+                          Effect.orElseSucceed(() => undefined),
+                        )
+                    : undefined
+                  : {
+                      mode: "manual" as const,
+                      signature: activeProfile.id,
+                      block: "",
+                    }
+                : undefined;
             const coordinator =
               coordinatorReadOnly && !isDelegatedAppThread(projection.thread)
                 ? {
                     classicView,
-                    strategy:
-                      !classicView &&
-                      !providerMessage.context?.guest &&
-                      providerMessage.scheduledTaskId === undefined &&
-                      settingsForPolicy
-                        ? resolveCoordinatorProfile(settingsForPolicy, projection.thread.projectId)
-                            .prompt
-                        : undefined,
+                    strategy: activeProfile?.prompt,
+                    ...(coordinatorQuotaPacing === undefined
+                      ? {}
+                      : { quotaPacing: coordinatorQuotaPacing }),
                     guide: yield* fileSystem.readFileString(guidePath).pipe(
                       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("")),
                       Effect.orElseSucceed(() => null),
@@ -4361,6 +4391,7 @@ export const layer: Layer.Layer<
             if (preparedProjectContext !== null) {
               projectContextBlock = preparedProjectContext.text;
               systemPromptUpdate = preparedProjectContext.systemPromptUpdate ?? "";
+              quotaPacingUpdate = preparedProjectContext.quotaPacingUpdate ?? "";
               preparedProjectContextWatermark = preparedProjectContext.watermark;
             }
           }
@@ -4416,6 +4447,7 @@ export const layer: Layer.Layer<
                 sideChatContext,
                 turnContext,
                 systemPromptUpdate,
+                quotaPacingUpdate,
                 userMessageMeta,
               ]
                 .filter((part) => part !== "")

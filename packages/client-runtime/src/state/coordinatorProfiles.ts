@@ -34,6 +34,7 @@ export const profileCopy = {
   current: msg("Current"),
   default: msg("Default"),
   custom: msg("Custom"),
+  auto: msg("Auto Pace"),
   economy: msg("Economy"),
   balanced: msg("Balanced"),
   turbo: msg("Turbo"),
@@ -51,7 +52,7 @@ export const profileCopy = {
 
 export const profileLabel = (name: string) => msg`Dispatch profile · ${{ name }}`;
 export const confirmProfileDeletion = (name: string) =>
-  msg`Delete “${{ name }}”? Projects using it will switch to Balanced.`;
+  msg`Delete “${{ name }}”? Projects using it will switch to Auto Pace.`;
 
 export interface CoordinatorProfile {
   readonly id: string;
@@ -206,12 +207,14 @@ export function profilePickerItems(list: ReturnType<typeof coordinatorProfileLis
 }
 
 export function mobileProfileHint(list: ReturnType<typeof coordinatorProfileList> | null, m: M) {
-  if (!list || list.current.id === "balanced") return null;
+  if (!list || list.current.id === "auto") return null;
   const icon =
     list.current.builtin === "economy"
       ? "leaf"
-      : list.current.builtin === "turbo"
-        ? "flame"
-        : "slider.horizontal.3";
+      : list.current.builtin === "balanced"
+        ? "scalemass"
+        : list.current.builtin === "turbo"
+          ? "flame"
+          : "slider.horizontal.3";
   return { icon, label: m(profileLabel(list.current.name)) } as const;
 }

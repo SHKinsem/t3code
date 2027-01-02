@@ -753,10 +753,12 @@ const make = Effect.gen(function* () {
       });
       const defaultDelegate = input.defaultModelSelection ?? null;
       const hasExplicitModel = target.model !== undefined;
+      const requestedTier = hasExplicitModel ? undefined : (target.tier ?? input.tier);
+      const requestedPolicyVersion = target.policyVersion;
       const hasExplicitProvider =
         target.providerInstanceId !== undefined || target.driverKind !== undefined;
       const resolvedDriverInstanceId =
-        target.driverKind === undefined
+        requestedTier !== undefined || target.driverKind === undefined
           ? undefined
           : yield* resolveRemoteInstance(scope, target.environmentId, {
               driverKind: target.driverKind,
@@ -764,6 +766,7 @@ const make = Effect.gen(function* () {
               inheritedInstanceId: inherited.instanceId,
             });
       const defaultMatchesTarget =
+        requestedTier === undefined &&
         defaultDelegate !== null &&
         !hasExplicitModel &&
         (!hasExplicitProvider ||
@@ -782,11 +785,14 @@ const make = Effect.gen(function* () {
       const fallbackOptions =
         target.options ?? (yield* sanitizeOptions(fallbackInstanceId, fallbackInheritedOptions));
 
-      let selectedModel: ModelSelection;
+      let selectedModel: ModelSelection | undefined;
       let fallbackSelection: ModelSelection | undefined;
       let modelWarning: string | undefined;
 
-      if (defaultMatchesTarget) {
+      if (requestedTier !== undefined) {
+        // Resolve tier on the target environment against its own provider instances and synced policy.
+        selectedModel = undefined;
+      } else if (defaultMatchesTarget) {
         const defaultOptions =
           target.options ??
           (yield* sanitizeOptions(defaultDelegate.instanceId, defaultDelegate.options));
@@ -867,14 +873,16 @@ const make = Effect.gen(function* () {
       const review = nested && input.role === "review";
       if (
         review &&
-        (!input.reviewCommit || !independentModels(parent.thread.modelSelection, selectedModel))
+        (!input.reviewCommit ||
+          selectedModel === undefined ||
+          !independentModels(parent.thread.modelSelection, selectedModel))
       )
         return yield* new OrchestratorMcpFailure({
           code: "model_unavailable",
           message: "A review requires a fixed commit and a different model family and provider.",
         });
       const binding =
-        review && input.reviewCommit
+        review && input.reviewCommit && selectedModel !== undefined
           ? {
               commitSha: input.reviewCommit,
               implementer: parent.thread.modelSelection,
@@ -939,12 +947,25 @@ const make = Effect.gen(function* () {
       }
       const appearance = { role: input.role, icon: delegatedTaskIcon(input) };
       const title = input.title ?? parent.thread.title;
-      const launchWith = (modelSelection: ModelSelection) =>
+      const launchWith = (modelSelection: ModelSelection | undefined) =>
         forwarding
           .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
             projectId,
             title,
-            modelSelection,
+            ...(modelSelection === undefined ? {} : { modelSelection }),
+            ...(requestedTier === undefined ? {} : { modelTier: requestedTier }),
+            ...(requestedPolicyVersion === undefined
+              ? {}
+              : { modelTierPolicyVersion: requestedPolicyVersion }),
+            ...(requestedTier !== undefined && target.providerInstanceId !== undefined
+              ? { modelTierProviderInstanceId: target.providerInstanceId }
+              : {}),
+            ...(requestedTier !== undefined && target.driverKind !== undefined
+              ? { modelTierDriverKind: target.driverKind }
+              : {}),
+            ...(requestedTier !== undefined && target.options !== undefined
+              ? { modelTierOptions: target.options }
+              : {}),
             ...(runtimeMode === undefined ? {} : { runtimeMode }),
             ...(interactionMode === undefined ? {} : { interactionMode }),
             // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
@@ -962,6 +983,7 @@ const make = Effect.gen(function* () {
             parentDepth: nested ? 1 : 0,
             delegatedFrom: {
               ...appearance,
+              ...(requestedTier === undefined ? {} : { modelTier: requestedTier }),
               assignment,
               ...(scope.thread.coordinator || nested
                 ? { workerMcpServers: input.mcpServers ?? [] }
@@ -995,14 +1017,18 @@ const make = Effect.gen(function* () {
       const launched = yield* launchWith(selectedModel).pipe(
         Effect.catchIf(
           (error) =>
-            !review && fallbackSelection !== undefined && isDefaultModelLaunchFailure(error),
+            !review &&
+            selectedModel !== undefined &&
+            fallbackSelection !== undefined &&
+            isDefaultModelLaunchFailure(error),
           (error) => {
             const fallback = fallbackSelection!;
-            modelWarning = `Default delegate model ${selectedModel.instanceId}/${selectedModel.model} is unavailable (${error.message}); fell back to ${fallback.instanceId}/${fallback.model}.`;
+            const current = selectedModel!;
+            modelWarning = `Default delegate model ${current.instanceId}/${current.model} is unavailable (${error.message}); fell back to ${fallback.instanceId}/${fallback.model}.`;
             return Effect.logWarning("remote-delegation.default-model-fallback", {
               environmentId: target.environmentId,
-              defaultInstanceId: selectedModel.instanceId,
-              defaultModel: selectedModel.model,
+              defaultInstanceId: current.instanceId,
+              defaultModel: current.model,
               fallbackInstanceId: fallback.instanceId,
               fallbackModel: fallback.model,
               code: error.code,
@@ -1090,7 +1116,8 @@ const make = Effect.gen(function* () {
         .subscribe(parent.thread, target.environmentId, launched.threadId)
         .pipe(Effect.ignoreCause({ log: true }));
       yield* ensureFollowing(scope.thread.threadId, taskId);
-      return { taskId, ...(modelWarning === undefined ? {} : { warning: modelWarning }) };
+      const warning = modelWarning ?? launched.warning;
+      return { taskId, ...(warning === undefined ? {} : { warning }) };
     },
   );
 
