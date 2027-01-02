@@ -12,13 +12,15 @@ import type { PeerLinkName, PeerLinkStatus, PeerLinkSummary } from "@t3tools/con
 import { resolveEnvironmentMachineKind, type ServerConfig } from "@t3tools/contracts/server";
 import {
   canonicalEnvLinkHref,
+  hasEnvLinks,
   replaceEnvLinks,
   unlinkedEnvLinkHref,
   type ShortEnvLink,
 } from "@t3tools/shared/envLinks";
 import { expandShortEnvLinks, shortEnvFallback } from "@t3tools/shared/envLinksCopy";
-import { envCode, shortEnvLink } from "@t3tools/shared/envShortId";
+import { envCode, shortEnvLink, uniqueEnvCode } from "@t3tools/shared/envShortId";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import { threadLinkLabelText } from "@t3tools/shared/threadLinks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -259,6 +261,8 @@ function buildResolvedPresentation(input: {
   } else if (savedInCatalog) {
     if (local.connected || peerStatus === "reachable") {
       onlineStatus = "online";
+    } else if (peerStatus === "expired") {
+      onlineStatus = "offline";
     } else if (hasWakeCommand) {
       onlineStatus = "wake";
     } else {
@@ -268,9 +272,9 @@ function buildResolvedPresentation(input: {
     onlineStatus = "online";
   } else if (peerStatus === "reachable") {
     onlineStatus = "online";
-  } else if (hasWakeCommand) {
-    onlineStatus = "wake";
-  } else if (peerStatus === "unreachable" || peerStatus === "expired") {
+  } else if (peerStatus === "unreachable") {
+    onlineStatus = hasWakeCommand ? "wake" : "offline";
+  } else if (peerStatus === "expired") {
     onlineStatus = "offline";
   } else {
     onlineStatus = "online";
@@ -327,6 +331,53 @@ const noEnvResult = Atom.make<EnvCodeResolution>({
 });
 
 export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
+  interface CachedEnvResolution {
+    readonly displayCode: string;
+    readonly lookupCode?: string | undefined;
+    readonly rpc?: Extract<EnvironmentCodeResult, { status: "resolved" }> | undefined;
+  }
+
+  const resolvedByIdCache = new Map<string, CachedEnvResolution>();
+  const byIdCacheKey = (messageEnvironmentId: EnvironmentId, environmentId: EnvironmentId) =>
+    `${messageEnvironmentId}\0${environmentId}`;
+
+  function rememberResolution(
+    messageEnvironmentId: EnvironmentId,
+    environmentId: EnvironmentId,
+    displayCode: string,
+    lookupCode?: string,
+    rpc?: Extract<EnvironmentCodeResult, { status: "resolved" }>,
+  ) {
+    const key = byIdCacheKey(messageEnvironmentId, environmentId);
+    const previous = resolvedByIdCache.get(key);
+    const nextDisplayCode =
+      previous !== undefined && previous.displayCode.length > displayCode.length
+        ? previous.displayCode
+        : displayCode;
+    resolvedByIdCache.set(key, {
+      displayCode: nextDisplayCode,
+      lookupCode: lookupCode ?? previous?.lookupCode,
+      rpc: rpc ?? previous?.rpc,
+    });
+  }
+
+  function preferredCodeForId(
+    messageEnvironmentId: EnvironmentId,
+    environmentId: EnvironmentId,
+    candidates: readonly KnownEnvCandidate[],
+  ): string {
+    const cached = resolvedByIdCache.get(byIdCacheKey(messageEnvironmentId, environmentId));
+    const full = envCode(environmentId);
+    const otherFullCodes = candidates
+      .filter((candidate) => candidate.environmentId !== environmentId)
+      .map((candidate) => envCode(candidate.environmentId));
+    const unique = uniqueEnvCode(full, otherFullCodes) ?? full;
+    if (cached !== undefined && full.startsWith(cached.displayCode)) {
+      return cached.displayCode.length >= unique.length ? cached.displayCode : unique;
+    }
+    return unique;
+  }
+
   function gatherCandidates(
     get: Atom.AtomContext,
     messageEnvironmentId: EnvironmentId,
@@ -348,9 +399,11 @@ export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
       });
     }
 
+    let namesSucceeded = false;
     if (options.peerLinksNamesAtom !== undefined) {
       const namesResult = get(options.peerLinksNamesAtom(messageEnvironmentId));
       if (AsyncResult.isSuccess(namesResult)) {
+        namesSucceeded = true;
         for (const link of namesResult.value.links) {
           const existing = byId.get(link.environmentId);
           byId.set(link.environmentId, {
@@ -373,6 +426,8 @@ export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
       if (AsyncResult.isSuccess(listResult)) {
         for (const link of listResult.value.links) {
           const existing = byId.get(link.environmentId);
+          // Ignore stale list entries for peers that live names no longer include and this client does not save.
+          if (namesSucceeded && existing === undefined) continue;
           byId.set(link.environmentId, {
             environmentId: link.environmentId,
             label: existing?.savedInCatalog
@@ -407,17 +462,32 @@ export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
       return { status: "ambiguous", code, shortHref };
     }
 
-    // Query the server when local state lacks the machine or lacks its platform/wake metadata.
-    const needsRpc = local === undefined || !local.savedInCatalog;
+    // Query the server when local state lacks the machine, lacks catalog metadata, or is an offline
+    // saved machine that may have a host-side wake command configured.
+    const needsRpc =
+      local === undefined ||
+      !local.savedInCatalog ||
+      (!local.connected && local.environmentId !== messageEnvironmentId);
     let rpcResult: Extract<EnvironmentCodeResult, { status: "resolved" }> | undefined;
+    let lookupCodeUsed: string | undefined;
     if (needsRpc) {
       const answer = get(options.lookup({ environmentId: messageEnvironmentId, input: { code } }));
       if (AsyncResult.isSuccess(answer)) {
         if (answer.value.status === "ambiguous") {
-          return { status: "ambiguous", code, shortHref };
-        }
-        if (answer.value.status === "resolved") {
+          if (local === undefined || !local.savedInCatalog) {
+            return { status: "ambiguous", code, shortHref };
+          }
+          const fullCode = envCode(local.environmentId);
+          const exactAnswer = get(
+            options.lookup({ environmentId: messageEnvironmentId, input: { code: fullCode } }),
+          );
+          if (AsyncResult.isSuccess(exactAnswer) && exactAnswer.value.status === "resolved") {
+            rpcResult = exactAnswer.value;
+            lookupCodeUsed = fullCode;
+          }
+        } else if (answer.value.status === "resolved") {
           rpcResult = answer.value;
+          lookupCodeUsed = code;
         }
       } else if (local === undefined && AsyncResult.isInitial(answer)) {
         return { status: "loading", code, shortHref };
@@ -428,6 +498,8 @@ export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
     if (matchedId === undefined) {
       return { status: "not_found", code, shortHref };
     }
+
+    rememberResolution(messageEnvironmentId, matchedId, code, lookupCodeUsed, rpcResult);
 
     return buildResolvedPresentation({
       code,
@@ -444,32 +516,46 @@ export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
     messageEnvironmentId: EnvironmentId,
     environmentId: EnvironmentId,
   ): EnvCodeResolution {
-    const code = envCode(environmentId).slice(0, 6);
     const viewerLocalEnvironmentId = get(options.viewerLocalEnvironmentIdAtom);
     const candidates = gatherCandidates(get, messageEnvironmentId);
+    const cached = resolvedByIdCache.get(byIdCacheKey(messageEnvironmentId, environmentId));
+    const code = preferredCodeForId(messageEnvironmentId, environmentId, candidates);
     const local = candidates.find((candidate) => candidate.environmentId === environmentId);
-    if (local !== undefined && local.savedInCatalog) {
-      return buildResolvedPresentation({
-        code,
-        environmentId,
-        messageEnvironmentId,
-        viewerLocalEnvironmentId,
-        local,
-      });
-    }
-    // Check server snapshot/metadata when not directly saved in this client's catalog.
-    const fullCode = envCode(environmentId);
-    const answer = get(
-      options.lookup({ environmentId: messageEnvironmentId, input: { code: fullCode } }),
-    );
-    const rpcResult =
-      AsyncResult.isSuccess(answer) && answer.value.status === "resolved"
-        ? answer.value
-        : undefined;
-    if (local === undefined && rpcResult === undefined) {
-      if (AsyncResult.isInitial(answer)) {
+    const needsRpc =
+      local === undefined ||
+      !local.savedInCatalog ||
+      (!local.connected && environmentId !== messageEnvironmentId);
+
+    let rpcResult: Extract<EnvironmentCodeResult, { status: "resolved" }> | undefined;
+    if (needsRpc) {
+      // Reuse the code already queried by `resolveCode` when available so synchronous reads hit
+      // the warm lookup atom on first click instead of starting a cold 8-char query.
+      const queryCode = cached?.lookupCode ?? envCode(environmentId);
+      const answer = get(
+        options.lookup({ environmentId: messageEnvironmentId, input: { code: queryCode } }),
+      );
+      if (AsyncResult.isSuccess(answer)) {
+        if (answer.value.status === "resolved") {
+          rpcResult = answer.value;
+          rememberResolution(messageEnvironmentId, environmentId, code, queryCode, rpcResult);
+        } else if (answer.value.status === "ambiguous" && queryCode.length < 8) {
+          const fullCode = envCode(environmentId);
+          const exactAnswer = get(
+            options.lookup({ environmentId: messageEnvironmentId, input: { code: fullCode } }),
+          );
+          if (AsyncResult.isSuccess(exactAnswer) && exactAnswer.value.status === "resolved") {
+            rpcResult = exactAnswer.value;
+            rememberResolution(messageEnvironmentId, environmentId, code, fullCode, rpcResult);
+          }
+        }
+      } else if (cached?.rpc !== undefined) {
+        rpcResult = cached.rpc;
+      } else if (local === undefined && AsyncResult.isInitial(answer)) {
         return { status: "loading", code, shortHref: shortEnvLink(code) };
       }
+    }
+
+    if (local === undefined && rpcResult === undefined) {
       return { status: "not_found", code, shortHref: shortEnvLink(code) };
     }
     return buildResolvedPresentation({
@@ -551,6 +637,44 @@ export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
     });
   });
 
+  const plainTextFamily = Atom.family((key: string) => {
+    const [messageEnvironmentId, shortCodes, envIds] = JSON.parse(key) as [
+      EnvironmentId,
+      string[],
+      EnvironmentId[],
+    ];
+    const shortTargets = shortCodes.map(
+      (code) => [code, target(messageEnvironmentId, { code })] as const,
+    );
+    const idTargets = envIds.map(
+      (environmentId) =>
+        [environmentId, byEnvironmentId(messageEnvironmentId, environmentId)] as const,
+    );
+    return Atom.make((get) => {
+      const shortAnswers = new Map(shortTargets.map(([code, atom]) => [code, get(atom)]));
+      const idAnswers = new Map(idTargets.map(([id, atom]) => [id, get(atom)]));
+      return (text: string, resolve: M) =>
+        replaceEnvLinks(
+          text,
+          (canonical, label) => {
+            const writtenLabel = label === undefined ? undefined : threadLinkLabelText(label);
+            const resolution =
+              canonical.kind === "environment"
+                ? idAnswers.get(canonical.environmentId)
+                : shortAnswers.get(canonical.code);
+            if (!resolution) return writtenLabel?.trim() || undefined;
+            return formatEnvChipDisplayLabel(resolution, { writtenLabel }, resolve);
+          },
+          (short, label) => {
+            const writtenLabel = label === undefined ? undefined : threadLinkLabelText(label);
+            const resolution = shortAnswers.get(short.code);
+            if (!resolution) return writtenLabel?.trim() || `env/${short.code}`;
+            return formatEnvChipDisplayLabel(resolution, { writtenLabel }, resolve);
+          },
+        );
+    });
+  });
+
   const unchanged = Atom.make(() => (text: string, _resolve: M) => text);
 
   return {
@@ -569,6 +693,22 @@ export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
       return answer._tag === "Success"
         ? answer.value
         : { status: "not_found", code: link.code, shortHref: shortEnvLink(link.code) };
+    },
+    readByEnvironmentId: async (
+      registry: AtomRegistry.AtomRegistry,
+      messageEnvironmentId: EnvironmentId,
+      environmentId: EnvironmentId,
+    ): Promise<EnvCodeResolution> => {
+      const atom = Atom.make((get) => {
+        const result = resolveById(get, messageEnvironmentId, environmentId);
+        return result.status === "loading"
+          ? AsyncResult.initial<EnvCodeResolution>()
+          : AsyncResult.success(result);
+      });
+      const answer = await executeAtomQuery(registry, atom);
+      if (answer._tag === "Success") return answer.value;
+      const fallbackCode = envCode(environmentId).slice(0, 6);
+      return { status: "not_found", code: fallbackCode, shortHref: shortEnvLink(fallbackCode) };
     },
     target,
     byEnvironmentId,
@@ -601,6 +741,27 @@ export function createShortEnvLinks(options: CreateShortEnvLinksOptions) {
           sorted,
           labelOptions?.includeMachineNameOnLocal === true,
         ]),
+      );
+    },
+    plainText: (text: string, messageEnvironmentId: EnvironmentId) => {
+      if (!hasEnvLinks(text)) return unchanged;
+      const shortCodes = new Set<string>();
+      const envIds = new Set<EnvironmentId>();
+      replaceEnvLinks(
+        text,
+        (canonical) => {
+          if (canonical.kind === "environment") envIds.add(canonical.environmentId);
+          else shortCodes.add(canonical.code);
+          return undefined;
+        },
+        (short) => {
+          shortCodes.add(short.code);
+          return undefined;
+        },
+      );
+      if (shortCodes.size === 0 && envIds.size === 0) return unchanged;
+      return plainTextFamily(
+        JSON.stringify([messageEnvironmentId, [...shortCodes].sort(), [...envIds].sort()]),
       );
     },
   };

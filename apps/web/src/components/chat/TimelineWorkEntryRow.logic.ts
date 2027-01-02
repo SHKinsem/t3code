@@ -1,3 +1,10 @@
+import { threadActionReference } from "@t3tools/client-runtime/work-log/item-detail";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  OrchestrationV2ThreadReference,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { mSource, msg } from "gt-react";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
@@ -5,6 +12,21 @@ import { markdownProseDirection, type TextDirection } from "~/textDirection";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import type { MessageResolver } from "../../i18n/messages";
 import { type TimelineWorkEntry } from "./timelineRowContext";
+
+/** The threads a row names: what a notice is about, who answered, or what a tool call acted on. */
+export function rowRelatedThreads(
+  item: OrchestrationV2TurnItem | undefined,
+  environmentId: EnvironmentId,
+  target: ScopedThreadRef | null,
+  resolvedEnvironmentId?: EnvironmentId | null,
+): ReadonlyArray<OrchestrationV2ThreadReference> {
+  if (item?.type === "notification") return item.threads ?? [];
+  const reference =
+    item?.type === "user_input_request"
+      ? item.answeredBy
+      : threadActionReference(item, environmentId, target, resolvedEnvironmentId);
+  return reference ? [reference] : [];
+}
 
 export function workToneIconClassName(tone: TimelineWorkEntry["tone"]): string {
   if (tone === "thinking") return "text-icon-muted";

@@ -8,16 +8,19 @@ import {
   type EnvCodeResolution,
   type ResolvedEnvOnlineStatus,
 } from "@t3tools/client-runtime/state/env-links";
+import { AuthAccessReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { MarkdownEnvLink as ParsedMarkdownEnvLink } from "@t3tools/shared/envLinks";
 import { shortEnvLink } from "@t3tools/shared/envShortId";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { CircleDashedIcon, ServerOffIcon, Settings2Icon } from "lucide-react";
-import { useState } from "react";
+import { use, useState } from "react";
 
+import { SideThreadsOpenContext } from "~/hooks/useSideThreadTrigger";
 import { cn } from "~/lib/utils";
 import { shortEnvLinks } from "~/state/orchestration";
+import { useEnvironmentScope } from "~/state/session";
 import { textDirection } from "~/textDirection";
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -56,6 +59,7 @@ export function MarkdownEnvLink(props: MarkdownEnvLinkProps) {
   );
   return (
     <EnvLinkPill
+      sourceEnvironmentId={props.environmentId}
       resolution={resolution}
       label={props.label}
       includeMachineNameOnLocal={props.includeMachineNameOnLocal}
@@ -64,10 +68,12 @@ export function MarkdownEnvLink(props: MarkdownEnvLinkProps) {
 }
 
 function EnvLinkPill({
+  sourceEnvironmentId,
   resolution,
   label,
   includeMachineNameOnLocal,
 }: {
+  readonly sourceEnvironmentId: EnvironmentId;
   readonly resolution: EnvCodeResolution;
   readonly label: string | null;
   readonly includeMachineNameOnLocal?: boolean | undefined;
@@ -76,6 +82,19 @@ function EnvLinkPill({
   const messages = useMessages();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const canOpenAppRoutes = use(SideThreadsOpenContext);
+  const targetEnvId =
+    resolution.status === "resolved" && resolution.savedInCatalog ? resolution.environmentId : null;
+  const canReadSourceAccess = useEnvironmentScope(sourceEnvironmentId, AuthAccessReadScope);
+  const canWriteSourceSettings = useEnvironmentScope(sourceEnvironmentId, AuthSettingsWriteScope);
+  const canReadTargetAccess = useEnvironmentScope(targetEnvId, AuthAccessReadScope);
+  const canWriteTargetSettings = useEnvironmentScope(targetEnvId, AuthSettingsWriteScope);
+  const canOpenSettings =
+    canOpenAppRoutes &&
+    (canReadSourceAccess ||
+      canWriteSourceSettings ||
+      canReadTargetAccess ||
+      canWriteTargetSettings);
 
   const displayLabel = formatEnvChipDisplayLabel(
     resolution,
@@ -130,7 +149,7 @@ function EnvLinkPill({
 
   const openSettings = () => {
     setOpen(false);
-    if (resolution.savedInCatalog || resolution.role === "host" || resolution.role === "linked") {
+    if (canOpenSettings) {
       void navigate({ to: "/settings/connections" });
       return;
     }
@@ -191,12 +210,14 @@ function EnvLinkPill({
             </div>
             <div className="text-muted-foreground">{osLabel}</div>
             <div className="font-mono text-2xs text-muted-foreground">{resolution.shortHref}</div>
-            <div className="flex items-center justify-between border-t border-border/60 pt-2">
-              <Button size="micro" variant="outline" onClick={openSettings}>
-                <Settings2Icon aria-hidden />
-                <T>Connections settings</T>
-              </Button>
-            </div>
+            {canOpenSettings ? (
+              <div className="flex items-center justify-between border-t border-border/60 pt-2">
+                <Button size="micro" variant="outline" onClick={openSettings}>
+                  <Settings2Icon aria-hidden />
+                  <T>Connections settings</T>
+                </Button>
+              </div>
+            ) : null}
           </div>
         </PreviewCardPopup>
       )}

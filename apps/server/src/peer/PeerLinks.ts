@@ -800,6 +800,7 @@ const make = Effect.gen(function* () {
         environmentId: peer.environmentId,
         label: peer.label,
         os: peer.platform.os,
+        arch: peer.platform.arch,
         machine: peer.platform.machine ?? null,
       },
     ]).pipe(Effect.ignoreCause({ log: true }));
@@ -859,6 +860,7 @@ const make = Effect.gen(function* () {
         environmentId: answered.value.environmentId,
         label: answered.value.label,
         os: answered.value.platform.os,
+        arch: answered.value.platform.arch,
         machine: answered.value.platform.machine ?? null,
       },
     ]).pipe(Effect.ignoreCause({ log: true }));

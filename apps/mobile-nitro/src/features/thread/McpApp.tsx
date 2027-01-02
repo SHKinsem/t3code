@@ -30,6 +30,7 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { type EdgeInsets, Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrlState } from "../../state/assets.ts";
@@ -391,10 +392,17 @@ export function McpAppFrame(props: {
         const envLink = await mcpAppEnvLink(url, environmentId, appAtomRegistry, shortEnvLinks);
         requireCurrentDocument();
         if (envLink !== null) {
-          void showAlert(
-            formatEnvChipDisplayLabel(envLink, {}, mNow),
-            formatEnvChipTooltip(envLink, mNow),
-          );
+          if (envLink.savedInCatalog) {
+            openAppLink({
+              kind: "settings",
+              screen: { name: "Environment", environmentId: envLink.environmentId },
+            });
+          } else {
+            void showAlert(
+              formatEnvChipDisplayLabel(envLink, {}, mNow),
+              formatEnvChipTooltip(envLink, mNow),
+            );
+          }
           return;
         }
         const link = await mcpAppThreadLink(url, source, appAtomRegistry, shortThreadLinks);

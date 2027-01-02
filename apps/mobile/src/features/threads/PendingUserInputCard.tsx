@@ -50,7 +50,11 @@ import { hasT3Links } from "@t3tools/shared/envLinks";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { enrichedThreadLinkCustomization } from "../../native/useEnrichedLinkVariants";
 import { useOpenThreadLink } from "./useOpenThreadLink";
-import { handleMobileEnvLinkPress, useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
+import {
+  handleMobileEnvLinkPress,
+  useEnvLinkResolutions,
+  useLiveThreadLinkLabels,
+} from "./useLiveThreadLinkLabels";
 import { resolveThreadLink } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import {
@@ -110,6 +114,7 @@ export function QuestionText(props: {
 }) {
   const styles = useMarkdownPreviewStyles();
   const markdown = useLiveThreadLinkLabels(props.markdown, props.environmentId, props.threadId);
+  const envResolutions = useEnvLinkResolutions(props.environmentId, markdown);
   const navigation = useNavigation();
   const openPullRequest = useOpenPullRequest();
   const openThread = useOpenThreadLink(props.environmentId);
@@ -166,7 +171,9 @@ export function QuestionText(props: {
         Platform.OS === "android" ? undefined : props.setDirection === "rtl" ? "right" : "left"
       }
       onLinkPress={openLink}
-      linkCustomization={enrichedThreadLinkCustomization}
+      linkCustomization={(href) =>
+        enrichedThreadLinkCustomization(href, (url) => envResolutions.get(url))
+      }
       preserveSoftBreaks={props.preserveSoftBreaks}
     />
   );

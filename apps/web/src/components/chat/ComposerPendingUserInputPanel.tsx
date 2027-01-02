@@ -298,11 +298,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
             )}
             dir={textDirection(activeQuestion.header)}
           >
-            <QuestionText
-              threadRef={threadRef}
-              text={activeQuestion.header}
-              includeMachineNameOnLocal
-            />
+            <QuestionText threadRef={threadRef} text={activeQuestion.header} />
           </span>
           {isCollapsed ? (
             <>
@@ -311,11 +307,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                 className={cn("min-w-0 flex-1 truncate text-secondary-label", questionTextAlign)}
                 dir={markdownProseDirection(activeQuestion.question)}
               >
-                <QuestionText
-                  threadRef={threadRef}
-                  text={activeQuestion.question}
-                  includeMachineNameOnLocal
-                />
+                <QuestionText threadRef={threadRef} text={activeQuestion.question} />
               </span>
             </>
           ) : null}
@@ -377,15 +369,10 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                     <QuestionText
                       threadRef={threadRef}
                       text={gt`CO recommends ${{ option: recommended.label }}`}
-                      includeMachineNameOnLocal
                     />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    <QuestionText
-                      threadRef={threadRef}
-                      text={recommended.reason}
-                      includeMachineNameOnLocal
-                    />
+                    <QuestionText threadRef={threadRef} text={recommended.reason} />
                   </span>
                   <Button
                     size="micro"
@@ -428,22 +415,14 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                       </span>
                       <div className="min-w-0 flex-1 flex flex-col gap-0.5">
                         <span className="text-sm font-medium" dir={textDirection(option.label)}>
-                          <QuestionText
-                            threadRef={threadRef}
-                            text={option.label}
-                            includeMachineNameOnLocal
-                          />
+                          <QuestionText threadRef={threadRef} text={option.label} />
                         </span>
                         {option.description && option.description !== option.label ? (
                           <span
                             className="text-secondary-label text-2xs"
                             dir={textDirection(option.description)}
                           >
-                            <QuestionText
-                              threadRef={threadRef}
-                              text={option.description}
-                              includeMachineNameOnLocal
-                            />
+                            <QuestionText threadRef={threadRef} text={option.description} />
                           </span>
                         ) : null}
                       </div>

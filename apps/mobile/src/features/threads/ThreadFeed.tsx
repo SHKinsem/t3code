@@ -388,7 +388,13 @@ import {
   useEnvironmentPreviewTunnelOff,
   useQuietThreadShellSelector,
 } from "../../state/entities";
-import { handleMobileEnvLinkPress, useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
+import {
+  handleMobileEnvLinkPress,
+  mobileEnvContextMenu,
+  resolveMobileEnvLink,
+  useEnvLinkResolutions,
+  useLiveThreadLinkLabels,
+} from "./useLiveThreadLinkLabels";
 import { useThreadChipIcons } from "./useThreadChipIcons";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useThreadSelection } from "../../state/use-thread-selection";
@@ -1540,6 +1546,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   };
   const models = useModelMentions(props.environmentId, props.markdown);
   const threadIcons = useThreadChipIcons(props.environmentId, liveMarkdown);
+  const envResolutions = useEnvLinkResolutions(props.environmentId, liveMarkdown);
   const withGallery = useFilePreviewGallery();
   const checkpoints = useFileLinkCheckpoints(props.markdown, props.linkHandlers, props.reply);
   const onImagePress = props.linkHandlers.onImagePress;
@@ -1551,7 +1558,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
     onFileContextMenuAction: (href, actionId) =>
       props.linkHandlers.onFileContextMenuAction(href, actionId, props.reply),
     linkCustomization: (href) =>
-      withChipIcon(props.linkHandlers.linkCustomization?.(href), threadIcons.get(href)),
+      withChipIcon(
+        enrichedThreadLinkCustomization(href, (url) => envResolutions.get(url)) ??
+          props.linkHandlers.linkCustomization?.(href),
+        threadIcons.get(href),
+      ),
   };
 
   return (
@@ -3396,6 +3407,7 @@ function UserMessageContent(props: UserMessageContentProps) {
     props.linkHandlers.threadId,
   );
   const threadIcons = useThreadChipIcons(props.environmentId, liveText, props.context?.records);
+  const envResolutions = useEnvLinkResolutions(props.environmentId, liveText);
   const checkpoints = useFileLinkCheckpoints(props.text, props.linkHandlers, props.reply);
   const displayLabel = (label: string, contextId: string) => {
     const record = props.context?.records.find((item) => item.contextId === contextId);
@@ -3509,7 +3521,9 @@ function UserMessageContent(props: UserMessageContentProps) {
                 props.context?.records ?? [],
                 messages,
                 locale,
-              ) ?? props.linkHandlers.linkCustomization?.(href),
+              ) ??
+                enrichedThreadLinkCustomization(href, (url) => envResolutions.get(url)) ??
+                props.linkHandlers.linkCustomization?.(href),
               threadIcons.get(href),
             ),
         }}
@@ -4374,6 +4388,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ],
         };
       }
+      const envMenu = mobileEnvContextMenu(href, props.environmentId, m);
+      if (envMenu) {
+        return envMenu;
+      }
       const thread = resolveLinkedThread(href);
       if (thread) {
         return {
@@ -4414,6 +4432,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         else if (actionId === "copy-skill") {
           cancelPendingWorkRowCopy();
           copyTextWithHaptic(`$${skill.name}`);
+        }
+        return;
+      }
+      const envLink = resolveMobileEnvLink(href, props.environmentId);
+      if (envLink) {
+        if (actionId === "open-environment") onMarkdownLinkPress(href);
+        else if (actionId === "copy-env-link") {
+          cancelPendingWorkRowCopy();
+          copyTextWithHaptic(envLink.shortHref);
         }
         return;
       }

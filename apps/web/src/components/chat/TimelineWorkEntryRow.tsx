@@ -1,9 +1,7 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2ThreadReference,
-  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { UserMessageBubble } from "./TimelineUserMessageRow";
 import { QuestionText } from "./QuestionText";
@@ -31,7 +29,6 @@ import {
 } from "@t3tools/client-runtime/work-log/presentation";
 import { t3ToolResultIndicatesFailure } from "@t3tools/client-runtime/t3ToolSummary";
 import {
-  threadActionReference,
   threadReadTarget,
   turnItemDetailRevision,
   turnItemNeedsDetailFetch,
@@ -96,6 +93,7 @@ import {
   workToneIconClassName,
   workEntryRawCommand,
   buildToolCallExpandedBody,
+  rowRelatedThreads,
   sliceThoughtPreviewSource,
   thoughtPreviewDirection,
   thoughtPreviewMarkdown,
@@ -365,20 +363,6 @@ type WorkEntryRowProps = {
   groupAnchorKey?: string;
 };
 
-/** The threads a row names: what a notice is about, who answered, or what a tool call acted on. */
-function rowRelatedThreads(
-  item: OrchestrationV2TurnItem | undefined,
-  environmentId: EnvironmentId,
-  target: ScopedThreadRef | null,
-): ReadonlyArray<OrchestrationV2ThreadReference> {
-  if (item?.type === "notification") return item.threads ?? [];
-  const reference =
-    item?.type === "user_input_request"
-      ? item.answeredBy
-      : threadActionReference(item, environmentId, target);
-  return reference ? [reference] : [];
-}
-
 export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEntryRowProps) {
   const item = props.workEntry.projectedItem?.item;
   const childThreadId =
@@ -469,11 +453,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ctx.activeThreadEnvironmentId,
     ),
   );
+  const actionEnv = useAtomValue(
+    shortEnvLinks.tool(
+      canOpenThreads ? workEntry.projectedItem?.item : undefined,
+      ctx.activeThreadEnvironmentId,
+    ),
+  );
   const relatedThreads = canOpenThreads
     ? rowRelatedThreads(
         workEntry.projectedItem?.item,
         ctx.activeThreadEnvironmentId,
         action.status === "resolved" ? action : null,
+        actionEnv.status === "resolved" ? actionEnv.environmentId : null,
       )
     : [];
   const groupView = use(WorkGroupViewCtx);

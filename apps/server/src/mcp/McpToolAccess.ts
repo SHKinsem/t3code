@@ -688,13 +688,22 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           });
         if (!refs && !envRefs) return yield* invoke(params);
         let expanded = params;
-        if (envRefs && EnvironmentShortRefs.hasEnvironmentReference(expanded)) {
+        if (
+          envRefs &&
+          scope.capabilities.has("orchestration") &&
+          EnvironmentShortRefs.hasEnvironmentReference(expanded)
+        ) {
           if (check === undefined) yield* requireThreadCaller;
           if (check !== readAccess) yield* refuseReadOnlyClient;
           const host = Option.isSome(environment)
             ? yield* environment.value.getDescriptor.pipe(Effect.orElseSucceed(() => undefined))
             : undefined;
-          expanded = yield* envRefs.expand(scope, expanded, host);
+          expanded = yield* envRefs.expand(
+            scope,
+            expanded,
+            host,
+            PeerForwarding.linkedEnvironmentsOff,
+          );
         }
         if (refs && ThreadShortRefs.hasReference(name, expanded)) {
           if (check === undefined) yield* requireThreadCaller;

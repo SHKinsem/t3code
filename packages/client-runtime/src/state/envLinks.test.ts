@@ -252,5 +252,193 @@ describe("createShortEnvLinks", () => {
     const streamingText = `Deploy to t3://env/${gcpCode}`;
     const streamingExpand = registry.get(shortEnvLinks.markdown(streamingText, LAPTOP_ID, true));
     expect(streamingExpand(streamingText, mSource)).toBe(streamingText);
+
+    // 6. plainText transcribes env links to live labels while leaving inline code untouched.
+    const plainSource = `Deploy to ${shortEnvLink(gcpCode)} (keep \`${shortEnvLink(gcpCode)}\`)`;
+    const expandPlain = registry.get(shortEnvLinks.plainText(plainSource, LAPTOP_ID));
+    expect(expandPlain(plainSource, mSource)).toBe(
+      `Deploy to GCP-DevBox (keep \`${shortEnvLink(gcpCode)}\`)`,
+    );
+  });
+
+  it("never misreports online peers with wake commands as wake, and fetches wake metadata for offline saved machines via RPC", () => {
+    const registry = AtomRegistry.make();
+    const viewerLocalAtom = Atom.make<EnvironmentId | null>(LAPTOP_ID);
+    const unsavedPeerId = EnvironmentId.make("55555555-5555-4555-8555-555555555555");
+    const unsavedPeerCode = envCode(unsavedPeerId).slice(0, 6);
+    const gcpCode = envCode(GCP_ID).slice(0, 6);
+
+    // Saved offline GCP box + online Laptop; NO peerLinksListAtom wired (mirrors real cold 3-client startup).
+    const presentationsAtom = Atom.make<ReadonlyMap<EnvironmentId, EnvPresentationEntry>>(
+      new Map([
+        [
+          LAPTOP_ID,
+          makePresentation({
+            environmentId: LAPTOP_ID,
+            label: "JaccobsLaptop",
+            connected: true,
+            os: "darwin",
+            machine: "laptop",
+          }),
+        ],
+        [
+          GCP_ID,
+          makePresentation({
+            environmentId: GCP_ID,
+            label: "GCP-DevBox",
+            connected: false,
+            os: "linux",
+            machine: "cloud",
+          }),
+        ],
+      ]),
+    );
+
+    const shortEnvLinks = createShortEnvLinks({
+      viewerLocalEnvironmentIdAtom: viewerLocalAtom,
+      presentationsAtom,
+      peerLinksNamesAtom: () =>
+        Atom.make(
+          AsyncResult.success<{ readonly links: ReadonlyArray<PeerLinkName> }>({
+            links: [
+              { environmentId: GCP_ID, label: "GCP-DevBox" },
+              { environmentId: unsavedPeerId, label: "RemoteCloud" },
+            ],
+          }),
+        ),
+      lookup: ({ input }) =>
+        Atom.make(
+          AsyncResult.success<EnvironmentCodeResult>(
+            envCode(GCP_ID).startsWith(input.code)
+              ? {
+                  status: "resolved",
+                  environmentId: GCP_ID,
+                  label: "GCP-DevBox",
+                  os: "linux",
+                  machine: "cloud",
+                  active: true,
+                  hasWakeCommand: true,
+                }
+              : envCode(unsavedPeerId).startsWith(input.code)
+                ? {
+                    status: "resolved",
+                    environmentId: unsavedPeerId,
+                    label: "RemoteCloud",
+                    os: "linux",
+                    machine: "cloud",
+                    active: true,
+                    // Server resolveEnvironmentCodes does not probe reachability; peerStatus is omitted.
+                    hasWakeCommand: true,
+                  }
+                : { status: "not_found" },
+          ),
+        ),
+    });
+
+    // Offline saved cloud box gets hasWakeCommand via resolveEnvironmentCodes -> amber "wake" (via target & byEnvironmentId).
+    const gcpByCode = registry.get(shortEnvLinks.target(LAPTOP_ID, { code: gcpCode }));
+    expect(gcpByCode).toMatchObject({
+      status: "resolved",
+      environmentId: GCP_ID,
+      onlineStatus: "wake",
+      hasWakeCommand: true,
+    });
+    const gcpById = registry.get(shortEnvLinks.byEnvironmentId(LAPTOP_ID, GCP_ID));
+    expect(gcpById).toMatchObject({
+      status: "resolved",
+      environmentId: GCP_ID,
+      onlineStatus: "wake",
+      hasWakeCommand: true,
+    });
+
+    // Unsaved peer with hasWakeCommand=true and no unreachable probe stays "online", never falsely "wake".
+    const peerByCode = registry.get(shortEnvLinks.target(LAPTOP_ID, { code: unsavedPeerCode }));
+    expect(peerByCode).toMatchObject({
+      status: "resolved",
+      environmentId: unsavedPeerId,
+      onlineStatus: "online",
+      hasWakeCommand: true,
+    });
+  });
+
+  it("hits cached short-code resolutions synchronously in byEnvironmentId and preserves 7-char disambiguation", async () => {
+    const registry = AtomRegistry.make();
+    const peerId = EnvironmentId.make("66666666-6666-4666-8666-666666666666");
+    const disambiguatedCode = envCode(peerId).slice(0, 7);
+    const lookupAtoms = new Map<
+      string,
+      Atom.Writable<AsyncResult.AsyncResult<EnvironmentCodeResult, unknown>>
+    >();
+    const lookup = ({ input }: { readonly input: EnvironmentCodeQuery }) => {
+      const existing = lookupAtoms.get(input.code);
+      if (existing !== undefined) return existing;
+      // Only the 7-char code queried during markdown rendering is already resolved; an 8-char cold query would stay initial.
+      const initialValue =
+        input.code === disambiguatedCode
+          ? AsyncResult.success<EnvironmentCodeResult>({
+              status: "resolved",
+              environmentId: peerId,
+              label: "DisambiguatedBox",
+              os: "linux",
+              machine: "cloud",
+              active: true,
+            })
+          : AsyncResult.initial<EnvironmentCodeResult>();
+      const created = Atom.make(
+        initialValue as AsyncResult.AsyncResult<EnvironmentCodeResult, unknown>,
+      );
+      lookupAtoms.set(input.code, created);
+      return created;
+    };
+
+    const shortEnvLinks = createShortEnvLinks({
+      viewerLocalEnvironmentIdAtom: Atom.make<EnvironmentId | null>(null),
+      presentationsAtom: Atom.make<ReadonlyMap<EnvironmentId, EnvPresentationEntry>>(new Map()),
+      lookup,
+    });
+
+    // Warm via markdown / target resolution using the 7-char code.
+    const warmed = registry.get(shortEnvLinks.target(LAPTOP_ID, { code: disambiguatedCode }));
+    expect(warmed).toMatchObject({
+      status: "resolved",
+      code: disambiguatedCode,
+      shortHref: shortEnvLink(disambiguatedCode),
+      realLabel: "DisambiguatedBox",
+    });
+
+    // First synchronous click via byEnvironmentId hits the warmed 7-char lookup without loading fallback or 6-char truncation.
+    const onFirstClick = registry.get(shortEnvLinks.byEnvironmentId(LAPTOP_ID, peerId));
+    expect(onFirstClick).toMatchObject({
+      status: "resolved",
+      code: disambiguatedCode,
+      shortHref: shortEnvLink(disambiguatedCode),
+      realLabel: "DisambiguatedBox",
+    });
+    expect(lookupAtoms.has(envCode(peerId))).toBe(false);
+
+    // Cold readByEnvironmentId awaits async lookup completion.
+    const coldPeerId = EnvironmentId.make("77777777-7777-4777-8777-777777777777");
+    const coldFull = envCode(coldPeerId);
+    const coldAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentCodeResult, unknown>>(
+      AsyncResult.initial(),
+    );
+    lookupAtoms.set(coldFull, coldAtom);
+    const pending = shortEnvLinks.readByEnvironmentId(registry, LAPTOP_ID, coldPeerId);
+    registry.set(
+      coldAtom,
+      AsyncResult.success({
+        status: "resolved",
+        environmentId: coldPeerId,
+        label: "ColdBox",
+        os: "linux",
+        machine: "server",
+        active: true,
+      }),
+    );
+    await expect(pending).resolves.toMatchObject({
+      status: "resolved",
+      environmentId: coldPeerId,
+      realLabel: "ColdBox",
+    });
   });
 });

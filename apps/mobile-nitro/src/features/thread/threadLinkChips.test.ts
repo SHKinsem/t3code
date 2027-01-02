@@ -1,3 +1,4 @@
+import type { EnvCodeResolution } from "@t3tools/client-runtime/state/env-links";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expandShortEnvLinks } from "@t3tools/shared/envLinksCopy";
 import { expandShortThreadLinks } from "@t3tools/shared/threadLinksCopy";
@@ -12,7 +13,10 @@ import {
 } from "./mentionLinks.logic.ts";
 import {
   ENV_CHIP_ICON,
+  ENV_CHIP_OFFLINE_ACCENT,
+  ENV_CHIP_SERVER_OFF_ICON,
   ENV_CHIP_UNLINKED_ICON,
+  ENV_CHIP_WAKE_ACCENT,
   liveThreadLinkMarkdown,
   messageChipColor,
   messageTextColor,
@@ -109,6 +113,101 @@ describe("thread link chips", () => {
     });
     expect(messageLinkMenuItems(activeTarget, null)).toEqual(["open-environment", "copy-env-link"]);
     expect(messageLinkTarget("t3://env/k9x2m4")).toEqual({ kind: "none" });
+  });
+
+  it("applies wake/offline status colors and device icons when env resolutions are supplied", () => {
+    const gcpId = EnvironmentId.make("env-gcp");
+    const desktopId = EnvironmentId.make("env-desktop");
+    const oldId = EnvironmentId.make("env-old");
+    const markdown =
+      "Check [GCP](t3-env://v1/env-gcp), [Desktop](t3-env://v1/env-desktop), and [Old](t3-env://unlinked/abc123/env-old).";
+    const resolutions = new Map<string, EnvCodeResolution>([
+      [
+        "t3-env://v1/env-gcp",
+        {
+          status: "resolved",
+          code: "k9x2m4",
+          shortHref: "t3://env/k9x2m4",
+          canonicalHref: "t3-env://v1/env-gcp",
+          environmentId: gcpId,
+          realLabel: "GCP-DevBox",
+          isViewerLocal: false,
+          role: "linked",
+          onlineStatus: "wake",
+          machine: "cloud",
+          os: "linux",
+          active: true,
+          savedInCatalog: true,
+          hasWakeCommand: true,
+        },
+      ],
+      [
+        "t3-env://v1/env-desktop",
+        {
+          status: "resolved",
+          code: "d1e2s3",
+          shortHref: "t3://env/d1e2s3",
+          canonicalHref: "t3-env://v1/env-desktop",
+          environmentId: desktopId,
+          realLabel: "Desktop",
+          isViewerLocal: false,
+          role: "linked",
+          onlineStatus: "offline",
+          machine: "desktop",
+          os: "windows",
+          active: true,
+          savedInCatalog: true,
+          hasWakeCommand: false,
+        },
+      ],
+      [
+        "t3-env://unlinked/abc123/env-old",
+        {
+          status: "resolved",
+          code: "abc123",
+          shortHref: "t3://env/abc123",
+          canonicalHref: "t3-env://unlinked/abc123/env-old",
+          environmentId: oldId,
+          realLabel: "Old",
+          isViewerLocal: false,
+          role: "unlinked",
+          onlineStatus: "unlinked",
+          machine: "server",
+          os: "linux",
+          active: false,
+          savedInCatalog: false,
+          hasWakeCommand: false,
+        },
+      ],
+    ]);
+
+    const entries = threadLinkEntries(
+      markdown,
+      {
+        ...look,
+        envColor: "#3f9a4f",
+        wakeEnvColor: ENV_CHIP_WAKE_ACCENT,
+        offlineEnvColor: ENV_CHIP_OFFLINE_ACCENT,
+        unlinkedEnvColor: "#7f8793",
+      },
+      resolutions,
+    );
+    expect(entries).toHaveLength(3);
+    expect(entries[0]).toMatchObject({
+      url: "t3-env://v1/env-gcp",
+      color: ENV_CHIP_WAKE_ACCENT,
+      icon: "context-chip-icons/cloud.png",
+    });
+    expect(entries[1]).toMatchObject({
+      url: "t3-env://v1/env-desktop",
+      color: ENV_CHIP_OFFLINE_ACCENT,
+      icon: "context-chip-icons/monitor.png",
+    });
+    expect(entries[2]).toMatchObject({
+      url: "t3-env://unlinked/abc123/env-old",
+      color: "#7f8793",
+      icon: ENV_CHIP_SERVER_OFF_ICON,
+    });
   });
 });
 

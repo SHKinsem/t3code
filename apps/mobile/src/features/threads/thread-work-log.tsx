@@ -1263,6 +1263,20 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       ? environmentThreadDetails.reasoningTextAtom(props.detailRef, reasoning.id)
       : NO_STREAMING_TEXT,
   );
+  const workEntry =
+    liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
+      ? { ...row.workEntry, detail: liveReasoningText }
+      : row.workEntry;
+  const rawPreviewText =
+    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
+  const rawDisplayText =
+    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
+  const expandPreviewEnv = useAtomValue(
+    shortEnvLinks.plainText(rawPreviewText, props.environmentId),
+  );
+  const expandDisplayEnv = useAtomValue(
+    shortEnvLinks.plainText(rawDisplayText, props.environmentId),
+  );
   const failureItem = row.projectedItem.item;
   if (failureItem.type === "error" && failureItem.status === "failed") {
     const warning = failureItem.failure.class === "usage_limit";
@@ -1387,10 +1401,6 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       ? fetchedReasoning.text
       : (liveReasoningText ?? reasoning.text)
     : null;
-  const workEntry =
-    liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
-      ? { ...row.workEntry, detail: liveReasoningText }
-      : row.workEntry;
   const reasoningStatus =
     !expanded || reasoning === null || !row.fetchesDetail || fetchedReasoning !== null
       ? null
@@ -1453,18 +1463,23 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       </Text>
     );
   const toolPresentation = resolveWorkEntryToolPresentation(workEntry, undefined, messages);
-  const previewText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
-  const displayText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
+  const previewText = expandPreviewEnv(rawPreviewText, messages);
+  const plainDisplayText = expandDisplayEnv(rawDisplayText, messages);
+  const displayText = notice.type === "user_input_request" ? rawDisplayText : plainDisplayText;
   const expandedRetry = expanded && notice.type === "error" && notice.retry !== undefined;
-  const accessiblePreview = [previewText, expandedRetry ? displayText : null]
+  const accessiblePreview = [previewText, expandedRetry ? plainDisplayText : null]
     .filter(Boolean)
     .join(": ");
-  const commandNotice =
-    notice.type === "notification" && notice.summary === displayText
+  const rawCommandNotice =
+    notice.type === "notification" && notice.summary === rawDisplayText
       ? commandNotificationLabel(notice)
       : undefined;
+  const commandNotice = rawCommandNotice
+    ? {
+        ...rawCommandNotice,
+        label: expandDisplayEnv(rawCommandNotice.label, messages),
+      }
+    : undefined;
   const isSystemNotice = row.projectedItem.item.type === "system_notice";
   const isUsageLimit =
     row.projectedItem.item.type === "error" &&

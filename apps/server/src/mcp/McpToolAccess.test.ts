@@ -731,7 +731,7 @@ it.effect("expands t3://env/<code> before peer forwarding and linked-environment
         { environmentId: hereShort },
       ),
     ).toBe("here");
-    // Remote short code is refused after expansion when linkedEnvironments is disabled.
+    // Remote short code and unknown short code both fail identically with capability_denied (no oracle).
     expect(
       yield* call(
         "reads",
@@ -739,6 +739,20 @@ it.effect("expands t3://env/<code> before peer forwarding and linked-environment
         { environmentId: boxShort },
       ),
     ).toBe("capability_denied");
+    expect(
+      yield* call(
+        "reads",
+        { ...fullAccess, linkedEnvironments: false },
+        { environmentId: "t3://env/zzzzzz" },
+      ),
+    ).toBe("capability_denied");
+
+    // Callers without orchestration capability skip environment short code expansion without touching SQLite.
+    yield* sql`DELETE FROM environment_short_refs`;
+    expect(yield* call("writes_threads", previewOnly, { environmentId: boxShort })).toBe(
+      "capability_denied",
+    );
+    expect(yield* sql`SELECT * FROM environment_short_refs`).toEqual([]);
   }).pipe(Effect.provide(makeLinkedProbeServer())),
 );
 

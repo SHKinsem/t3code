@@ -3,15 +3,18 @@ import type { ImageLoader } from "nitro-ui-renderer/hybrids";
 
 import chip_bot from "../../../../mobile/assets/context-chip-icons/bot.png";
 import chip_circle_dashed from "../../../../mobile/assets/context-chip-icons/circle-dashed.png";
+import chip_cloud from "../../../../mobile/assets/context-chip-icons/cloud.png";
 import chip_film from "../../../../mobile/assets/context-chip-icons/film.png";
 import chip_git_merge from "../../../../mobile/assets/context-chip-icons/git-merge.png";
 import chip_git_pull_request_arrow from "../../../../mobile/assets/context-chip-icons/git-pull-request-arrow.png";
 import chip_git_pull_request_closed from "../../../../mobile/assets/context-chip-icons/git-pull-request-closed.png";
 import chip_git_pull_request_draft from "../../../../mobile/assets/context-chip-icons/git-pull-request-draft.png";
 import chip_image from "../../../../mobile/assets/context-chip-icons/image.png";
+import chip_laptop from "../../../../mobile/assets/context-chip-icons/laptop.png";
 import chip_lock from "../../../../mobile/assets/context-chip-icons/lock.png";
 import chip_message_circle from "../../../../mobile/assets/context-chip-icons/message-circle.png";
 import chip_messages_square from "../../../../mobile/assets/context-chip-icons/messages-square.png";
+import chip_monitor from "../../../../mobile/assets/context-chip-icons/monitor.png";
 import chip_mouse_pointer_click from "../../../../mobile/assets/context-chip-icons/mouse-pointer-click.png";
 import chip_provider_claudeAgent from "../../../../mobile/assets/context-chip-icons/provider-claudeAgent.png";
 import chip_provider_codex from "../../../../mobile/assets/context-chip-icons/provider-codex.png";
@@ -22,6 +25,7 @@ import chip_provider_kiro from "../../../../mobile/assets/context-chip-icons/pro
 import chip_provider_muse from "../../../../mobile/assets/context-chip-icons/provider-muse.png";
 import chip_provider_opencode from "../../../../mobile/assets/context-chip-icons/provider-opencode.png";
 import chip_provider_pi from "../../../../mobile/assets/context-chip-icons/provider-pi.png";
+import chip_server_off from "../../../../mobile/assets/context-chip-icons/server-off.png";
 import chip_server from "../../../../mobile/assets/context-chip-icons/server.png";
 import chip_skill from "../../../../mobile/assets/context-chip-icons/skill.png";
 import chip_terminal from "../../../../mobile/assets/context-chip-icons/terminal.png";
@@ -35,6 +39,10 @@ export const chipIcons: Record<string, { readonly image: ImageLoader; readonly a
   "circle-dashed": {
     image: chip_circle_dashed,
     asset: "nitro_image_b2e2af842b2396f3baf5fec9f7c3ae0a2aef2f38a1357da5ca87ff35de1fde58",
+  },
+  cloud: {
+    image: chip_cloud,
+    asset: "nitro_image_00b1dec5df1f5cc9903801ca5fe133b6c3d1f4f6720f76e3b2f10bf0a5939d48",
   },
   film: {
     image: chip_film,
@@ -60,6 +68,10 @@ export const chipIcons: Record<string, { readonly image: ImageLoader; readonly a
     image: chip_image,
     asset: "nitro_image_b4db4e1804f8cc72b7045f9851beee0e3bb07926ac3ce81dc53d1769f672bc05",
   },
+  laptop: {
+    image: chip_laptop,
+    asset: "nitro_image_339a72f5fb3c94f0b5c0bca907db037546937f508ff293701fe902cfc44bf3d9",
+  },
   lock: {
     image: chip_lock,
     asset: "nitro_image_15951a51f30d0c869ce1f312a1c12579fcd9e89ecb2191f55e0f6910cce38d4b",
@@ -71,6 +83,10 @@ export const chipIcons: Record<string, { readonly image: ImageLoader; readonly a
   "messages-square": {
     image: chip_messages_square,
     asset: "nitro_image_bb9157e13eb7517060865c1588471bce7ee3bfdae04538bbcdf260da0a912092",
+  },
+  monitor: {
+    image: chip_monitor,
+    asset: "nitro_image_06652df461bf3a3943b3de62be6bd93b798c56546d54cb2db452460e1a1190cb",
   },
   "mouse-pointer-click": {
     image: chip_mouse_pointer_click,
@@ -111,6 +127,10 @@ export const chipIcons: Record<string, { readonly image: ImageLoader; readonly a
   "provider-pi": {
     image: chip_provider_pi,
     asset: "nitro_image_d0b453fdfe56ca1ed3a7887944fd91f304d7560f1dda3e338dd472bd0466b831",
+  },
+  "server-off": {
+    image: chip_server_off,
+    asset: "nitro_image_b3e41d9d69f68fa34609d29dafd592d884c626be8af9d6e8c01ef13edcdc8465",
   },
   server: {
     image: chip_server,

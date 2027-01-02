@@ -57,6 +57,7 @@ import { Image, Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { m, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import {
   copyText,
   notifyClipboardWriteStart,
@@ -451,6 +452,17 @@ function openMessageLink(
           ? shortEnvLinks.byEnvironmentId(threadRef.environmentId, target.link.environmentId)
           : shortEnvLinks.target(threadRef.environmentId, { code: target.link.code }),
       );
+      if (
+        target.link.kind === "environment" &&
+        resolution.status === "resolved" &&
+        resolution.savedInCatalog
+      ) {
+        openAppLink({
+          kind: "settings",
+          screen: { name: "Environment", environmentId: target.link.environmentId },
+        });
+        return;
+      }
       void showAlert(
         formatEnvChipDisplayLabel(resolution, {}, m),
         formatEnvChipTooltip(resolution, m),

@@ -10,6 +10,7 @@ export default Effect.gen(function* () {
     code TEXT NOT NULL,
     last_label TEXT NOT NULL,
     last_os TEXT,
+    last_arch TEXT,
     last_machine_kind TEXT,
     updated_at TEXT NOT NULL
   ) WITHOUT ROWID`;

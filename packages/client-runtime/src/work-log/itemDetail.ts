@@ -74,6 +74,17 @@ function parseToolEnvShortLink(value: unknown): ShortEnvLink | undefined {
   return parseShortEnvId(href);
 }
 
+function parseJsonRecord(value: unknown): Record<string, unknown> | undefined {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Extracts an environment short code passed to a dynamic MCP tool call, if any. */
 export function toolEnvLink(item: OrchestrationV2TurnItem | undefined): ShortEnvLink | undefined {
   if (item?.type !== "dynamic_tool") return undefined;
@@ -81,7 +92,7 @@ export function toolEnvLink(item: OrchestrationV2TurnItem | undefined): ShortEnv
   const args = isRecord(input?.args) ? input.args : input;
   const direct = parseToolEnvShortLink(args?.environmentId);
   if (direct) return direct;
-  const target = isRecord(args?.target) ? args.target : undefined;
+  const target = parseJsonRecord(args?.target);
   return parseToolEnvShortLink(target?.environmentId);
 }
 
@@ -111,10 +122,9 @@ export function threadReadTarget(
   const thread = returned?.threadId === threadId ? returned : undefined;
   const linkedEnvironmentId = threadLinkEnvironment(thread?.link, threadId, sourceEnvironmentId);
   const inputEnvironment = typeof args?.environmentId === "string" ? args.environmentId.trim() : "";
+  const inputTarget = parseJsonRecord(args?.target);
   const inputTargetEnv =
-    isRecord(args?.target) && typeof args.target.environmentId === "string"
-      ? args.target.environmentId.trim()
-      : "";
+    typeof inputTarget?.environmentId === "string" ? inputTarget.environmentId.trim() : "";
   const rawEnvironment = inputEnvironment || inputTargetEnv;
   const inputIsEnvShortCode = parseToolEnvShortLink(rawEnvironment) !== undefined;
   if (inputIsEnvShortCode && !resolvedEnvironmentId && !linkedEnvironmentId) return null;
@@ -172,10 +182,9 @@ export function threadActionReference(
   const input = isRecord(item.input) ? item.input : undefined;
   const args = isRecord(input?.args) ? input.args : input;
   const directNamed = typeof args?.environmentId === "string" ? args.environmentId.trim() : "";
+  const actionTarget = parseJsonRecord(args?.target);
   const targetNamed =
-    isRecord(args?.target) && typeof args.target.environmentId === "string"
-      ? args.target.environmentId.trim()
-      : "";
+    typeof actionTarget?.environmentId === "string" ? actionTarget.environmentId.trim() : "";
   const named = directNamed || targetNamed;
   const namedIsEnvShortCode = parseToolEnvShortLink(named) !== undefined;
   // An older server returns no link, and a long input is cut down to a summary without the

@@ -1742,20 +1742,30 @@ const WorkRow = memo(function WorkRow(props: {
   const readTitle = readShellTitle || readTarget?.title;
   const mcpSignIn = useMcpSignIn(threadRef.environmentId, item);
   const openAgentThread = useOpenAgentThread();
-  if (item.type === "error" && item.status === "failed") return <ErrorRow row={row} />;
   const workEntry =
     liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
       ? { ...row.workEntry, detail: liveReasoningText }
       : row.workEntry;
+  const rawLabel =
+    readTitle || (row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, m));
+  const expandLabelEnv = useAtomValue(shortEnvLinks.plainText(rawLabel, threadRef.environmentId));
+  if (item.type === "error" && item.status === "failed") return <ErrorRow row={row} />;
   const tool = resolveWorkEntryToolPresentation(workEntry);
   // A finished agent's notice opens that agent's thread instead of expanding.
   const notifiedThreadId =
     item.type === "notification" ? notificationChildThreadId(item.source) : undefined;
-  const label = readTitle || (row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, m));
-  const commandNotice =
-    !expanded && item.type === "notification" && item.summary === label
+  const plainLabel = expandLabelEnv(rawLabel, m);
+  const label = item.type === "user_input_request" ? rawLabel : plainLabel;
+  const rawCommandNotice =
+    !expanded && item.type === "notification" && item.summary === rawLabel
       ? commandNotificationLabel(item)
       : undefined;
+  const commandNotice = rawCommandNotice
+    ? {
+        ...rawCommandNotice,
+        label: expandLabelEnv(rawCommandNotice.label, m),
+      }
+    : undefined;
   const usageLimit =
     item.type === "error" && item.failure.class === "usage_limit" && item.status !== "completed";
   const destructive =

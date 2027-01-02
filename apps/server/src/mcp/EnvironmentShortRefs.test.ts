@@ -59,12 +59,14 @@ describe("EnvironmentShortRefs", () => {
               environmentId: PEER_ID,
               label: "GCP-DevBox",
               os: "linux",
+              arch: "x64",
               machine: "cloud",
             },
             {
               environmentId: UNLINKED_ID,
               label: "OldDesktop",
               os: "windows",
+              arch: "arm64",
               machine: "desktop",
             },
           ]);
@@ -75,8 +77,11 @@ describe("EnvironmentShortRefs", () => {
           const unlinkedIssued = issued.get(UNLINKED_ID);
           expect(hostIssued?.shortCode).toBe(envCode(HOST_ID).slice(0, 6));
           expect(hostIssued?.link).toBe(shortEnvLink(envCode(HOST_ID).slice(0, 6)));
+          expect(hostIssued?.arch).toBe("arm64");
           expect(peerIssued?.shortCode).toBe(envCode(PEER_ID).slice(0, 6));
+          expect(peerIssued?.arch).toBe("x64");
           expect(unlinkedIssued?.label).toBe("OldDesktop");
+          expect(unlinkedIssued?.arch).toBe("arm64");
 
           const results = yield* EnvironmentShortRefs.readEnvironmentCodes(
             sql,
@@ -179,12 +184,72 @@ describe("EnvironmentShortRefs", () => {
           ),
         ).toEqual({ threads: [{ title: "t1", target: { environmentId: PEER_ID } }] });
 
+        // t3_project_library_register artifactEnvironmentId (P1-3) and case-insensitive scheme (P2-4)
+        expect(
+          EnvironmentShortRefs.hasEnvironmentReference({
+            artifactEnvironmentId: shortEnvLink(peerShort),
+          }),
+        ).toBe(true);
+        expect(
+          yield* refs.expand(
+            scope,
+            { artifactEnvironmentId: `T3://ENV/${peerShort.toUpperCase()}` },
+            HOST_DESCRIPTOR,
+          ),
+        ).toEqual({ artifactEnvironmentId: PEER_ID });
+
+        // Literal 6-8 char environment_id stored in environment_short_refs passes through untouched (P2-4)
+        const literalPeerId = EnvironmentId.make("devbox");
+        yield* EnvironmentShortRefs.upsertEnvironmentShortRefs(sql, [
+          { environmentId: literalPeerId, label: "Literal DevBox", os: "linux", arch: "x64" },
+        ]);
+        expect(
+          yield* refs.expand(scope, { environmentId: literalPeerId }, HOST_DESCRIPTOR),
+        ).toEqual({ environmentId: literalPeerId });
+
         // Full UUID passes through untouched
         expect(yield* refs.expand(scope, { environmentId: PEER_ID }, HOST_DESCRIPTOR)).toEqual({
           environmentId: PEER_ID,
         });
       }),
     ),
+  );
+
+  it.effect(
+    "refuses every non-local code uniformly without touching SQLite when linkedEnvironments is false",
+    () =>
+      withDb(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* EnvironmentShortRefs.upsertEnvironmentShortRefs(sql, [
+            { environmentId: PEER_ID, label: "GCP-DevBox", os: "linux", arch: "x64" },
+          ]);
+          const refs = yield* EnvironmentShortRefs.make;
+          const localOnlyScope = makeScope({ linkedEnvironments: false });
+          const hostShort = envCode(HOST_ID).slice(0, 6);
+          const peerShort = envCode(PEER_ID).slice(0, 6);
+
+          // Local host short code resolves cleanly without peers enabled.
+          expect(
+            yield* refs.expand(
+              localOnlyScope,
+              { environmentId: shortEnvLink(hostShort) },
+              HOST_DESCRIPTOR,
+            ),
+          ).toEqual({ environmentId: HOST_ID });
+
+          // Peer short code and non-existent short code both return the same capability_denied error (no oracle).
+          const peerFailure = yield* refs
+            .expand(localOnlyScope, { environmentId: shortEnvLink(peerShort) }, HOST_DESCRIPTOR)
+            .pipe(Effect.asVoid, Effect.flip);
+          const unknownFailure = yield* refs
+            .expand(localOnlyScope, { environmentId: "t3://env/zzzzzz" }, HOST_DESCRIPTOR)
+            .pipe(Effect.asVoid, Effect.flip);
+          expect(peerFailure.code).toBe("capability_denied");
+          expect(unknownFailure.code).toBe("capability_denied");
+          expect(unknownFailure.message).toBe(peerFailure.message);
+        }),
+      ),
   );
 
   it.effect("rejects unknown and ambiguous environment codes with invalid_request", () =>

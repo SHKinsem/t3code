@@ -1,5 +1,6 @@
+import type { EnvCodeResolution } from "@t3tools/client-runtime/state/env-links";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import { normalizeMarkdownLinkDestination } from "@t3tools/shared/markdownLinks";
 import {
   flattenThemeColor,
@@ -19,14 +20,42 @@ import type { MarkdownStyleVariant } from "../markdown/markdownStyle.ts";
 /** apps/mobile's "thread" chip accent (lib/composerChipPresentation.ts). */
 export const THREAD_CHIP_ACCENT = "#009c96";
 
-/** apps/mobile's "environment" chip accent (lib/composerChipPresentation.ts). */
+/** apps/mobile's "environment" chip accents (lib/composerChipPresentation.ts). */
 export const ENV_CHIP_ACCENT = "#3f9a4f";
+export const ENV_CHIP_WAKE_ACCENT = "#b87501";
+export const ENV_CHIP_OFFLINE_ACCENT = "#7f8793";
 export const ENV_CHIP_UNLINKED_ACCENT = "#7f8793";
 
 /** apps/mobile draws the linked thread's project favicon, else this glyph; the module bundles the glyph only. */
 export const THREAD_CHIP_ICON = "context-chip-icons/messages-square.png";
 export const ENV_CHIP_ICON = "context-chip-icons/server.png";
+export const ENV_CHIP_SERVER_OFF_ICON = "context-chip-icons/server-off.png";
 export const ENV_CHIP_UNLINKED_ICON = "context-chip-icons/circle-dashed.png";
+
+export function envChipIconPath(
+  machine: EnvironmentMachineKind | undefined,
+  active: boolean,
+  isUnlinkedSnapshot: boolean,
+): string {
+  if (!active) {
+    return isUnlinkedSnapshot ? ENV_CHIP_SERVER_OFF_ICON : ENV_CHIP_UNLINKED_ICON;
+  }
+  switch (machine) {
+    case "cloud":
+      return "context-chip-icons/cloud.png";
+    case "laptop":
+      return "context-chip-icons/laptop.png";
+    case "desktop":
+    case "mac-studio":
+      return "context-chip-icons/monitor.png";
+    case "linux":
+      return "context-chip-icons/terminal.png";
+    case "mac-mini":
+    case "server":
+    default:
+      return ENV_CHIP_ICON;
+  }
+}
 
 /** The color of a message's text where it is drawn: on the thread's canvas, or in a user bubble. */
 export function messageTextColor(theme: Theme, variant?: MarkdownStyleVariant): string {
@@ -121,24 +150,49 @@ export function threadLinkEntries(
   look: {
     readonly color: string;
     readonly envColor?: string | undefined;
+    readonly wakeEnvColor?: string | undefined;
+    readonly offlineEnvColor?: string | undefined;
     readonly unlinkedEnvColor?: string | undefined;
     readonly fontFamily: string;
   },
+  envResolutions?: ReadonlyMap<string, EnvCodeResolution>,
 ): ReadonlyArray<MarkdownLinkEntry> {
   const entries: MarkdownLinkEntry[] = [];
   for (const url of markdownLinkUrls(markdown)) {
     const normalized = normalizeMarkdownLinkDestination(url);
     const envLink = parseEnvLinkHref(normalized) ?? parseMarkdownEnvLink(normalized);
     if (envLink !== null) {
-      const active = "kind" in envLink && envLink.kind === "environment";
-      const color = active
-        ? (look.envColor ?? look.color)
-        : (look.unlinkedEnvColor ?? look.envColor ?? look.color);
+      const resolution = envResolutions?.get(normalized) ?? envResolutions?.get(url);
+      let color: string;
+      let icon: string;
+      if (resolution !== undefined) {
+        if (resolution.status !== "resolved") {
+          color = look.unlinkedEnvColor ?? look.offlineEnvColor ?? look.color;
+          icon = ENV_CHIP_UNLINKED_ICON;
+        } else if (!resolution.active) {
+          color = look.unlinkedEnvColor ?? look.offlineEnvColor ?? look.color;
+          icon = ENV_CHIP_SERVER_OFF_ICON;
+        } else {
+          color =
+            resolution.onlineStatus === "online"
+              ? (look.envColor ?? look.color)
+              : resolution.onlineStatus === "wake"
+                ? (look.wakeEnvColor ?? look.envColor ?? look.color)
+                : (look.offlineEnvColor ?? look.unlinkedEnvColor ?? look.color);
+          icon = envChipIconPath(resolution.machine, true, false);
+        }
+      } else {
+        const active = "kind" in envLink && envLink.kind === "environment";
+        color = active
+          ? (look.envColor ?? look.color)
+          : (look.unlinkedEnvColor ?? look.envColor ?? look.color);
+        icon = active ? ENV_CHIP_ICON : ENV_CHIP_UNLINKED_ICON;
+      }
       entries.push({
         url,
         color,
         ...(look.fontFamily === "" ? {} : { fontFamily: look.fontFamily }),
-        icon: active ? ENV_CHIP_ICON : ENV_CHIP_UNLINKED_ICON,
+        icon,
         iconTint: color,
       });
       continue;

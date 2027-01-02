@@ -1,10 +1,18 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ComposerContextRecord } from "@t3tools/contracts/composerContext";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import {
+  formatEnvChipDisplayLabel,
+  type EnvCodeResolution,
+} from "@t3tools/client-runtime/state/env-links";
+import { envCode, shortEnvLink } from "@t3tools/shared/envShortId";
+import { mSource, msg } from "gt-react-native";
 import {
   composerChipSizeSuffix,
   contextChipIcon,
   contextChipPresentation,
   contextRecordFileName,
+  type ContextChipIcon,
   type ContextChipIconRef,
   UNAVAILABLE_CONTEXT_CHIP_PRESENTATION,
 } from "./composerChipPresentation";
@@ -27,7 +35,32 @@ import {
   parseMarkdownThreadLink,
   parseThreadLinkHref,
 } from "@t3tools/shared/threadLinks";
-import { INLINE_CODE_FILE_LINK_REGEX } from "@t3tools/shared/markdownLinks";
+import {
+  INLINE_CODE_FILE_LINK_REGEX,
+  normalizeMarkdownLinkDestination,
+} from "@t3tools/shared/markdownLinks";
+
+const ENV_CHIP_ONLINE_ACCENT = "#3f9a4f";
+const ENV_CHIP_WAKE_ACCENT = "#b87501";
+const ENV_CHIP_OFFLINE_ACCENT = "#7f8793";
+
+function envMachineChipIcon(machine: EnvironmentMachineKind | undefined): ContextChipIcon {
+  switch (machine) {
+    case "cloud":
+      return "cloud";
+    case "laptop":
+      return "laptop";
+    case "desktop":
+    case "mac-studio":
+      return "monitor";
+    case "linux":
+      return "terminal";
+    case "mac-mini":
+    case "server":
+    default:
+      return "server";
+  }
+}
 
 export function enrichedContextLinkPresentation(
   href: string,
@@ -51,21 +84,72 @@ export function enrichedContextLinkPresentation(
   };
 }
 
+export function formatMobileEnvContextMenu(
+  href: string,
+  resolution: EnvCodeResolution,
+  resolve: MessageResolver = mSource,
+): {
+  readonly title: string;
+  readonly copyHref: string;
+  readonly actions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+} | null {
+  const normalized = normalizeMarkdownLinkDestination(href);
+  const envLink = parseEnvLinkHref(normalized);
+  if (envLink === null) return null;
+  const fallbackCode =
+    envLink.kind === "environment" ? envCode(envLink.environmentId).slice(0, 6) : envLink.code;
+  return {
+    title: formatEnvChipDisplayLabel(resolution, {}, resolve),
+    copyHref: resolution.shortHref || shortEnvLink(fallbackCode),
+    actions: [
+      { id: "open-environment", title: resolve(msg("Environment details")) },
+      { id: "copy-env-link", title: resolve(msg("Copy link")) },
+    ],
+  };
+}
+
 export function enrichedThreadLinkPresentation(
   href: string,
+  resolveEnv?: (href: string) => EnvCodeResolution | undefined,
 ): { accent?: string; icon: ContextChipIconRef } | undefined {
-  const envLink = parseEnvLinkHref(href);
+  const normalized = normalizeMarkdownLinkDestination(href);
+  const envLink = parseEnvLinkHref(normalized);
   if (envLink !== null) {
+    const resolution = resolveEnv?.(href) ?? resolveEnv?.(normalized);
+    if (resolution !== undefined) {
+      if (resolution.status !== "resolved") {
+        return {
+          accent: ENV_CHIP_OFFLINE_ACCENT,
+          icon: { kind: "chip", name: "circle-dashed" },
+        };
+      }
+      if (!resolution.active) {
+        return {
+          accent: ENV_CHIP_OFFLINE_ACCENT,
+          icon: { kind: "chip", name: "server-off" },
+        };
+      }
+      const accent =
+        resolution.onlineStatus === "online"
+          ? ENV_CHIP_ONLINE_ACCENT
+          : resolution.onlineStatus === "wake"
+            ? ENV_CHIP_WAKE_ACCENT
+            : ENV_CHIP_OFFLINE_ACCENT;
+      return {
+        accent,
+        icon: { kind: "chip", name: envMachineChipIcon(resolution.machine) },
+      };
+    }
     const presentation =
       envLink.kind === "environment"
         ? contextChipPresentation("environment")
-        : UNAVAILABLE_CONTEXT_CHIP_PRESENTATION;
+        : { accent: ENV_CHIP_OFFLINE_ACCENT, icon: "circle-dashed" as const };
     return {
       ...(presentation.accent ? { accent: presentation.accent } : {}),
       icon: contextChipIcon(presentation, ""),
     };
   }
-  if (!parseMarkdownThreadLink(href)) return undefined;
+  if (!parseMarkdownThreadLink(normalized)) return undefined;
   const presentation = contextChipPresentation("thread");
   return {
     ...(presentation.accent ? { accent: presentation.accent } : {}),

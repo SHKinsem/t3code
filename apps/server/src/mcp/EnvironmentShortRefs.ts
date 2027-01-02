@@ -3,6 +3,7 @@ import {
   isEnvironmentMachineKind,
   type EnvironmentMachineKind,
   type ExecutionEnvironmentDescriptor,
+  type ExecutionEnvironmentPlatformArch,
   type ExecutionEnvironmentPlatformOs,
 } from "@t3tools/contracts/environment";
 import type {
@@ -23,6 +24,7 @@ export interface EnvironmentShortRefSeed {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly os?: ExecutionEnvironmentPlatformOs | null | undefined;
+  readonly arch?: ExecutionEnvironmentPlatformArch | null | undefined;
   readonly machine?: EnvironmentMachineKind | null | undefined;
 }
 
@@ -32,6 +34,7 @@ export interface IssuedEnvironmentCode {
   readonly link: string;
   readonly label: string;
   readonly os?: ExecutionEnvironmentPlatformOs | undefined;
+  readonly arch?: ExecutionEnvironmentPlatformArch | undefined;
   readonly machine?: EnvironmentMachineKind | undefined;
 }
 
@@ -40,6 +43,7 @@ interface StoredEnvironmentShortRefRow {
   readonly code: string;
   readonly lastLabel: string;
   readonly lastOs: string | null;
+  readonly lastArch: string | null;
   readonly lastMachineKind: string | null;
 }
 
@@ -58,8 +62,18 @@ const OS_VALUES: ReadonlySet<string> = new Set<ExecutionEnvironmentPlatformOs>([
   "unknown",
 ]);
 
+const ARCH_VALUES: ReadonlySet<string> = new Set<ExecutionEnvironmentPlatformArch>([
+  "arm64",
+  "x64",
+  "other",
+]);
+
 function parseOs(value: string | null | undefined): ExecutionEnvironmentPlatformOs | undefined {
   return value && OS_VALUES.has(value) ? (value as ExecutionEnvironmentPlatformOs) : undefined;
+}
+
+function parseArch(value: string | null | undefined): ExecutionEnvironmentPlatformArch | undefined {
+  return value && ARCH_VALUES.has(value) ? (value as ExecutionEnvironmentPlatformArch) : undefined;
 }
 
 function parseMachine(value: string | null | undefined): EnvironmentMachineKind | undefined {
@@ -68,6 +82,12 @@ function parseMachine(value: string | null | undefined): EnvironmentMachineKind 
 
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+const linkedEnvironmentsOffDefault = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
+});
 
 const unavailable = () =>
   new OrchestratorMcpFailure({
@@ -106,6 +126,7 @@ function targetHasEnvReference(target: unknown): boolean {
 export function hasEnvironmentReference(params: unknown): boolean {
   if (!record(params)) return false;
   if (isShortEnvCandidate(params.environmentId)) return true;
+  if (isShortEnvCandidate(params.artifactEnvironmentId)) return true;
   if (targetHasEnvReference(params.target)) return true;
   if (Array.isArray(params.threads)) {
     for (const thread of params.threads) {
@@ -126,6 +147,7 @@ export const upsertEnvironmentShortRefs = Effect.fn(
       environmentId: entry.environmentId,
       label: entry.label || existing?.label || entry.environmentId,
       os: entry.os ?? existing?.os ?? null,
+      arch: entry.arch ?? existing?.arch ?? null,
       machine: entry.machine ?? existing?.machine ?? null,
     });
   }
@@ -135,18 +157,20 @@ export const upsertEnvironmentShortRefs = Effect.fn(
     code: envCode(entry.environmentId),
     lastLabel: entry.label,
     lastOs: entry.os ?? null,
+    lastArch: entry.arch ?? null,
     lastMachineKind: entry.machine ?? null,
     updatedAt: now,
   }));
   yield* sql`
     INSERT INTO environment_short_refs (
-      environment_id, code, last_label, last_os, last_machine_kind, updated_at
+      environment_id, code, last_label, last_os, last_arch, last_machine_kind, updated_at
     )
     SELECT
       value->>'environmentId',
       value->>'code',
       value->>'lastLabel',
       value->>'lastOs',
+      value->>'lastArch',
       value->>'lastMachineKind',
       value->>'updatedAt'
     FROM json_each(${encodeJson(payload)})
@@ -155,6 +179,7 @@ export const upsertEnvironmentShortRefs = Effect.fn(
       code = excluded.code,
       last_label = excluded.last_label,
       last_os = COALESCE(excluded.last_os, environment_short_refs.last_os),
+      last_arch = COALESCE(excluded.last_arch, environment_short_refs.last_arch),
       last_machine_kind = COALESCE(excluded.last_machine_kind, environment_short_refs.last_machine_kind),
       updated_at = excluded.updated_at
   `;
@@ -178,6 +203,7 @@ const seedKnownEnvironments = Effect.fn("EnvironmentShortRefs.seedKnownEnvironme
       environmentId: host.environmentId,
       label: host.label,
       os: host.platform.os,
+      arch: host.platform.arch,
       machine: host.platform.machine ?? null,
     });
   }
@@ -210,6 +236,7 @@ export const issueEnvironmentCodes = Effect.fn("EnvironmentShortRefs.issueEnviro
         code,
         last_label AS lastLabel,
         last_os AS lastOs,
+        last_arch AS lastArch,
         last_machine_kind AS lastMachineKind
       FROM environment_short_refs
     `;
@@ -220,6 +247,7 @@ export const issueEnvironmentCodes = Effect.fn("EnvironmentShortRefs.issueEnviro
         .map((candidate) => candidate.code);
       const shortCode = uniqueEnvCode(row.code, otherCodes) ?? row.code;
       const os = parseOs(row.lastOs);
+      const arch = parseArch(row.lastArch);
       const machine = parseMachine(row.lastMachineKind);
       issued.set(row.environmentId, {
         environmentId: row.environmentId,
@@ -227,6 +255,7 @@ export const issueEnvironmentCodes = Effect.fn("EnvironmentShortRefs.issueEnviro
         link: shortEnvLink(shortCode),
         label: row.lastLabel,
         ...(os === undefined ? {} : { os }),
+        ...(arch === undefined ? {} : { arch }),
         ...(machine === undefined ? {} : { machine }),
       });
     }
@@ -365,29 +394,44 @@ export const readEnvironmentCodes = Effect.fn("EnvironmentShortRefs.readEnvironm
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
-  const hasExactPeerLink = Effect.fn("EnvironmentShortRefs.hasExactPeerLink")(function* (
-    environmentId: string,
-  ) {
-    const rows = yield* sql<{ readonly found: number }>`
-      SELECT 1 AS found FROM peer_environment_links WHERE environment_id = ${environmentId} LIMIT 1
-    `.pipe(Effect.orElseSucceed(() => [] as readonly { readonly found: number }[]));
-    return rows.length > 0;
-  });
+  const hasExactKnownEnvironment = Effect.fn("EnvironmentShortRefs.hasExactKnownEnvironment")(
+    function* (environmentId: string) {
+      const rows = yield* sql<{ readonly found: number }>`
+        SELECT 1 AS found FROM peer_environment_links WHERE environment_id = ${environmentId}
+        UNION ALL
+        SELECT 1 AS found FROM environment_short_refs WHERE environment_id = ${environmentId}
+        LIMIT 1
+      `.pipe(Effect.orElseSucceed(() => [] as readonly { readonly found: number }[]));
+      return rows.length > 0;
+    },
+  );
 
   const resolveOne = Effect.fn("EnvironmentShortRefs.resolveOne")(function* (
     scope: McpInvocationScope,
     raw: string,
     host?: Pick<ExecutionEnvironmentDescriptor, "environmentId" | "label" | "platform"> | undefined,
+    linkedEnvironmentsOff: OrchestratorMcpFailure = linkedEnvironmentsOffDefault,
   ) {
     const trimmed = raw.trim();
     const href = hrefOf(trimmed);
     const short = parseShortEnvId(href);
     if (short === undefined) return raw;
 
-    const isExplicitEnvLink = href.startsWith("t3://env/") || href !== trimmed;
+    const isExplicitEnvLink = /^t3:\/\/env\//i.test(href) || href !== trimmed;
+    if (scope.linkedEnvironments === false) {
+      if (!isExplicitEnvLink && trimmed === scope.environmentId) {
+        return raw;
+      }
+      if (envCode(scope.environmentId).startsWith(short.code)) {
+        return scope.environmentId;
+      }
+      // Refuse every non-local short code identically without touching SQLite so callers cannot probe peer codes.
+      return yield* linkedEnvironmentsOff;
+    }
+
     if (!isExplicitEnvLink) {
       // Preserve literal environment IDs that happen to be 6–8 alphanumeric characters.
-      if (trimmed === scope.environmentId || (yield* hasExactPeerLink(trimmed))) {
+      if (trimmed === scope.environmentId || (yield* hasExactKnownEnvironment(trimmed))) {
         return raw;
       }
     }
@@ -424,17 +468,23 @@ export const make = Effect.gen(function* () {
     scope: McpInvocationScope,
     target: unknown,
     host?: Pick<ExecutionEnvironmentDescriptor, "environmentId" | "label" | "platform"> | undefined,
+    linkedEnvironmentsOff?: OrchestratorMcpFailure,
   ) {
     if (typeof target === "string") {
       const parsed = parseJsonObject(target);
       if (parsed === undefined || !isShortEnvCandidate(parsed.environmentId)) return target;
-      const expandedId = yield* resolveOne(scope, parsed.environmentId, host);
+      const expandedId = yield* resolveOne(
+        scope,
+        parsed.environmentId,
+        host,
+        linkedEnvironmentsOff,
+      );
       return encodeJson({ ...parsed, environmentId: expandedId });
     }
     if (!record(target) || !isShortEnvCandidate(target.environmentId)) return target;
     return {
       ...target,
-      environmentId: yield* resolveOne(scope, target.environmentId, host),
+      environmentId: yield* resolveOne(scope, target.environmentId, host, linkedEnvironmentsOff),
     };
   });
 
@@ -442,14 +492,28 @@ export const make = Effect.gen(function* () {
     scope: McpInvocationScope,
     params: unknown,
     host?: Pick<ExecutionEnvironmentDescriptor, "environmentId" | "label" | "platform"> | undefined,
+    linkedEnvironmentsOff?: OrchestratorMcpFailure,
   ) {
     if (!record(params)) return params;
     const output: Record<string, unknown> = { ...params };
     if (isShortEnvCandidate(output.environmentId)) {
-      output.environmentId = yield* resolveOne(scope, output.environmentId, host);
+      output.environmentId = yield* resolveOne(
+        scope,
+        output.environmentId,
+        host,
+        linkedEnvironmentsOff,
+      );
+    }
+    if (isShortEnvCandidate(output.artifactEnvironmentId)) {
+      output.artifactEnvironmentId = yield* resolveOne(
+        scope,
+        output.artifactEnvironmentId,
+        host,
+        linkedEnvironmentsOff,
+      );
     }
     if (targetHasEnvReference(output.target)) {
-      output.target = yield* expandTarget(scope, output.target, host);
+      output.target = yield* expandTarget(scope, output.target, host, linkedEnvironmentsOff);
     }
     if (Array.isArray(output.threads)) {
       const nextThreads: unknown[] = [];
@@ -458,7 +522,7 @@ export const make = Effect.gen(function* () {
         if (record(item) && targetHasEnvReference(item.target)) {
           nextThreads.push({
             ...item,
-            target: yield* expandTarget(scope, item.target, host),
+            target: yield* expandTarget(scope, item.target, host, linkedEnvironmentsOff),
           });
           changed = true;
         } else {

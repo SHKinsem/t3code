@@ -1,7 +1,9 @@
+import { useAtomValue } from "@effect/atom-react";
 import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
 import { WorkerIcon } from "./WorkerIcon";
 import { formatModelSlugName } from "@t3tools/shared/model";
-import { T, useGT, Var } from "gt-react";
+import * as Atom from "effect/reactivity/Atom";
+import { T, useGT, useMessages, Var, type M } from "gt-react";
 import {
   AlertCircleIcon,
   ArrowRightIcon,
@@ -14,10 +16,11 @@ import {
   TriangleAlertIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { use, useSyncExternalStore } from "react";
 
 import { cn } from "~/lib/utils";
 import type { ProviderInstanceEntry } from "~/providerInstances";
+import { shortEnvLinks } from "~/state/orchestration";
 import { textDirection } from "~/textDirection";
 import { AgentElapsed } from "../chat/AgentElapsed";
 import { TopicSubagents } from "../chat/TopicSubagents";
@@ -28,10 +31,13 @@ import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
+import { CoordinatorHubContext } from "./CoordinatorHubContext";
 import {
   formatWatchdogSilentMinutes,
   type CoordinatorWorkerCardModel,
 } from "./coordinatorHub.logic";
+
+const UNCHANGED_ENV_TEXT = Atom.make(() => (text: string, _resolve: M) => text);
 
 function useElapsedMinutesSince(sinceIso: string | null): number | null {
   const subscribe = (onChange: () => void) => {
@@ -76,6 +82,19 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
   const waking = props.waking === true;
   const canWakeCheck = props.canWakeCheck ?? canOperate;
   const gt = useGT();
+  const messages = useMessages();
+  const hub = use(CoordinatorHubContext);
+  const envContextId = card.threadRef?.environmentId ?? hub?.coordinatorRef?.environmentId ?? null;
+  const expandTitleEnv = useAtomValue(
+    envContextId ? shortEnvLinks.plainText(card.title, envContextId) : UNCHANGED_ENV_TEXT,
+  );
+  const expandSummaryEnv = useAtomValue(
+    card.summary && envContextId
+      ? shortEnvLinks.plainText(card.summary, envContextId)
+      : UNCHANGED_ENV_TEXT,
+  );
+  const displayTitle = expandTitleEnv(card.title, messages);
+  const displaySummary = card.summary ? expandSummaryEnv(card.summary, messages) : null;
   const silentMinutes = useElapsedMinutesSince(card.watchdogAlert?.silentSince ?? null);
   const peerOfflineMinutes = useElapsedMinutesSince(
     card.peerOfflineAlert?.unreachableSince ?? null,
@@ -161,9 +180,9 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
                   ? "cursor-pointer after:absolute after:inset-0 after:rounded-lg"
                   : "cursor-default",
               )}
-              dir={textDirection(card.title)}
+              dir={textDirection(displayTitle)}
             >
-              {card.title}
+              {displayTitle}
             </button>
             {liveElapsedAgent !== null && card.threadRef ? (
               <span className="shrink-0 text-2xs font-medium tabular-nums text-info">
@@ -272,7 +291,7 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
                       size="micro"
                       variant="outline"
                       disabled={wakeCheckDisabled}
-                      aria-label={gt`Wake check ${{ title: card.title }}`}
+                      aria-label={gt`Wake check ${{ title: displayTitle }}`}
                       onClick={(event) => {
                         event.stopPropagation();
                         props.onWakeCheck?.(card);
@@ -289,7 +308,7 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
             </div>
           ) : null}
 
-          {card.summary ? (
+          {displaySummary ? (
             <p
               className={cn(
                 "mt-1.5 line-clamp-2 text-xs leading-relaxed",
@@ -298,7 +317,7 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
                   : "text-muted-foreground",
               )}
             >
-              {card.summary}
+              {displaySummary}
             </p>
           ) : null}
           {card.topicTasks?.length && card.threadRef ? (
@@ -379,7 +398,7 @@ export function CoordinatorWorkerCard(props: CoordinatorWorkerCardProps) {
                   <Button
                     size="icon-micro"
                     variant="ghost-destructive"
-                    aria-label={gt`Stop worker ${{ title: card.title }}`}
+                    aria-label={gt`Stop worker ${{ title: displayTitle }}`}
                     disabled={stopping}
                     onClick={(event) => {
                       event.stopPropagation();

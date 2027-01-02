@@ -488,7 +488,7 @@ const make = Effect.gen(function* () {
               ? {
                   platform: {
                     os: entry.os,
-                    arch: "other" as const,
+                    arch: entry.arch ?? ("other" as const),
                     ...(entry.machine !== undefined ? { machine: entry.machine } : {}),
                   },
                 }

@@ -40,6 +40,7 @@ export const shortEnvLinks = createShortEnvLinks({
   viewerLocalEnvironmentIdAtom,
   presentationsAtom: environmentPresentations.presentationsAtom,
   peerLinksNamesAtom: offeredPeerLinkNamesAtom,
+  peerLinksListAtom: peerLinkEnvironment.lastList,
   lookup: orchestrationEnvironment.environmentCode,
 });
 

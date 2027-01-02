@@ -124,8 +124,10 @@ export async function mcpAppEnvLink(
   }
   const canonical = parseEnvLinkHref(url);
   if (canonical?.kind === "environment") {
-    const resolved = registry.get(
-      links.byEnvironmentId(sourceEnvironmentId, canonical.environmentId),
+    const resolved = await links.readByEnvironmentId(
+      registry,
+      sourceEnvironmentId,
+      canonical.environmentId,
     );
     if (resolved.status === "resolved") return resolved;
     throw new McpAppHostRefusal({ message: "Environment unavailable." });

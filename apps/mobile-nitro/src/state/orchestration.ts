@@ -42,5 +42,6 @@ export const shortEnvLinks = createShortEnvLinks({
   viewerLocalEnvironmentIdAtom: NITRO_VIEWER_LOCAL_ENV_ATOM,
   presentationsAtom: environmentPresentations.presentationsAtom,
   peerLinksNamesAtom: offeredPeerLinkNamesAtom,
+  peerLinksListAtom: peerLinkEnvironment.lastList,
   lookup: orchestrationEnvironment.environmentCode,
 });

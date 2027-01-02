@@ -1,5 +1,6 @@
 import { modelChipIcon } from "../lib/contextChipIconSource";
 import { useMemo } from "react";
+import type { EnvCodeResolution } from "@t3tools/client-runtime/state/env-links";
 import {
   assistantCitationLabel,
   parseAssistantCitationHref,
@@ -49,8 +50,11 @@ export function enrichedContextLinkCustomization(
   return chipCustomization(enrichedContextLinkPresentation(href, records, resolve, locale));
 }
 
-export function enrichedThreadLinkCustomization(href: string) {
-  return chipCustomization(enrichedThreadLinkPresentation(href));
+export function enrichedThreadLinkCustomization(
+  href: string,
+  resolveEnv?: (href: string) => EnvCodeResolution | undefined,
+) {
+  return chipCustomization(enrichedThreadLinkPresentation(href, resolveEnv));
 }
 
 export function withChipIcon(
