@@ -5,6 +5,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  COORDINATOR_ROLLOVER_ACTIVE_QUEUE_ITEM_MAX_CHARS,
+  COORDINATOR_ROLLOVER_ACTIVE_QUEUE_MAX_ITEMS,
   COORDINATOR_ROLLOVER_SEED_MAX_CHARS,
   COORDINATOR_ROLLOVER_SUMMARY_MAX_CHARS,
   type CoordinatorCacheState,
@@ -448,6 +450,7 @@ export function buildCoordinatorSummaryPrompt(input: {
       ? "(none: first summary for this Coordinator thread)"
       : [
           `Summary: ${prev.summaryText}`,
+          `Active queue / wave plan: ${(prev.activeQueue ?? []).join("; ") || "(none)"}`,
           `Open items: ${prev.openItems.join("; ") || "(none)"}`,
           `Key decisions: ${prev.keyDecisions.join("; ") || "(none)"}`,
           `User preferences: ${prev.userPreferences.join("; ") || "(none)"}`,
@@ -469,6 +472,7 @@ export function buildCoordinatorSummaryPrompt(input: {
     "Rules:",
     "- Write in the user's primary language (usually concise Chinese or English matching the conversation).",
     "- Keep summaryText concise (under 1200 chars), focusing on current project goal, progress, and active workstreams.",
+    `- activeQueue: up to ${COORDINATOR_ROLLOVER_ACTIVE_QUEUE_MAX_ITEMS} concise single-line items capturing ONLY the current dispatch wave / parallel batch, conflict or blocking dependencies (shared files, branches, services), and queued next items awaiting dispatch (drop finished items; [] if none).`,
     "- openItems: active unfinished tasks, blockers, or pending follow-ups (remove resolved items).",
     "- keyDecisions: important architecture/product/workflow decisions made so far.",
     "- userPreferences: durable user preferences on style, tooling, testing, or communication.",
@@ -484,7 +488,11 @@ export function buildCoordinatorSummaryPrompt(input: {
   ].join("\n");
 }
 
-function dedupeStrings(items: ReadonlyArray<string>, maxItems = MAX_SUMMARY_ITEMS): Array<string> {
+function dedupeStrings(
+  items: ReadonlyArray<string>,
+  maxItems = MAX_SUMMARY_ITEMS,
+  maxChars = 240,
+): Array<string> {
   const seen = new Set<string>();
   const result: Array<string> = [];
   for (const raw of items) {
@@ -493,10 +501,19 @@ function dedupeStrings(items: ReadonlyArray<string>, maxItems = MAX_SUMMARY_ITEM
     const key = cleaned.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push(clipText(cleaned, 240));
+    result.push(clipText(cleaned, maxChars));
     if (result.length >= maxItems) break;
   }
   return result;
+}
+
+function normalizeActiveQueue(items: ReadonlyArray<string> | undefined): Array<string> {
+  if (items === undefined || items.length === 0) return [];
+  return dedupeStrings(
+    items,
+    COORDINATOR_ROLLOVER_ACTIVE_QUEUE_MAX_ITEMS,
+    COORDINATOR_ROLLOVER_ACTIVE_QUEUE_ITEM_MAX_CHARS,
+  );
 }
 
 export function deterministicCoordinatorSummary(input: {
@@ -504,6 +521,7 @@ export function deterministicCoordinatorSummary(input: {
   readonly newTurns: ReadonlyArray<CoordinatorTurnPair>;
 }): {
   readonly summaryText: string;
+  readonly activeQueue: ReadonlyArray<string>;
   readonly openItems: ReadonlyArray<string>;
   readonly keyDecisions: ReadonlyArray<string>;
   readonly userPreferences: ReadonlyArray<string>;
@@ -524,6 +542,7 @@ export function deterministicCoordinatorSummary(input: {
       : combined.slice(combined.length - COORDINATOR_ROLLOVER_SUMMARY_MAX_CHARS).trimStart();
   return {
     summaryText,
+    activeQueue: normalizeActiveQueue(input.previousSummary?.activeQueue),
     openItems: input.previousSummary?.openItems ?? [],
     keyDecisions: input.previousSummary?.keyDecisions ?? [],
     userPreferences: input.previousSummary?.userPreferences ?? [],
@@ -631,6 +650,12 @@ export function buildCoordinatorRolloverSeed(input: {
     }
     if (summaryParts.length > 0) {
       sections.push(`### Rolling handoff summary\n${summaryParts.join("\n\n")}`);
+    }
+    const activeQueue = normalizeActiveQueue(summary.activeQueue);
+    if (activeQueue.length > 0) {
+      sections.push(
+        `### Active queue / wave plan\n${activeQueue.map((item) => `- ${item}`).join("\n")}`,
+      );
     }
   }
 
@@ -848,17 +873,20 @@ export function selectCheapestSummaryModel(input: {
 
 export function normalizeGeneratedSummary(input: {
   readonly summaryText: string;
+  readonly activeQueue?: ReadonlyArray<string> | undefined;
   readonly openItems: ReadonlyArray<string>;
   readonly keyDecisions: ReadonlyArray<string>;
   readonly userPreferences: ReadonlyArray<string>;
 }): {
   readonly summaryText: string;
+  readonly activeQueue: ReadonlyArray<string>;
   readonly openItems: ReadonlyArray<string>;
   readonly keyDecisions: ReadonlyArray<string>;
   readonly userPreferences: ReadonlyArray<string>;
 } {
   return {
     summaryText: clipText(input.summaryText, COORDINATOR_ROLLOVER_SUMMARY_MAX_CHARS),
+    activeQueue: normalizeActiveQueue(input.activeQueue),
     openItems: dedupeStrings(input.openItems),
     keyDecisions: dedupeStrings(input.keyDecisions),
     userPreferences: dedupeStrings(input.userPreferences),

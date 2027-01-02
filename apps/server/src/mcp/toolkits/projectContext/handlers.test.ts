@@ -274,7 +274,32 @@ it.effect("appends, updates, and lists project memories with source tracking via
         expect(readArchivedRes.result.missingIds).toEqual([archivedForRead.id]);
       }
 
-      // Empty read request fails cleanly with invalid_request.
+      // Mixed `ids` shorthand partitions m_/pmem_/lib_/plib_ prefixes and surfaces unknown prefixes in missingIds.
+      const readByMixedIds = yield* toolkit
+        .handle("t3_project_context_read", {
+          ids: [
+            created.result.id,
+            registered.result.id,
+            "pmem_deadbeef",
+            "plib_cafebabe",
+            "bogus_1",
+          ],
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, workerScope),
+          Effect.provide(dependencies),
+        );
+      const mixedRes = readByMixedIds.at(-1);
+      expect(mixedRes?.isFailure).toBe(false);
+      if (mixedRes && !mixedRes.isFailure && "missingIds" in mixedRes.result) {
+        expect(mixedRes.result.memories.map((m) => m.id)).toEqual([created.result.id]);
+        expect(mixedRes.result.libraryItems.map((i) => i.id)).toEqual([registered.result.id]);
+        expect(mixedRes.result.missingIds).toEqual(["pmem_deadbeef", "plib_cafebabe", "bogus_1"]);
+      }
+
+      // Empty read request fails cleanly with invalid_request naming exact plural fields.
       const emptyReadItems = yield* toolkit
         .handle("t3_project_context_read", {})
         .pipe(
@@ -289,6 +314,11 @@ it.effect("appends, updates, and lists project memories with source tracking via
         expect("code" in emptyRead.result ? emptyRead.result.code : undefined).toBe(
           "invalid_request",
         );
+        const msg = "message" in emptyRead.result ? String(emptyRead.result.message) : "";
+        expect(msg).toContain("memoryIds");
+        expect(msg).toContain("libraryItemIds");
+        expect(msg).toContain("includeInstructions");
+        expect(msg).not.toContain("memoryId,");
       }
 
       // Pinning via t3_project_memory_upsert works and updates pinned flag.

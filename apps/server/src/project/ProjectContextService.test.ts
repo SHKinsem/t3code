@@ -10,8 +10,12 @@ import { TextGenerationError } from "@t3tools/contracts/git";
 import {
   extractPreExpandedProjectContextIds,
   formatPinnedProjectMemoriesForPrompt,
+  formatProjectContextDeltaResultForPrompt,
   formatProjectContextForPrompt,
+  formatProjectContextReanchorResultForPrompt,
   formatProjectMemoriesForPrompt,
+  partitionProjectContextReadIds,
+  ProjectLibraryItemId,
   ProjectMemoryId,
 } from "@t3tools/contracts/projectContext";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -1979,5 +1983,99 @@ it.effect(
       });
       expect(mixedSelectedFull).toContain(mixedActiveMem);
       expect(mixedSelectedFull).toContain(mixedActiveLib);
+    }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect(
+  "includes t3_project_context_read signatures in prompt guides and partitions mixed ids by prefix",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectContextService.ProjectContextService;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project-harness-84");
+
+      yield* service.setInstructions({
+        projectId,
+        instructions: "Keep Harness prompts compact.",
+      });
+      const shortMem = yield* service.upsertMemory({
+        projectId,
+        category: "decision",
+        title: "Short memory",
+        content: "Short memory body",
+        actor: { kind: "user" },
+      });
+      const shortLib = yield* service.addLibraryItem({
+        projectId,
+        kind: "reference",
+        origin: "user_pinned",
+        title: "Short doc",
+        summary: "Summary",
+        filePath: "docs/short.md",
+      });
+      const legacyMemFull = ProjectMemoryId.make("pmem_11223344-0000-4000-8000-000000000001");
+      const legacyLibFull = ProjectLibraryItemId.make("plib_55667788-0000-4000-8000-000000000001");
+      yield* sql`
+        INSERT INTO project_memories (
+          id, project_id, category, title, content, status, pinned, revision,
+          source_json, updated_by_json, archived_at, last_used_at, hit_count, created_at, updated_at
+        ) VALUES (
+          ${legacyMemFull}, ${projectId}, 'convention', 'Legacy memory', 'Legacy memory body',
+          'active', 0, 1, '{"kind":"user"}', '{"kind":"user"}', NULL, NULL, 0,
+          '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'
+        )
+      `;
+      yield* sql`
+        INSERT INTO project_library_items (
+          id, project_id, kind, origin, title, summary, file_path, url,
+          environment_id, thread_id, archived_at, created_at, updated_at
+        ) VALUES (
+          ${legacyLibFull}, ${projectId}, 'report', 'agent_registered', 'Legacy report',
+          'Summary', 'reports/legacy.md', NULL, NULL, NULL, NULL,
+          '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'
+        )
+      `;
+
+      const fullPrompt = yield* service.formatPromptContext({ projectId });
+      expect(fullPrompt).toContain(
+        "On-demand index (read via t3_project_context_read({ memoryIds, libraryItemIds })):",
+      );
+
+      const deltaPrompt = formatProjectContextDeltaResultForPrompt({
+        manifestMemories: [{ entry: shortMem }],
+        manifestLibraryItems: [shortLib],
+      }).text;
+      expect(deltaPrompt).toContain(
+        "Updated/added memories (read on demand via t3_project_context_read({ memoryIds })):",
+      );
+      expect(deltaPrompt).toContain(
+        "Updated/added library items (read on demand via t3_project_context_read({ libraryItemIds })):",
+      );
+
+      const reanchorPrompt = formatProjectContextReanchorResultForPrompt({
+        reason: "compaction",
+        instructions: "Keep Harness prompts compact.",
+        memories: [shortMem],
+      }).text;
+      expect(reanchorPrompt).toContain(
+        "use t3_project_context_read({ memoryIds, libraryItemIds }) for any L1/L2 details.",
+      );
+
+      const partitioned = partitionProjectContextReadIds({
+        ids: [shortMem.id, "pmem_11223344", shortLib.id, "plib_55667788", "unknown_123"],
+      });
+      expect(partitioned).toEqual({
+        memoryIds: [shortMem.id, "pmem_11223344"],
+        libraryItemIds: [shortLib.id, "plib_55667788"],
+        unknownIds: ["unknown_123"],
+      });
+
+      const readByIds = yield* service.readContextItems({
+        projectId,
+        ids: [shortMem.id, "pmem_11223344", shortLib.id, "plib_55667788", "unknown_123"],
+      });
+      expect(readByIds.memories.map((entry) => entry.id)).toEqual([shortMem.id, legacyMemFull]);
+      expect(readByIds.libraryItems.map((item) => item.id)).toEqual([shortLib.id, legacyLibFull]);
+      expect(readByIds.missingIds).toEqual(["unknown_123"]);
     }).pipe(Effect.provide(makeTestLayer())),
 );

@@ -100,15 +100,17 @@ export const layer = McpToolAccess.toLayer(ProjectContextToolkit, {
     Effect.gen(function* () {
       const memoryIds = input.memoryIds ?? [];
       const libraryItemIds = input.libraryItemIds ?? [];
+      const ids = input.ids ?? [];
       if (
         memoryIds.length === 0 &&
         libraryItemIds.length === 0 &&
+        ids.length === 0 &&
         input.includeInstructions !== true
       ) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
-            "Pass at least one memoryId, libraryItemId, or includeInstructions: true to read project context.",
+            'Pass at least one of memoryIds, libraryItemIds, ids, or includeInstructions: true (e.g. { memoryIds: ["m_..."], libraryItemIds: ["lib_..."] }).',
         });
       }
       const caller = yield* readCaller();
@@ -119,6 +121,7 @@ export const layer = McpToolAccess.toLayer(ProjectContextToolkit, {
           projectId,
           memoryIds,
           libraryItemIds,
+          ...(ids.length === 0 ? {} : { ids }),
           ...(input.includeInstructions === undefined
             ? {}
             : { includeInstructions: input.includeInstructions }),

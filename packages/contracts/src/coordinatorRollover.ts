@@ -21,6 +21,8 @@ export const DEFAULT_COORDINATOR_CACHE_TTL_MINUTES_OTHER = 5;
 
 export const COORDINATOR_ROLLOVER_SUMMARY_MAX_CHARS = 8_000;
 export const COORDINATOR_ROLLOVER_SEED_MAX_CHARS = 32_000;
+export const COORDINATOR_ROLLOVER_ACTIVE_QUEUE_MAX_ITEMS = 6;
+export const COORDINATOR_ROLLOVER_ACTIVE_QUEUE_ITEM_MAX_CHARS = 180;
 
 export const CoordinatorRolloverReason = Schema.Literals([
   "cold_cache_threshold",
@@ -116,6 +118,7 @@ export const CoordinatorRollingSummary = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
   summaryText: Schema.String.check(Schema.isMaxLength(COORDINATOR_ROLLOVER_SUMMARY_MAX_CHARS)),
+  activeQueue: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   openItems: Schema.Array(Schema.String),
   keyDecisions: Schema.Array(Schema.String),
   userPreferences: Schema.Array(Schema.String),

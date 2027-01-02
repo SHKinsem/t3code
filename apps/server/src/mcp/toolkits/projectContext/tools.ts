@@ -80,7 +80,7 @@ const ProjectMemoryUpsertTool = Tool.make("t3_project_memory_upsert", {
 
 const ProjectContextReadTool = Tool.make("t3_project_context_read", {
   description:
-    "Read full L2 details for specific project memory IDs, library item IDs, or project instructions listed in <project_context_index>. Defaults to the caller's project.",
+    "Read full L2 details for project memory IDs (`memoryIds`), library item IDs (`libraryItemIds`), mixed prefixed `ids` (`m_`/`pmem_`/`lib_`/`plib_`), or `includeInstructions: true`. Defaults to the caller's project.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -90,6 +90,12 @@ const ProjectContextReadTool = Tool.make("t3_project_context_read", {
     libraryItemIds: Schema.optional(
       Schema.Array(ProjectLibraryItemId).check(Schema.isMaxLength(PROJECT_CONTEXT_READ_MAX_IDS)),
     ),
+    ids: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(PROJECT_CONTEXT_READ_MAX_IDS)),
+    ).annotate({
+      description:
+        "Optional shorthand accepting mixed prefixed memory (`m_`/`pmem_`) and library (`lib_`/`plib_`) IDs.",
+    }),
     includeInstructions: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({

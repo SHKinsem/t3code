@@ -138,6 +138,7 @@ export interface CoordinatorSummaryGenerationInput {
 
 export interface CoordinatorSummaryGenerationResult {
   readonly summaryText: string;
+  readonly activeQueue?: ReadonlyArray<string> | undefined;
   readonly openItems: ReadonlyArray<string>;
   readonly keyDecisions: ReadonlyArray<string>;
   readonly userPreferences: ReadonlyArray<string>;

@@ -260,9 +260,11 @@ const MAX_LISTED_TASKS = 10;
 const DEFAULT_THREAD_LIST_LIMIT = 10;
 const DEFAULT_THREAD_READ_LIMIT = 10;
 const DEFAULT_THREAD_RUN_LIMIT = 1;
-const DEFAULT_THREAD_ITEM_MAX_CHARS = 500;
+const DEFAULT_THREAD_ITEM_MAX_CHARS = 1_600;
+const COMMAND_DESCRIPTION_MAX_CHARS = 500;
+const BACKGROUND_TASK_DESCRIPTION_MAX_CHARS = 500;
 const THREAD_READ_TRUNCATED_NOTE =
-  "Some items are cut off (`textTruncated`). For the rest, raise `maxCharsPerItem`, or read again with that `itemId` and `textOffset=nextTextOffset`.";
+  "Some items are cut off (`textTruncated`). For the rest, raise `maxCharsPerItem`, or read again with that truncated item's `itemId` and `textOffset=nextTextOffset`.";
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
@@ -1286,8 +1288,8 @@ function threadSnooze(
 
 // Providers report whole shell commands here; uncut, one row can outgrow THREAD_RESULT_MAX_BYTES.
 function backgroundTaskDescription(description: string): string {
-  if (description.length <= DEFAULT_THREAD_ITEM_MAX_CHARS) return description;
-  return `${graphemePrefix(description, DEFAULT_THREAD_ITEM_MAX_CHARS - 3).trimEnd()}...`;
+  if (description.length <= BACKGROUND_TASK_DESCRIPTION_MAX_CHARS) return description;
+  return `${graphemePrefix(description, BACKGROUND_TASK_DESCRIPTION_MAX_CHARS - 3).trimEnd()}...`;
 }
 
 // Provider-internal links (parentTaskId, providerInstanceId) stay out of agent results.
@@ -1459,43 +1461,114 @@ export function threadListRowFor(
   };
 }
 
-function agentReadItem(
-  threadId: ThreadId,
-  {
-    visibility,
-    sourceThreadId,
-    messageId,
-    createdBy,
-    creationSource,
-    status,
-    title,
-    text,
-    textTruncated,
-    ...item
-  }: OrchestratorMcpThreadReadItem,
-): OrchestratorMcpThreadReadItem {
+function agentReadItem({
+  visibility: _visibility,
+  sourceThreadId: _sourceThreadId,
+  itemId,
+  runId: _runId,
+  messageId: _messageId,
+  createdBy: _createdBy,
+  creationSource: _creationSource,
+  status,
+  title,
+  text,
+  textTruncated,
+  updatedAt: _updatedAt,
+  ...item
+}: OrchestratorMcpThreadReadItem): OrchestratorMcpThreadReadItem {
+  const truncated = textTruncated === true;
   return {
     ...item,
-    ...(visibility === "local" ? {} : { visibility }),
-    ...(sourceThreadId === threadId ? {} : { sourceThreadId }),
-    ...(status === "completed" ? {} : { status }),
+    // Keep itemId only on truncated items so agents can continue reading with itemId + textOffset
+    // without an extra verbose round-trip.
+    ...(truncated && itemId !== undefined ? { itemId } : {}),
+    ...(status === undefined || status === "completed" ? {} : { status }),
     // The command fields hold this text without its "$ " and separating newline.
     ...(item.commandInput || item.commandOutput ? {} : { text }),
-    ...withoutUnset({ messageId, createdBy, creationSource, title, textTruncated }),
+    ...withoutUnset({ title, textTruncated }),
+  };
+}
+
+function compactThreadDetail(
+  thread: OrchestratorMcpThreadReadPage["thread"],
+): OrchestratorMcpThreadReadPage["thread"] {
+  const {
+    threadId,
+    projectId,
+    title,
+    link,
+    status,
+    itemCount,
+    pendingRequestCount,
+    latestRunId,
+    activeRunId,
+    lastErrorClass,
+    usageLimitResetAt,
+    pullRequests,
+    pullRequestCount,
+    openPullRequestCount,
+    readOnly,
+    movedTo,
+    delegatedFrom,
+    pendingQuestionRequestIds,
+    archived,
+    settled,
+    snoozed,
+    snoozedUntil,
+    pinned,
+    group,
+    blockedOnThreadWait,
+    pendingBackgroundTasks,
+    contextSignal,
+  } = thread;
+  return {
+    threadId,
+    ...(projectId === undefined ? {} : { projectId }),
+    title,
+    ...(link === undefined ? {} : { link }),
+    ...(status === undefined ? {} : { status }),
+    ...(itemCount === undefined ? {} : { itemCount }),
+    ...(pendingRequestCount === undefined ? {} : { pendingRequestCount }),
+    ...(latestRunId == null ? {} : { latestRunId }),
+    ...(activeRunId == null ? {} : { activeRunId }),
+    ...withoutUnset({
+      lastErrorClass,
+      usageLimitResetAt,
+      pullRequests,
+      pullRequestCount,
+      openPullRequestCount,
+      readOnly,
+      movedTo,
+      delegatedFrom,
+      pendingQuestionRequestIds,
+      archived,
+      settled,
+      snoozed,
+      pinned,
+      group,
+      blockedOnThreadWait,
+      pendingBackgroundTasks,
+      contextSignal,
+    }),
+    ...(snoozed === true && snoozedUntil != null ? { snoozedUntil } : {}),
   };
 }
 
 /**
- * A thread read for the caller. As for {@link threadListRowFor}, only a thread's agent gets the
- * short one. A forward read that reaches the end keeps the thread's details: agents catch up on a
- * running thread that way.
+ * A thread read for the caller. Pass `verbose: true` for full metadata. Outside clients (CLI and
+ * linked peers that may run older schemas) keep full results unless they opt into `verbose: false`.
+ * Thread agents default to compact headers and items; later pages only identify the thread.
  */
 export function threadReadPageFor(
   scope: Pick<McpInvocationScope, "thread">,
-  input: Pick<OrchestratorMcpThreadReadInput, "itemId" | "afterPosition" | "beforePosition">,
+  input: Pick<
+    OrchestratorMcpThreadReadInput,
+    "itemId" | "afterPosition" | "beforePosition" | "verbose"
+  >,
   read: OrchestratorMcpThreadReadPage,
 ): OrchestratorMcpThreadReadPage {
-  if (scope.thread === undefined) return read;
+  if (input.verbose === true) return read;
+  if (scope.thread === undefined && input.verbose !== false) return read;
   const { threadId, title, link, itemCount = 0 } = read.thread;
   const laterPage =
     input.itemId !== undefined ||
@@ -1504,8 +1577,10 @@ export function threadReadPageFor(
       : input.beforePosition < itemCount);
   return {
     ...read,
-    thread: laterPage ? { threadId, title, ...(link === undefined ? {} : { link }) } : read.thread,
-    items: read.items.map((item) => agentReadItem(threadId, item)),
+    thread: laterPage
+      ? { threadId, title, ...(link === undefined ? {} : { link }) }
+      : compactThreadDetail(read.thread),
+    items: read.items.map(agentReadItem),
   };
 }
 
@@ -1853,7 +1928,11 @@ function timelineItem(
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
-  const descriptionEnd = textPageEnd(description ?? null, 0, maxChars);
+  const descriptionEnd = textPageEnd(
+    description ?? null,
+    0,
+    Math.min(maxChars, COMMAND_DESCRIPTION_MAX_CHARS),
+  );
   return {
     position: input.row.position,
     visibility: input.row.visibility,

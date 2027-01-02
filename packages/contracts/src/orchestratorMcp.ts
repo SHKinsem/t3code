@@ -653,6 +653,9 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   maxCharsPerItem: Schema.optional(clampedPositiveInt(20_000)).annotate({
     description: "Max 20000.",
   }),
+  verbose: Schema.optional(Schema.Boolean).annotate({
+    description: "Include full thread and item metadata. Default false.",
+  }),
 });
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
 
@@ -792,12 +795,18 @@ export const PeerChannelResult = Schema.Struct({
   remaining: NonNegativeInt,
 });
 export type PeerChannelResult = typeof PeerChannelResult.Type;
-/** A read item. An agent's leave out unset and default fields, and `text` that the command fields repeat. */
+/**
+ * A read item. Compact agent reads omit internal metadata (`visibility`, `sourceThreadId`,
+ * `runId`, `messageId`, `createdBy`, `creationSource`, `updatedAt`, and `itemId` unless truncated),
+ * default fields, and `text` that command fields repeat. Pass `verbose: true` for full metadata.
+ */
 export const OrchestratorMcpThreadReadItem = OrchestratorMcpThreadTimelineItem.mapFields(
   Struct.mapPick(
     [
       "visibility",
       "sourceThreadId",
+      "itemId",
+      "runId",
       "messageId",
       "createdBy",
       "creationSource",
@@ -805,6 +814,7 @@ export const OrchestratorMcpThreadReadItem = OrchestratorMcpThreadTimelineItem.m
       "title",
       "text",
       "textTruncated",
+      "updatedAt",
     ],
     Schema.optional,
   ),
@@ -813,8 +823,9 @@ export type OrchestratorMcpThreadReadItem = typeof OrchestratorMcpThreadReadItem
 
 /**
  * What `t3_thread_read` returns. Clients outside a thread (the CLI, linked environments on other
- * versions) get every `OrchestratorMcpThreadReadResult` field. An agent's items are short, and its
- * later pages only identify the thread.
+ * versions) and callers passing `verbose: true` get every `OrchestratorMcpThreadReadResult` field.
+ * Default agent reads return a compact thread header and compact items; later pages only identify
+ * the thread.
  */
 export const OrchestratorMcpThreadReadPage = Schema.Struct({
   ...OrchestratorMcpThreadReadResult.fields,

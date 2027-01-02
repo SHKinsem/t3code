@@ -154,7 +154,16 @@ const modRows = Effect.gen(function* () {
       "peer_reads",
       "project_history_messages",
     ],
-    (table) => sql`SELECT * FROM ${sql(table)}`,
+    (table) =>
+      table === "coordinator_rolling_summaries"
+        ? sql`
+            SELECT
+              thread_id, project_id, summary_text, open_items_json, key_decisions_json,
+              user_preferences_json, last_summarized_run_ordinal, pending_manual_rollover,
+              source, summary_model_json, updated_at
+            FROM coordinator_rolling_summaries
+          `
+        : sql`SELECT * FROM ${sql(table)}`,
   );
 });
 
@@ -234,6 +243,13 @@ describe("legacy Mod migration reconciliation", () => {
         assert.deepStrictEqual(yield* modSchema, fresh);
         assert.deepStrictEqual(yield* readHistory, migrationManifest);
         assert.deepStrictEqual(yield* modRows, before);
+        // Migration 205 adds active_queue_json DEFAULT '[]' to coordinator_rolling_summaries.
+        assert.deepStrictEqual(
+          yield* sql<{ readonly active_queue_json: string }>`
+            SELECT active_queue_json FROM coordinator_rolling_summaries
+          `,
+          [{ active_queue_json: "[]" }],
+        );
         assert.deepStrictEqual(yield* hits, [[{ rowid: 1 }], [{ rowid: 1 }]]);
         // The refreshed thread triggers must remove and restore BOTH postings, even if
         // cleanup encounters invalid JSON on a deleted thread.
@@ -452,8 +468,14 @@ describe("legacy Mod migration reconciliation", () => {
         );
         assert.deepStrictEqual(yield* sql`SELECT * FROM project_library_items`, beforeLibrary);
         assert.deepStrictEqual(
-          yield* sql`SELECT * FROM coordinator_rolling_summaries`,
-          beforeSummaries,
+          yield* sql`
+            SELECT
+              thread_id, project_id, summary_text, open_items_json, key_decisions_json,
+              user_preferences_json, last_summarized_run_ordinal, pending_manual_rollover,
+              source, summary_model_json, updated_at, active_queue_json
+            FROM coordinator_rolling_summaries
+          `,
+          beforeSummaries.map((row) => ({ ...row, active_queue_json: "[]" })),
         );
         assert.deepStrictEqual(yield* sql`SELECT * FROM coordinator_rollover_seeds`, beforeSeeds);
         assert.deepStrictEqual(
@@ -540,8 +562,14 @@ describe("legacy Mod migration reconciliation", () => {
         assert.deepStrictEqual(yield* sql`SELECT * FROM project_memory_audit_state`, beforeAudit);
         assert.deepStrictEqual(yield* sql`SELECT * FROM project_library_items`, beforeLibrary);
         assert.deepStrictEqual(
-          yield* sql`SELECT * FROM coordinator_rolling_summaries`,
-          beforeSummaries,
+          yield* sql`
+            SELECT
+              thread_id, project_id, summary_text, open_items_json, key_decisions_json,
+              user_preferences_json, last_summarized_run_ordinal, pending_manual_rollover,
+              source, summary_model_json, updated_at, active_queue_json
+            FROM coordinator_rolling_summaries
+          `,
+          beforeSummaries.map((row) => ({ ...row, active_queue_json: "[]" })),
         );
         assert.deepStrictEqual(yield* sql`SELECT * FROM coordinator_rollover_seeds`, beforeSeeds);
         assert.deepStrictEqual(

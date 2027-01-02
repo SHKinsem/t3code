@@ -150,6 +150,7 @@ export const make = Effect.gen(function* () {
         threadId: turn.threadId,
         view: "messages",
         limit: 100,
+        verbose: true,
         ...cursor,
       });
       last =
@@ -182,6 +183,7 @@ export const make = Effect.gen(function* () {
         textOffset,
         maxCharsPerItem: 50_000,
         runLimit: 1,
+        verbose: true,
       });
       const part = rest.items[0];
       if (part === undefined) break;
@@ -284,6 +286,7 @@ export const make = Effect.gen(function* () {
           threadId: turn.threadId,
           limit: 1,
           runLimit: 1,
+          verbose: true,
         });
         const latest = read.recentRuns[0];
         if (latest === undefined || latest.runId === counted) return Option.none<Schema.Json>();
@@ -318,6 +321,7 @@ export const make = Effect.gen(function* () {
         view: "activity",
         limit: 10,
         runLimit: 50,
+        verbose: true,
       }).pipe(withProgress);
       // The read lists only the newest runs; an older turn's status is the one the wait gave.
       const status = read.recentRuns.find((run) => run.runId === turnId)?.status ?? waited.status;

@@ -20,6 +20,7 @@ import {
   isShortenedLegacyProjectMemoryId,
   makeShortProjectLibraryItemId,
   makeShortProjectMemoryId,
+  partitionProjectContextReadIds,
   PROJECT_CONTEXT_REANCHOR_CONTEXT_RATIO,
   PROJECT_CONTEXT_REANCHOR_MAX_TURN_SPAN,
   PROJECT_CONTEXT_REANCHOR_TOKEN_DELTA,
@@ -472,6 +473,7 @@ export class ProjectContextService extends Context.Service<
       readonly projectId: ProjectId;
       readonly memoryIds?: ReadonlyArray<ProjectMemoryId> | undefined;
       readonly libraryItemIds?: ReadonlyArray<ProjectLibraryItemId> | undefined;
+      readonly ids?: ReadonlyArray<string> | undefined;
       readonly includeInstructions?: boolean | undefined;
     }) => Effect.Effect<ReadProjectContextItemsResult, ProjectContextStorageError>;
     readonly formatSelectedContextForPrompt: (input: {
@@ -1973,8 +1975,15 @@ const make = Effect.gen(function* () {
   const readContextItems: ProjectContextService["Service"]["readContextItems"] = Effect.fn(
     "ProjectContextService.readContextItems",
   )(function* (input) {
-    const uniqueMemoryIds = [...new Set(input.memoryIds ?? [])];
-    const uniqueLibraryIds = [...new Set(input.libraryItemIds ?? [])];
+    const {
+      memoryIds: uniqueMemoryIds,
+      libraryItemIds: uniqueLibraryIds,
+      unknownIds,
+    } = partitionProjectContextReadIds({
+      memoryIds: input.memoryIds,
+      libraryItemIds: input.libraryItemIds,
+      ids: input.ids,
+    });
     const [instructionsRow, memoryRowMap, libraryRowMap] = yield* Effect.all([
       input.includeInstructions === true
         ? findInstructionsRow(input.projectId)
@@ -2018,6 +2027,15 @@ const make = Effect.gen(function* () {
       } else if (!seenLibraryIds.has(match.id)) {
         seenLibraryIds.add(match.id);
         libraryItems.push(toLibraryItem(match));
+      }
+    }
+    if (unknownIds.length > 0) {
+      const seenMissing = new Set<string>(missingIds);
+      for (const id of unknownIds) {
+        if (!seenMissing.has(id)) {
+          seenMissing.add(id);
+          missingIds.push(id);
+        }
       }
     }
 

@@ -641,6 +641,7 @@ const readTimeline = Effect.fn("cli.thread.readTimeline")(function* (
         maxCharsPerItem: READ_ITEM_MAX_CHARS,
         runLimit: 1,
         afterPosition,
+        verbose: true,
       },
       OrchestratorMcpThreadReadResult,
     );
@@ -666,7 +667,7 @@ export const readLatestMessages = Effect.fn("cli.thread.readLatestMessages")(fun
 ) {
   let { thread } = yield* tools.call(
     "t3_thread_read",
-    { threadId, limit: 1, runLimit: 1 },
+    { threadId, limit: 1, runLimit: 1, verbose: true },
     OrchestratorMcpThreadReadResult,
   );
   if (count === 0) return { thread, messages: [] };
@@ -692,6 +693,7 @@ export const readLatestMessages = Effect.fn("cli.thread.readLatestMessages")(fun
           maxCharsPerItem: READ_ITEM_MAX_CHARS,
           runLimit: 1,
           afterPosition,
+          verbose: true,
         },
         OrchestratorMcpThreadReadResult,
       );
@@ -732,6 +734,7 @@ const readFullText = Effect.fn("cli.thread.readFullText")(function* (
         textOffset: nextTextOffset,
         runLimit: 1,
         maxCharsPerItem: READ_ITEM_MAX_CHARS,
+        verbose: true,
       },
       OrchestratorMcpThreadReadResult,
     );
@@ -811,7 +814,7 @@ const runsAfter = Effect.fn("cli.thread.runsAfter")(function* (
 ) {
   const { recentRuns } = yield* tools.call(
     "t3_thread_read",
-    { threadId, limit: 1, runLimit: 50 },
+    { threadId, limit: 1, runLimit: 50, verbose: true },
     OrchestratorMcpThreadReadResult,
   );
   const own = recentRuns.find((run) => run.runId === runId);
@@ -863,7 +866,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
       // behind, blocks it until someone answers.
       const { thread } = yield* tools.call(
         "t3_thread_read",
-        { threadId, limit: 1, runLimit: 1 },
+        { threadId, limit: 1, runLimit: 1, verbose: true },
         OrchestratorMcpThreadReadResult,
       );
       if (thread.pendingRequestCount > 0) {
@@ -915,7 +918,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
     workOutlivedRun = true;
     const { thread } = yield* tools.call(
       "t3_thread_read",
-      { threadId, limit: 1, runLimit: 1 },
+      { threadId, limit: 1, runLimit: 1, verbose: true },
       OrchestratorMcpThreadReadResult,
     );
     // Earlier runs have ended, so the request is on a run this one's work woke.
@@ -1393,7 +1396,7 @@ const threadSendCommand = Command.make("send", {
             if (flags.wait) {
               const { thread } = yield* tools.call(
                 "t3_thread_read",
-                { threadId, limit: 1, runLimit: 1 },
+                { threadId, limit: 1, runLimit: 1, verbose: true },
                 OrchestratorMcpThreadReadResult,
               );
               const runId = thread.activeRunId ?? thread.latestRunId;
