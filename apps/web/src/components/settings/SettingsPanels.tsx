@@ -3,6 +3,14 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
 import { BoringSidebarRow } from "./BoringSidebarSettings";
+import {
+  setSidebarSyncAnchorPreference,
+  setSyncedBoringSidebarEnabled,
+  setSyncedProjectGroupingMode,
+  setSyncedProjectSortOrder,
+  useSidebarLayout,
+} from "../../hooks/useSidebarLayoutSync";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { NotificationSettings } from "./NotificationSettings";
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
@@ -485,6 +493,7 @@ export function useSettingsRestore(onRestored?: () => void) {
   } = useTheme();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const sidebarLayout = useSidebarLayout();
 
   const isTextGenerationModelDirty = !Equal.equals(
     settings.textGenerationModelSelection ?? null,
@@ -539,16 +548,16 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.inAppNotificationsEnabled !== DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled
       ? [gt`In-app notifications`]
       : []),
-    ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
+    ...(sidebarLayout.projectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? [gt`Project Grouping`]
       : []),
-    ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
+    ...(sidebarLayout.projectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
       ? [gt`Project order`]
       : []),
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
-    ...(settings.boringSidebarEnabled !== DEFAULT_UNIFIED_SETTINGS.boringSidebarEnabled
+    ...(sidebarLayout.boringSidebarEnabled !== DEFAULT_UNIFIED_SETTINGS.boringSidebarEnabled
       ? [gt`Boring sidebar (group by project)`]
       : []),
     ...(settings.boringSidebarMultilineRows !== DEFAULT_UNIFIED_SETTINGS.boringSidebarMultilineRows
@@ -733,6 +742,10 @@ export function useSettingsRestore(onRestored?: () => void) {
       notifyThemeRestoreFailure();
       return;
     }
+    setSyncedProjectGroupingMode(DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode);
+    setSyncedProjectSortOrder(DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder);
+    setSyncedBoringSidebarEnabled(DEFAULT_UNIFIED_SETTINGS.boringSidebarEnabled);
+    setSidebarSyncAnchorPreference(DEFAULT_UNIFIED_SETTINGS.sidebarSyncAnchorEnvironmentId);
     updateSettings({
       appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
       diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
@@ -772,6 +785,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
       boringSidebarEnabled: DEFAULT_UNIFIED_SETTINGS.boringSidebarEnabled,
       boringSidebarMultilineRows: DEFAULT_UNIFIED_SETTINGS.boringSidebarMultilineRows,
+      sidebarSyncCollapseState: DEFAULT_UNIFIED_SETTINGS.sidebarSyncCollapseState,
+      sidebarSyncAnchorEnvironmentId: DEFAULT_UNIFIED_SETTINGS.sidebarSyncAnchorEnvironmentId,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -893,6 +908,25 @@ export function GeneralSettingsPanel() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const sidebarLayout = useSidebarLayout();
+  const { environments: allEnvironments } = useEnvironments();
+  const capableSyncEnvironments = allEnvironments.filter(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      environment.serverConfig?.environment.capabilities.sidebarLayoutSync === true,
+  );
+  const pinnedAnchorId = settings.sidebarSyncAnchorEnvironmentId;
+  const pinnedOfflineAnchor =
+    pinnedAnchorId !== null &&
+    !capableSyncEnvironments.some((environment) => environment.environmentId === pinnedAnchorId)
+      ? {
+          environmentId: pinnedAnchorId,
+          label: `${
+            allEnvironments.find((environment) => environment.environmentId === pinnedAnchorId)
+              ?.label ?? pinnedAnchorId
+          } (${gt`Offline`})`,
+        }
+      : null;
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -962,32 +996,27 @@ export function GeneralSettingsPanel() {
           {...setting("project-grouping")}
           description={<T>Combine matching repositories across environments.</T>}
           resetAction={
-            settings.sidebarProjectGroupingMode !==
+            sidebarLayout.projectGroupingMode !==
             DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode ? (
               <SettingResetButton
                 ariaLabel={gt`Reset project grouping to default`}
                 onClick={() =>
-                  updateSettings({
-                    sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
-                  })
+                  setSyncedProjectGroupingMode(DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode)
                 }
               />
             ) : null
           }
           control={
             <Switch
-              checked={isProjectGroupingEnabled(settings.sidebarProjectGroupingMode)}
+              checked={isProjectGroupingEnabled(sidebarLayout.projectGroupingMode)}
               onCheckedChange={(checked) => {
-                if (!checked && settings.sidebarProjectGroupingMode !== "separate") {
-                  lastEnabledProjectGroupingMode.current = settings.sidebarProjectGroupingMode;
-                  rememberEnabledProjectGroupingMode(settings.sidebarProjectGroupingMode);
+                if (!checked && sidebarLayout.projectGroupingMode !== "separate") {
+                  lastEnabledProjectGroupingMode.current = sidebarLayout.projectGroupingMode;
+                  rememberEnabledProjectGroupingMode(sidebarLayout.projectGroupingMode);
                 }
-                updateSettings({
-                  sidebarProjectGroupingMode: projectGroupingModeFromToggle(
-                    checked,
-                    lastEnabledProjectGroupingMode.current,
-                  ),
-                });
+                setSyncedProjectGroupingMode(
+                  projectGroupingModeFromToggle(checked, lastEnabledProjectGroupingMode.current),
+                );
               }}
               aria-label={gt`Project grouping`}
             />
@@ -997,24 +1026,21 @@ export function GeneralSettingsPanel() {
           {...setting("project-order")}
           description={<T>Order of projects in the sidebar project picker and command palette.</T>}
           resetAction={
-            settings.sidebarProjectSortOrder !==
-            DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ? (
+            sidebarLayout.projectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ? (
               <SettingResetButton
                 ariaLabel={gt`Reset project order to default`}
                 onClick={() =>
-                  updateSettings({
-                    sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
-                  })
+                  setSyncedProjectSortOrder(DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder)
                 }
               />
             ) : null
           }
           control={
             <Select
-              value={settings.sidebarProjectSortOrder}
+              value={sidebarLayout.projectSortOrder}
               onValueChange={(value) => {
                 if (isSidebarProjectSortOrder(value)) {
-                  updateSettings({ sidebarProjectSortOrder: value });
+                  setSyncedProjectSortOrder(value);
                 }
               }}
             >
@@ -1024,7 +1050,7 @@ export function GeneralSettingsPanel() {
                 aria-label={gt`Project order`}
               >
                 <SelectValue>
-                  {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
+                  {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sidebarLayout.projectSortOrder])}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -1069,6 +1095,86 @@ export function GeneralSettingsPanel() {
           }
         />
         <BoringSidebarRow />
+        <SettingsRow
+          {...setting("sidebar-sync-collapse-state")}
+          devicePreference
+          description={
+            <T>
+              Sync collapsed project folders and sections across devices. Turn off to keep folder
+              expand state local to this device.
+            </T>
+          }
+          control={
+            <Switch
+              checked={settings.sidebarSyncCollapseState}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarSyncCollapseState: Boolean(checked) })
+              }
+              aria-label={gt`Sync sidebar collapse state`}
+            />
+          }
+        />
+        {capableSyncEnvironments.length > 1 || pinnedAnchorId !== null ? (
+          <SettingsRow
+            {...setting("sidebar-sync-anchor")}
+            devicePreference
+            description={
+              <T>
+                Environment that stores your shared sidebar sections, project order, and collapse
+                state.
+              </T>
+            }
+            control={
+              <Select
+                value={pinnedAnchorId ?? "__auto__"}
+                onValueChange={(value) => {
+                  setSidebarSyncAnchorPreference(
+                    value === "__auto__" || !value ? null : EnvironmentId.make(value),
+                  );
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-auto sm:min-w-44!"
+                  aria-label={gt`Sidebar sync environment`}
+                >
+                  <SelectValue>
+                    {pinnedAnchorId === null
+                      ? gt`Automatic`
+                      : (capableSyncEnvironments.find(
+                          (environment) => environment.environmentId === pinnedAnchorId,
+                        )?.label ??
+                        pinnedOfflineAnchor?.label ??
+                        gt`Automatic`)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem hideIndicator value="__auto__">
+                    {gt`Automatic`}
+                  </SelectItem>
+                  {capableSyncEnvironments.map((environment) => (
+                    <SelectItem
+                      hideIndicator
+                      key={environment.environmentId}
+                      value={environment.environmentId}
+                    >
+                      {environment.label}
+                    </SelectItem>
+                  ))}
+                  {pinnedOfflineAnchor ? (
+                    <SelectItem
+                      hideIndicator
+                      key={pinnedOfflineAnchor.environmentId}
+                      value={pinnedOfflineAnchor.environmentId}
+                    >
+                      {pinnedOfflineAnchor.label}
+                    </SelectItem>
+                  ) : null}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       <SettingsSection {...subsection("confirmations")}>

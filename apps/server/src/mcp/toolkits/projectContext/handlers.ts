@@ -1,13 +1,19 @@
 import { isDelegatedAppThread } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import type { ProjectMemorySource } from "@t3tools/contracts/projectContext";
+import type {
+  ProjectHistorySearchHit,
+  ProjectMemorySource,
+} from "@t3tools/contracts/projectContext";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { isCoordinatorThread } from "../../../orchestration-v2/CoordinatorRollover.ts";
 import * as CoordinatorRolloverService from "../../../orchestration-v2/CoordinatorRolloverService.ts";
+import * as ProjectHistorySearch from "../../../orchestration-v2/ProjectHistorySearch.ts";
 import * as ProjectContextService from "../../../project/ProjectContextService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { redactSensitiveToolOutput } from "../../ToolOutputGuard.ts";
 import {
   type Caller,
   peerProjectDenied,
@@ -124,6 +130,71 @@ export const layer = McpToolAccess.toLayer(ProjectContextToolkit, {
             : { includeInstructions: input.includeInstructions }),
         })
         .pipe(Effect.mapError(mapContextError));
+    }),
+  ),
+  t3_project_history_search: McpToolAccess.readsHistory((input) =>
+    Effect.gen(function* () {
+      const caller = yield* readCaller();
+      const projectId = yield* resolveProjectId(caller, input.projectId);
+      if (caller.caller && projectId !== caller.caller.projectId) return yield* peerProjectDenied;
+      const historySearch = yield* ProjectHistorySearch.ProjectHistorySearch;
+      const hits = yield* historySearch
+        .search({
+          projectId,
+          query: input.query,
+          ...(input.scope === undefined ? {} : { scope: input.scope }),
+          ...(input.limit === undefined ? {} : { limit: input.limit }),
+        })
+        .pipe(Effect.mapError(unavailable));
+      return {
+        environmentId: caller.scope.environmentId,
+        projectId,
+        hits: hits.map((hit): ProjectHistorySearchHit => {
+          const title = redactSensitiveToolOutput(hit.title);
+          const snippet = redactSensitiveToolOutput(hit.snippet);
+          const { origin } = hit;
+          if (origin.source === "memory") {
+            return {
+              source: "memory",
+              memoryId: origin.memoryId,
+              title,
+              timestamp: hit.timestamp,
+              snippet,
+            };
+          }
+          if (origin.source === "library") {
+            return {
+              source: "library",
+              itemId: origin.itemId,
+              title,
+              timestamp: hit.timestamp,
+              snippet,
+            };
+          }
+          const link = McpInvocationContext.threadLinkFor(caller.scope, origin.threadId, title);
+          if (origin.source === "title") {
+            return {
+              source: "title",
+              threadId: origin.threadId,
+              link,
+              title,
+              ...(origin.archivedAt === null ? {} : { archivedAt: origin.archivedAt }),
+              timestamp: hit.timestamp,
+              snippet,
+            };
+          }
+          return {
+            source: origin.source,
+            threadId: origin.threadId,
+            messageId: origin.messageId,
+            link,
+            title,
+            ...(origin.archivedAt === null ? {} : { archivedAt: origin.archivedAt }),
+            timestamp: hit.timestamp,
+            snippet,
+          };
+        }),
+      };
     }),
   ),
   t3_project_library_list: McpToolAccess.reads((input) =>

@@ -103,6 +103,20 @@
     "sidebarAutoSettleAfterDays": { "value": 7, "locked": true },
     "sidebarAutoSettleKeepPullRequests": { "value": false, "locked": true },
     "sidebarAutoSettleOnMerge": { "value": true, "locked": true },
+    "sidebarLayout": {
+      "value": {
+        "initialized": false,
+        "updatedAt": "",
+        "boringSidebarEnabled": null,
+        "projectGroupingMode": null,
+        "projectGroupingOverrides": {},
+        "projectSortOrder": null,
+        "projectOrder": [],
+        "collapsedSections": {},
+        "collapsedProjects": {}
+      },
+      "locked": true
+    },
     "sidebarProjectSections": {
       "value": { "sections": [], "projectSectionByKey": {} },
       "locked": true

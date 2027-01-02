@@ -357,6 +357,8 @@
   "473d15fff51f041c": [["count", "plural", { "other": ["スレッドのモデルを ", ["count"], " 回設定しようとしました"] }]],
   "30547d1f4715abfa": [["count", "plural", { "other": ["スレッドを ", ["count"], " 回検索しました"] }]],
   "5431f3353811fbc6": [["count", "plural", { "other": ["スレッドを ", ["count"], " 回検索しようとしました"] }]],
+  "da3adf92497abe94": [["count", "plural", { "other": ["プロジェクト履歴を ", ["count"], " 回検索しました"] }]],
+  "5f729f5739ea709d": [["count", "plural", { "other": ["プロジェクト履歴を ", ["count"], " 回検索しようとしました"] }]],
   "dabd13e188044e64": [["count", "plural", { "other": ["スレッドの移動を ", ["count"], " 回確認しました"] }]],
   "0b91b4754f5ddaf2": [["count", "plural", { "other": ["スレッドの移動を ", ["count"], " 回確認しようとしました"] }]],
   "4b4e3f89847aaaef": [["count", "plural", { "other": ["スレッドを ", ["count"], " 回整理しました"] }]],
@@ -2084,6 +2086,13 @@
   "0fcc836b691057f8": [
     ["status", "select", { "completed": "スレッドの内容を検索しました", "declined": "スレッドの内容の検索は拒否されました", "failed": "スレッドの内容を検索できませんでした", "inProgress": "スレッドの内容を検索しています", "other": "スレッドの内容を検索しています", "stopped": "スレッドの内容の検索を中止しました" }]
   ],
+  "db632fe3c85ef9b5": [
+    [
+      "status",
+      "select",
+      { "completed": "プロジェクト履歴を検索しました", "declined": "プロジェクト履歴の検索は拒否されました", "failed": "プロジェクト履歴を検索できませんでした", "inProgress": "プロジェクト履歴を検索しています", "other": "プロジェクト履歴を検索しています", "stopped": "プロジェクト履歴の検索を中止しました" }
+    ]
+  ],
   "11c0cd6577972f59": [
     [
       "status",
@@ -2476,6 +2485,7 @@
   "7f749da297b2a09d": "このスレッドをフォーク",
   "f1e708f4bc1674c2": "スレッドのコンテキストをマージ",
   "b8f026420851a65e": "スレッドの内容を検索",
+  "cb92aae9fcc3f85e": "プロジェクト履歴を検索",
   "5f92fd5ae0997594": "スレッドの移動を読み取る",
   "51dba0dc3fafe4af": "スレッドを整理",
   "aabc7679b1936396": "T3 スレッドのメタデータを更新",
@@ -9075,6 +9085,10 @@
   "f54113066130dd7e": "ウィンドウを閉じてもT3 Codeをシステムトレイに残し、エージェントを稼働させ続けます。",
   "5e44213d3518a6cd": "ベータ グループ 関連 スレッド サイドバー マシン beta group グループに追加 グループに移動 整理 話題 トピック プロジェクト フォーク サブエージェント",
   "e74365d6a749236e": "シンプルなサイドバー フォルダー 行 複数行 ブランチ プルリクエスト 詳細 boring sidebar",
+  "8eb7253aa06bdb8e": "Sync sidebar collapse state",
+  "d80d4d2af67ce115": "sync collapse expand project folder section across devices sidebar",
+  "785ef3063c9ed738": "Sidebar sync environment",
+  "d4c67d1e642891cb": "sync anchor environment sidebar sections order preferences host",
   "6601877529f4e924": "2 行のフォルダー行",
   "8d64869059ad6f90": "ゲストリンク",
   "6b05de864615b8af": "コマンドパレットから、このサーバーの workflows フォルダーのワークフローを実行します。",
@@ -10232,6 +10246,8 @@
   "83ca942c7163904f": "環境をまたいで同じリポジトリをまとめて表示します。",
   "609da998ca13521e": "サイドバーのプロジェクト選択メニューとコマンドパレットでの表示順です。",
   "6bf140af465efa9f": "作業中と監視中のスレッドを「作業中」セクションにまとめます。対応が必要になると受信トレイの先頭に戻ります。シンプルなサイドバーには「作業中」セクションはありません。",
+  "05e6d555cf495109": "Sync collapsed project folders and sections across devices. Turn off to keep folder expand state local to this device.",
+  "94164c094f9da109": "Environment that stores your shared sidebar sections, project order, and collapse state.",
   "e815f49e5abedcfd": "スレッドのピン留めを解除する前に確認します。",
   "41210f99adeeba78": "インラインのアーカイブボタンは、もう一度クリックするまでスレッドをアーカイブしません。",
   "84f3d2cefc8d2a74": "スレッドとそのチャット履歴を削除する前に確認します。",
@@ -13351,6 +13367,12 @@
   "cfea0c9626898e8e": "原文",
   "57c31d59843875ca": "プロジェクトのメモリ",
   "75dc14366dad165d": "ユーザーの依頼",
+  "e476ba3973ecf137": "コーディネーターの議論",
+  "6f61b38f95ea4819": "サブエージェントの結果",
+  "ed9ab28c0da6e040": "アシスタントの返信",
+  "609195eede9271fb": "エージェントのメッセージ",
+  "d7384fe73b0435f6": "ゲストのメッセージ",
+  "5f0d40b5e03b327c": "ツールの出力",
   "d46f1a6ccd64ca1a": "委任プロトコル",
   "226042715c0d1d3d": ["Failed to read ", ["path"]],
   "bedad85e76fdcf85": "Failed to read file",

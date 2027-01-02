@@ -34,7 +34,7 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
   mergeSidebarSectionStatusDot,
   type SidebarSectionStatusDot,
-} from "../../sidebarProjectSections";
+} from "@t3tools/client-runtime/state/sidebar-project-sections";
 import { isLatestRunSettled } from "../../session-logic";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";

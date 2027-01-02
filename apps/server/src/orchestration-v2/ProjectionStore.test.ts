@@ -15997,4 +15997,115 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepStrictEqual(yield* countFts, [0, 0]);
       }),
   );
+
+  it.effect(
+    "getTimelinePage by messageId hits message_ordinal partial index and returns the latest visible match",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("thread:message-id-latest-idx");
+        const runId = RunId.make("run:message-id-latest-idx");
+        const messageId = MessageId.make("message:shared-assistant-reply");
+        const olderItemId = TurnItemId.make("item:assistant-older");
+        const newerItemId = TurnItemId.make("item:assistant-newer");
+        const at = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+
+        yield* store.apply(
+          threadCreatedEvent("event:message-id-latest:thread", makeThread(threadId, at)),
+        );
+        yield* store.apply(
+          runEvent("event:message-id-latest:run", "run.created", makeRun(threadId, runId, at)),
+        );
+        yield* store.apply({
+          id: EventId.make("event:message-id-latest:msg"),
+          type: "message.updated",
+          threadId,
+          runId,
+          occurredAt: at,
+          payload: makeMessage(threadId, messageId, at, {
+            role: "assistant",
+            text: "Latest version",
+          }),
+        });
+        for (const [eventSuffix, itemId, ordinal, text] of [
+          ["older", olderItemId, 1, "Older version"],
+          ["newer", newerItemId, 2, "Latest version"],
+        ] as const) {
+          yield* store.apply({
+            id: EventId.make(`event:message-id-latest:${eventSuffix}`),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            occurredAt: at,
+            payload: {
+              id: itemId,
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal,
+              type: "assistant_message",
+              status: "completed",
+              title: null,
+              messageId,
+              text,
+              streaming: false,
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+            },
+          });
+        }
+
+        const plan = (yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT item.rowid AS rowid, item.turn_item_id, item.run_id, item.node_id,
+            item.type, item.status, item.ordinal, 0 AS persistent_output
+          FROM orchestration_v2_projection_turn_items AS item
+            INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+          WHERE item.thread_id = ${threadId} AND item.inline_work_output >= 0
+            AND item.type IN ('user_message', 'assistant_message')
+            AND json_valid(item.payload_json)
+            AND json_extract(item.payload_json, '$.messageId') = ${messageId}
+          ORDER BY item.ordinal DESC, item.turn_item_id DESC
+        `).map((row) => row.detail);
+        assert.isTrue(
+          plan.some((detail) =>
+            /USING INDEX orchestration_v2_projection_turn_items_message_ordinal_idx \(thread_id=\? AND <expr>=\?\)/.test(
+              detail,
+            ),
+          ),
+          `Expected message_ordinal partial index seek, got: ${plan.join(" | ")}`,
+        );
+
+        // Local (non-cached) lookup must return the newer visible item (not older).
+        const localPage = yield* store.getTimelinePage(threadId, {
+          messageId,
+          view: "messages",
+          limit: 1,
+        });
+        assert.strictEqual(localPage.items.length, 1);
+        assert.strictEqual(localPage.items[0]?.sourceItemId, newerItemId);
+        assert.strictEqual(
+          localPage.items[0]?.item.type === "assistant_message"
+            ? localPage.items[0].item.text
+            : undefined,
+          "Latest version",
+        );
+
+        // Full-index (cached) lookup must match the same latest item.
+        yield* store.getThread(threadId);
+        const fullPage = yield* store.getTimelinePage(threadId, {
+          messageId,
+          view: "messages",
+          limit: 1,
+        });
+        assert.strictEqual(fullPage.items.length, 1);
+        assert.strictEqual(fullPage.items[0]?.sourceItemId, newerItemId);
+      }),
+  );
 });

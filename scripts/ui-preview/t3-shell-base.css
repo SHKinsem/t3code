@@ -1,0 +1,1168 @@
+/* ============================================================================
+ * T3 Code Shell & Monochrome shadcn/Base UI Base Stylesheet
+ * 1:1 structural & visual baseline mapped from apps/web/src/components/{ui,settings,coordinator}
+ * Requires t3-theme.css loaded first. Zero external dependencies.
+ * ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  border-color: var(--contrast-border);
+  outline-offset: -2px;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--app-chrome-background);
+  background-image: var(--surface-grain);
+  background-repeat: repeat;
+  background-size: var(--surface-grain-size);
+  color: var(--contrast-foreground);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+code,
+pre,
+.t3-mono {
+  font-family: var(--font-mono);
+}
+
+.t3-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.t3-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Custom thin scrollbars matching apps/web/src/index.css */
+::-webkit-scrollbar {
+  width: var(--app-scrollbar-width);
+  height: var(--app-scrollbar-width);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--app-scrollbar-thumb);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--app-scrollbar-thumb-hover);
+}
+
+/* ============================================================================
+ * AppRouteModal & Settings Layout (AppRouteModal.tsx + _chat.settings.tsx)
+ * ========================================================================== */
+
+.t3-app-stage {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background-color: var(--app-chrome-background);
+  background-image: var(--surface-grain);
+  background-size: var(--surface-grain-size);
+}
+
+.t3-modal-viewport {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem 1.5rem 1.5rem;
+  min-height: 0;
+}
+
+.t3-modal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 80rem;
+  height: calc(100vh - 5.25rem);
+  max-height: 60rem;
+  min-height: 36rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  border: 1px solid var(--contrast-border);
+  background-color: var(--background);
+  color: var(--contrast-foreground);
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 50%);
+}
+
+.dark .t3-modal {
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 4%),
+    0 24px 72px -20px rgb(0 0 0 / 88%);
+}
+
+.t3-settings-shell {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* ============================================================================
+ * SettingsSidebarNav (w-60 = 240px, bg-sidebar, border-e)
+ * ========================================================================== */
+
+.t3-settings-nav {
+  width: 15rem;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--contrast-sidebar-border);
+  background-color: var(--sidebar);
+  color: var(--contrast-sidebar-foreground);
+  min-height: 0;
+}
+
+.t3-settings-nav-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sidebar-content-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.t3-nav-search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2rem;
+  border-radius: 0.375rem;
+  padding: 0.375rem 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--contrast-sidebar-muted-foreground);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.t3-nav-search:hover,
+.t3-nav-search:focus-within {
+  background-color: var(--contrast-sidebar-row-hover);
+  color: var(--contrast-sidebar-foreground);
+}
+
+.t3-nav-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--contrast-sidebar-foreground);
+}
+
+.t3-nav-search input::placeholder {
+  color: var(--contrast-sidebar-muted-foreground);
+}
+
+.t3-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.25rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--contrast-border);
+  background-color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1;
+  color: var(--contrast-muted-foreground);
+}
+
+.t3-nav-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 0.25rem;
+}
+
+.t3-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.t3-nav-group-heading {
+  margin: 0;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--contrast-sidebar-muted-foreground) 80%, transparent);
+}
+
+.t3-nav-menu {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.t3-nav-btn {
+  display: flex;
+  width: 100%;
+  height: 2rem;
+  align-items: center;
+  gap: var(--sidebar-control-gap);
+  border: 0;
+  border-radius: var(--control-radius);
+  padding: 0.375rem var(--sidebar-row-content-inset);
+  background: transparent;
+  color: color-mix(in srgb, var(--contrast-sidebar-muted-foreground) 82%, transparent);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.t3-nav-btn svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--sidebar-icon-color);
+}
+
+.t3-nav-btn:hover {
+  background-color: var(--contrast-sidebar-row-hover);
+  color: var(--contrast-sidebar-foreground);
+}
+
+.t3-nav-btn:hover svg {
+  color: var(--contrast-sidebar-foreground);
+}
+
+.t3-nav-btn[data-active="true"],
+.t3-nav-btn[aria-current="page"] {
+  background-color: var(--contrast-sidebar-row-selected);
+  color: var(--contrast-sidebar-foreground);
+}
+
+:root:not(.dark) .t3-nav-btn[data-active="true"],
+:root:not(.dark) .t3-nav-btn[aria-current="page"] {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+}
+
+.t3-nav-btn[data-active="true"] svg,
+.t3-nav-btn[aria-current="page"] svg {
+  color: var(--contrast-sidebar-foreground);
+}
+
+.t3-nav-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--contrast-ring);
+}
+
+/* ============================================================================
+ * Settings Content Header, Scope Sentence & Container
+ * ========================================================================== */
+
+.t3-settings-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  background-color: var(--background);
+}
+
+.t3-settings-header {
+  display: flex;
+  height: 3rem;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.75rem;
+  border-bottom: 1px solid var(--contrast-border);
+  padding: 0 0.5rem 0 1.25rem;
+}
+
+.t3-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.875rem;
+  min-width: 0;
+}
+
+.t3-breadcrumb-item {
+  color: var(--contrast-muted-foreground);
+  white-space: nowrap;
+}
+
+.t3-breadcrumb-sep {
+  color: color-mix(in srgb, var(--contrast-muted-foreground) 50%, transparent);
+  user-select: none;
+}
+
+.t3-breadcrumb-current {
+  color: var(--contrast-foreground);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3-settings-header-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.t3-settings-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.t3-page-container {
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+}
+
+.t3-page-container.t3-page-wide {
+  max-width: 64rem;
+}
+
+.t3-scope-sentence {
+  margin: 0;
+  padding: 0 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  font-size: 0.875rem;
+  color: var(--contrast-muted-foreground);
+}
+
+/* ============================================================================
+ * SettingsSection, SettingsGroup, SettingsRow, FoldedSettingsSection
+ * ========================================================================== */
+
+.t3-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.t3-section-header {
+  display: flex;
+  min-height: 1.75rem;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding: 0 1rem;
+}
+
+.t3-section-title {
+  margin: 0;
+  display: flex;
+  min-height: 1.75rem;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--contrast-foreground);
+}
+
+.t3-section-desc {
+  margin: 0;
+  width: 100%;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--contrast-muted-foreground);
+}
+
+.t3-group {
+  position: relative;
+  border-radius: 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
+  background-color: color-mix(in srgb, var(--card) 40%, transparent);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  color: var(--contrast-foreground);
+}
+
+:root:not(.dark) .t3-group {
+  background-color: var(--card);
+}
+
+.t3-group.t3-group-divided > *:not(:first-child) {
+  border-top: 1px solid color-mix(in srgb, var(--contrast-border) 50%, transparent);
+}
+
+.t3-row {
+  padding: 0.75rem 1rem;
+}
+
+.t3-row-grid {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, auto);
+  align-items: center;
+  gap: 0.75rem 2rem;
+}
+
+.t3-row-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.t3-row-title-line {
+  display: flex;
+  min-height: 1.25rem;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.t3-row-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--contrast-foreground);
+}
+
+.t3-row-desc {
+  margin: 0;
+  max-width: 42rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--contrast-muted-foreground);
+}
+
+.t3-row-status {
+  padding-top: 0.125rem;
+  font-size: 0.75rem;
+  color: var(--contrast-muted-foreground);
+}
+
+.t3-row-control {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+/* FoldedSettingsSection */
+.t3-folded-trigger {
+  display: flex;
+  width: 100%;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.5rem;
+  border: 0;
+  background: transparent;
+  padding: 0.5rem 1rem;
+  text-align: left;
+  cursor: pointer;
+  color: var(--contrast-foreground);
+  border-radius: 0.75rem;
+}
+
+.t3-folded-trigger:hover {
+  background-color: color-mix(in srgb, var(--contrast-accent) 45%, transparent);
+}
+
+.t3-folded-trigger:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--contrast-ring);
+}
+
+.t3-folded-chevron {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--contrast-muted-foreground);
+  transition: transform 150ms ease;
+}
+
+.t3-folded-trigger[aria-expanded="true"] .t3-folded-chevron {
+  transform: rotate(90deg);
+}
+
+.t3-folded-title {
+  flex-shrink: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.t3-folded-summary {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: var(--contrast-muted-foreground);
+}
+
+.t3-folded-body {
+  border-top: 1px solid color-mix(in srgb, var(--contrast-border) 50%, transparent);
+}
+
+.t3-folded-body > *:not(:first-child) {
+  border-top: 1px solid color-mix(in srgb, var(--contrast-border) 50%, transparent);
+}
+
+/* ============================================================================
+ * UI Primitives: Button, Select, Switch, Input, Textarea, ToggleGroup, Badge
+ * ========================================================================== */
+
+.t3-btn {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  padding: 0 0.625rem;
+  border-radius: var(--control-radius);
+  border: 1px solid transparent;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.t3-btn svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.t3-btn:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--contrast-ring);
+}
+
+.t3-btn:disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.t3-btn-default {
+  height: 2rem;
+  padding: 0 0.75rem;
+  font-size: 0.875rem;
+}
+
+.t3-btn-xs {
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  border-radius: var(--radius-md);
+}
+
+.t3-btn-micro {
+  height: 1.25rem;
+  padding: 0 0.375rem;
+  font-size: 0.6875rem;
+  border-radius: var(--radius-sm);
+}
+
+.t3-btn-icon-sm {
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+}
+
+.t3-btn-icon-xs {
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+}
+
+.t3-btn-icon-micro {
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+
+.t3-btn-primary {
+  background-color: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 16%),
+    0 1px 2px rgb(0 0 0 / 16%);
+}
+
+.t3-btn-primary:hover {
+  background-color: color-mix(in srgb, var(--primary) 90%, transparent);
+}
+
+.t3-btn-outline {
+  border-color: var(--contrast-input);
+  background-color: var(--popover);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+}
+
+.dark .t3-btn-outline {
+  background-color: color-mix(in srgb, var(--input) 32%, transparent);
+  box-shadow: inset 0 -1px rgb(255 255 255 / 4%);
+}
+
+.t3-btn-outline:hover {
+  background-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.dark .t3-btn-outline:hover {
+  background-color: color-mix(in srgb, var(--input) 64%, transparent);
+}
+
+.t3-btn-ghost {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--contrast-foreground);
+}
+
+.t3-btn-ghost:hover {
+  background-color: var(--contrast-accent);
+}
+
+.t3-btn-ghost-muted {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--contrast-muted-foreground);
+}
+
+.t3-btn-ghost-muted:hover {
+  background-color: var(--contrast-accent);
+  color: var(--contrast-foreground);
+}
+
+.t3-btn-destructive {
+  background-color: var(--destructive);
+  border-color: var(--destructive);
+  color: #fff;
+}
+
+.t3-btn-destructive:hover {
+  background-color: color-mix(in srgb, var(--destructive) 90%, transparent);
+}
+
+.t3-btn-destructive-outline {
+  border-color: var(--contrast-input);
+  background-color: var(--popover);
+  color: var(--destructive-foreground);
+}
+
+.dark .t3-btn-destructive-outline {
+  background-color: color-mix(in srgb, var(--input) 32%, transparent);
+}
+
+.t3-btn-destructive-outline:hover {
+  border-color: color-mix(in srgb, var(--destructive) 36%, transparent);
+  background-color: color-mix(in srgb, var(--destructive) 8%, transparent);
+}
+
+/* Native select styled 1:1 like SelectTrigger size="sm" */
+.t3-select {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  min-width: 9rem;
+  padding: 0 1.85rem 0 0.625rem;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--contrast-input);
+  background-color: var(--background);
+  color: var(--contrast-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.25;
+  cursor: pointer;
+  outline: none;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23888888' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.45rem center;
+  background-size: 0.875rem;
+}
+
+.dark .t3-select {
+  background-color: color-mix(in srgb, var(--input) 32%, transparent);
+}
+
+.t3-select:hover {
+  background-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.dark .t3-select:hover {
+  background-color: color-mix(in srgb, var(--input) 58%, transparent);
+}
+
+.t3-select:focus-visible {
+  border-color: var(--contrast-ring);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--contrast-ring) 35%, transparent);
+}
+
+.t3-select option {
+  background-color: var(--popover);
+  color: var(--contrast-popover-foreground);
+}
+
+.t3-select-compact {
+  min-width: 4.75rem;
+  padding-left: 0.5rem;
+  padding-right: 1.5rem;
+}
+
+/* Input & Textarea */
+.t3-input,
+.t3-textarea {
+  width: 100%;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--contrast-input);
+  background-color: var(--background);
+  color: var(--contrast-foreground);
+  font-size: 0.8125rem;
+  outline: none;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.dark .t3-input,
+.dark .t3-textarea {
+  background-color: color-mix(in srgb, var(--input) 32%, transparent);
+}
+
+.t3-input {
+  height: 1.75rem;
+  padding: 0 0.625rem;
+}
+
+.t3-textarea {
+  padding: 0.5rem 0.625rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.t3-input::placeholder,
+.t3-textarea::placeholder {
+  color: var(--contrast-placeholder);
+}
+
+.t3-input:focus-visible,
+.t3-textarea:focus-visible {
+  border-color: var(--contrast-ring);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--contrast-ring) 30%, transparent);
+}
+
+/* Switch matching components/ui/switch.tsx */
+.t3-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 1.875rem;
+  height: 1.125rem;
+  padding: 2px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: var(--contrast-input);
+  cursor: pointer;
+  flex-shrink: 0;
+  outline: none;
+  transition: background-color 180ms ease;
+}
+
+.t3-switch[aria-checked="true"] {
+  background-color: var(--primary);
+}
+
+.t3-switch::after {
+  content: "";
+  display: block;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 9999px;
+  background-color: var(--background);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
+  transform: translateX(0);
+  transition: transform 150ms ease;
+}
+
+.dark .t3-switch[aria-checked="false"]::after {
+  background-color: var(--muted-foreground);
+}
+
+.t3-switch[aria-checked="true"]::after {
+  transform: translateX(0.75rem);
+  background-color: #fff;
+}
+
+.t3-switch:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--background),
+    0 0 0 4px var(--contrast-ring);
+}
+
+/* ToggleGroup variant="segmented" */
+.t3-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--control-radius);
+  background-color: color-mix(in srgb, var(--contrast-input) 40%, transparent);
+}
+
+.t3-segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 1.5rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--contrast-muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.t3-segmented-btn:hover {
+  color: var(--contrast-foreground);
+  background-color: color-mix(in srgb, var(--background) 55%, transparent);
+}
+
+.dark .t3-segmented-btn:hover {
+  background-color: color-mix(in srgb, var(--input) 32%, transparent);
+}
+
+.t3-segmented-btn[aria-pressed="true"],
+.t3-segmented-btn[data-pressed="true"] {
+  background-color: var(--background);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+.dark .t3-segmented-btn[aria-pressed="true"],
+.dark .t3-segmented-btn[data-pressed="true"] {
+  background-color: color-mix(in srgb, var(--input) 72%, transparent);
+}
+
+.t3-segmented-btn:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--contrast-ring);
+}
+
+/* Restrained Badge matching components/ui/badge.tsx */
+.t3-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 1.125rem;
+  padding: 0 0.375rem;
+  border-radius: 0.25rem;
+  border: 1px solid transparent;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.t3-badge-outline {
+  border-color: var(--contrast-input);
+  background-color: transparent;
+  color: var(--contrast-muted-foreground);
+}
+
+.t3-badge-secondary {
+  background-color: var(--secondary);
+  color: var(--contrast-secondary-foreground);
+}
+
+.t3-badge-success {
+  background-color: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success-foreground);
+}
+
+.t3-badge-warning {
+  background-color: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning-foreground);
+}
+
+.t3-badge-error {
+  background-color: color-mix(in srgb, var(--destructive) 14%, transparent);
+  color: var(--destructive-foreground);
+}
+
+.t3-badge-info {
+  background-color: color-mix(in srgb, var(--info) 14%, transparent);
+  color: var(--info-foreground);
+}
+
+/* ============================================================================
+ * Coordinator Hub & Desks Wall Skeleton (ProjectCoordinatorHubPage + Kanban)
+ * ========================================================================== */
+
+.t3-hub-shell {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background-color: var(--background);
+}
+
+.t3-hub-left-rail {
+  width: 14rem;
+  flex-shrink: 0;
+  border-right: 1px solid var(--contrast-sidebar-border);
+  background-color: var(--sidebar);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.t3-hub-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--background);
+}
+
+.t3-hub-topbar {
+  display: flex;
+  height: var(--workspace-topbar-height);
+  min-height: var(--workspace-topbar-height);
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0.75rem 0 1rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
+}
+
+.t3-hub-board {
+  width: 24.5rem;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
+  background-color: color-mix(in srgb, var(--sidebar) 35%, transparent);
+}
+
+.dark .t3-hub-board {
+  background-color: color-mix(in srgb, var(--card) 20%, transparent);
+}
+
+.t3-worker-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--contrast-border) 65%, transparent);
+  background-color: color-mix(in srgb, var(--card) 95%, transparent);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.t3-worker-card:hover {
+  border-color: var(--contrast-border);
+  background-color: var(--card);
+}
+
+.t3-worker-card[data-attention="true"] {
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  background-color: color-mix(in srgb, var(--warning) 4%, var(--card));
+}
+
+.t3-worker-card[data-failed="true"] {
+  border-color: color-mix(in srgb, var(--destructive) 35%, transparent);
+  background-color: color-mix(in srgb, var(--destructive) 4%, var(--card));
+}
+
+.t3-status-dot {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.t3-dot-info {
+  background-color: var(--info);
+}
+.t3-dot-success {
+  background-color: var(--success);
+}
+.t3-dot-warning {
+  background-color: var(--warning);
+}
+.t3-dot-destructive {
+  background-color: var(--destructive);
+}
+.t3-dot-muted {
+  background-color: var(--muted-foreground);
+}
+
+/* Dialog / Modal overlay */
+.t3-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background-color: color-mix(in srgb, var(--background) 64%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.t3-dialog-panel {
+  width: 100%;
+  max-width: 34rem;
+  border-radius: 0.875rem;
+  border: 1px solid var(--contrast-border);
+  background-color: var(--popover);
+  color: var(--contrast-popover-foreground);
+  box-shadow: 0 24px 64px -20px rgb(0 0 0 / 70%);
+  overflow: hidden;
+}
+
+.t3-dialog-header {
+  padding: 1rem 1.25rem 0.75rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.t3-dialog-body {
+  padding: 1rem 1.25rem;
+}
+
+.t3-dialog-footer {
+  padding: 0.75rem 1.25rem;
+  border-top: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+/* Toast (bottom-right, monochrome restrained) */
+.t3-toast-host {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+
+.t3-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  max-width: 24rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.625rem;
+  border: 1px solid var(--contrast-border);
+  background-color: var(--popover);
+  color: var(--contrast-popover-foreground);
+  font-size: 0.8125rem;
+  box-shadow: 0 12px 32px -12px rgb(0 0 0 / 55%);
+}
+
+@media (max-width: 900px) {
+  .t3-settings-nav {
+    width: 12.5rem;
+  }
+  .t3-row-grid {
+    grid-template-columns: 1fr;
+    gap: 0.625rem;
+  }
+  .t3-row-control {
+    justify-content: flex-start;
+  }
+  .t3-hub-left-rail {
+    display: none;
+  }
+}

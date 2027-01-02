@@ -54,6 +54,10 @@ import {
   useAppearancePreferences,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { installAgentThreadRowLayout } from "./features/threads/agentThreadRowLayout";
+import {
+  flushMobileSidebarCollapseSync,
+  installMobileSidebarLayoutSync,
+} from "./state/sidebar-layout-sync";
 import { RootStack, rootPathnameFromState, workspaceLocationFromState } from "./Stack";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { appAtomRegistry } from "./state/atom-registry";
@@ -263,6 +267,9 @@ function installForegroundReturns(): () => void {
   let backgrounded = AppState.currentState === "background";
   appAtomRegistry.set(appOpenedAtAtom, backgrounded ? null : 0);
   const subscription = AppState.addEventListener("change", (state) => {
+    if (state === "background" || state === "inactive") {
+      flushMobileSidebarCollapseSync();
+    }
     appAtomRegistry.update(appOpenedAtAtom, (openedAt) =>
       state === "background" ? null : (openedAt ?? Date.now()),
     );
@@ -294,6 +301,7 @@ const appServiceDisposers = [
   }),
   installAppearanceRuntime(),
   installAgentThreadRowLayout(),
+  installMobileSidebarLayoutSync(),
   installSubscriptionUsageRefresh(),
   installPermissionUpdateNotice(),
   installThreadOutboxDelivery(),

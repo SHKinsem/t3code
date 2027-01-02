@@ -15,7 +15,7 @@ import { useUiStateStore } from "../../uiStateStore";
 import {
   canDropProjectOnProjectFolder,
   mergeSidebarSectionStatusDot,
-} from "../../sidebarProjectSections";
+} from "@t3tools/client-runtime/state/sidebar-project-sections";
 import { resolveCoordinatorThreadsStatusDot } from "../coordinator/coordinatorHub.logic";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { ProjectFavicon } from "../ProjectFavicon";

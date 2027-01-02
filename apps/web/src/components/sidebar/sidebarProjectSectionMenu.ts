@@ -6,7 +6,7 @@ import type {
 import { msg } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
-import { listSidebarSectionMoveTargets } from "../../sidebarProjectSections";
+import { listSidebarSectionMoveTargets } from "@t3tools/client-runtime/state/sidebar-project-sections";
 
 export const SECTION_MENU_NEW_SUB = "section:new-sub";
 export const SECTION_MENU_EDIT = "section:edit";

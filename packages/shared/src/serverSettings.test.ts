@@ -83,6 +83,114 @@ describe("fallbackTextGenerationModelSelection", () => {
     });
     expect(cleared.sidebarProjectSections.projectSectionByKey).toEqual({ "local:/a": "sec-1" });
   });
+  it("sparsely merges sidebarLayout collapse and override entries without clobbering sibling keys", () => {
+    const deviceA = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      sidebarLayout: {
+        collapsedProjects: { "github.com/org/alpha": true },
+        collapsedSections: { "sec-1": true },
+        projectGroupingOverrides: { "github.com/org/alpha": "separate" },
+      },
+    });
+    const deviceB = applyServerSettingsPatch(deviceA, {
+      sidebarLayout: {
+        collapsedProjects: { "github.com/org/beta": true },
+        projectGroupingOverrides: { "github.com/org/beta": "repository_path" },
+      },
+    });
+    expect(deviceB.sidebarLayout.initialized).toBe(true);
+    expect(deviceB.sidebarLayout.collapsedProjects).toEqual({
+      "github.com/org/alpha": true,
+      "github.com/org/beta": true,
+    });
+    expect(deviceB.sidebarLayout.collapsedSections).toEqual({ "sec-1": true });
+    expect(deviceB.sidebarLayout.projectGroupingOverrides).toEqual({
+      "github.com/org/alpha": "separate",
+      "github.com/org/beta": "repository_path",
+    });
+
+    const expanded = applyServerSettingsPatch(deviceB, {
+      sidebarLayout: {
+        collapsedProjects: { "github.com/org/alpha": false },
+        projectGroupingOverrides: { "github.com/org/alpha": null },
+      },
+    });
+    expect(expanded.sidebarLayout.collapsedProjects).toEqual({
+      "github.com/org/beta": true,
+    });
+    expect(expanded.sidebarLayout.projectGroupingOverrides).toEqual({
+      "github.com/org/beta": "repository_path",
+    });
+  });
+  it("applies migrateSidebarLayout only once while uninitialized and prunes deleted collapsed sections", () => {
+    const migrated = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      migrateSidebarLayout: {
+        boringSidebarEnabled: true,
+        projectSortOrder: "manual",
+        projectOrder: ["github.com/org/alpha"],
+        collapsedSections: { "sec-1": true, "sec-2": true },
+      },
+    });
+    expect(migrated.sidebarLayout.initialized).toBe(true);
+    expect(migrated.sidebarLayout.boringSidebarEnabled).toBe(true);
+    expect(migrated.sidebarLayout.projectSortOrder).toBe("manual");
+
+    // A second device racing to migrate must not overwrite already-initialized server state.
+    const raced = applyServerSettingsPatch(migrated, {
+      migrateSidebarLayout: {
+        boringSidebarEnabled: false,
+        projectSortOrder: "created_at",
+        projectOrder: ["github.com/org/stale"],
+      },
+    });
+    expect(raced.sidebarLayout).toEqual(migrated.sidebarLayout);
+
+    // Deleting a section prunes its stale collapsedSections entry.
+    const pruned = applyServerSettingsPatch(raced, {
+      sidebarProjectSections: {
+        sections: [{ id: "sec-1", name: "Keep", parentId: null, order: 0 }],
+        projectSectionByKey: {},
+      },
+    });
+    expect(pruned.sidebarLayout.collapsedSections).toEqual({ "sec-1": true });
+
+    // Bundling migrateSidebarLayout + sidebarLayout atomically preserves migrated fields on an
+    // uninitialized server while ignoring migrateSidebarLayout once already initialized.
+    const atomicOnFresh = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      migrateSidebarLayout: {
+        projectSortOrder: "manual",
+        projectOrder: ["github.com/org/alpha", "github.com/org/beta"],
+        collapsedProjects: { "github.com/org/beta": true },
+      },
+      sidebarLayout: {
+        boringSidebarEnabled: true,
+        updatedAt: "2026-08-03T10:00:00.000Z",
+      },
+    });
+    expect(atomicOnFresh.sidebarLayout).toMatchObject({
+      initialized: true,
+      boringSidebarEnabled: true,
+      projectSortOrder: "manual",
+      projectOrder: ["github.com/org/alpha", "github.com/org/beta"],
+      collapsedProjects: { "github.com/org/beta": true },
+    });
+
+    const atomicOnInitialized = applyServerSettingsPatch(atomicOnFresh, {
+      migrateSidebarLayout: {
+        projectSortOrder: "created_at",
+        projectOrder: ["github.com/org/stale"],
+      },
+      sidebarLayout: {
+        boringSidebarEnabled: false,
+        updatedAt: "2026-08-03T11:00:00.000Z",
+      },
+    });
+    expect(atomicOnInitialized.sidebarLayout).toMatchObject({
+      initialized: true,
+      boringSidebarEnabled: false,
+      projectSortOrder: "manual",
+      projectOrder: ["github.com/org/alpha", "github.com/org/beta"],
+    });
+  });
   it.each(["claude_work"])("uses the configured driver's text model for %s", (id) => {
     const configured = ProviderInstanceId.make(id);
     const providerInstances = {

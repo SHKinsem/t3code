@@ -17,7 +17,7 @@ import { projectIconColorClassName } from "~/projectIconColors";
 import {
   mergeSidebarSectionStatusDot,
   type SidebarSectionAggregateStatus,
-} from "~/sidebarProjectSections";
+} from "@t3tools/client-runtime/state/sidebar-project-sections";
 import { textDirection } from "~/textDirection";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useUiStateStore } from "../../uiStateStore";

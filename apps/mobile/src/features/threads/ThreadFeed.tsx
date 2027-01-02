@@ -108,6 +108,7 @@ import {
   IDLE_COMPACTING_LABELS,
   fileQuotePreview,
   delegationLabels,
+  formatDelegationDetailSummary,
   parseDelegationEnvelope,
   resolveUserMessageDelivery,
   resolveUserMessageFileCards,
@@ -3168,15 +3169,15 @@ function renderFeedEntry(
                     </MarkdownImageAvailableWidthContext>
                   ) : null}
                   {!raw &&
-                    envelope?.details.map(({ label, text }) => {
-                      const key = `detail:${message.id}:${label}`;
+                    envelope?.details.map((detail) => {
+                      const key = `detail:${message.id}:${detail.key}`;
                       const open = props.expandedWorkRows[key] ?? false;
                       return (
-                        <View key={key}>
+                        <View key={key} className="min-w-0">
                           <Pressable
                             accessibilityRole="button"
                             accessibilityState={{ expanded: open }}
-                            className="min-h-8 flex-row items-center gap-1.5"
+                            className="min-h-8 min-w-0 flex-row items-center gap-1.5"
                             onPress={() => props.onToggleWorkRow(key, entry.id)}
                           >
                             <ThreadDisclosureChevron
@@ -3185,13 +3186,13 @@ function renderFeedEntry(
                               size={11}
                               tintColor={iconSubtleColor}
                             />
-                            <Text className="text-xs text-user-bubble-foreground-muted">
-                              {m(label)}
+                            <Text className="min-w-0 flex-1 shrink text-xs text-user-bubble-foreground-muted">
+                              {formatDelegationDetailSummary(detail, m)}
                             </Text>
                           </Pressable>
                           {open ? (
                             <Text selectable className="text-sm text-user-bubble-foreground">
-                              {text}
+                              {detail.text}
                             </Text>
                           ) : null}
                         </View>

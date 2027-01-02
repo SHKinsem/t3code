@@ -26,6 +26,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
   delegationLabels,
+  formatDelegationDetailSummary,
   parseDelegationEnvelope,
   resolveUserMessageFileCards,
   resolveUserMessageDelivery,
@@ -1012,26 +1013,37 @@ const UserMessage = memo(function UserMessage(props: {
                   reply={message.projectedItem}
                 />
                 {!raw &&
-                  envelope?.details.map(({ label, text: detail }) => (
-                    <View key={label}>
+                  envelope?.details.map((detail) => (
+                    <View key={detail.key} layout={FLEX_SHRINK_MIN_ZERO}>
                       <Pressable
-                        layout={{ ...ASSISTANT_META_LAYOUT, minHeight: 30 }}
+                        layout={{
+                          ...ASSISTANT_META_LAYOUT,
+                          ...FLEX_SHRINK_MIN_ZERO,
+                          minHeight: 30,
+                        }}
                         onPress={() =>
-                          setOpenDetails((current) => ({ ...current, [label]: !current[label] }))
+                          setOpenDetails((current) => ({
+                            ...current,
+                            [detail.key]: !current[detail.key],
+                          }))
                         }
                       >
                         <Chevron
-                          expanded={openDetails[label] ?? false}
+                          expanded={openDetails[detail.key] ?? false}
                           collapsed="down"
                           size={11}
                         />
-                        <Text fontSize={12} color={theme.userBubbleForegroundMuted}>
-                          {m(label)}
+                        <Text
+                          fontSize={12}
+                          color={theme.userBubbleForegroundMuted}
+                          layout={FLEX_SHRINK_MIN_ZERO}
+                        >
+                          {formatDelegationDetailSummary(detail, m)}
                         </Text>
                       </Pressable>
-                      {openDetails[label] ? (
+                      {openDetails[detail.key] ? (
                         <Text fontSize={14} color={theme.userBubbleForeground}>
-                          {detail}
+                          {detail.text}
                         </Text>
                       ) : null}
                     </View>

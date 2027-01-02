@@ -18,6 +18,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { peerProjectDenied } from "./threadAccess.ts";
 
@@ -106,6 +107,7 @@ const resultTools = new Set([
   "t3_thread_list",
   "t3_thread_read",
   "t3_thread_search",
+  "t3_project_history_search",
   "t3_thread_wait",
   "t3_thread_interrupt",
   "t3_thread_force_stop",
@@ -114,14 +116,19 @@ const resultTools = new Set([
 
 const hrefOf = (value: string) => /^\[.*?\]\((\S+)\)$/u.exec(value)?.[1] ?? value;
 
+const hasShortThreadRef = (value: unknown) => {
+  if (typeof value !== "string") return false;
+  const href = hrefOf(value);
+  return !!parseShortThreadId(href) || !!parseThreadLinkHref(href);
+};
+
 export const hasReference = (name: string, params: unknown) =>
   record(params) &&
-  (name === "task_status" ? ["taskId"] : ["threadId", "targetThreadId"]).some((field) => {
-    const value = params[field];
-    if (typeof value !== "string") return false;
-    const href = hrefOf(value);
-    return !!parseShortThreadId(href) || !!parseThreadLinkHref(href);
-  });
+  ((name === "task_status" ? ["taskId"] : ["threadId", "targetThreadId"]).some((field) =>
+    hasShortThreadRef(params[field]),
+  ) ||
+    (Array.isArray(params.references) &&
+      params.references.some((entry) => record(entry) && hasShortThreadRef(entry.threadId))));
 
 function shortCode(ref: Ref, codes: readonly Ref[]) {
   return uniqueThreadCode(
@@ -300,6 +307,36 @@ export const make = Effect.gen(function* () {
       }
       input[field] = ref.threadId;
     }
+    if (Array.isArray(input.references)) {
+      const expandedReferences: Array<unknown> = [];
+      for (const entry of input.references) {
+        if (!record(entry) || typeof entry.threadId !== "string") {
+          expandedReferences.push(entry);
+          continue;
+        }
+        const explicit =
+          typeof entry.environmentId === "string"
+            ? EnvironmentId.make(entry.environmentId)
+            : undefined;
+        const ref = yield* resolve(scope, entry.threadId, explicit);
+        if (ref === undefined) {
+          expandedReferences.push(entry);
+          continue;
+        }
+        if (ref.environmentId !== scope.environmentId) {
+          if (scope.linkedEnvironments === false)
+            return yield* PeerForwarding.linkedEnvironmentsOff;
+          expandedReferences.push({
+            ...entry,
+            environmentId: ref.environmentId,
+            threadId: ref.threadId,
+          });
+        } else {
+          expandedReferences.push({ ...entry, threadId: ref.threadId });
+        }
+      }
+      input.references = expandedReferences;
+    }
     return input;
   });
 
@@ -407,6 +444,7 @@ export const make = Effect.gen(function* () {
     } else if (record(result.thread)) output.thread = item(result.thread);
     else if (Array.isArray(result.threads)) output.threads = result.threads.map(item);
     else if (Array.isArray(result.matches)) output.matches = result.matches.map(item);
+    else if (Array.isArray(result.hits)) output.hits = result.hits.map(item);
     else if (typeof result.threadId === "string") {
       const project =
         env !== scope.environmentId

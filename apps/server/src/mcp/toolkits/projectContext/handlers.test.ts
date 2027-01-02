@@ -5,13 +5,16 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { threadCode } from "@t3tools/shared/threadShortId";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as CoordinatorRolloverService from "../../../orchestration-v2/CoordinatorRolloverService.ts";
+import * as ProjectHistorySearch from "../../../orchestration-v2/ProjectHistorySearch.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { runMigrations } from "../../../persistence/Migrations.ts";
 import * as ProjectContextService from "../../../project/ProjectContextService.ts";
@@ -31,9 +34,10 @@ const makeDependencies = () => {
     Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
   );
   const projectContext = ProjectContextService.layer.pipe(
-    Layer.provide(db),
+    Layer.provideMerge(db),
     Layer.provide(NodeCrypto.layer),
   );
+  const projectHistorySearch = ProjectHistorySearch.layer.pipe(Layer.provide(db));
   const threads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
     getThreadShell: (threadId: ThreadId) =>
       Effect.succeed(
@@ -60,7 +64,7 @@ const makeDependencies = () => {
             },
       ),
   } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
-  return Layer.mergeAll(projectContext, threads);
+  return Layer.mergeAll(projectContext, projectHistorySearch, threads);
 };
 
 const scopeFor = (threadId: ThreadId, providerInstanceId: ProviderInstanceId) =>
@@ -418,6 +422,7 @@ it.effect(
           Layer.provide(db),
           Layer.provide(NodeCrypto.layer),
         );
+        const projectHistorySearch = ProjectHistorySearch.layer.pipe(Layer.provide(db));
         const threads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
           getThreadShell: (threadId: ThreadId) => Effect.succeed(shells.get(threadId) ?? null),
         } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
@@ -458,7 +463,9 @@ it.effect(
             }),
         } as unknown as CoordinatorRolloverService.CoordinatorRolloverService["Service"]);
 
-        const env = yield* Layer.build(Layer.mergeAll(projectContext, threads, rollover));
+        const env = yield* Layer.build(
+          Layer.mergeAll(projectContext, projectHistorySearch, threads, rollover),
+        );
         const dependencies = Layer.succeedContext(env);
         const toolkit = yield* ProjectContextToolkit.pipe(
           Effect.provide(
@@ -588,6 +595,162 @@ it.effect(
           linkACoordId,
           fullAccessCoordId,
         ]);
+      }),
+    ),
+);
+
+it.effect(
+  "searches coordinator, archived, subagent, memory, and library history via MCP with project isolation and secret redaction",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const env = yield* Layer.build(makeDependencies());
+        const dependencies = Layer.succeedContext(env);
+        const toolkit = yield* ProjectContextToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectContextHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+
+        const at = "2026-12-01T00:00:00.000Z";
+        const otherProjectId = ProjectId.make("project-other");
+        const archivedThreadId = ThreadId.make("thread-archived");
+        const otherThreadId = ThreadId.make("thread-other-project");
+        const coordScope = scopeFor(
+          COORD_THREAD_ID,
+          ProviderInstanceId.make("antigravity-coordinator"),
+        );
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const projectContext = yield* ProjectContextService.ProjectContextService;
+          yield* sql`
+            INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+            VALUES
+              (${PROJECT_ID}, 'Demo', '/work/demo', '[]', ${at}, ${at}),
+              (${otherProjectId}, 'Other', '/work/other', '[]', ${at}, ${at})
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, archived_at, payload_json
+            ) VALUES
+              (${COORD_THREAD_ID}, ${PROJECT_ID}, '[Coordinator] Demo', 'antigravity', 'full-access', 'default', ${at}, ${at}, NULL, ${JSON.stringify({ createdAt: at })}),
+              (${WORKER_THREAD_ID}, ${PROJECT_ID}, 'Worker Task', 'codex', 'full-access', 'default', ${at}, ${at}, NULL, ${JSON.stringify({ createdAt: at, lineage: { rootThreadId: COORD_THREAD_ID, parentThreadId: COORD_THREAD_ID, relationshipToParent: "subagent" } })}),
+              (${archivedThreadId}, ${PROJECT_ID}, 'Archived Rollout', 'codex', 'full-access', 'default', ${at}, ${at}, ${at}, ${JSON.stringify({ createdAt: at })}),
+              (${otherThreadId}, ${otherProjectId}, '[Coordinator] Secret', 'codex', 'full-access', 'default', ${at}, ${at}, NULL, ${JSON.stringify({ createdAt: at })})
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_messages
+              (message_id, thread_id, role, streaming, created_at, updated_at, payload_json) VALUES
+              ('msg-coord-old', ${COORD_THREAD_ID}, 'user', 0, ${at}, ${at}, ${JSON.stringify({ text: "滚窗前的架构结论：使用 FTS5 索引历史会话" })}),
+              ('msg-worker-ans', ${WORKER_THREAD_ID}, 'assistant', 0, ${at}, ${at}, ${JSON.stringify({ text: "子线程实测 FTS5 索引历史会话耗费极低" })}),
+              ('msg-archived-ans', ${archivedThreadId}, 'assistant', 0, ${at}, ${at}, ${JSON.stringify({ text: "归档会话记录 FTS5 索引历史会话 Token sk-1234567890abcdefghijklmnop" })}),
+              ('msg-other-project', ${otherThreadId}, 'assistant', 0, ${at}, ${at}, ${JSON.stringify({ text: "跨项目禁止泄露 FTS5 索引历史会话" })})
+          `;
+          yield* projectContext.upsertMemory({
+            projectId: PROJECT_ID,
+            category: "decision",
+            title: "FTS5 历史检索策略",
+            content: "统一通过 FTS5 索引历史会话与项目记忆。",
+            actor: { kind: "coordinator", threadId: COORD_THREAD_ID },
+          });
+          yield* projectContext.addLibraryItem({
+            projectId: PROJECT_ID,
+            kind: "reference",
+            origin: "agent_registered",
+            title: "FTS5 检索资料",
+            summary: "项目资料库也纳入 FTS5 索引历史会话范围。",
+            threadId: COORD_THREAD_ID,
+          });
+        }).pipe(Effect.provide(dependencies));
+
+        const runSearch = (
+          input: {
+            readonly projectId?: ProjectId;
+            readonly query: string;
+            readonly scope?: "project" | "coordinator" | "threads" | "memories";
+            readonly limit?: number;
+          },
+          scope = coordScope,
+        ) =>
+          toolkit.handle("t3_project_history_search", input).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((items) => items.at(-1)),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provide(dependencies),
+          );
+
+        // 1. Default project scope returns coordinator, subagent, archived, memory, and library hits with messageId & thread link.
+        const projectRes = yield* runSearch({ query: "FTS5 索引历史会话" });
+        expect(projectRes?.isFailure).toBe(false);
+        if (!projectRes || projectRes.isFailure || !("hits" in projectRes.result)) return;
+        expect(projectRes.result.projectId).toBe(PROJECT_ID);
+        expect(projectRes.result.environmentId).toBe(ENV_ID);
+        const hits = projectRes.result.hits;
+        const messageIds = hits.flatMap((hit) => ("messageId" in hit ? [hit.messageId] : []));
+        expect(messageIds).toContain("msg-coord-old");
+        expect(messageIds).toContain("msg-worker-ans");
+        expect(messageIds).toContain("msg-archived-ans");
+        expect(messageIds).not.toContain("msg-other-project");
+        expect(hits.some((hit) => hit.source === "memory")).toBe(true);
+        expect(hits.some((hit) => hit.source === "library")).toBe(true);
+
+        const archivedShortCode = threadCode(ENV_ID, archivedThreadId).slice(0, 6);
+        const coordShortCode = threadCode(ENV_ID, COORD_THREAD_ID).slice(0, 6);
+        const archivedHit = hits.find(
+          (hit) => "messageId" in hit && hit.messageId === "msg-archived-ans",
+        );
+        expect(archivedHit).toBeDefined();
+        if (archivedHit && "messageId" in archivedHit) {
+          expect(archivedHit.threadId).toBe(archivedShortCode);
+          expect(archivedHit.link).toBe(`t3://${archivedShortCode}`);
+          expect(archivedHit.archivedAt).toBe(at);
+          expect(archivedHit.snippet).not.toContain("sk-1234567890abcdefghijklmnop");
+        }
+
+        // 2. Coordinator scope limits hits to coordinator thread only.
+        const coordOnlyRes = yield* runSearch({
+          query: "FTS5 索引历史会话",
+          scope: "coordinator",
+        });
+        expect(coordOnlyRes?.isFailure).toBe(false);
+        if (!coordOnlyRes || coordOnlyRes.isFailure || !("hits" in coordOnlyRes.result)) return;
+        expect(coordOnlyRes.result.hits.length).toBeGreaterThan(0);
+        expect(
+          coordOnlyRes.result.hits.every(
+            (hit) => "threadId" in hit && hit.threadId === coordShortCode,
+          ),
+        ).toBe(true);
+
+        // 3. Memories scope limits hits to project memories & library items.
+        const memOnlyRes = yield* runSearch({
+          query: "FTS5 索引历史会话",
+          scope: "memories",
+        });
+        expect(memOnlyRes?.isFailure).toBe(false);
+        if (!memOnlyRes || memOnlyRes.isFailure || !("hits" in memOnlyRes.result)) return;
+        expect(memOnlyRes.result.hits.length).toBeGreaterThanOrEqual(2);
+        expect(
+          memOnlyRes.result.hits.every(
+            (hit) => hit.source === "memory" || hit.source === "library",
+          ),
+        ).toBe(true);
+
+        // 4. Cross-project query is denied for a thread caller in PROJECT_ID.
+        const deniedRes = yield* runSearch({
+          projectId: otherProjectId,
+          query: "FTS5",
+        });
+        expect(deniedRes?.isFailure).toBe(true);
+        if (deniedRes?.isFailure) {
+          expect("code" in deniedRes.result ? deniedRes.result.code : undefined).toBe(
+            "capability_denied",
+          );
+        }
       }),
     ),
 );

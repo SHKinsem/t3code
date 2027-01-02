@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -1313,3 +1314,55 @@ export function formatProjectContextReanchorForPrompt(
 ): string {
   return formatProjectContextReanchorResultForPrompt(input).text;
 }
+
+export const ProjectHistorySearchScope = Schema.Literals([
+  "project",
+  "coordinator",
+  "threads",
+  "memories",
+]);
+export type ProjectHistorySearchScope = typeof ProjectHistorySearchScope.Type;
+
+export const ProjectHistorySearchHit = Schema.Union([
+  Schema.Struct({
+    source: Schema.Literals(["user", "agent", "assistant"]),
+    threadId: ThreadId,
+    messageId: MessageId,
+    link: Schema.String,
+    title: Schema.String,
+    archivedAt: Schema.optional(Schema.String),
+    timestamp: Schema.String,
+    snippet: Schema.String,
+  }),
+  Schema.Struct({
+    source: Schema.Literal("title"),
+    threadId: ThreadId,
+    link: Schema.String,
+    title: Schema.String,
+    archivedAt: Schema.optional(Schema.String),
+    timestamp: Schema.String,
+    snippet: Schema.String,
+  }),
+  Schema.Struct({
+    source: Schema.Literal("memory"),
+    memoryId: ProjectMemoryId,
+    title: Schema.String,
+    timestamp: Schema.String,
+    snippet: Schema.String,
+  }),
+  Schema.Struct({
+    source: Schema.Literal("library"),
+    itemId: ProjectLibraryItemId,
+    title: Schema.String,
+    timestamp: Schema.String,
+    snippet: Schema.String,
+  }),
+]);
+export type ProjectHistorySearchHit = typeof ProjectHistorySearchHit.Type;
+
+export const ProjectHistorySearchResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  hits: Schema.Array(ProjectHistorySearchHit),
+});
+export type ProjectHistorySearchResult = typeof ProjectHistorySearchResult.Type;

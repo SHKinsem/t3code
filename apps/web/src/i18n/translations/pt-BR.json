@@ -358,6 +358,8 @@
   "473d15fff51f041c": [["count", "plural", { "one": ["Tentou definir o modelo da thread ", ["count"], " vez"], "other": ["Tentou definir o modelo da thread ", ["count"], " vezes"] }]],
   "30547d1f4715abfa": [["count", "plural", { "one": ["Pesquisou threads ", ["count"], " vez"], "other": ["Pesquisou threads ", ["count"], " vezes"] }]],
   "5431f3353811fbc6": [["count", "plural", { "one": ["Tentou pesquisar threads ", ["count"], " vez"], "other": ["Tentou pesquisar threads ", ["count"], " vezes"] }]],
+  "da3adf92497abe94": [["count", "plural", { "one": ["Pesquisou o histórico do projeto ", ["count"], " vez"], "other": ["Pesquisou o histórico do projeto ", ["count"], " vezes"] }]],
+  "5f729f5739ea709d": [["count", "plural", { "one": ["Tentou pesquisar o histórico do projeto ", ["count"], " vez"], "other": ["Tentou pesquisar o histórico do projeto ", ["count"], " vezes"] }]],
   "dabd13e188044e64": [["count", "plural", { "one": ["Verificou transferências de threads ", ["count"], " vez"], "other": ["Verificou transferências de threads ", ["count"], " vezes"] }]],
   "0b91b4754f5ddaf2": [["count", "plural", { "one": ["Tentou verificar transferências de threads ", ["count"], " vez"], "other": ["Tentou verificar transferências de threads ", ["count"], " vezes"] }]],
   "4b4e3f89847aaaef": [["count", "plural", { "one": ["Organizou as threads ", ["count"], " vez"], "other": ["Organizou as threads ", ["count"], " vezes"] }]],
@@ -2018,6 +2020,20 @@
       }
     ]
   ],
+  "db632fe3c85ef9b5": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Pesquisou o histórico do projeto",
+        "declined": "Recusou-se a pesquisar o histórico do projeto",
+        "failed": "Falha ao pesquisar o histórico do projeto",
+        "inProgress": "Pesquisando o histórico do projeto",
+        "other": "Pesquisando o histórico do projeto",
+        "stopped": "Parou de pesquisar o histórico do projeto"
+      }
+    ]
+  ],
   "11c0cd6577972f59": [
     [
       "status",
@@ -2400,6 +2416,7 @@
   "7f749da297b2a09d": "Fazer fork desta thread",
   "f1e708f4bc1674c2": "Mesclar o contexto da thread",
   "b8f026420851a65e": "Pesquisar o conteúdo das threads",
+  "cb92aae9fcc3f85e": "Pesquisar histórico do projeto",
   "5f92fd5ae0997594": "Ler transferências de threads",
   "51dba0dc3fafe4af": "Organizar uma thread",
   "aabc7679b1936396": "Atualizar os metadados da thread do T3",
@@ -8957,6 +8974,10 @@
   "f54113066130dd7e": "Mantenha o T3 Code na bandeja ao fechar para que os agentes continuem ativos.",
   "5e44213d3518a6cd": "beta grupo threads relacionadas barra lateral máquinas adicionar ao grupo mover para o grupo organizar por assunto tema projetos forks subagentes",
   "e74365d6a749236e": "barra lateral sem graça pasta linhas várias linhas branch pull request detalhes",
+  "8eb7253aa06bdb8e": "Sync sidebar collapse state",
+  "d80d4d2af67ce115": "sync collapse expand project folder section across devices sidebar",
+  "785ef3063c9ed738": "Sidebar sync environment",
+  "d4c67d1e642891cb": "sync anchor environment sidebar sections order preferences host",
   "6601877529f4e924": "Linhas de pasta em duas linhas",
   "8d64869059ad6f90": "Links de convidado",
   "6b05de864615b8af": "Execute workflows da pasta workflows deste servidor pela paleta de comandos.",
@@ -10114,6 +10135,8 @@
   "83ca942c7163904f": "Combina repositórios correspondentes entre ambientes.",
   "609da998ca13521e": "Ordem dos projetos no seletor da barra lateral e na paleta de comandos.",
   "6bf140af465efa9f": "Agrupa as threads em andamento e em monitoramento em uma seção Trabalhando. Elas voltam ao topo da caixa de entrada quando precisam de você. A barra lateral sem graça não tem seção Trabalhando.",
+  "05e6d555cf495109": "Sync collapsed project folders and sections across devices. Turn off to keep folder expand state local to this device.",
+  "94164c094f9da109": "Environment that stores your shared sidebar sections, project order, and collapse state.",
   "e815f49e5abedcfd": "Pergunta antes de desafixar uma thread da seção de fixadas.",
   "41210f99adeeba78": "Exige um segundo clique para confirmar antes de arquivar uma thread.",
   "84f3d2cefc8d2a74": "Pergunta antes de excluir uma thread e o histórico dela.",
@@ -13229,6 +13252,12 @@
   "cfea0c9626898e8e": "Original",
   "57c31d59843875ca": "Memórias do projeto",
   "75dc14366dad165d": "Pedido do usuário",
+  "e476ba3973ecf137": "Discussão do coordenador",
+  "6f61b38f95ea4819": "Resultado do subagente",
+  "ed9ab28c0da6e040": "Resposta do assistente",
+  "609195eede9271fb": "Mensagem do agente",
+  "d7384fe73b0435f6": "Mensagem de convidado",
+  "5f0d40b5e03b327c": "Saída da ferramenta",
   "d46f1a6ccd64ca1a": "Protocolo de delegação",
   "226042715c0d1d3d": ["Failed to read ", ["path"]],
   "bedad85e76fdcf85": "Failed to read file",

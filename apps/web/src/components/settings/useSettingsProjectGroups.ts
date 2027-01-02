@@ -1,18 +1,12 @@
 import { useMessages } from "gt-react";
-import { useClientSettings } from "../../hooks/useSettings";
+import { useSidebarLayout } from "../../hooks/useSidebarLayoutSync";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { useProjects } from "../../state/entities";
 
 export function useSettingsProjectGroups() {
   const projects = useProjects();
-  // Avoid object selector identities that rebuild groups and every settings row on each write.
-  const sidebarProjectGroupingMode = useClientSettings(
-    (settings) => settings.sidebarProjectGroupingMode,
-  );
-  const sidebarProjectGroupingOverrides = useClientSettings(
-    (settings) => settings.sidebarProjectGroupingOverrides,
-  );
+  const sidebarLayout = useSidebarLayout();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const m = useMessages();
@@ -20,7 +14,10 @@ export function useSettingsProjectGroups() {
   return buildSidebarProjectSnapshots(
     {
       projects,
-      settings: { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides },
+      settings: {
+        sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+        sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+      },
       primaryEnvironmentId,
       resolveEnvironmentLabel: (id) => labels.get(id) ?? null,
     },

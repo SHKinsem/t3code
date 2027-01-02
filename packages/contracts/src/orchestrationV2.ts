@@ -1463,6 +1463,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
   /** The remote run that answered this task, even if other sends joined that run. */
   remoteResultRunId: Schema.optional(RunId),
+  /** Final assistant result message ID on the child thread, usable in `references`. */
+  resultMessageId: Schema.optional(MessageId),
   report: Schema.optional(Schema.Json),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
@@ -4808,6 +4810,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
     remoteResultRunId: Schema.optional(RunId),
+    resultMessageId: Schema.optional(MessageId),
     report: Schema.optional(Schema.Json),
     openQuestionRequestIds: OrchestrationV2Subagent.fields.openQuestionRequestIds,
     /**

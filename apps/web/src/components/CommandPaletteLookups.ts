@@ -7,19 +7,19 @@ import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
-import { useClientSettings } from "../hooks/useSettings";
+import { useSidebarLayout, useSidebarProjectGroupingSettings } from "../hooks/useSidebarLayoutSync";
 import {
-  getProjectOrderKey,
-  selectProjectGroupingSettings,
-} from "@t3tools/client-runtime/state/project-grouping";
+  orderProjectGroupsManually,
+  sidebarProjectLookupKeys,
+  sidebarProjectStorageKey,
+} from "@t3tools/client-runtime/state/sidebar-layout-sync";
 import { useProjects } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { projectIconFallbacksByKeyAtom } from "../state/projects";
 import { sortLogicalProjectsByRanks, useProjectSortRanks } from "../hooks/useSidebarProjectGroups";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
-import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
-import { orderItemsByPreferredIds } from "./Sidebar.logic";
+import { useUiStateStore } from "../uiStateStore";
 
 interface EnvironmentLocationSource {
   readonly environmentId: EnvironmentId;
@@ -100,7 +100,7 @@ export function useEnvironmentLookups() {
 
 export function useProjectLookups() {
   const projects = useProjects();
-  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const groupingSettings = useSidebarProjectGroupingSettings();
   const projectIconFallbacksByKey = useAtomValue(projectIconFallbacksByKeyAtom(groupingSettings));
   const projectByKey = new Map(
     projects.map((project) => [`${project.environmentId}:${project.id}`, project]),
@@ -118,27 +118,17 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
 export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>) {
   const resolve = useMessages();
   const projects = useProjects();
-  const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
-  const ranks = useProjectSortRanks(clientSettings.sidebarProjectSortOrder, "all");
+  const sidebarLayout = useSidebarLayout();
+  const ranks = useProjectSortRanks(sidebarLayout.projectSortOrder, "all");
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const projectGroupingSettings = {
-    sidebarProjectGroupingMode: clientSettings.sidebarProjectGroupingMode,
-    sidebarProjectGroupingOverrides: clientSettings.sidebarProjectGroupingOverrides,
+    sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+    sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
   };
-  const orderedProjects = orderItemsByPreferredIds({
-    items: projects,
-    preferredIds: projectOrder,
-    getId: getProjectOrderKey,
-    getPreferenceIds: (project) => [
-      getProjectOrderKey(project),
-      legacyProjectCwdPreferenceKey(project.workspaceRoot),
-    ],
-  });
   const excludedIds = useUiStateStore((store) => store.sidebarExcludedEnvironmentIds);
   const unsortedProjectGroups = buildSidebarProjectSnapshots(
     {
-      projects: clientSettings.sidebarProjectSortOrder === "manual" ? orderedProjects : projects,
+      projects,
       excludedEnvironmentIds: new Set(excludedIds),
       settings: projectGroupingSettings,
       primaryEnvironmentId,
@@ -146,5 +136,30 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
     },
     resolve,
   );
+  if (sidebarLayout.projectSortOrder === "manual") {
+    const allStorageKeys = new Set(
+      unsortedProjectGroups.map((group) =>
+        sidebarProjectStorageKey({ key: group.projectKey, isScratch: group.isScratch }),
+      ),
+    );
+    return orderProjectGroupsManually({
+      groups: unsortedProjectGroups,
+      preferredOrder: sidebarLayout.projectOrder,
+      getLookupKeys: (group) => {
+        const ownStorageKey = sidebarProjectStorageKey({
+          key: group.projectKey,
+          isScratch: group.isScratch,
+        });
+        const otherStorageKeys = new Set(allStorageKeys);
+        otherStorageKeys.delete(ownStorageKey);
+        return sidebarProjectLookupKeys({
+          key: group.projectKey,
+          isScratch: group.isScratch,
+          members: group.memberProjects,
+          otherStorageKeys,
+        });
+      },
+    });
+  }
   return sortLogicalProjectsByRanks(unsortedProjectGroups, ranks);
 }

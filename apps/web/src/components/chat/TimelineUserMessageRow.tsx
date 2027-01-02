@@ -18,6 +18,7 @@ import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import {
   delegationLabels,
+  formatDelegationDetailSummary,
   parseDelegationEnvelope,
   resolveUserMessageDelivery,
   resolveUserMessagePresentation,
@@ -1470,13 +1471,16 @@ function UserTimelineRow({
                     markdownCwd={ctx.markdownCwd}
                     collapsible={!folded}
                   />
-                  {envelope?.details.map(({ label, text }) => (
-                    <details key={label} className="mt-1 text-sm">
+                  {envelope?.details.map((detail) => (
+                    <details key={detail.key} className="mt-1 text-sm">
                       <summary className="cursor-pointer py-1 text-xs text-muted-foreground hover:text-foreground">
-                        {m(label)}
+                        {formatDelegationDetailSummary(detail, m)}
                       </summary>
-                      <div dir={textDirection(text)} className="whitespace-pre-wrap wrap-anywhere">
-                        {text}
+                      <div
+                        dir={textDirection(detail.text)}
+                        className="whitespace-pre-wrap wrap-anywhere"
+                      >
+                        {detail.text}
                       </div>
                     </details>
                   ))}

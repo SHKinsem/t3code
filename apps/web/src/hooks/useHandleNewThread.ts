@@ -26,9 +26,9 @@ import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
   resolveGroupDefaultProject,
-  selectProjectGroupingSettings,
   type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { sidebarProjectLookupKeys } from "@t3tools/client-runtime/state/sidebar-layout-sync";
 import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   readProjects,
@@ -51,8 +51,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSummaries } from "../state/presentation";
 import { environmentServerConfigsAtom } from "../state/server";
 import { resolveThreadRouteTarget } from "../threadRoutes";
-import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
-import { getClientSettings, useClientSettings } from "./useSettings";
+import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
+import { readSidebarLayoutState, useSidebarLayout } from "./useSidebarLayoutSync";
 import { getLocalStorageItem, useLocalStorage } from "./useLocalStorage";
 import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
@@ -125,7 +125,11 @@ export function createNewThreadHandler(router: AnyRouter) {
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
     const projects = readProjects();
-    const projectGroupingSettings = selectProjectGroupingSettings(getClientSettings());
+    const sidebarLayout = readSidebarLayoutState();
+    const projectGroupingSettings: ProjectGroupingSettings = {
+      sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+      sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+    };
     // Read at call time; status pushes replace the config map and would recreate every sidebar handler.
     const environmentServerConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
     const targetServerSettings =
@@ -484,10 +488,20 @@ export function resolveDefaultProjectRef(
     items: liveProjects,
     preferredIds: projectOrder,
     getId: getProjectOrderKey,
-    getPreferenceIds: (project) => [
-      getProjectOrderKey(project),
-      legacyProjectCwdPreferenceKey(project.workspaceRoot),
-    ],
+    getPreferenceIds: (project) => {
+      const logicalKey = groupingSettings
+        ? deriveLogicalProjectKeyFromSettings(project, groupingSettings, {
+            groupScratchProjects: true,
+          })
+        : getProjectOrderKey(project);
+      const keys = sidebarProjectLookupKeys({
+        key: logicalKey,
+        isScratch: project.isScratch,
+        members: [project],
+      });
+      const legacyKey = legacyProjectCwdPreferenceKey(project.workspaceRoot);
+      return keys.includes(legacyKey) ? keys : [...keys, legacyKey];
+    },
   });
   if (!firstProject) return null;
   const defaultProject = groupingSettings
@@ -497,7 +511,7 @@ export function resolveDefaultProjectRef(
 }
 
 export function useHandleNewThread() {
-  const projectOrder = useUiStateStore((store) => store.projectOrder);
+  const sidebarLayout = useSidebarLayout();
   const [lastUsedProjectKey] = useLocalStorage(
     LAST_USED_PROJECT_STORAGE_KEY,
     null,
@@ -520,10 +534,13 @@ export function useHandleNewThread() {
   );
   const projects = useProjects();
   const handleNewThread = useNewThreadHandler();
-  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const groupingSettings: ProjectGroupingSettings = {
+    sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+    sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+  };
   const defaultProjectRef = resolveDefaultProjectRef(
     projects,
-    projectOrder,
+    sidebarLayout.projectOrder,
     lastUsedProjectKey,
     defaultProjectFallbackReady,
     groupingSettings,

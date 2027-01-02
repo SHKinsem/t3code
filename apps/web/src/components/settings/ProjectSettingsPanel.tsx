@@ -12,12 +12,14 @@ import { InfoIcon, Trash2Icon } from "lucide-react";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 
-import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
-import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  setSyncedProjectGroupingOverride,
+  useSidebarLayout,
+} from "../../hooks/useSidebarLayoutSync";
+import { resolveExplicitProjectGroupingOverride } from "@t3tools/client-runtime/state/project-grouping";
 import { SCRATCH_PROJECT_TITLE } from "@t3tools/client-runtime/state/scratch-project-title";
 import {
   PROJECT_GROUPING_MODE_LABELS,
-  withProjectGroupingOverride,
   type SidebarProjectGroupMember,
   type SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
@@ -71,28 +73,21 @@ function isGroupingSelection(value: unknown): value is SidebarProjectGroupingMod
   );
 }
 
-// Grouping overrides are client settings, so they stay editable without project write access.
+// Grouping overrides sync via the sidebar anchor when capable, with local cache fallback.
 function CheckoutGroupingSelect({ member }: { member: SidebarProjectGroupMember }) {
   const gt = useGT();
   const m = useMessages();
-  const overrideKey = derivePhysicalProjectKey(member);
-  const globalMode = useClientSettings((settings) => settings.sidebarProjectGroupingMode);
-  const selection = useClientSettings(
-    (settings) => settings.sidebarProjectGroupingOverrides?.[overrideKey] ?? "inherit",
-  );
+  const sidebarLayout = useSidebarLayout();
+  const globalMode = sidebarLayout.projectGroupingMode;
+  const selection =
+    resolveExplicitProjectGroupingOverride(member, sidebarLayout.projectGroupingOverrides) ??
+    "inherit";
   return (
     <Select
       value={selection}
       onValueChange={(value) => {
         if (!isGroupingSelection(value)) return;
-        persistClientSettingsUpdate((current) => ({
-          ...current,
-          sidebarProjectGroupingOverrides: withProjectGroupingOverride(
-            current.sidebarProjectGroupingOverrides,
-            overrideKey,
-            value,
-          ),
-        })).catch((error) => {
+        setSyncedProjectGroupingOverride({ member, selection: value }).catch((error) => {
           console.error("Failed to save checkout grouping rule", error);
           toastManager.add(
             stackedThreadToast({

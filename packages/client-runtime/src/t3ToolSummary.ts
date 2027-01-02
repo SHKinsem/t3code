@@ -1403,6 +1403,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "project-history-search": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Searched project history ${{ count }} time`,
+                other: part`Searched project history ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to search project history ${{ count }} time`,
+                other: part`Tried to search project history ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "thread-transfers": {
       const count = selected.length;
       label = done

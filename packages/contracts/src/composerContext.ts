@@ -328,6 +328,30 @@ export const GuestMessageAttribution = Schema.Struct({
 });
 export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 
+export const DelegationReferenceKind = Schema.Literals([
+  "user_request",
+  "coordinator_reply",
+  "subagent_result",
+  "assistant_reply",
+  "agent_message",
+  "guest_message",
+  "tool_activity",
+]);
+export type DelegationReferenceKind = typeof DelegationReferenceKind.Type;
+
+export const DelegationReferenceMeta = Schema.Struct({
+  kind: DelegationReferenceKind,
+  environmentId: Schema.optional(EnvironmentId),
+  threadId: ThreadId,
+  threadTitle: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+  messageId: Schema.optional(MessageId),
+  itemId: Schema.optional(TurnItemId),
+  note: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+  start: NonNegativeInt,
+  end: NonNegativeInt,
+});
+export type DelegationReferenceMeta = typeof DelegationReferenceMeta.Type;
+
 /** Structured context riding on a user message. Undecodable records are dropped, not fatal. */
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
@@ -340,11 +364,15 @@ export const OrchestrationMessageContext = Schema.Struct({
       messageIds: Schema.Array(MessageId).check(Schema.isMaxLength(8)),
       sections: Schema.Array(
         Schema.Struct({
-          kind: Schema.Literals(["protocol", "context", "request", "brief"]),
+          kind: Schema.Literals(["protocol", "context", "request", "references", "brief"]),
           start: NonNegativeInt,
           end: NonNegativeInt,
         }),
-      ).check(Schema.isMaxLength(4)),
+      ).check(Schema.isMaxLength(5)),
+      references: Schema.optional(
+        Schema.Array(DelegationReferenceMeta).check(Schema.isMaxLength(8)),
+      ),
+      referenceDepth: Schema.optional(NonNegativeInt),
     }),
   ),
   records: Schema.Array(Schema.Unknown)

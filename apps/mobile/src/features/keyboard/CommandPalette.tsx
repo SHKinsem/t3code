@@ -22,7 +22,6 @@ import {
 } from "@t3tools/shared/paletteSearch";
 import { searchMatchHintLabel } from "@t3tools/shared/paletteSearchCopy";
 import { POP_DIRECTIONAL_ISOLATE, textDirectionIsolate } from "@t3tools/shared/textDirection";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -56,8 +55,10 @@ import {
 } from "../../state/entities";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { environmentPresentations } from "../../state/presentation";
-import { resolveBoringSidebarEnabled } from "../../persistence/mobile-preferences";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import {
+  setMobileSyncedBoringSidebarEnabled,
+  useMobileSidebarLayout,
+} from "../../state/sidebar-layout-sync";
 import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
@@ -262,10 +263,8 @@ export function CommandPalette(props: {
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useQuietThreadShell(activeThreadRef);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
-  const savePreferences = useAtomCommand(saveMobilePreferences);
-  const boringSidebarEnabled = useAtomValue(mobilePreferencesAtom, (prefs) =>
-    AsyncResult.isSuccess(prefs) ? resolveBoringSidebarEnabled(prefs.value) : null,
-  );
+  const sidebarLayout = useMobileSidebarLayout();
+  const boringSidebarEnabled = sidebarLayout.loaded ? sidebarLayout.boringSidebarEnabled : null;
   const environments = useWorkspaceEnvironments();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const [query, setQuery] = useState("");
@@ -442,7 +441,7 @@ export function CommandPalette(props: {
           "project folders",
           gt`Boring sidebar (group by project)`,
         ],
-        run: () => void savePreferences({ boringSidebarEnabled: !boringSidebarEnabled }),
+        run: () => setMobileSyncedBoringSidebarEnabled(!boringSidebarEnabled),
       });
     }
     if (canTriage) {
@@ -611,7 +610,6 @@ export function CommandPalette(props: {
     activeThread,
     activeThreadRef,
     boringSidebarEnabled,
-    savePreferences,
     environments.length,
     canTriage,
     canShareWithGuest,

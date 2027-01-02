@@ -1,16 +1,24 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { HomeProjectScope } from "@t3tools/client-runtime/state/home-project-scopes";
 import { toggleThreadGroupCollapse } from "@t3tools/client-runtime/state/thread-groups";
 import type { ThreadListGroupHeading } from "@t3tools/client-runtime/state/thread-list";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMemo } from "react";
 
-import { resolveBoringSidebarEnabled } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import {
+  reorderMobileSyncedProjects,
+  saveMobileSidebarProjectSections,
+  toggleMobileSyncedProjectFolder,
+  toggleMobileSyncedSection,
+  useMobileSidebarLayout,
+} from "../../state/sidebar-layout-sync";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 export function useThreadListShelfPreferences() {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
+  const sidebarLayout = useMobileSidebarLayout();
   const loaded = AsyncResult.isSuccess(preferencesResult);
   const snoozedShelfExpanded =
     loaded && preferencesResult.value.threadListSnoozedShelfExpanded === true;
@@ -19,14 +27,7 @@ export function useThreadListShelfPreferences() {
   const workingShelfEnabled = loaded && preferencesResult.value.workingShelfEnabled !== false;
   const workingShelfExpanded =
     loaded && preferencesResult.value.threadListWorkingShelfExpanded === true;
-  const boringSidebarEnabled = loaded && resolveBoringSidebarEnabled(preferencesResult.value);
-  const collapsedFolders = loaded
-    ? preferencesResult.value.threadListCollapsedProjectFolders
-    : null;
-  const collapsedProjectFolderKeys = useMemo(
-    () => new Set(collapsedFolders ?? []),
-    [collapsedFolders],
-  );
+  const boringSidebarEnabled = loaded && sidebarLayout.boringSidebarEnabled;
   const toggledGroups = loaded ? preferencesResult.value.threadListToggledGroups : null;
   const toggledGroupKeys = useMemo(() => new Set(toggledGroups ?? []), [toggledGroups]);
 
@@ -55,8 +56,16 @@ export function useThreadListShelfPreferences() {
       }),
     });
   };
-  const toggleProjectFolder = (folderKey: string) => {
+  const toggleProjectFolder = (
+    folderKey: string,
+    scope?: HomeProjectScope,
+    otherStorageKeys?: ReadonlySet<string>,
+  ) => {
     if (!loaded) return;
+    if (scope) {
+      toggleMobileSyncedProjectFolder(scope, otherStorageKeys);
+      return;
+    }
     void savePreferences({
       transform: (current) => {
         const next = new Set(current.threadListCollapsedProjectFolders ?? []);
@@ -64,6 +73,11 @@ export function useThreadListShelfPreferences() {
         return { threadListCollapsedProjectFolders: [...next] };
       },
     });
+  };
+
+  const toggleProjectSection = (sectionId: string) => {
+    if (!loaded) return;
+    toggleMobileSyncedSection(sectionId);
   };
 
   const toggleThreadGroup = ({ section, group }: ThreadListGroupHeading) => {
@@ -86,12 +100,22 @@ export function useThreadListShelfPreferences() {
     workingShelfEnabled,
     workingShelfExpanded,
     boringSidebarEnabled,
-    collapsedProjectFolderKeys,
+    collapsedProjectFolderKeys: sidebarLayout.collapsedProjectKeySet,
+    collapsedProjectsMap: sidebarLayout.collapsedProjects,
+    collapsedSectionIds: sidebarLayout.collapsedSectionIdSet,
+    sectionsConfig: sidebarLayout.sectionsConfig,
+    canEditSections: sidebarLayout.anchor.environmentId !== null && sidebarLayout.anchor.writable,
+    projectSortOrder: sidebarLayout.projectSortOrder,
+    projectOrder: sidebarLayout.projectOrder,
+    projectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
     toggledGroupKeys,
     toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    toggleProjectSection,
+    reorderProjectFolders: reorderMobileSyncedProjects,
+    saveSectionsConfig: saveMobileSidebarProjectSections,
   } as const;
 }

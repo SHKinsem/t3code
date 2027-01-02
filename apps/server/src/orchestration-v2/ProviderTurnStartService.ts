@@ -22,6 +22,7 @@ import {
   isDeliveredProviderTurn,
   parseGoalCommand,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderThread,
@@ -3561,6 +3562,29 @@ export const layer: Layer.Layer<
         thread.title.trim().toLowerCase().startsWith("[coordinator]") ||
         /coordinator/i.test(thread.modelSelection.instanceId) ||
         /coordinator/i.test(providerDisplayName ?? "");
+      const isCoordinatorMainThread =
+        !isDelegatedAppThread(projection.thread) &&
+        isCoordinatorThread(
+          projection.thread,
+          settingsForPolicy?.providerInstances[run.modelSelection.instanceId]?.displayName,
+        );
+      const isHumanUserMessage = (candidate: {
+        readonly createdBy: OrchestrationV2ConversationMessage["createdBy"];
+        readonly scheduledTaskId?:
+          | OrchestrationV2ConversationMessage["scheduledTaskId"]
+          | undefined;
+        readonly notification?: OrchestrationV2ConversationMessage["notification"] | undefined;
+        readonly delegatedCompletion?:
+          | OrchestrationV2ConversationMessage["delegatedCompletion"]
+          | undefined;
+        readonly context?: OrchestrationV2ConversationMessage["context"] | undefined;
+      }): boolean =>
+        candidate.createdBy === "user" &&
+        candidate.scheduledTaskId === undefined &&
+        candidate.notification === undefined &&
+        candidate.delegatedCompletion === undefined &&
+        !candidate.context?.guest;
+      const canExposeCoordinatorUserMessageId = isCoordinatorMainThread && !review && !slashCommand;
       const mayInjectProjectContext =
         !review &&
         !slashCommand &&
@@ -3918,6 +3942,7 @@ export const layer: Layer.Layer<
         return commands.some((command) => command.name === name);
       });
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
+      let joinedSteerMessages: ReadonlyArray<OrchestrationV2ConversationMessage> = [];
       let promptDroppedOnTerminal = false;
       const inlineDeliveryLock = yield* Semaphore.make(1);
       // A turn recovered in a fresh native session delivers to that session instead.
@@ -4386,6 +4411,29 @@ export const layer: Layer.Layer<
                   projection.thread.id,
                 ).pipe(Effect.orElseSucceed(() => undefined))
               : undefined;
+          const userMessageMeta = (() => {
+            if (!canExposeCoordinatorUserMessageId || compact || slashCommand || turnInput.resume) {
+              return "";
+            }
+            const humanIds = [
+              ...new Set([
+                ...(isHumanUserMessage(providerMessage) ? [providerMessage.id] : []),
+                ...joinedSteerMessages.filter(isHumanUserMessage).map((steer) => steer.id),
+              ]),
+            ];
+            const primary = humanIds[0];
+            if (primary === undefined) return "";
+            const extra = humanIds.slice(1);
+            const escapeAttr = (value: string) =>
+              value
+                .replaceAll("&", "&amp;")
+                .replaceAll('"', "&quot;")
+                .replaceAll("<", "&lt;")
+                .replaceAll(">", "&gt;");
+            return extra.length === 0
+              ? `<user_message_meta messageId="${escapeAttr(primary)}" />`
+              : `<user_message_meta messageId="${escapeAttr(primary)}" steerMessageIds="${escapeAttr(extra.join(","))}" />`;
+          })();
           const context = review
             ? reviewFiles
               ? "Changed paths from the bound commit (Git output):\n" + reviewFiles
@@ -4400,6 +4448,7 @@ export const layer: Layer.Layer<
                 turnContext,
                 systemPromptUpdate,
                 quotaPacingUpdate,
+                userMessageMeta,
               ]
                 .filter((part) => part !== "")
                 .join("\n\n");
@@ -4697,10 +4746,6 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession =
-        carriesPendingContext || mayInjectProjectContext
-          ? makeDeliverySession(session, startWithHandoffs)
-          : session;
       // Read last, so a steer edited or cancelled during startup is not sent as it was.
       const alone = { steers: [], promptText: userText, attachments: promptAttachments };
       const prompt =
@@ -4720,6 +4765,14 @@ export const layer: Layer.Layer<
               Effect.orElseSucceed(() => alone),
             )
           : alone;
+      joinedSteerMessages = prompt.steers.map((steer) => steer.message);
+      const exposeCoordinatorUserMessageId =
+        canExposeCoordinatorUserMessageId &&
+        (isHumanUserMessage(providerMessage) || joinedSteerMessages.some(isHumanUserMessage));
+      const deliverySession =
+        carriesPendingContext || mayInjectProjectContext || exposeCoordinatorUserMessageId
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       const launch = runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

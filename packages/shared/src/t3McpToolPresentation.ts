@@ -46,6 +46,7 @@ export type T3McpToolSummaryAction =
   | "worktree-status"
   | "project-list"
   | "project-read"
+  | "project-history-search"
   | "project-create"
   | "project-update"
   | "project-delete"
@@ -481,6 +482,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_project_context_read: tool(
     ["Read", "Reading", "Read", "project context items"],
     "project-read",
+  ),
+  t3_project_history_search: tool(
+    ["Search", "Searching", "Searched", "project history"],
+    "project-history-search",
   ),
   t3_project_library_list: tool(
     ["List", "Listing", "Listed", "project library items"],

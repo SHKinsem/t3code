@@ -358,6 +358,8 @@
   "473d15fff51f041c": [["count", "plural", { "one": ["Tentative de définir le modèle du fil ", ["count"], " fois"], "other": ["Tentative de définir le modèle du fil ", ["count"], " fois"] }]],
   "30547d1f4715abfa": [["count", "plural", { "one": ["Fils recherchés ", ["count"], " fois"], "other": ["Fils recherchés ", ["count"], " fois"] }]],
   "5431f3353811fbc6": [["count", "plural", { "one": ["Tentative de rechercher des fils ", ["count"], " fois"], "other": ["Tentative de rechercher des fils ", ["count"], " fois"] }]],
+  "da3adf92497abe94": [["count", "plural", { "one": ["Historique du projet recherché ", ["count"], " fois"], "other": ["Historique du projet recherché ", ["count"], " fois"] }]],
+  "5f729f5739ea709d": [["count", "plural", { "one": ["Tentative de recherche dans l’historique du projet ", ["count"], " fois"], "other": ["Tentative de recherche dans l’historique du projet ", ["count"], " fois"] }]],
   "dabd13e188044e64": [["count", "plural", { "one": ["Transferts de fils vérifiés ", ["count"], " fois"], "other": ["Transferts de fils vérifiés ", ["count"], " fois"] }]],
   "0b91b4754f5ddaf2": [["count", "plural", { "one": ["Tentative de vérifier les transferts de fils ", ["count"], " fois"], "other": ["Tentative de vérifier les transferts de fils ", ["count"], " fois"] }]],
   "4b4e3f89847aaaef": [["count", "plural", { "one": ["Fils organisés ", ["count"], " fois"], "other": ["Fils organisés ", ["count"], " fois"] }]],
@@ -2092,6 +2094,20 @@
       }
     ]
   ],
+  "db632fe3c85ef9b5": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Historique du projet recherché",
+        "declined": "Refus de rechercher dans l’historique du projet",
+        "failed": "Impossible de rechercher dans l’historique du projet",
+        "inProgress": "Recherche dans l’historique du projet",
+        "other": "Recherche dans l’historique du projet",
+        "stopped": "Arrêt de la recherche dans l’historique du projet"
+      }
+    ]
+  ],
   "11c0cd6577972f59": [
     ["status", "select", { "completed": "Transferts de fil lus", "declined": "Refus de lire les transferts de fil", "failed": "Impossible de lire les transferts de fil", "inProgress": "Lecture des transferts de fil", "other": "Lecture des transferts de fil", "stopped": "Arrêt de la lecture des transferts de fil" }]
   ],
@@ -2462,6 +2478,7 @@
   "7f749da297b2a09d": "Forker ce fil",
   "f1e708f4bc1674c2": "Fusionner le contexte du fil",
   "b8f026420851a65e": "Rechercher dans le contenu des fils",
+  "cb92aae9fcc3f85e": "Rechercher dans l’historique du projet",
   "5f92fd5ae0997594": "Lire les transferts de fil",
   "51dba0dc3fafe4af": "Organiser un fil",
   "aabc7679b1936396": "Mettre à jour les métadonnées d’un fil T3",
@@ -9048,6 +9065,10 @@
   "f54113066130dd7e": "Garde T3 Code dans la zone de notification à la fermeture pour garder les agents actifs.",
   "5e44213d3518a6cd": "bêta groupe fils liés barre latérale machines ajouter à un groupe déplacer vers un groupe organiser par sujet projets forks sous-agents",
   "e74365d6a749236e": "barre latérale classique lignes de dossier multiligne branche détails pull request",
+  "8eb7253aa06bdb8e": "Sync sidebar collapse state",
+  "d80d4d2af67ce115": "sync collapse expand project folder section across devices sidebar",
+  "785ef3063c9ed738": "Sidebar sync environment",
+  "d4c67d1e642891cb": "sync anchor environment sidebar sections order preferences host",
   "6601877529f4e924": "Lignes de dossier sur deux lignes",
   "8d64869059ad6f90": "Liens invités",
   "6b05de864615b8af": "Exécute les workflows du dossier workflows de ce serveur depuis la palette de commandes.",
@@ -10209,6 +10230,8 @@
   "83ca942c7163904f": "Regroupe les dépôts identiques de tous les environnements.",
   "609da998ca13521e": "Ordre des projets dans le sélecteur de la barre latérale et dans la palette de commandes.",
   "6bf140af465efa9f": "Regroupe les fils en cours et en surveillance dans une section En cours. Ils reviennent en haut de la boîte de réception quand ils ont besoin de vous. La barre latérale classique n’a pas de section En cours.",
+  "05e6d555cf495109": "Sync collapsed project folders and sections across devices. Turn off to keep folder expand state local to this device.",
+  "94164c094f9da109": "Environment that stores your shared sidebar sections, project order, and collapse state.",
   "e815f49e5abedcfd": "Demande confirmation avant de désépingler un fil.",
   "41210f99adeeba78": "Exige un second clic sur le bouton d’archivage du fil avant de l’archiver.",
   "84f3d2cefc8d2a74": "Demande confirmation avant de supprimer un fil et son historique de discussion.",
@@ -13328,6 +13351,12 @@
   "cfea0c9626898e8e": "Original",
   "57c31d59843875ca": "Mémoires du projet",
   "75dc14366dad165d": "Demande de l’utilisateur",
+  "e476ba3973ecf137": "Discussion du coordinateur",
+  "6f61b38f95ea4819": "Résultat du sous-agent",
+  "ed9ab28c0da6e040": "Réponse de l’assistant",
+  "609195eede9271fb": "Message de l’agent",
+  "d7384fe73b0435f6": "Message d’invité",
+  "5f0d40b5e03b327c": "Sortie de l’outil",
   "d46f1a6ccd64ca1a": "Protocole de délégation",
   "226042715c0d1d3d": ["Failed to read ", ["path"]],
   "bedad85e76fdcf85": "Failed to read file",

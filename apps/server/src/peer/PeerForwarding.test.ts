@@ -1611,3 +1611,48 @@ it.effect("forwards questionCursor and approvalCursor via PeerForwardingWaitOpti
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect(
+  "forwards t3_project_history_search to the paired peer project and enforces project isolation",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a } = yield* setupLinked("auto");
+
+        // Seed a remote project memory on Box under the paired project.
+        const upserted = yield* a.call("thread:laptop-full", "t3_project_memory_upsert", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          category: "decision",
+          title: "跨机历史检索约定",
+          content: "在云端环境也支持按项目检索历史会话与项目记忆。",
+        });
+        expect(upserted.isError, JSON.stringify(upserted.content)).toBe(false);
+
+        // Omitting projectId resolves the paired remote project automatically.
+        const searched = yield* a.call("thread:laptop-full", "t3_project_history_search", {
+          environmentId: box.environmentId,
+          query: "跨机历史检索",
+        });
+        expect(searched.isError, JSON.stringify(searched.content)).toBe(false);
+        expect(searched.structuredContent).toMatchObject({
+          environmentId: box.environmentId,
+          projectId: boxProject,
+        });
+        const hits = (
+          searched.structuredContent as { hits: Array<{ source: string; title: string }> }
+        ).hits;
+        expect(
+          hits.some((hit) => hit.source === "memory" && hit.title === "跨机历史检索约定"),
+        ).toBe(true);
+
+        // Passing an unrelated remote projectId is denied by peerProject isolation.
+        const denied = yield* a.call("thread:laptop-full", "t3_project_history_search", {
+          environmentId: box.environmentId,
+          projectId: foreignProject,
+          query: "private",
+        });
+        expect(denied.isError).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
