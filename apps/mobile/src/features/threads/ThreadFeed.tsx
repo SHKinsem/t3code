@@ -3173,11 +3173,11 @@ function renderFeedEntry(
                       const key = `detail:${message.id}:${detail.key}`;
                       const open = props.expandedWorkRows[key] ?? false;
                       return (
-                        <View key={key}>
+                        <View key={key} className="min-w-0">
                           <Pressable
                             accessibilityRole="button"
                             accessibilityState={{ expanded: open }}
-                            className="min-h-8 flex-row items-center gap-1.5"
+                            className="min-h-8 min-w-0 flex-row items-center gap-1.5"
                             onPress={() => props.onToggleWorkRow(key, entry.id)}
                           >
                             <ThreadDisclosureChevron
@@ -3186,7 +3186,7 @@ function renderFeedEntry(
                               size={11}
                               tintColor={iconSubtleColor}
                             />
-                            <Text className="text-xs text-user-bubble-foreground-muted">
+                            <Text className="min-w-0 flex-1 shrink text-xs text-user-bubble-foreground-muted">
                               {formatDelegationDetailSummary(detail, m)}
                             </Text>
                           </Pressable>

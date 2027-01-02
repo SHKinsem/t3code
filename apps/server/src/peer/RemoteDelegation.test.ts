@@ -7045,6 +7045,55 @@ it.effect(
         expect(lastPrompt).toContain(
           "<task>\nUse the prior remote result for the next step.\n</task>",
         );
+
+        // 3. Non-thread callers are denied by checkProject and cannot attach cross-env references,
+        //    while plain remote t3_thread_send without references still works.
+        const nonThreadScope: McpInvocationContext.McpInvocationScope = {
+          ...parentScope,
+          thread: undefined,
+          client: {
+            sessionId: "external-cli",
+            label: "External CLI",
+            access: "full-access",
+          },
+        };
+        const deniedCheck = yield* Effect.result(
+          a.remote.checkProject(nonThreadScope, box.environmentId, remoteThreadId),
+        );
+        expect(Result.isFailure(deniedCheck)).toBe(true);
+        if (Result.isFailure(deniedCheck)) {
+          expect(deniedCheck.failure.code).toBe("capability_denied");
+        }
+        const deniedRemoteRef = yield* a.call(
+          "t3_thread_send",
+          {
+            environmentId: box.environmentId,
+            threadId: remoteThreadId,
+            message: "External caller smuggling remote ref.",
+            references: [
+              {
+                environmentId: box.environmentId,
+                threadId: remoteThreadId,
+                messageId: completed.resultMessageId!,
+              },
+            ],
+            clientRequestId: "cross-env-ref-external-denied",
+          },
+          nonThreadScope,
+        );
+        expect(deniedRemoteRef.isError).toBe(true);
+        expect(JSON.stringify(deniedRemoteRef.content)).toContain("capability_denied");
+        const allowedPlainSend = yield* a.call(
+          "t3_thread_send",
+          {
+            environmentId: box.environmentId,
+            threadId: remoteThreadId,
+            message: "Plain external send without references.",
+            clientRequestId: "cross-env-plain-external-ok",
+          },
+          nonThreadScope,
+        );
+        expect(allowedPlainSend.isError, JSON.stringify(allowedPlainSend.content)).toBe(false);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -1014,9 +1014,13 @@ const UserMessage = memo(function UserMessage(props: {
                 />
                 {!raw &&
                   envelope?.details.map((detail) => (
-                    <View key={detail.key}>
+                    <View key={detail.key} layout={FLEX_SHRINK_MIN_ZERO}>
                       <Pressable
-                        layout={{ ...ASSISTANT_META_LAYOUT, minHeight: 30 }}
+                        layout={{
+                          ...ASSISTANT_META_LAYOUT,
+                          ...FLEX_SHRINK_MIN_ZERO,
+                          minHeight: 30,
+                        }}
                         onPress={() =>
                           setOpenDetails((current) => ({
                             ...current,
@@ -1029,7 +1033,11 @@ const UserMessage = memo(function UserMessage(props: {
                           collapsed="down"
                           size={11}
                         />
-                        <Text fontSize={12} color={theme.userBubbleForegroundMuted}>
+                        <Text
+                          fontSize={12}
+                          color={theme.userBubbleForegroundMuted}
+                          layout={FLEX_SHRINK_MIN_ZERO}
+                        >
                           {formatDelegationDetailSummary(detail, m)}
                         </Text>
                       </Pressable>

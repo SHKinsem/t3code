@@ -69,6 +69,7 @@ const decode = Schema.decodeUnknownEffect(wire);
 const isUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
 const decodeUpload = Schema.decodeEffect(AgentAttachmentCreateUploadUrlInput);
 const decodeContext = Schema.decodeEffect(OrchestrationMessageContext);
+const decodeJsonUnknown = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const serialize = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -346,6 +347,11 @@ export const make = Effect.gen(function* () {
     existingMessageIds: ReadonlySet<string>,
     options?: PrepareEnvelopeOptions,
   ) {
+    if (scope.client?.linked) {
+      return yield* invalid(
+        "Linked callers must assemble references in a peer envelope on the source environment.",
+      );
+    }
     if (existingMessageIds.size + rawReferences.length > ORCHESTRATOR_MCP_MAX_REFERENCES) {
       return yield* invalid(`Too many referenced items (max ${ORCHESTRATOR_MCP_MAX_REFERENCES}).`);
     }
@@ -355,6 +361,9 @@ export const make = Effect.gen(function* () {
         : yield* threads
             .getThreadShell(scope.thread.threadId)
             .pipe(Effect.mapError(() => invalid("Could not verify the calling thread.")));
+    if (scope.thread !== undefined && (callerShell === null || callerShell.deletedAt !== null)) {
+      return yield* invalid("Could not verify the calling thread.");
+    }
     const allowedProjectId = callerShell?.projectId ?? projectId;
     const seen = new Set<string>(existingMessageIds);
     const resolved: Array<DelegationReference> = [];
@@ -397,7 +406,7 @@ export const make = Effect.gen(function* () {
         if (sourceShell === null || sourceShell.deletedAt !== null) {
           return yield* invalid("Referenced thread was not found.");
         }
-        if (allowedProjectId !== undefined && sourceShell.projectId !== allowedProjectId) {
+        if (allowedProjectId === undefined || sourceShell.projectId !== allowedProjectId) {
           return yield* peerProjectDenied;
         }
         const page = yield* threads
@@ -415,6 +424,11 @@ export const make = Effect.gen(function* () {
         if (row === undefined) {
           return yield* invalid("Referenced message or item was not found.");
         }
+        const canonicalItemKey = `${scope.environmentId}\0${sourceThreadId}\0i:${row.sourceItemId}`;
+        if (canonicalItemKey !== dedupeKey && seen.has(canonicalItemKey)) {
+          return yield* invalid("Duplicate message or item reference.");
+        }
+        seen.add(canonicalItemKey);
         if (row.item.type === "secret_request") {
           return yield* invalid("Cannot reference a secret request.");
         }
@@ -426,6 +440,19 @@ export const make = Effect.gen(function* () {
         }
         if (row.item.type === "user_message" || row.item.type === "assistant_message") {
           const targetMessageId = row.item.messageId;
+          const canonicalMessageKey = `${scope.environmentId}\0${sourceThreadId}\0m:${targetMessageId}`;
+          if (canonicalMessageKey !== dedupeKey && seen.has(canonicalMessageKey)) {
+            return yield* invalid("Duplicate message or item reference.");
+          }
+          seen.add(canonicalMessageKey);
+          if (
+            "threadId" in target &&
+            target.threadId === sourceThreadId &&
+            target.messageId !== undefined &&
+            targetMessageId === target.messageId
+          ) {
+            return yield* invalid("Cannot reference the message currently being sent.");
+          }
           const { messages: loadedMessages } = yield* threads
             .getThreadRecords(row.sourceThreadId, ["messages"], { messageIds: [targetMessageId] })
             .pipe(Effect.mapError(() => invalid("Could not read the referenced message.")));
@@ -531,7 +558,7 @@ export const make = Effect.gen(function* () {
         return yield* invalid("Duplicate message or item reference.");
       }
       seen.add(dedupeKey);
-      if (!forwarding || !options?.checkRemoteProject) {
+      if (!forwarding || !options?.checkRemoteProject || !scope.thread) {
         return yield* peerProjectDenied;
       }
       yield* options.checkRemoteProject(scope, remoteEnvId, ref.threadId);
@@ -548,6 +575,18 @@ export const make = Effect.gen(function* () {
           "Referenced message or item was not found on the linked environment.",
         );
       }
+      if (item.messageId !== null) {
+        const canonicalMessageKey = `${remoteEnvId}\0${ref.threadId}\0m:${item.messageId}`;
+        if (canonicalMessageKey !== dedupeKey && seen.has(canonicalMessageKey)) {
+          return yield* invalid("Duplicate message or item reference.");
+        }
+        seen.add(canonicalMessageKey);
+      }
+      const canonicalItemKey = `${remoteEnvId}\0${ref.threadId}\0i:${item.itemId}`;
+      if (canonicalItemKey !== dedupeKey && seen.has(canonicalItemKey)) {
+        return yield* invalid("Duplicate message or item reference.");
+      }
+      seen.add(canonicalItemKey);
       if (item.type === "secret_request") {
         return yield* invalid("Cannot reference a secret request.");
       }
@@ -575,27 +614,50 @@ export const make = Effect.gen(function* () {
           `Referenced content exceeds ${ORCHESTRATOR_MCP_MAX_REFERENCES_CHARS} characters. Reduce references.`,
         );
       }
+      if (item.type === "dynamic_tool") {
+        const parsed = yield* decodeJsonUnknown(fullText).pipe(
+          Effect.mapError(() => invalid("Cannot reference sensitive tool output.")),
+        );
+        const record = asRecord(parsed);
+        if (
+          record === undefined ||
+          !("toolName" in record) ||
+          (record.toolName !== null && typeof record.toolName !== "string")
+        ) {
+          return yield* invalid("Cannot reference sensitive tool output.");
+        }
+        const toolName = typeof record.toolName === "string" ? record.toolName : undefined;
+        if (isSensitiveToolName(toolName) || isSensitiveToolName(item.title ?? undefined)) {
+          return yield* invalid("Cannot reference sensitive tool output.");
+        }
+      }
       let kind: DelegationReferenceKind;
       let cleanText: string;
       if (item.type === "user_message") {
-        if (
+        const isHumanRequest =
           item.createdBy === "user" &&
           item.creationSource !== "server" &&
           item.senderThreadId === undefined &&
           item.linkedSender === undefined &&
-          !fullText.startsWith("Message from guest ")
-        ) {
+          !fullText.startsWith("Message from guest ");
+        const isGuestMessage = fullText.startsWith("Message from guest ");
+        const nested = !isHumanRequest && !isGuestMessage ? delegationSections(fullText) : null;
+        const sourceDepth = Math.max(
+          item.referenceDepth ?? 0,
+          nested?.referenceDepth ?? (nested?.references.length ? 1 : 0),
+        );
+        if (sourceDepth >= ORCHESTRATOR_MCP_MAX_REFERENCE_DEPTH) {
+          return yield* invalid("Referenced message exceeds maximum reference nesting depth.");
+        }
+        maxSourceDepth = Math.max(maxSourceDepth, sourceDepth);
+        if (isHumanRequest) {
           kind = "user_request";
           cleanText = withoutWebhookUrlToken(fullText);
-        } else if (fullText.startsWith("Message from guest ")) {
+        } else if (isGuestMessage) {
           kind = "guest_message";
           cleanText = withoutWebhookUrlToken(fullText);
         } else {
           kind = "agent_message";
-          const nested = delegationSections(fullText);
-          if (nested?.references.length) {
-            maxSourceDepth = Math.max(maxSourceDepth, 1);
-          }
           cleanText = withoutWebhookUrlToken(nested?.task ?? fullText);
         }
       } else if (item.type === "assistant_message") {
@@ -662,6 +724,11 @@ export const make = Effect.gen(function* () {
     const forward = input.forwardUserRequest;
     const reference = forward !== undefined && forward !== "none";
     const hasReferences = !!input.references?.length;
+    if (scope.client?.linked && hasReferences) {
+      return yield* invalid(
+        "Linked callers must assemble references in a peer envelope on the source environment.",
+      );
+    }
     const active =
       first ||
       reference ||

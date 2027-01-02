@@ -3581,8 +3581,7 @@ export const layer: Layer.Layer<
         candidate.notification === undefined &&
         candidate.delegatedCompletion === undefined &&
         !candidate.context?.guest;
-      const exposeCoordinatorUserMessageId =
-        isCoordinatorMainThread && !review && !slashCommand && isHumanUserMessage(providerMessage);
+      const canExposeCoordinatorUserMessageId = isCoordinatorMainThread && !review && !slashCommand;
       const mayInjectProjectContext =
         !review &&
         !slashCommand &&
@@ -4382,12 +4381,12 @@ export const layer: Layer.Layer<
                 ).pipe(Effect.orElseSucceed(() => undefined))
               : undefined;
           const userMessageMeta = (() => {
-            if (!exposeCoordinatorUserMessageId || compact || slashCommand || turnInput.resume) {
+            if (!canExposeCoordinatorUserMessageId || compact || slashCommand || turnInput.resume) {
               return "";
             }
             const humanIds = [
               ...new Set([
-                providerMessage.id,
+                ...(isHumanUserMessage(providerMessage) ? [providerMessage.id] : []),
                 ...joinedSteerMessages.filter(isHumanUserMessage).map((steer) => steer.id),
               ]),
             ];
@@ -4715,10 +4714,6 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession =
-        carriesPendingContext || mayInjectProjectContext || exposeCoordinatorUserMessageId
-          ? makeDeliverySession(session, startWithHandoffs)
-          : session;
       // Read last, so a steer edited or cancelled during startup is not sent as it was.
       const alone = { steers: [], promptText: userText, attachments: promptAttachments };
       const prompt =
@@ -4739,6 +4734,13 @@ export const layer: Layer.Layer<
             )
           : alone;
       joinedSteerMessages = prompt.steers.map((steer) => steer.message);
+      const exposeCoordinatorUserMessageId =
+        canExposeCoordinatorUserMessageId &&
+        (isHumanUserMessage(providerMessage) || joinedSteerMessages.some(isHumanUserMessage));
+      const deliverySession =
+        carriesPendingContext || mayInjectProjectContext || exposeCoordinatorUserMessageId
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       const launch = runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

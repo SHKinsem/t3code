@@ -13,6 +13,27 @@ type Parts = Partial<Record<Delegation["sections"][number]["kind"], string>>;
 
 const VALID_REFERENCE_KINDS = new Set<string>(DelegationReferenceKind.literals);
 
+const REFERENCE_ENVELOPE_TAG_PATTERN =
+  /<(\/\s*(?:reference|referenced_context|task|user_request|project_context(?:_selected|_expanded|_reanchor)?|selected_memory|project_memory_pinned|project_instructions|user_message_meta)|(?:reference|referenced_context|task|user_request|project_context(?:_selected|_expanded|_reanchor)?|selected_memory|project_memory_pinned|project_instructions|user_message_meta))(?=[\s/>]|$)/gi;
+
+/**
+ * Neutralize delegation envelope tags inside quoted reference bodies so untrusted
+ * content cannot prematurely close `<reference>` / `<referenced_context>` or spoof
+ * `<reference role="user">`, `<task>`, or `<user_request>` blocks. Idempotent.
+ */
+export function sanitizeReferenceText(text: string): string {
+  return text.replace(REFERENCE_ENVELOPE_TAG_PATTERN, "&lt;$1");
+}
+
+function parseReferencesBlockDepth(block: string): number | undefined {
+  const open = /^<referenced_context(?=\s|>)([^>]*)>/.exec(block);
+  if (!open) return undefined;
+  const match = /\sdepth="(\d+)"/.exec(open[1] ?? "");
+  if (!match?.[1]) return undefined;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
 function unescapeXmlAttr(value: string): string {
   return value
     .replaceAll("&quot;", '"')
@@ -22,9 +43,13 @@ function unescapeXmlAttr(value: string): string {
 }
 
 function parseLegacyReferences(block: string): Array<DelegationReference> {
+  const inner = block
+    .replace(/^<referenced_context(?=\s|>)[^>]*>\r?\n/, "")
+    .replace(/\r?\n<\/referenced_context>$/, "");
   const references: Array<DelegationReference> = [];
-  const pattern = /<reference(?=\s|>)([^>]*)>\r?\n([\s\S]*?)\r?\n<\/reference>/g;
-  for (const match of block.matchAll(pattern)) {
+  const pattern =
+    /(?:^|(?:\r?\n){1,2})<reference(?=\s|>)([^>]*)>\r?\n([\s\S]*?)\r?\n<\/reference>(?=(?:\r?\n){1,2}<reference(?=\s|>)|$)/g;
+  for (const match of inner.matchAll(pattern)) {
     const attrsRaw = match[1] ?? "";
     const text = match[2] ?? "";
     const attrs = new Map<string, string>();
@@ -139,12 +164,14 @@ function legacyParts(raw: string): Parts | null {
     parts.request = rest.slice(0, end);
     rest = rest.slice(end + 2);
   }
-  const refs = /^<referenced_context(?:\s[^>]*)?>[\s\S]*?<\/referenced_context>(?:\n\n|$)/.exec(
-    rest,
-  );
+  const refs =
+    /^<referenced_context(?:\s[^>]*)?>[\s\S]*<\/referenced_context>(?=\n\n<task>\n[\s\S]*\n<\/task>$|$)/.exec(
+      rest,
+    ) ?? /^<referenced_context(?:\s[^>]*)?>[\s\S]*<\/referenced_context>(?=\n\n|$)/.exec(rest);
   if (refs) {
-    parts.references = refs[0].trimEnd();
+    parts.references = refs[0];
     rest = rest.slice(refs[0].length);
+    if (rest.startsWith("\n\n")) rest = rest.slice(2);
   }
   if (
     !parts.protocol &&
@@ -181,6 +208,10 @@ export function delegationSections(raw: string, metadata?: Delegation) {
     parts.brief?.replace(/^## Coordinator Brief\r?\n|^<task>\r?\n([\s\S]*)\r?\n<\/task>$/, "$1") ||
     userRequest;
   if (!task) return null;
+  const referenceDepth =
+    metadata?.referenceDepth ??
+    (parts.references ? parseReferencesBlockDepth(parts.references) : undefined) ??
+    (references.length > 0 ? 1 : undefined);
   return {
     task,
     userRequest,
@@ -188,5 +219,6 @@ export function delegationSections(raw: string, metadata?: Delegation) {
     context: parts.context,
     referencesBlock: parts.references,
     references,
+    ...(referenceDepth !== undefined && referenceDepth > 0 ? { referenceDepth } : {}),
   };
 }

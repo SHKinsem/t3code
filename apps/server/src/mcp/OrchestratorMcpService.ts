@@ -1857,6 +1857,9 @@ function timelineItem(
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
+  const referenceDepth =
+    message?.context?.delegation?.referenceDepth ??
+    (message?.context?.delegation?.references?.length ? 1 : undefined);
   const descriptionEnd = textPageEnd(description ?? null, 0, maxChars);
   return {
     position: input.row.position,
@@ -1871,6 +1874,7 @@ function timelineItem(
     creationSource: message?.creationSource ?? null,
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
     ...(message?.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+    ...(referenceDepth !== undefined && referenceDepth > 0 ? { referenceDepth } : {}),
     type: input.row.item.type,
     ...(operation === undefined ? {} : { fileOperation: operation }),
     status: input.row.item.status,
@@ -5959,9 +5963,11 @@ const make = Effect.gen(function* () {
           )
             return yield* depthDenied;
         }
-        const owns = yield* remoteDelegation.checkProject(scope, environmentId, input.threadId, {
-          wakeIfUnreachable: true,
-        });
+        const owns = parent
+          ? yield* remoteDelegation.checkProject(scope, environmentId, input.threadId, {
+              wakeIfUnreachable: true,
+            })
+          : false;
         const deliver = (suffix: string) =>
           prepareRemoteSend(scope, input, environmentId).pipe(
             Effect.flatMap((prepared) =>
@@ -6013,7 +6019,7 @@ const make = Effect.gen(function* () {
           scope,
           input,
           { threadId: input.threadId, messageId },
-          parent?.thread.projectId,
+          parent?.thread.projectId ?? target.thread.projectId,
           undefined,
           {
             checkRemoteProject: (s, envId, tid) =>

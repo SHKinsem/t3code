@@ -3801,4 +3801,259 @@ describe("CoordinatorRollover", () => {
       expect(startedTurns[3]?.text).not.toContain(preExpanded.id);
     }).pipe(Effect.provide(runtimeLayer), Effect.runPromise);
   });
+
+  it("emits <user_message_meta> when a non-human Coordinator turn joins a human steer", async () => {
+    const coordDriver = ProviderDriverKind.make("codex");
+    const coordInstanceId = ProviderInstanceId.make("codex");
+    const coordProjectId = ProjectId.make("project-coord-steer-meta");
+    const coordThreadId = ThreadId.make("thread-coord-steer-meta");
+    const modelSelection = {
+      instanceId: coordInstanceId,
+      model: "gpt-5.4",
+    };
+    const startedTurns: Array<{ readonly text: string }> = [];
+    let turnCounter = 0;
+    const enteredEnsure = Deferred.makeUnsafe<void>();
+    const releaseEnsure = Deferred.makeUnsafe<void>();
+
+    const fakeAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+      instanceId: coordInstanceId,
+      driver: coordDriver,
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+      openSession: Effect.fn("CoordSteerMetaTest.openSession")(function* (session) {
+        const openedAt = yield* DateTime.now;
+        const events = yield* Queue.unbounded<
+          ProviderAdapter.ProviderAdapterEvent,
+          ProviderAdapter.ProviderAdapterError | Cause.Done
+        >();
+        return {
+          instanceId: coordInstanceId,
+          driver: coordDriver,
+          providerSessionId: session.providerSessionId,
+          providerSession: {
+            id: session.providerSessionId,
+            driver: coordDriver,
+            providerInstanceId: coordInstanceId,
+            status: "ready",
+            cwd: session.runtimePolicy.cwd ?? "/test",
+            model: session.modelSelection.model,
+            capabilities: CodexProviderCapabilities,
+            createdAt: openedAt,
+            updatedAt: openedAt,
+            lastError: null,
+          },
+          events: Stream.fromQueue(events),
+          resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+          ensureThread: Effect.fn("CoordSteerMetaTest.ensureThread")(function* (ensureInput) {
+            const ensureNow = yield* DateTime.now;
+            yield* Deferred.succeed(enteredEnsure, undefined);
+            yield* Deferred.await(releaseEnsure);
+            return {
+              id:
+                ensureInput.existingProviderThread?.id ??
+                ProviderThreadId.make("provider-thread:coord-steer-meta"),
+              appThreadId: ensureInput.threadId,
+              providerSessionId: ensureInput.providerSessionId ?? session.providerSessionId,
+              providerInstanceId: coordInstanceId,
+              driver: coordDriver,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: coordDriver,
+                nativeId: "native-coord-steer-meta",
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "active",
+              firstRunOrdinal: null,
+              lastRunOrdinal: null,
+              handoffIds: [],
+              forkedFrom: null,
+              contextUsage: null,
+              createdAt: ensureNow,
+              updatedAt: ensureNow,
+            };
+          }),
+          startTurn: Effect.fn("CoordSteerMetaTest.startTurn")(function* (turn) {
+            const startedAt = DateTime.add(yield* DateTime.now, { seconds: 10 });
+            const completedAt = DateTime.add(startedAt, { seconds: 5 });
+            turnCounter += 1;
+            startedTurns.push({ text: turn.message.text });
+            const providerTurnId = ProviderTurnId.make(`pturn-coord-steer-meta-${turnCounter}`);
+            const assistantMsgId = MessageId.make(`assistant-coord-steer-meta-${turnCounter}`);
+            const baseTurn: OrchestrationV2ProviderTurn = {
+              id: providerTurnId,
+              providerThreadId: turn.providerThread.id,
+              nodeId: turn.rootNodeId,
+              runAttemptId: turn.attemptId,
+              nativeTurnRef: {
+                driver: coordDriver,
+                nativeId: `native-turn-steer-meta-${turnCounter}`,
+                strength: "strong",
+              },
+              ordinal: turn.providerTurnOrdinal,
+              status: "running",
+              startedAt,
+              completedAt: null,
+            };
+            yield* Queue.offer(events, {
+              type: "provider_turn.updated",
+              driver: coordDriver,
+              providerTurn: baseTurn,
+            });
+            yield* Queue.offer(events, {
+              type: "message.updated",
+              driver: coordDriver,
+              message: {
+                id: assistantMsgId,
+                threadId: turn.threadId,
+                runId: turn.runId,
+                nodeId: turn.rootNodeId,
+                role: "assistant",
+                text: "Noted human steer.",
+                attachments: [],
+                streaming: false,
+                createdBy: "agent",
+                creationSource: "provider",
+                createdAt: completedAt,
+                updatedAt: completedAt,
+              },
+            });
+            yield* Queue.offer(events, {
+              type: "provider_turn.updated",
+              driver: coordDriver,
+              providerTurn: { ...baseTurn, status: "completed", completedAt },
+            });
+            yield* Queue.offer(events, {
+              type: "turn.terminal",
+              driver: coordDriver,
+              providerThreadId: turn.providerThread.id,
+              providerTurnId,
+              runOrdinal: turn.runOrdinal,
+              status: "completed",
+              failure: null,
+              threadDisposition: "reusable",
+            });
+          }),
+          steerTurn: () => Effect.void,
+          interruptTurn: () => Effect.void,
+          respondToRuntimeRequest: () => Effect.void,
+          applyModelSelection: () => Effect.void,
+          applyThreadTitle: () => Effect.void,
+          stopSubagent: () => Effect.void,
+          unloadThread: () => Effect.void,
+          readThreadSnapshot: () => Effect.die("unused"),
+          rollbackThread: (rollbackInput) =>
+            Effect.succeed({
+              providerThread: rollbackInput.providerThread,
+              messages: [],
+              runtimeRequests: [],
+            }),
+          forkThread: () => Effect.die("unused"),
+          close: () => Queue.shutdown(events),
+        };
+      }),
+    };
+
+    const layerDatabase = SqlitePersistence.layerMemory;
+    const runtimeLayer = Layer.mergeAll(
+      layerDatabase,
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "coord-steer-meta" },
+        ProviderAdapterRegistry.layerFromAdapters([fakeAdapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: true,
+          settings: {
+            providerInstances: {
+              [coordInstanceId]: {
+                driver: coordDriver,
+                enabled: true,
+                displayName: "Coordinator",
+              },
+            },
+          },
+        },
+      ),
+    );
+
+    await Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const eventSink = yield* EventSink.EventSinkV2;
+
+      yield* threadManagement.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-coord-steer-meta-create"),
+        threadId: coordThreadId,
+        projectId: coordProjectId,
+        title: "[Coordinator] Main",
+        createdBy: "user",
+        creationSource: "web",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+
+      const done = yield* eventSink.stream({ afterSequence: 0 }).pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.threadId === coordThreadId &&
+            stored.event.type === "run.updated" &&
+            stored.event.payload.ordinal === 1 &&
+            stored.event.payload.status === "completed",
+        ),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      // Non-human trigger starts the run and pauses in ensureThread before joinWaitingSteers.
+      yield* threadManagement.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-coord-agent-trigger"),
+        threadId: coordThreadId,
+        messageId: MessageId.make("msg-agent-trigger"),
+        text: "Agent automation ping.",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+
+      yield* Deferred.await(enteredEnsure);
+      const activeRun = (yield* orchestrator.getThreadProjection(coordThreadId)).runs[0]!;
+
+      // Human user steers in while the non-human run is still preparing.
+      yield* threadManagement.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-coord-human-steer"),
+        threadId: coordThreadId,
+        messageId: MessageId.make("msg-human-steer-joined"),
+        text: "顺便帮我查下日志",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        modelSelection,
+        dispatchMode: { type: "steer_active", targetRunId: activeRun.id },
+      });
+
+      yield* Deferred.succeed(releaseEnsure, undefined);
+      yield* Fiber.join(done).pipe(
+        Effect.timeoutOrElse({
+          duration: "5 seconds",
+          orElse: () => Effect.die("coord-steer-meta run timed out"),
+        }),
+      );
+
+      expect(startedTurns).toHaveLength(1);
+      expect(startedTurns[0]?.text).toContain(
+        '<user_message_meta messageId="msg-human-steer-joined" />',
+      );
+      expect(startedTurns[0]?.text).not.toContain("msg-agent-trigger");
+    }).pipe(Effect.provide(runtimeLayer), Effect.runPromise);
+  });
 });

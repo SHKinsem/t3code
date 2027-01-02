@@ -11617,12 +11617,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       where: Statement.Fragment,
       limit: Statement.Fragment = sql``,
       order: "ASC" | "DESC" = "ASC",
+      indexedBy: Statement.Fragment = sql``,
     ) {
       const rows = yield* sql<TimelineWindowBaseRow>`
         SELECT item.rowid AS rowid, item.turn_item_id, item.run_id, item.node_id,
           item.type, item.status, item.ordinal,
           ${includePersistentOutput ? sql`item.inline_work_output` : sql`0`} AS persistent_output
-        FROM orchestration_v2_projection_turn_items AS item
+        FROM orchestration_v2_projection_turn_items AS item ${indexedBy}
         WHERE item.thread_id = ${threadId} AND item.inline_work_output >= 0 ${where}
         ORDER BY item.ordinal ${sql.literal(order)}, item.turn_item_id ${sql.literal(order)} ${limit}`;
       const orderedRows = order === "DESC" ? rows.toReversed() : rows;
@@ -11799,8 +11800,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         isVisible,
         hidden,
         visibleBefore,
-        read: (where: Statement.Fragment, limit?: Statement.Fragment, order?: "ASC" | "DESC") =>
-          readTimelineWindow(threadId, includePersistentOutput, where, limit, order),
+        read: (
+          where: Statement.Fragment,
+          limit?: Statement.Fragment,
+          order?: "ASC" | "DESC",
+          indexedBy?: Statement.Fragment,
+        ) => readTimelineWindow(threadId, includePersistentOutput, where, limit, order, indexedBy),
       };
     });
     type LocalTimeline = NonNullable<Effect.Success<ReturnType<typeof openLocalTimeline>>>;
@@ -13009,14 +13014,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         } else if (options.messageId !== undefined) {
           const userItemId = IdAllocator.derive.userTurnItem({ messageId: options.messageId });
           [item] = yield* local.read(sql`AND item.turn_item_id = ${userItemId}`);
-          if (item === undefined) {
+          if (item === undefined || !local.isVisible(item)) {
             const matched = yield* local.read(
               sql`AND item.type IN ('user_message', 'assistant_message')
+                AND json_valid(item.payload_json)
                 AND json_extract(item.payload_json, '$.messageId') = ${options.messageId}`,
               undefined,
               "DESC",
+              sql`INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx`,
             );
-            item = matched.find((candidate) => local.isVisible(candidate));
+            item = matched.findLast((candidate) => local.isVisible(candidate));
           }
         }
         if (item === undefined || !local.isVisible(item)) return empty;
@@ -13176,11 +13183,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   );
                 }
                 if (options.itemId === undefined && options.messageId !== undefined) {
-                  return positioned.filter(
+                  const latest = positioned.findLast(
                     (row) =>
                       (row.item.type === "user_message" || row.item.type === "assistant_message") &&
                       row.item.messageId === options.messageId,
                   );
+                  return latest === undefined ? [] : [latest];
                 }
                 const targetItemId = options.itemId!;
                 const exact = positioned.filter((row) => row.sourceItemId === targetItemId);

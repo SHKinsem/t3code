@@ -601,7 +601,7 @@ const make = Effect.gen(function* () {
   const checkProject: RemoteDelegation["Service"]["checkProject"] = Effect.fn(
     "RemoteDelegation.checkProject",
   )(function* (scope, environmentId, threadId, options) {
-    if (!scope.thread) return false;
+    if (!scope.thread) return yield* PeerHandoffs.denied;
     const { thread } = yield* threads
       .getThreadRecords(scope.thread.threadId, [])
       .pipe(Effect.mapError(() => PeerHandoffs.denied));

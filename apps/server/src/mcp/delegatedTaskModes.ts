@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/sessionConfig";
-import type { DelegationReference } from "@t3tools/shared/delegation";
+import { sanitizeReferenceText, type DelegationReference } from "@t3tools/shared/delegation";
 import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
@@ -278,8 +278,11 @@ function escapeXmlAttr(value: string): string {
 function formatReferencesSection(
   references: ReadonlyArray<DelegationReference>,
   baseOffset: number,
+  referenceDepth?: number,
 ): { readonly block: string; readonly metas: Array<DelegationReferenceMeta> } {
-  const header = `<referenced_context notice="${escapeXmlAttr(REFERENCE_CONTEXT_NOTICE)}">\n`;
+  const depthAttr =
+    referenceDepth !== undefined && referenceDepth > 0 ? ` depth="${referenceDepth}"` : "";
+  const header = `<referenced_context notice="${escapeXmlAttr(REFERENCE_CONTEXT_NOTICE)}"${depthAttr}>\n`;
   let block = header;
   const metas: Array<DelegationReferenceMeta> = [];
   for (const [index, ref] of references.entries()) {
@@ -296,8 +299,9 @@ function formatReferencesSection(
       ...(ref.note ? [`note="${escapeXmlAttr(ref.note)}"`] : []),
     ].join(" ");
     block += `<reference ${attrs}>\n`;
+    const safeText = sanitizeReferenceText(ref.text);
     const start = baseOffset + block.length;
-    block += ref.text;
+    block += safeText;
     const end = baseOffset + block.length;
     block += "\n</reference>";
     const { text: _text, ...meta } = ref;
@@ -366,9 +370,15 @@ export function assembleEnvelope(
     add("context", context);
     const request = input.userRequest;
     if (request !== undefined) add("request", `<user_request>\n${request}\n</user_request>`);
+    const effectiveReferenceDepth =
+      referenceDepth !== undefined && referenceDepth > 0
+        ? referenceDepth
+        : references.length > 0
+          ? 1
+          : undefined;
     if (references.length > 0) {
       const baseOffset = text ? text.length + 2 : 0;
-      const formatted = formatReferencesSection(references, baseOffset);
+      const formatted = formatReferencesSection(references, baseOffset, effectiveReferenceDepth);
       referenceMetas = formatted.metas;
       add("references", formatted.block);
     }

@@ -242,7 +242,7 @@ it.effect(
             projectId: "mapped-project",
             hits: [
               {
-                source: "message",
+                source: "user",
                 threadId: mapped,
                 messageId: "msg-h1",
                 link: "old",
@@ -252,9 +252,8 @@ it.effect(
               },
               {
                 source: "memory",
-                id: "pmem_1",
+                memoryId: "pmem_1",
                 title: "Decision",
-                category: "decision",
                 timestamp: "2026-12-01T00:00:00.000Z",
                 snippet: "keep",
               },
@@ -264,14 +263,14 @@ it.effect(
       ).toMatchObject({
         hits: [
           {
-            source: "message",
+            source: "user",
             threadId: mappedCode,
             messageId: "msg-h1",
             link: `t3://${mappedCode}`,
           },
           {
             source: "memory",
-            id: "pmem_1",
+            memoryId: "pmem_1",
           },
         ],
       });
