@@ -19,12 +19,17 @@ import { describe, expect, it } from "vite-plus/test";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import {
   backgroundTasksForBanner,
+  COORDINATOR_FAMILY_MOUNT_CONCURRENCY,
+  MAX_MOUNTED_COORDINATOR_FAMILIES,
+  createCoordinatorFamilyMountController,
   delegatedThreads,
   coordinatorRowRuntime,
   coordinatorTerminalWorktreeLabel,
   buildCoordinatorThreadTitle,
   classifyWorkerKanbanColumn,
   deriveProjectWorkerCards,
+  extractCoordinatorDisplayName,
+  formatRenamedCoordinatorTitle,
   formatWatchdogSilentMinutes,
   groupWorkerCardsByColumn,
   isCoordinatorProviderEntry,
@@ -41,9 +46,11 @@ import {
   resolveDelegatedCoordinatorDestination,
   resolveProjectCoordinatorThread,
   resolveShellWatchdogAlert,
-  selectAttachableCoordinatorRootThreads,
+  selectCoordinatorFamilyMountTargets,
+  selectProjectCoordinatorThreads,
   sidebarCoordinators,
   stripCoordinatorTitlePrefix,
+  type CoordinatorFamilyReadState,
 } from "./coordinatorHub.logic";
 import {
   clearCoordinatorDrillInHistoryState,
@@ -1760,7 +1767,7 @@ describe("Coordinator attachment server eligibility", () => {
       ],
     ]);
 
-    const result = selectAttachableCoordinatorRootThreads({
+    const result = selectProjectCoordinatorThreads({
       projectThreads: [
         ordinaryOperable,
         ordinaryReadonly,
@@ -1768,6 +1775,7 @@ describe("Coordinator attachment server eligibility", () => {
         eligibleProvider,
         delegatedWorker,
       ],
+      storedBinding: null,
       providerEntriesByEnvironment,
     });
 
@@ -2239,5 +2247,284 @@ describe("watchdog alert derivation", () => {
     expect(completedCard?.active).toBe(false);
     expect(completedCard?.title).toBe("Finished Peer Worker");
     expect(completedCard?.peerOfflineAlert).toBeNull();
+  });
+
+  it("extracts editable display name and preserves [Coordinator] prefix on rename", () => {
+    expect(extractCoordinatorDisplayName("[Coordinator] Wave 3")).toBe("Wave 3");
+    expect(extractCoordinatorDisplayName("[coordinator]  Release  ")).toBe("Release");
+    expect(extractCoordinatorDisplayName("[Coordinator]")).toBe("");
+    expect(extractCoordinatorDisplayName("Custom Lead")).toBe("Custom Lead");
+
+    expect(formatRenamedCoordinatorTitle("Wave 3")).toBe("[Coordinator] Wave 3");
+    expect(formatRenamedCoordinatorTitle("  Wave 3  ")).toBe("[Coordinator] Wave 3");
+    expect(formatRenamedCoordinatorTitle("[Coordinator] Wave 3")).toBe("[Coordinator] Wave 3");
+    expect(formatRenamedCoordinatorTitle("[coordinator]   Wave 3")).toBe("[Coordinator] Wave 3");
+    expect(formatRenamedCoordinatorTitle("")).toBeNull();
+    expect(formatRenamedCoordinatorTitle("   ")).toBeNull();
+    expect(formatRenamedCoordinatorTitle("[Coordinator]   ")).toBeNull();
+  });
+
+  it("aggregates local and remote workers across all project Coordinators, excludes Coordinators themselves, deduplicates by thread, and excludes other projects", () => {
+    const REMOTE_ENV = EnvironmentId.make("env-gcp");
+    const PEER_ONLY_ENV = EnvironmentId.make("env-peer-only");
+    const OTHER_PROJ = ProjectId.make("proj-other");
+    const createdAt = DateTime.makeUnsafe("2026-12-22T10:00:00.000Z");
+
+    const coordA = makeShell({
+      id: "coord-a",
+      title: "[Coordinator] Alpha",
+      updatedAt: "2026-12-22T10:00:00.000Z",
+    });
+    const coordB = makeShell({
+      id: "coord-b",
+      title: "[Coordinator] Beta",
+      updatedAt: "2026-12-22T11:00:00.000Z",
+    });
+    const otherProjectCoord = makeShell({
+      id: "coord-other-proj",
+      projectId: OTHER_PROJ,
+      title: "[Coordinator] Other",
+      updatedAt: "2026-12-22T11:30:00.000Z",
+    });
+
+    const localFromA = makeShell({
+      id: "worker-a-local",
+      title: "Local worker from A",
+      lineage: {
+        rootThreadId: coordA.id,
+        parentThreadId: coordA.id,
+        relationshipToParent: "subagent",
+      },
+      updatedAt: "2026-12-22T10:15:00.000Z",
+    });
+    const remoteFromA = makeShell({
+      id: "worker-a-remote",
+      environmentId: REMOTE_ENV,
+      projectId: ProjectId.make("remote-proj-alias"),
+      title: "Remote worker from A",
+      delegatedFrom: {
+        environmentId: ENV,
+        threadId: coordA.id,
+        title: coordA.title,
+        projectId: PROJ,
+      },
+      updatedAt: "2026-12-22T10:20:00.000Z",
+    });
+    const localFromB = makeShell({
+      id: "worker-b-local",
+      title: "Local worker from B",
+      lineage: {
+        rootThreadId: coordB.id,
+        parentThreadId: coordB.id,
+        relationshipToParent: "subagent",
+      },
+      updatedAt: "2026-12-22T11:05:00.000Z",
+    });
+    const standaloneProjectThread = makeShell({
+      id: "thread-manual",
+      title: "Manual thread",
+      updatedAt: "2026-12-22T09:00:00.000Z",
+    });
+    const remoteFromOtherProject = makeShell({
+      id: "worker-other-proj-remote",
+      environmentId: REMOTE_ENV,
+      projectId: ProjectId.make("remote-other"),
+      title: "Other project remote worker",
+      delegatedFrom: {
+        environmentId: ENV,
+        threadId: otherProjectCoord.id,
+        title: otherProjectCoord.title,
+        projectId: OTHER_PROJ,
+      },
+      updatedAt: "2026-12-22T11:40:00.000Z",
+    });
+
+    const linkedOnlyFromA: OrchestrationV2Subagent = {
+      id: NodeId.make("task-a-linked-only"),
+      threadId: coordA.id,
+      runId: null,
+      parentNodeId: NodeId.make("node-a"),
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: ProviderDriverKind.make("remote"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerThreadId: null,
+      childThreadId: null,
+      remoteChild: {
+        environmentId: PEER_ONLY_ENV,
+        threadId: ThreadId.make("worker-a-peer-only"),
+        label: "PeerOnly",
+        title: "Peer-only worker from A",
+      },
+      nativeTaskRef: null,
+      prompt: "Build firmware",
+      title: "Peer-only worker from A",
+      model: "gpt-5.4",
+      status: "running",
+      result: null,
+      startedAt: createdAt,
+      completedAt: null,
+      updatedAt: createdAt,
+    };
+    const duplicateRemoteRecord: OrchestrationV2Subagent = {
+      ...linkedOnlyFromA,
+      id: NodeId.make("task-a-dup-remote"),
+      remoteChild: {
+        environmentId: REMOTE_ENV,
+        threadId: remoteFromA.id,
+        label: "GCP",
+        title: remoteFromA.title,
+      },
+      title: remoteFromA.title,
+    };
+
+    const projectThreads = [coordA, coordB, localFromA, localFromB, standaloneProjectThread];
+    const allThreadShellByKey = new Map(
+      [...projectThreads, otherProjectCoord, remoteFromA, remoteFromOtherProject].map((thread) => [
+        `${thread.environmentId}:${thread.id}`,
+        thread,
+      ]),
+    );
+    const projectCoordinators = selectProjectCoordinatorThreads({
+      projectThreads,
+      storedBinding: { environmentId: ENV, threadId: coordB.id },
+      providerEntriesByEnvironment: new Map(),
+    });
+    expect(projectCoordinators.map((thread) => thread.id)).toEqual([coordB.id, coordA.id]);
+
+    const sharedInput = {
+      coordinatorThread: coordB,
+      coordinatorProjection: null,
+      projectCoordinators,
+      additionalCoordinatorSubagents: [
+        {
+          coordinatorRef: { environmentId: ENV, threadId: coordA.id },
+          subagents: [linkedOnlyFromA, duplicateRemoteRecord],
+        },
+      ],
+      descendantSubagents: [],
+      projectThreads,
+      allThreadShellByKey,
+      hostEnvironmentId: ENV,
+      ownEnvironmentsById: new Map([
+        [ENV, { label: "Laptop", connected: true }],
+        [REMOTE_ENV, { label: "GCP-DevBox", connected: true }],
+      ]),
+      linkedEnvironmentLabels: new Map([[PEER_ONLY_ENV, "PeerOnly"]]),
+    };
+
+    const dispatched = deriveProjectWorkerCards({ ...sharedInput, scope: "coordinator" });
+    const dispatchedIds = dispatched.map((card) => card.id);
+    expect(dispatchedIds).toHaveLength(4);
+    expect(dispatchedIds).toEqual(
+      expect.arrayContaining([
+        `${ENV}:${localFromA.id}`,
+        `${ENV}:${localFromB.id}`,
+        `${REMOTE_ENV}:${remoteFromA.id}`,
+        `${PEER_ONLY_ENV}:worker-a-peer-only`,
+      ]),
+    );
+    expect(dispatchedIds).not.toContain(`${ENV}:${coordA.id}`);
+    expect(dispatchedIds).not.toContain(`${ENV}:${coordB.id}`);
+    expect(dispatchedIds).not.toContain(`${ENV}:${standaloneProjectThread.id}`);
+    expect(dispatchedIds).not.toContain(`${REMOTE_ENV}:${remoteFromOtherProject.id}`);
+
+    const allProject = deriveProjectWorkerCards({ ...sharedInput, scope: "project" });
+    const allProjectIds = allProject.map((card) => card.id);
+    expect(allProjectIds).toHaveLength(5);
+    expect(allProjectIds).toEqual(
+      expect.arrayContaining([
+        `${ENV}:${localFromA.id}`,
+        `${ENV}:${localFromB.id}`,
+        `${REMOTE_ENV}:${remoteFromA.id}`,
+        `${PEER_ONLY_ENV}:worker-a-peer-only`,
+        `${ENV}:${standaloneProjectThread.id}`,
+      ]),
+    );
+    expect(allProjectIds).not.toContain(`${ENV}:${coordA.id}`);
+    expect(allProjectIds).not.toContain(`${ENV}:${coordB.id}`);
+    expect(allProjectIds).not.toContain(`${REMOTE_ENV}:${remoteFromOtherProject.id}`);
+  });
+
+  it("bounds Coordinator family mounts by cap and concurrency without remounting kept Coordinators", () => {
+    const coordinators = Array.from({ length: 20 }, (_, index) =>
+      makeShell({
+        id: `coord-${index}`,
+        title: `[Coordinator] Session ${index}`,
+        updatedAt: `2026-12-22T10:${String(index).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    const activeRef = { environmentId: ENV, threadId: ThreadId.make("coord-0") };
+    const targets = selectCoordinatorFamilyMountTargets({
+      activeCoordinatorRef: activeRef,
+      projectCoordinators: coordinators,
+      maxCount: MAX_MOUNTED_COORDINATOR_FAMILIES,
+    });
+    expect(targets).toHaveLength(MAX_MOUNTED_COORDINATOR_FAMILIES);
+    expect(targets[0]).toEqual(activeRef);
+    expect(targets[1]?.threadId).toBe(ThreadId.make("coord-19"));
+
+    const states = new Map<string, CoordinatorFamilyReadState>();
+    const listeners = new Map<string, Set<(state: CoordinatorFamilyReadState) => void>>();
+    const mountedKeys = new Set<string>();
+    const mountCalls: string[] = [];
+    const unmountCalls: string[] = [];
+    const keyOf = (ref: { environmentId: EnvironmentId; threadId: ThreadId }) =>
+      `${ref.environmentId}:${ref.threadId}`;
+
+    const controller = createCoordinatorFamilyMountController({
+      mount: (ref) => {
+        const key = keyOf(ref);
+        mountCalls.push(key);
+        mountedKeys.add(key);
+        return () => {
+          unmountCalls.push(key);
+          mountedKeys.delete(key);
+        };
+      },
+      readState: (ref) => states.get(keyOf(ref)) ?? "pending",
+      subscribeState: (ref, listener) => {
+        const key = keyOf(ref);
+        const set = listeners.get(key) ?? new Set();
+        set.add(listener);
+        listeners.set(key, set);
+        return () => {
+          set.delete(listener);
+        };
+      },
+      maxCount: 6,
+      maxConcurrency: COORDINATOR_FAMILY_MOUNT_CONCURRENCY,
+    });
+
+    const settle = (ref: { environmentId: EnvironmentId; threadId: ThreadId }) => {
+      const key = keyOf(ref);
+      states.set(key, "settled");
+      for (const listener of listeners.get(key) ?? []) {
+        listener("settled");
+      }
+    };
+
+    const batch = targets.slice(0, 8);
+    controller.sync(batch);
+    expect(mountCalls).toHaveLength(COORDINATOR_FAMILY_MOUNT_CONCURRENCY);
+    expect(mountedKeys.size).toBe(COORDINATOR_FAMILY_MOUNT_CONCURRENCY);
+
+    // Settling two pending mounts pumps the remaining two up to maxCount (6), never past 6.
+    settle(batch[0]!);
+    settle(batch[1]!);
+    expect(mountCalls).toHaveLength(6);
+    expect(mountedKeys.size).toBe(6);
+
+    // Re-syncing with 5 kept + 1 replacement releases only the dropped one and mounts only the new one.
+    const nextBatch = [batch[0]!, batch[1]!, batch[2]!, batch[3]!, batch[4]!, batch[6]!];
+    settle(batch[2]!);
+    controller.sync(nextBatch);
+    expect(unmountCalls).toEqual([keyOf(batch[5]!)]);
+    expect(mountCalls).toHaveLength(7);
+    expect(mountedKeys.has(keyOf(batch[6]!))).toBe(true);
+    expect(mountedKeys.has(keyOf(batch[0]!))).toBe(true);
+
+    controller.dispose();
+    expect(mountedKeys.size).toBe(0);
   });
 });

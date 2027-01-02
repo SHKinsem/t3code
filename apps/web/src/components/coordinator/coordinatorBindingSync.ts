@@ -348,7 +348,7 @@ async function waitForCoordinatorBindingSync(input: {
   readonly projectKey: string;
   readonly token: number;
   readonly writes: ReadonlyArray<PlannedCoordinatorBindingWrite>;
-  readonly binding: StoredCoordinatorBinding;
+  readonly binding: StoredCoordinatorBinding | null;
   readonly timeoutMs: number;
 }): Promise<boolean> {
   const isSuperseded = () =>
@@ -430,7 +430,7 @@ export async function persistProjectCoordinatorBinding(input: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
   }>;
-  readonly threadRef: ScopedThreadRef;
+  readonly threadRef: ScopedThreadRef | null;
   readonly registry?: typeof appAtomRegistry;
   readonly reportError?: boolean | undefined;
   readonly onError?: ((error: unknown) => void) | undefined;
@@ -446,7 +446,11 @@ export async function persistProjectCoordinatorBinding(input: {
   const store = useCoordinatorHubStore.getState();
   const previousLocal = store.coordinatorByProjectKey[input.projectKey];
   const token = nextPendingToken++;
-  store.setProjectCoordinator(input.projectKey, input.threadRef);
+  if (input.threadRef === null) {
+    store.clearProjectCoordinator(input.projectKey);
+  } else {
+    store.setProjectCoordinator(input.projectKey, input.threadRef);
+  }
   store.setPendingProjectCoordinator(input.projectKey, input.threadRef, token);
 
   const serverConfigs = registry.get(serverConfigsAtom);
@@ -466,7 +470,7 @@ export async function persistProjectCoordinatorBinding(input: {
     serverConfigs,
     writableEnvironmentIds,
     binding: input.threadRef,
-    updatedAt: IsoDateTime.make(new Date().toISOString()),
+    updatedAt: input.threadRef === null ? undefined : IsoDateTime.make(new Date().toISOString()),
   });
 
   if (writes.length === 0) {
@@ -547,10 +551,13 @@ export async function persistProjectCoordinatorBinding(input: {
     projectKey: input.projectKey,
     token,
     writes: succeededWrites,
-    binding: {
-      environmentId: EnvironmentId.make(input.threadRef.environmentId),
-      threadId: ThreadId.make(input.threadRef.threadId),
-    },
+    binding:
+      input.threadRef === null
+        ? null
+        : {
+            environmentId: EnvironmentId.make(input.threadRef.environmentId),
+            threadId: ThreadId.make(input.threadRef.threadId),
+          },
     timeoutMs: input.syncTimeoutMs ?? BINDING_SYNC_TIMEOUT_MS,
   });
 

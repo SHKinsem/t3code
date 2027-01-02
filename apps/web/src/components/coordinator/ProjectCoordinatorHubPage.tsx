@@ -42,8 +42,17 @@ import {
   type TopicTask,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { useCreateCoordinator, useCreatingCoordinator } from "./useCreateCoordinator";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  threadRuntimeCanArchive,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
+import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import {
@@ -51,8 +60,9 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { Link, useLocation, useMatches, useNavigate, useRouter } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
+  ArchiveIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -61,11 +71,13 @@ import {
   GitBranchIcon,
   PanelBottomIcon,
   PanelRightOpenIcon,
+  PencilIcon,
   PlusIcon,
   SettingsIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   TerminalSquareIcon,
+  Trash2Icon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
@@ -74,6 +86,8 @@ import { useComposerDraftModelState } from "~/composerDraftStore";
 import { isElectron } from "~/env";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
+import { useThreadActions } from "~/hooks/useThreadActions";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { draftModelSelectionApplies, threadHasStarted } from "~/lib/chatThreadActions";
 import { observeResize } from "~/lib/observeResize";
 import type { SideChatParentPanel } from "~/lib/sideChatPane";
@@ -99,7 +113,7 @@ import { useProjectContextSnapshot } from "~/state/projectContext";
 import { usePanelAnimationSettings } from "~/panelAnimations";
 import { useDiffPanelStore, type ToolCallDiffTarget } from "~/diffPanelStore";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
-import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
+import { environmentThreadDetails, threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { textDirection } from "~/textDirection";
 import ChatView from "../ChatView";
@@ -138,6 +152,9 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Toggle } from "../ui/toggle";
 import {
+  COORDINATOR_FAMILY_MOUNT_CONCURRENCY,
+  MAX_MOUNTED_COORDINATOR_FAMILIES,
+  createCoordinatorFamilyMountController,
   decodeProjectKeyParam,
   deriveProjectWorkerCards,
   groupWorkerCardsByColumn,
@@ -147,12 +164,16 @@ import {
   resolveCoordinatorProviderCandidate,
   resolveDelegatedCoordinatorDestination,
   resolveProjectCoordinatorThread,
-  selectAttachableCoordinatorRootThreads,
+  selectCoordinatorFamilyMountTargets,
+  selectProjectCoordinatorThreads,
   stripCoordinatorTitlePrefix,
   type CoordinatorFilePreviewTarget,
+  type CoordinatorSubagentsSource,
   type CoordinatorWorkerCardModel,
   type RemoteCoordinatorDestination,
 } from "./coordinatorHub.logic";
+import { DeleteCoordinatorDialog } from "./DeleteCoordinatorDialog";
+import { RenameCoordinatorDialog, type RenameCoordinatorTarget } from "./RenameCoordinatorDialog";
 import {
   persistProjectCoordinatorBinding,
   useMemberCoordinatorSyncState,
@@ -164,9 +185,16 @@ import {
   useCoordinatorHubStore,
 } from "./coordinatorHubStore";
 import { CoordinatorKanbanWall, type CoordinatorRightPaneMode } from "./CoordinatorKanbanWall";
+import {
+  resolveCoordinatorBoardVisibleMemberKeys,
+  resolveQuickLaunchHostDelegateEnvironment,
+  selectCoordinatorBoardProjectThreads,
+} from "./coordinatorQuickLaunch.logic";
 import { HubCloudEnvironment } from "../settings/ProjectCloudEnvSettings";
 import { CoordinatorRolloverControls } from "./CoordinatorRolloverControls";
 import { useCoordinatorTerminal } from "./useCoordinatorTerminal";
+
+const EMPTY_QUICK_LAUNCHED_KEYS: ReadonlyArray<string> = [];
 
 const topicTasksAtom = Atom.family(
   (
@@ -226,6 +254,7 @@ export function ProjectCoordinatorHubPage(props: {
 }) {
   const background = props.background === true;
   const gt = useGT();
+  const messages = useMessages();
   const [usageHandle] = useState(PopoverCreateHandle);
   const navigate = useNavigate();
   const router = useRouter();
@@ -283,6 +312,11 @@ export function ProjectCoordinatorHubPage(props: {
   const boardDocked = boardOpen && boardFits;
   const storedBoardScope = useCoordinatorHubStore((state) =>
     projectGroup ? (state.boardScopeByProjectKey[projectGroup.projectKey] ?? null) : null,
+  );
+  const quickLaunchedThreadKeysList = useCoordinatorHubStore((state) =>
+    currentProjectKey
+      ? (state.quickLaunchedThreadKeysByProjectKey[currentProjectKey] ?? EMPTY_QUICK_LAUNCHED_KEYS)
+      : EMPTY_QUICK_LAUNCHED_KEYS,
   );
   const boardWidthPx = useCoordinatorHubStore((state) => state.boardWidthPx);
 
@@ -372,6 +406,14 @@ export function ProjectCoordinatorHubPage(props: {
     null,
   );
   const [softBannerDismissedKey, setSoftBannerDismissedKey] = useState<string | null>(null);
+  const [coordinatorMenuOpen, setCoordinatorMenuOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<RenameCoordinatorTarget | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<EnvironmentThreadShell | null>(null);
+  const [deletingCoordinator, setDeletingCoordinator] = useState(false);
+  const [cachedSubagentsState, setCachedSubagentsState] = useState<{
+    readonly projectKey: string | null;
+    readonly byKey: ReadonlyMap<string, CoordinatorSubagentsSource>;
+  }>(() => ({ projectKey: currentProjectKey, byKey: new Map() }));
 
   const providerEntriesByEnvironment = deriveProviderEntriesByEnvironment(
     [...providersByEnvironment.entries()].map(([environmentId, providers]) => {
@@ -400,10 +442,65 @@ export function ProjectCoordinatorHubPage(props: {
     storedBinding,
     providerEntriesByEnvironment,
   });
+  const projectCoordinatorThreads = selectProjectCoordinatorThreads({
+    projectThreads,
+    storedBinding,
+    providerEntriesByEnvironment,
+  });
   const coordinatorRef = coordinatorThread
     ? scopeThreadRef(coordinatorThread.environmentId, coordinatorThread.id)
     : null;
+  const familyMountTargetsKey = background
+    ? ""
+    : selectCoordinatorFamilyMountTargets({
+        activeCoordinatorRef: coordinatorRef,
+        projectCoordinators: projectCoordinatorThreads,
+        maxCount: MAX_MOUNTED_COORDINATOR_FAMILIES,
+      })
+        .map(scopedThreadKey)
+        .join("\n");
+  const familyMountControllerRef = useRef<ReturnType<
+    typeof createCoordinatorFamilyMountController
+  > | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds bounded threadFamilies.mount handles in appAtomRegistry for active project Coordinators until unmount
+  useEffect(() => {
+    const controller = createCoordinatorFamilyMountController({
+      mount: (ref) => threadFamilies.mount(appAtomRegistry, ref.environmentId, ref.threadId),
+      readState: (ref) =>
+        threadFamilyRead(
+          appAtomRegistry.get(threadFamilies.familyAtom(ref.environmentId, ref.threadId)),
+        ),
+      subscribeState: (ref, listener) =>
+        appAtomRegistry.subscribe(
+          threadFamilies.familyAtom(ref.environmentId, ref.threadId),
+          (result) => listener(threadFamilyRead(result)),
+        ),
+      maxCount: MAX_MOUNTED_COORDINATOR_FAMILIES,
+      maxConcurrency: COORDINATOR_FAMILY_MOUNT_CONCURRENCY,
+    });
+    familyMountControllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      if (familyMountControllerRef.current === controller) {
+        familyMountControllerRef.current = null;
+      }
+    };
+  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs the bounded threadFamilies.mount target list into appAtomRegistry when project Coordinators change
+  useEffect(() => {
+    const targets =
+      familyMountTargetsKey === ""
+        ? []
+        : familyMountTargetsKey.split("\n").flatMap((key) => {
+            const ref = parseScopedThreadKey(key);
+            return ref === null ? [] : [ref];
+          });
+    familyMountControllerRef.current?.sync(targets);
+  }, [familyMountTargetsKey]);
   const serverBackfillAttemptedRef = useRef<string | null>(null);
+  const [removedCoordinatorKeys, setRemovedCoordinatorKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep local cache aligned with live server binding and backfill pre-upgrade or initial bindings once member configs and sessions are ready
   useEffect(() => {
     if (background || !currentProjectKey || !projectGroup || creatingCoordinator) return;
@@ -411,6 +508,17 @@ export function ProjectCoordinatorHubPage(props: {
     if (liveServerBinding !== null) {
       serverBackfillAttemptedRef.current = null;
       if (Object.hasOwn(store.pendingCoordinatorByProjectKey, currentProjectKey)) return;
+      const liveServerKey = scopedThreadKey(
+        scopeThreadRef(liveServerBinding.environmentId, liveServerBinding.threadId),
+      );
+      if (removedCoordinatorKeys.has(liveServerKey)) return;
+      const liveServerShell = allThreadShellByKey.get(liveServerKey);
+      if (
+        liveServerShell !== undefined &&
+        (liveServerShell.deletedAt !== null || liveServerShell.archivedAt !== null)
+      ) {
+        return;
+      }
       const local = store.coordinatorByProjectKey[currentProjectKey];
       if (
         local?.environmentId !== liveServerBinding.environmentId ||
@@ -421,6 +529,8 @@ export function ProjectCoordinatorHubPage(props: {
       return;
     }
     if (!coordinatorRef) return;
+    const coordinatorRefKey = scopedThreadKey(coordinatorRef);
+    if (removedCoordinatorKeys.has(coordinatorRefKey)) return;
     if (memberServerConfigsLoaded) {
       if (Object.hasOwn(store.pendingCoordinatorByProjectKey, currentProjectKey)) return;
       const attemptKey = `${currentProjectKey}:${coordinatorRef.environmentId}:${coordinatorRef.threadId}`;
@@ -444,6 +554,8 @@ export function ProjectCoordinatorHubPage(props: {
     memberServerConfigsLoaded,
     coordinatorRef,
     creatingCoordinator,
+    allThreadShellByKey,
+    removedCoordinatorKeys,
   ]);
   const openRightBoard = () => {
     if (boardFits) {
@@ -458,6 +570,26 @@ export function ProjectCoordinatorHubPage(props: {
   const coordinatorProjection = useQuietThreadProjection(coordinatorRef)?.projection ?? null;
   const descendantSubagents = useDescendantSubagentShells(coordinatorRef);
   const reopenedRemoteTaskIds = useReopenedRemoteTasks(coordinatorRef);
+  const activeCoordinatorSubagents = coordinatorProjection?.subagents ?? null;
+  if (cachedSubagentsState.projectKey !== currentProjectKey) {
+    setCachedSubagentsState({ projectKey: currentProjectKey, byKey: new Map() });
+  } else if (
+    coordinatorRef !== null &&
+    coordinatorKey !== null &&
+    activeCoordinatorSubagents !== null &&
+    cachedSubagentsState.byKey.get(coordinatorKey)?.subagents !== activeCoordinatorSubagents
+  ) {
+    const nextByKey = new Map(cachedSubagentsState.byKey);
+    nextByKey.set(coordinatorKey, {
+      coordinatorRef,
+      subagents: activeCoordinatorSubagents,
+    });
+    setCachedSubagentsState({ projectKey: currentProjectKey, byKey: nextByKey });
+  }
+  const additionalCoordinatorSubagents =
+    cachedSubagentsState.projectKey === currentProjectKey
+      ? [...cachedSubagentsState.byKey.values()]
+      : [];
 
   const primaryProject = projectGroup?.memberProjects[0] ?? null;
   const targetEnvironmentId =
@@ -527,13 +659,25 @@ export function ProjectCoordinatorHubPage(props: {
   // A callback only identifies the child. Read the live requests to discard resolved or replayed notices.
   const canReadLinked = useEnvironmentScope(targetEnvironmentId, AuthOrchestrationReadScope);
   const topicRefs = new Map<string, ScopedThreadRef>();
-  if (coordinatorRef && canReadLinked) {
-    for (const task of coordinatorProjection?.subagents ?? []) {
-      if (!task.assignment?.topic || task.assignment.depth !== 1) continue;
-      const ref = task.remoteChild
-        ? scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId)
-        : task.childThreadId && scopeThreadRef(coordinatorRef.environmentId, task.childThreadId);
-      if (ref) topicRefs.set(scopedThreadKey(ref), ref);
+  if (canReadLinked) {
+    if (coordinatorRef) {
+      for (const task of coordinatorProjection?.subagents ?? []) {
+        if (!task.assignment?.topic || task.assignment.depth !== 1) continue;
+        const ref = task.remoteChild
+          ? scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId)
+          : task.childThreadId && scopeThreadRef(coordinatorRef.environmentId, task.childThreadId);
+        if (ref) topicRefs.set(scopedThreadKey(ref), ref);
+      }
+    }
+    for (const source of additionalCoordinatorSubagents) {
+      for (const task of source.subagents) {
+        if (!task.assignment?.topic || task.assignment.depth !== 1) continue;
+        const ref = task.remoteChild
+          ? scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId)
+          : task.childThreadId &&
+            scopeThreadRef(source.coordinatorRef.environmentId, task.childThreadId);
+        if (ref) topicRefs.set(scopedThreadKey(ref), ref);
+      }
     }
     for (const thread of projectThreads) {
       if (thread.deletedAt || thread.archivedAt || !isTopicCoordinator(thread)) continue;
@@ -633,6 +777,8 @@ export function ProjectCoordinatorHubPage(props: {
     scope: "coordinator",
     coordinatorThread,
     coordinatorProjection,
+    projectCoordinators: projectCoordinatorThreads,
+    additionalCoordinatorSubagents,
     descendantSubagents,
     topics,
     projectThreads,
@@ -653,13 +799,34 @@ export function ProjectCoordinatorHubPage(props: {
       workerModels.set(card.providerInstanceId, card.modelSlug);
     }
   }
+  const hostDefaultDelegateEnvironment = projectGroup
+    ? resolveQuickLaunchHostDelegateEnvironment({
+        memberProjects: projectGroup.memberProjects,
+        hostEnvironmentId: targetEnvironmentId,
+        hostProjectId: targetProjectId,
+        serverConfigs,
+      })
+    : null;
+  const boardMemberKeys = resolveCoordinatorBoardVisibleMemberKeys({
+    memberProjects: projectGroup?.memberProjects ?? [],
+    defaultDelegateEnvironment: hostDefaultDelegateEnvironment,
+  });
+  const quickLaunchedThreadKeys =
+    quickLaunchedThreadKeysList.length > 0 ? new Set(quickLaunchedThreadKeysList) : undefined;
+  const allProjectBoardThreads = selectCoordinatorBoardProjectThreads({
+    allThreads,
+    boardMemberKeys,
+    quickLaunchedThreadKeys,
+  });
   const allProjectCards = deriveProjectWorkerCards({
     scope: "project",
     coordinatorThread,
     coordinatorProjection,
+    projectCoordinators: projectCoordinatorThreads,
+    additionalCoordinatorSubagents,
     descendantSubagents,
     topics,
-    projectThreads,
+    projectThreads: allProjectBoardThreads,
     allThreadShellByKey,
     hostEnvironmentId: targetEnvironmentId,
     ownEnvironmentsById,
@@ -674,16 +841,12 @@ export function ProjectCoordinatorHubPage(props: {
   const visibleGroups = groupWorkerCardsByColumn(visibleCards);
 
   const createCoordinator = useCreateCoordinator();
+  const { archiveThread, deleteThread } = useThreadActions();
   const interruptTurnCommand = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
   const wakeCheckCommand = useAtomCommand(orchestrationEnvironment.wakeCheckThread, {
     reportFailure: false,
-  });
-
-  const selectableProjectRootThreads = selectAttachableCoordinatorRootThreads({
-    projectThreads,
-    providerEntriesByEnvironment,
   });
 
   const resolveRemoteCoordinator = (input: {
@@ -844,6 +1007,11 @@ export function ProjectCoordinatorHubPage(props: {
     });
   };
 
+  const projectCoordinatorKeys = new Set(
+    projectCoordinatorThreads.map((thread) =>
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+    ),
+  );
   const extraBubbledThreads: ReadonlyArray<ChildPendingThreadSource> = (() => {
     const byKey = new Map<string, ChildPendingThreadSource>();
     const consider = (thread: (typeof projectThreads)[number]) => {
@@ -851,7 +1019,9 @@ export function ProjectCoordinatorHubPage(props: {
       if (!thread.hasPendingApprovals && !thread.hasPendingUserInput) return;
       const ref = scopeThreadRef(thread.environmentId, thread.id);
       const key = scopedThreadKey(ref);
-      if (coordinatorKey !== null && key === coordinatorKey) return;
+      if ((coordinatorKey !== null && key === coordinatorKey) || projectCoordinatorKeys.has(key)) {
+        return;
+      }
       if (byKey.has(key)) return;
       byKey.set(key, {
         thread: ref,
@@ -917,7 +1087,6 @@ export function ProjectCoordinatorHubPage(props: {
         useCoordinatorHubStore.getState().setPreferredProviderInstanceId(modelSelection.instanceId);
       }
       setSetupChoice((current) => (current === setupChoice ? null : current));
-      setRightPaneMode({ kind: "board" });
     }
   };
 
@@ -994,13 +1163,100 @@ export function ProjectCoordinatorHubPage(props: {
 
   const handleBindExistingThread = (matched: EnvironmentThreadShell) => {
     if (!projectGroup) return;
+    const threadRef = scopeThreadRef(matched.environmentId, matched.id);
+    const threadKey = scopedThreadKey(threadRef);
+    setRemovedCoordinatorKeys((previous) => {
+      if (!previous.has(threadKey)) return previous;
+      const next = new Set(previous);
+      next.delete(threadKey);
+      return next;
+    });
     setSetupChoice(null);
     void persistProjectCoordinatorBinding({
       projectKey: projectGroup.projectKey,
       memberProjectRefs: projectGroup.memberProjectRefs,
-      threadRef: scopeThreadRef(matched.environmentId, matched.id),
+      threadRef,
     });
-    setRightPaneMode({ kind: "board" });
+  };
+
+  const handleQuickLaunched = (launchedRef: ScopedThreadRef, launchProjectKey: string) => {
+    const store = useCoordinatorHubStore.getState();
+    store.recordQuickLaunchedThread(launchProjectKey, launchedRef);
+    store.setBoardScope(launchProjectKey, "project");
+  };
+
+  const rebindAfterCoordinatorRemoval = (removed: EnvironmentThreadShell) => {
+    if (!projectGroup) return;
+    const removedKey = scopedThreadKey(scopeThreadRef(removed.environmentId, removed.id));
+    setRemovedCoordinatorKeys((previous) => {
+      if (previous.has(removedKey)) return previous;
+      const next = new Set(previous);
+      next.add(removedKey);
+      return next;
+    });
+    if (removedKey !== coordinatorKey) return;
+    const nextCoordinator = projectCoordinatorThreads.find((candidate) => {
+      const candidateKey = scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id));
+      return candidateKey !== removedKey && !removedCoordinatorKeys.has(candidateKey);
+    });
+    if (nextCoordinator) {
+      void persistProjectCoordinatorBinding({
+        projectKey: projectGroup.projectKey,
+        memberProjectRefs: projectGroup.memberProjectRefs,
+        threadRef: scopeThreadRef(nextCoordinator.environmentId, nextCoordinator.id),
+      });
+    } else {
+      void persistProjectCoordinatorBinding({
+        projectKey: projectGroup.projectKey,
+        memberProjectRefs: projectGroup.memberProjectRefs,
+        threadRef: null,
+      });
+    }
+  };
+
+  const handleArchiveCoordinatorThread = async (thread: EnvironmentThreadShell) => {
+    if (!operableEnvironmentIds.has(thread.environmentId)) return;
+    if (!threadRuntimeCanArchive(thread.runtime)) {
+      toastManager.add({
+        type: "warning",
+        title: gt`Stop the running turn before archiving`,
+      });
+      return;
+    }
+    const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+    const result = await archiveThread(threadRef, {
+      onArchived: () => rebindAfterCoordinatorRemoval(thread),
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to archive Coordinator`,
+        description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+      });
+    }
+  };
+
+  const handleConfirmDeleteCoordinator = async () => {
+    if (deleteTarget === null || deletingCoordinator) return;
+    const target = deleteTarget;
+    if (!operableEnvironmentIds.has(target.environmentId)) return;
+    setDeletingCoordinator(true);
+    const result = await deleteThread(scopeThreadRef(target.environmentId, target.id));
+    setDeletingCoordinator(false);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt`Failed to delete Coordinator`,
+          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+        });
+      }
+      return;
+    }
+    setDeleteTarget(null);
+    rebindAfterCoordinatorRemoval(target);
   };
 
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1125,7 +1381,7 @@ export function ProjectCoordinatorHubPage(props: {
     softBannerDismissedKey !== coordinatorKey;
 
   const hasCoordinatorBreadcrumb =
-    coordinatorThread !== null || selectableProjectRootThreads.length > 0;
+    coordinatorThread !== null || projectCoordinatorThreads.length > 0;
 
   return (
     <CoordinatorHubScope
@@ -1201,7 +1457,11 @@ export function ProjectCoordinatorHubPage(props: {
                   <>
                     <WorkspaceBreadcrumbSeparator className="hidden @min-[28rem]/hub-main:flex" />
                     <WorkspaceBreadcrumbItem current>
-                      <Menu>
+                      <Menu
+                        modal={false}
+                        open={coordinatorMenuOpen}
+                        onOpenChange={setCoordinatorMenuOpen}
+                      >
                         <MenuTrigger
                           render={
                             <button
@@ -1218,47 +1478,133 @@ export function ProjectCoordinatorHubPage(props: {
                             className="size-3.5 shrink-0 text-muted-foreground"
                           />
                         </MenuTrigger>
-                        <MenuPopup align="start" className="w-76">
-                          {selectableProjectRootThreads.length > 0 ? (
+                        <MenuPopup align="start" className="w-84">
+                          {projectCoordinatorThreads.length > 0 ? (
                             <MenuGroup>
                               <MenuGroupLabel>
                                 <T>Coordinator threads</T>
                               </MenuGroupLabel>
-                              {selectableProjectRootThreads.map((thread) => {
+                              {projectCoordinatorThreads.map((thread) => {
                                 const key = scopedThreadKey(
                                   scopeThreadRef(thread.environmentId, thread.id),
                                 );
                                 const isCurrent = key === coordinatorKey;
+                                const displayTitle = stripCoordinatorTitlePrefix(thread.title);
+                                const rowCanOperate = operableEnvironmentIds.has(
+                                  thread.environmentId,
+                                );
+                                const rowCanArchive =
+                                  rowCanOperate && threadRuntimeCanArchive(thread.runtime);
                                 const entry = providerEntriesByEnvironment
                                   .get(thread.environmentId)
                                   ?.get(thread.modelSelection.instanceId);
                                 return (
-                                  <MenuItem
+                                  <div
                                     key={key}
-                                    onClick={() => handleBindExistingThread(thread)}
+                                    data-testid={`coordinator-thread-row:${thread.id}`}
+                                    className="flex items-center gap-0.5"
                                   >
-                                    <ProviderBadgeIcon entry={entry} />
-                                    <span
-                                      className="min-w-0 flex-1 truncate"
-                                      dir={textDirection(thread.title)}
-                                    >
-                                      {stripCoordinatorTitlePrefix(thread.title)}
-                                    </span>
-                                    <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-                                      <RelativeTime timestamp={thread.updatedAt} />
-                                    </span>
-                                    {isCurrent ? (
-                                      <CheckIcon
-                                        aria-hidden
-                                        className="size-3.5 shrink-0 text-foreground"
-                                      />
+                                    <div className="min-w-0 flex-1">
+                                      <MenuItem onClick={() => handleBindExistingThread(thread)}>
+                                        <ProviderBadgeIcon entry={entry} />
+                                        <span
+                                          className="min-w-0 flex-1 truncate"
+                                          dir={textDirection(thread.title)}
+                                        >
+                                          {displayTitle}
+                                        </span>
+                                        <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                                          <RelativeTime timestamp={thread.updatedAt} />
+                                        </span>
+                                        {isCurrent ? (
+                                          <CheckIcon
+                                            aria-hidden
+                                            className="size-3.5 shrink-0 text-foreground"
+                                          />
+                                        ) : null}
+                                      </MenuItem>
+                                    </div>
+                                    {rowCanOperate ? (
+                                      <div className="flex shrink-0 items-center gap-0.5 pe-1">
+                                        <SharedTooltipTrigger
+                                          render={
+                                            <Button
+                                              size="icon-micro"
+                                              variant="ghost-muted"
+                                              aria-label={gt`Rename ${{ title: displayTitle }}`}
+                                              onPointerDown={(event) => event.stopPropagation()}
+                                              onClick={(event) => {
+                                                event.stopPropagation();
+                                                setCoordinatorMenuOpen(false);
+                                                setRenameTarget({
+                                                  environmentId: thread.environmentId,
+                                                  threadId: thread.id,
+                                                  title: thread.title,
+                                                });
+                                              }}
+                                            >
+                                              <PencilIcon aria-hidden />
+                                            </Button>
+                                          }
+                                          label={gt`Rename`}
+                                          side="top"
+                                        />
+                                        <SharedTooltipTrigger
+                                          render={
+                                            <span
+                                              className="inline-flex shrink-0"
+                                              onPointerDown={(event) => event.stopPropagation()}
+                                            />
+                                          }
+                                          label={
+                                            rowCanArchive
+                                              ? gt`Archive`
+                                              : gt`Stop the running turn before archiving`
+                                          }
+                                          side="top"
+                                        >
+                                          <Button
+                                            size="icon-micro"
+                                            variant="ghost-muted"
+                                            disabled={!rowCanArchive}
+                                            aria-label={gt`Archive ${{ title: displayTitle }}`}
+                                            onPointerDown={(event) => event.stopPropagation()}
+                                            onClick={(event) => {
+                                              event.stopPropagation();
+                                              setCoordinatorMenuOpen(false);
+                                              void handleArchiveCoordinatorThread(thread);
+                                            }}
+                                          >
+                                            <ArchiveIcon aria-hidden />
+                                          </Button>
+                                        </SharedTooltipTrigger>
+                                        <SharedTooltipTrigger
+                                          render={
+                                            <Button
+                                              size="icon-micro"
+                                              variant="ghost-destructive"
+                                              aria-label={gt`Delete ${{ title: displayTitle }}`}
+                                              onPointerDown={(event) => event.stopPropagation()}
+                                              onClick={(event) => {
+                                                event.stopPropagation();
+                                                setCoordinatorMenuOpen(false);
+                                                setDeleteTarget(thread);
+                                              }}
+                                            >
+                                              <Trash2Icon aria-hidden />
+                                            </Button>
+                                          }
+                                          label={gt`Delete`}
+                                          side="top"
+                                        />
+                                      </div>
                                     ) : null}
-                                  </MenuItem>
+                                  </div>
                                 );
                               })}
                             </MenuGroup>
                           ) : null}
-                          {selectableProjectRootThreads.length > 0 ? <MenuSeparator /> : null}
+                          {projectCoordinatorThreads.length > 0 ? <MenuSeparator /> : null}
                           <MenuItem
                             disabled={creatingCoordinator || !canCreate}
                             onClick={() => void handleCreateCoordinatorThread()}
@@ -1692,6 +2038,7 @@ export function ProjectCoordinatorHubPage(props: {
                     onRunShellCommand={coordinatorTerminal.onRunShellCommand}
                     contextEnvironmentId={targetEnvironmentId}
                     contextProjectId={targetProjectId}
+                    projectGroup={projectGroup}
                     environments={libraryEnvironments}
                     projectContextSnapshot={projectContextQuery.data}
                     projectContextPending={projectContextQuery.isPending}
@@ -1704,6 +2051,7 @@ export function ProjectCoordinatorHubPage(props: {
                         .getState()
                         .setBoardScope(projectGroup.projectKey, scope)
                     }
+                    onQuickLaunched={handleQuickLaunched}
                     onModeChange={setRightPaneMode}
                     onBackFromDrillIn={handleBackFromDrillIn}
                     onCollapse={() =>
@@ -1750,6 +2098,7 @@ export function ProjectCoordinatorHubPage(props: {
               onRunShellCommand={coordinatorTerminal.onRunShellCommand}
               contextEnvironmentId={targetEnvironmentId}
               contextProjectId={targetProjectId}
+              projectGroup={projectGroup}
               environments={libraryEnvironments}
               projectContextSnapshot={projectContextQuery.data}
               projectContextPending={projectContextQuery.isPending}
@@ -1760,6 +2109,7 @@ export function ProjectCoordinatorHubPage(props: {
               onScopeChange={(scope) =>
                 useCoordinatorHubStore.getState().setBoardScope(projectGroup.projectKey, scope)
               }
+              onQuickLaunched={handleQuickLaunched}
               onModeChange={setRightPaneMode}
               onBackFromDrillIn={handleBackFromDrillIn}
               onCollapse={() => setSheetOpen(false)}
@@ -1772,6 +2122,22 @@ export function ProjectCoordinatorHubPage(props: {
           </RightPanelSheet>
         ) : null}
       </SidebarInset>
+      <RenameCoordinatorDialog
+        open={renameTarget !== null}
+        target={renameTarget}
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null);
+        }}
+      />
+      <DeleteCoordinatorDialog
+        open={deleteTarget !== null}
+        title={deleteTarget ? stripCoordinatorTitlePrefix(deleteTarget.title) : ""}
+        deleting={deletingCoordinator}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteCoordinator()}
+      />
     </CoordinatorHubScope>
   );
 }
