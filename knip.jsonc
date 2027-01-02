@@ -53,7 +53,8 @@
         "verify-windows-desktop-artifact.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.
-      "ignore": ["npm-launcher/**"],
+      // `ui-preview` holds standalone preview helper assets invoked directly.
+      "ignore": ["npm-launcher/**", "ui-preview/**"],
     },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
