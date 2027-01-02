@@ -1,4 +1,5 @@
 import { idleCompactionModeLabel } from "@t3tools/client-runtime/contract-labels";
+import { profileCopy } from "@t3tools/client-runtime/state/coordinator-profiles";
 import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import {
@@ -74,10 +75,10 @@ function formatValue(
       ? resolve(msg("Last selected"))
       : key === "sidebarAutoSettleAfterDays"
         ? resolve(msg("Never"))
-        : key === "defaultModelSelection"
+        : key === "defaultModelSelection" || key === "defaultCoordinatorModelSelection"
           ? resolve(msg("Automatic"))
           : key === "defaultDelegateModelSelection"
-            ? resolve(msg("Inherit parent model"))
+            ? resolve(msg("Inherit Coordinator model"))
             : key === "defaultDelegateEnvironment"
               ? resolve(msg("This environment"))
               : key === "sourceControlWriterModelSelection"
@@ -122,6 +123,17 @@ function formatValue(
       const mode = IdleCompactionMode.literals.find((candidate) => candidate === value);
       if (mode) return idleCompactionModeLabel(mode, resolve);
     }
+    if (key === "quotaPacingActionMode") {
+      return value === "auto_downgrade"
+        ? resolve(profileCopy.paceActionAutoDowngrade)
+        : resolve(profileCopy.paceActionAdvisory);
+    }
+    if (key === "coordinatorProfileId") {
+      if (value === "auto") return resolve(profileCopy.auto);
+      if (value === "economy") return resolve(profileCopy.economy);
+      if (value === "balanced") return resolve(profileCopy.balanced);
+      if (value === "turbo") return resolve(profileCopy.turbo);
+    }
     return value === "" ? resolve(msg("Empty")) : value;
   }
   if (Array.isArray(value)) {
@@ -139,6 +151,20 @@ function formatValue(
     if (key === "backgroundActivity" && "profile" in value && typeof value.profile === "string") {
       const label = BACKGROUND_ACTIVITY_PROFILE_LABELS[value.profile];
       return label ? resolve(label) : value.profile;
+    }
+    if (
+      key === "peerRounds" &&
+      "warn" in value &&
+      "limit" in value &&
+      typeof value.warn === "number" &&
+      typeof value.limit === "number"
+    ) {
+      return `${value.warn}/${value.limit}`;
+    }
+    if (key === "coordinatorRollover" && "enabled" in value && typeof value.enabled === "boolean") {
+      return value.enabled
+        ? resolve(msg({ context: "setting value" })`On`)
+        : resolve(msg({ context: "setting value" })`Off`);
     }
     if ("model" in value && typeof value.model === "string") return value.model;
     if (

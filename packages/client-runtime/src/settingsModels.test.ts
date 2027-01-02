@@ -10,6 +10,7 @@ import {
   type ModelSettingTarget,
   offersPickedModel,
   skipTargetsWithoutModel,
+  textGenerationConfig,
 } from "./settingsModels.ts";
 
 const claude = ProviderInstanceId.make("claudeAgent");
@@ -83,5 +84,34 @@ describe("a model setting over several environments", () => {
     expect(
       describeDefault([chosen, target("Studio", { defaultModelSelection: selection }, [])]).note,
     ).toMatch(/^Studio: /);
+  });
+
+  it("filters out providers and models with supportsTextGeneration: false", () => {
+    const filtered = textGenerationConfig({
+      providers: [
+        {
+          ...provider,
+          supportsTextGeneration: true,
+          models: [
+            { slug: "opus", name: "Claude Opus", isCustom: false, capabilities: null },
+            {
+              slug: "no-text",
+              name: "No Text",
+              isCustom: false,
+              capabilities: null,
+              supportsTextGeneration: false,
+            },
+          ],
+        },
+        {
+          ...provider,
+          instanceId: ProviderInstanceId.make("antigravity"),
+          driver: ProviderDriverKind.make("antigravity"),
+          supportsTextGeneration: false,
+        },
+      ],
+    } as never);
+    expect(filtered.providers).toHaveLength(1);
+    expect(filtered.providers[0]?.models.map((m) => m.slug)).toEqual(["opus"]);
   });
 });

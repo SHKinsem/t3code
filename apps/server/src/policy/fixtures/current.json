@@ -23,6 +23,11 @@
     },
     "codexMcpToolApprovals": { "value": [], "locked": true },
     "continueThreadsAfterServerUpdate": { "value": true, "locked": true },
+    "coordinatorProfileId": { "value": "auto", "locked": true },
+    "coordinatorProfiles": {
+      "value": { "revision": 0, "overrides": {}, "custom": [] },
+      "locked": true
+    },
     "coordinatorRollover": {
       "value": {
         "enabled": true,
@@ -37,6 +42,7 @@
     "defaultAppearance": { "value": "", "locked": true },
     "defaultAppearanceSetAt": { "value": "", "locked": true },
     "defaultAutoPull": { "value": false, "locked": true },
+    "defaultCoordinatorModelSelection": { "value": null, "locked": true },
     "defaultDelegateEnvironment": { "value": null, "locked": true },
     "defaultDelegateModelSelection": { "value": null, "locked": true },
     "defaultModelSelection": { "value": null, "locked": true },
@@ -85,6 +91,7 @@
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
     "peerLinkWakeCommands": { "value": {}, "locked": true },
+    "peerRounds": { "value": { "warn": 4, "limit": 6 }, "locked": true },
     "previousWorktreesDirectories": { "value": [], "locked": true },
     "projectSettingsFolded": { "value": false, "locked": true },
     "promptSuggestionsEnabled": { "value": true, "locked": true },
@@ -93,6 +100,7 @@
     "providerInstances": { "value": {}, "locked": true },
     "providerModelPreferences": { "value": null, "locked": true },
     "pullRequestMergeMethod": { "value": "squash", "locked": true },
+    "quotaPacingActionMode": { "value": "advisory", "locked": true },
     "removeAgentCreditsOnMerge": { "value": false, "locked": true },
     "requireConnectDeviceApproval": { "value": true, "locked": true },
     "responseStreamingMode": { "value": "paragraph", "locked": true },

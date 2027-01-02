@@ -136,6 +136,33 @@ describe("resolveProjectSettings", () => {
     },
   );
 
+  it.each([
+    ["hidden", ["gpt-5.6-terra", "gpt-5.6-sol"], [], "gpt-6.1-sol", "environment"],
+    ["visible", ["gpt-5.6-terra"], [], "gpt-5.6-sol", "project"],
+    ["custom", ["gpt-5.6-sol"], ["gpt-5.6-sol"], "gpt-5.6-sol", "project"],
+  ] as const)(
+    "resolves a %s project defaultCoordinatorModelSelection against the environment default",
+    (_visibility, hiddenModels, customModels, expectedModel, expectedSource) => {
+      const codex = ProviderInstanceId.make("codex");
+      const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+        defaultCoordinatorModelSelection: createModelSelection(codex, "gpt-6.1-sol"),
+        providerInstances: {
+          [codex]: { driver: ProviderDriverKind.make("codex"), config: { customModels } },
+        },
+        providerModelPreferences: { [codex]: { hiddenModels, modelOrder: [] } },
+        projectSettingsOverrides: {
+          [projectId]: {
+            defaultCoordinatorModelSelection: createModelSelection(codex, "gpt-5.6-sol"),
+          },
+        },
+      });
+      const resolved = resolveProjectSettings(settings, projectId);
+      expect(resolved.settings.defaultCoordinatorModelSelection?.model).toBe(expectedModel);
+      expect(resolved.sources.defaultCoordinatorModelSelection).toBe(expectedSource);
+      expect(resolved.overrides.defaultCoordinatorModelSelection?.model).toBe("gpt-5.6-sol");
+    },
+  );
+
   it("moves text generation off an instance the project turned off", () => {
     const codex = ProviderInstanceId.make("codex");
     const settings = {

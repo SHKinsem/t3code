@@ -17,7 +17,10 @@ import * as QuotaPacingService from "../usage/QuotaPacingService.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import { isTierHandoffCommandId, planModelTierHardLimitHandoff } from "./ModelTierHandoff.ts";
-import { routingModeFromCoordinatorProfile } from "./ModelTierResolution.ts";
+import {
+  autoDowngradeOnQuotaPressureFromSettings,
+  routingModeFromCoordinatorProfile,
+} from "./ModelTierResolution.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -133,6 +136,10 @@ const makeSweep = Effect.gen(function* () {
               projectOverrides:
                 preferences.projectSettingsOverrides[records.thread.projectId]?.modelTierOverrides,
               mode: routingModeFromCoordinatorProfile(preferences, records.thread.projectId),
+              autoDowngradeOnQuotaPressure: autoDowngradeOnQuotaPressureFromSettings(
+                preferences,
+                records.thread.projectId,
+              ),
               providers,
               usageSources,
               quotaBlocks,

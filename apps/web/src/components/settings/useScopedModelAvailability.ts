@@ -1,4 +1,5 @@
 import { chooseSeparateModel } from "@t3tools/client-runtime/provider-instance-settings";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
@@ -39,6 +40,13 @@ type ModelSettingKey = Extract<keyof ServerSettings, `${string}ModelSelection`>;
 
 const isModelSettingKey = (key: string): key is ModelSettingKey => key.endsWith("ModelSelection");
 
+const TEXT_GENERATION_MODEL_SETTING_KEYS: ReadonlySet<ModelSettingKey> = new Set<ModelSettingKey>([
+  "textGenerationModelSelection",
+  "sourceControlWriterModelSelection",
+  "reviewGuideModelSelection",
+  "speechPostProcessingModelSelection",
+]);
+
 function lacksModel(
   { settings, projectId }: ScopedSettingsTarget,
   providers: readonly ServerProvider[] | undefined,
@@ -50,7 +58,7 @@ function lacksModel(
   },
   clientSettings: ClientSettings,
 ): boolean {
-  const textGeneration = key !== "defaultModelSelection" && key !== "fallbackModelSelection";
+  const textGeneration = TEXT_GENERATION_MODEL_SETTING_KEYS.has(key);
   if (textGeneration) {
     const shownGenerator = textGeneratorForSelection(source.settings, instanceId);
     const generator = textGeneratorForSelection(settings, instanceId);
@@ -93,7 +101,15 @@ export function targetsLackingModel(
   targets: readonly ScopedSettingsTarget[],
   source: ScopedSettingsTarget,
   patch: ServerSettingsPatch,
+  deps: {
+    readonly readProviders?: (
+      environmentId: EnvironmentId,
+    ) => readonly ServerProvider[] | undefined;
+    readonly clientSettings?: ClientSettings;
+  } = {},
 ): readonly ScopedSettingsTarget[] {
+  const readProviders = deps.readProviders ?? readEnvironmentProviders;
+  const clientSettings = deps.clientSettings ?? getClientSettings();
   return Object.keys(patch)
     .filter(isModelSettingKey)
     .flatMap((key) => {
@@ -106,19 +122,37 @@ export function targetsLackingModel(
       ) {
         return [];
       }
-      const driver = readEnvironmentProviders(source.environmentId)?.find(
-        (provider) => provider.instanceId === instanceId,
-      )?.driver;
-      return targets.filter((target) =>
-        lacksModel(
+      const sourceDelegateEnvironmentId =
+        key === "defaultDelegateModelSelection"
+          ? patch.defaultDelegateEnvironment !== undefined
+            ? patch.defaultDelegateEnvironment?.environmentId
+            : source.settings.defaultDelegateEnvironment?.environmentId
+          : undefined;
+      const driver =
+        (sourceDelegateEnvironmentId !== undefined
+          ? readProviders(sourceDelegateEnvironmentId)?.find(
+              (provider) => provider.instanceId === instanceId,
+            )?.driver
+          : undefined) ??
+        readProviders(source.environmentId)?.find((provider) => provider.instanceId === instanceId)
+          ?.driver;
+      return targets.filter((target) => {
+        if (key === "defaultDelegateModelSelection") {
+          const delegateEnvironment =
+            patch.defaultDelegateEnvironment !== undefined
+              ? patch.defaultDelegateEnvironment
+              : target.settings.defaultDelegateEnvironment;
+          if (delegateEnvironment !== null) return false;
+        }
+        return lacksModel(
           target,
-          readEnvironmentProviders(target.environmentId),
+          readProviders(target.environmentId),
           key,
           { instanceId, model },
           { settings: source.settings, driver },
-          getClientSettings(),
-        ),
-      );
+          clientSettings,
+        );
+      });
     });
 }
 
@@ -163,14 +197,17 @@ export function useScopedModelDisabledReason(
     const first = targets[0];
     return first !== undefined &&
       targets.every((target) =>
-        lacksModel(
-          target,
-          providersByEnvironment.get(target.environmentId),
-          key,
-          { instanceId, model },
-          { settings, driver },
-          settings,
-        ),
+        key === "defaultDelegateModelSelection" &&
+        target.settings.defaultDelegateEnvironment !== null
+          ? false
+          : lacksModel(
+              target,
+              providersByEnvironment.get(target.environmentId),
+              key,
+              { instanceId, model },
+              { settings, driver },
+              settings,
+            ),
       )
       ? gt`This model is unavailable on ${{ environment: first.label }}. Select that environment to choose its model separately.`
       : null;

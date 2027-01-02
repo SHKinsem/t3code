@@ -275,7 +275,10 @@ export function formatRenamedCoordinatorTitle(rawDisplayName: string): string | 
 
 export function resolveCoordinatorProviderCandidate(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
-  readonly settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
+  readonly settings: Pick<
+    ServerSettings,
+    "providerInstances" | "projectSettingsOverrides" | "defaultCoordinatorModelSelection"
+  >;
   readonly projectId: ProjectId | null;
   readonly explicitInstanceId?: string | null;
   readonly preferredInstanceId: string | null;
@@ -303,10 +306,19 @@ export function resolveCoordinatorProviderCandidate(input: {
     entries.find((entry) => isHardReadOnlyCoordinatorProvider(entry)) ??
     null;
 
-  const projectDefault = input.projectId
-    ? input.settings.projectSettingsOverrides[input.projectId]?.defaultModelSelection
-    : null;
+  const projectOverrides = input.projectId
+    ? input.settings.projectSettingsOverrides[input.projectId]
+    : undefined;
+  const configuredCoordinatorDefault =
+    projectOverrides?.defaultCoordinatorModelSelection !== undefined
+      ? projectOverrides.defaultCoordinatorModelSelection
+      : (input.settings.defaultCoordinatorModelSelection ?? null);
+  const projectDefault = projectOverrides?.defaultModelSelection ?? null;
   const explicit = selectable.find((entry) => entry.instanceId === input.explicitInstanceId);
+  const configuredCoordinatorEntry =
+    configuredCoordinatorDefault !== null
+      ? selectable.find((entry) => entry.instanceId === configuredCoordinatorDefault.instanceId)
+      : undefined;
   const projectEntry = selectable.find((entry) => entry.instanceId === projectDefault?.instanceId);
   const preferred =
     input.preferredInstanceId !== null
@@ -334,6 +346,7 @@ export function resolveCoordinatorProviderCandidate(input: {
       : undefined;
   const selectedEntry =
     explicit ??
+    configuredCoordinatorEntry ??
     coordinatorProjectEntry ??
     preferred ??
     readyDedicatedCoordinator ??
@@ -348,11 +361,14 @@ export function resolveCoordinatorProviderCandidate(input: {
     ? getDefaultProviderInstanceModel(input.providers, selectedEntry.instanceId)
     : undefined;
   const defaultModelSelection =
-    projectDefault && projectDefault.instanceId === selectedEntry?.instanceId
-      ? projectDefault
-      : selectedEntry && defaultModel
-        ? { instanceId: selectedEntry.instanceId, model: defaultModel }
-        : null;
+    configuredCoordinatorDefault &&
+    configuredCoordinatorDefault.instanceId === selectedEntry?.instanceId
+      ? configuredCoordinatorDefault
+      : projectDefault && projectDefault.instanceId === selectedEntry?.instanceId
+        ? projectDefault
+        : selectedEntry && defaultModel
+          ? { instanceId: selectedEntry.instanceId, model: defaultModel }
+          : null;
 
   return {
     entries,

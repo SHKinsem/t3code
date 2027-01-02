@@ -30,6 +30,25 @@ export function routingModeFromCoordinatorProfile(
   return "balanced";
 }
 
+export function autoDowngradeOnQuotaPressureFromSettings(
+  settings: Pick<
+    ServerSettings,
+    | "coordinatorProfiles"
+    | "coordinatorProfileId"
+    | "quotaPacingActionMode"
+    | "projectSettingsOverrides"
+  >,
+  projectId: ProjectId | null,
+): boolean {
+  const active = resolveCoordinatorProfile(settings, projectId);
+  const quotaPacingActionMode =
+    (projectId === null
+      ? undefined
+      : settings.projectSettingsOverrides[projectId]?.quotaPacingActionMode) ??
+    settings.quotaPacingActionMode;
+  return active.id === "auto" && quotaPacingActionMode === "auto_downgrade";
+}
+
 export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveCandidate")(
   function* (input: {
     readonly projectId: ProjectId;
@@ -85,6 +104,10 @@ export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveC
     const projectOverrides =
       input.settings.projectSettingsOverrides[input.projectId]?.modelTierOverrides;
     const mode = routingModeFromCoordinatorProfile(input.settings, input.projectId);
+    const autoDowngradeOnQuotaPressure = autoDowngradeOnQuotaPressureFromSettings(
+      input.settings,
+      input.projectId,
+    );
 
     const decision = decideModelTierRoute({
       now: input.nowMs,
@@ -98,6 +121,7 @@ export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveC
       tiers: modelTiers.tiers,
       ...(projectOverrides === undefined ? {} : { projectOverrides }),
       mode,
+      autoDowngradeOnQuotaPressure,
       ...(input.providerInstanceId === undefined
         ? {}
         : { providerInstanceId: input.providerInstanceId }),

@@ -49,7 +49,20 @@ vi.mock("../../state/preferences", () => ({
   saveMobilePreferences: {},
 }));
 vi.mock("./components/AutoSettleDaysField", () => ({ AutoSettleDaysField: () => null }));
+vi.mock("../../state/sidebar-layout-sync", () => ({
+  setMobileSidebarSyncAnchor: () => {},
+  setMobileSidebarSyncCollapseState: () => {},
+  setMobileSyncedBoringSidebarEnabled: () => {},
+  useMobileSidebarLayout: () => ({
+    boringSidebarEnabled: false,
+    syncCollapseState: false,
+    preferredAnchorEnvironmentId: null,
+  }),
+}));
 vi.mock("./CoordinatorProfiles", () => ({ CoordinatorProfilesSection: () => null }));
+vi.mock("./CoordinatorSettingsSections", () => ({
+  CoordinatorSettingsSections: () => <div data-testid="coordinator-settings-sections" />,
+}));
 vi.mock("./components/IssueTrackerList", () => ({ IssueTrackerList: () => null }));
 vi.mock("./components/SourceControlAccounts", () => ({ ProjectAccountSection: () => null }));
 vi.mock("./components/VersionControlSection", () => ({ VersionControlSection: () => null }));
@@ -181,6 +194,7 @@ vi.mock("./settings-environment-filter", () => ({
 }));
 
 import {
+  SettingsCoordinatorRouteScreen,
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
 } from "./SettingsServerControlsRouteScreen";
@@ -335,5 +349,13 @@ describe("SettingsServerControlsRouteScreen", () => {
       environmentId: "remote",
       input: { patch: { revokeCodexMcpToolApprovals: [schedule] } },
     });
+  });
+
+  it("renders Coordinator settings on SettingsCoordinatorRouteScreen and keeps them off Threads", () => {
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    expect(container.querySelector('[data-testid="coordinator-settings-sections"]')).toBeNull();
+
+    act(() => root.render(<SettingsCoordinatorRouteScreen />));
+    expect(container.querySelector('[data-testid="coordinator-settings-sections"]')).not.toBeNull();
   });
 });

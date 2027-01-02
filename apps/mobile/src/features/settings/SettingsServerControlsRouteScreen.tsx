@@ -78,7 +78,8 @@ import {
 } from "./settings-scoped-server";
 import { MERGE_METHODS } from "../pull-requests/pullRequestActions";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
-import { AutoSettleSettingsRows, CoordinatorProfileSettings } from "./ThreadSettingsSections";
+import { AutoSettleSettingsRows } from "./ThreadSettingsSections";
+import { CoordinatorSettingsSections } from "./CoordinatorSettingsSections";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -86,10 +87,11 @@ import {
   revokeToolApprovalWrites,
 } from "@t3tools/client-runtime/state/shared-settings";
 
-type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
+type SettingsPage = "threads" | "coordinator" | "source-control" | "worktrees" | "maintenance";
 
 const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
   threads: msg({ context: "settings page title" })`Threads`,
+  coordinator: msg("Coordinator"),
   "source-control": msg("Source control & issues"),
   worktrees: msg("Worktrees"),
   maintenance: msg("Maintenance"),
@@ -107,6 +109,15 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
     "sidebarAutoSettleKeepPullRequests",
     "textGenerationModelSelection",
     "threadTitleInstructions",
+  ],
+  coordinator: [
+    "defaultCoordinatorModelSelection",
+    "defaultDelegateModelSelection",
+    "defaultDelegateEnvironment",
+    "coordinatorProfileId",
+    "quotaPacingActionMode",
+    "coordinatorRollover",
+    "peerRounds",
   ],
   "source-control": [
     "sourceControlWritingStyle",
@@ -199,6 +210,10 @@ const DEFAULT_MERGE_METHODS = [null, "merge", "squash", "rebase"] as const;
 
 export function SettingsThreadsRouteScreen() {
   return <ServerSettingsDetail page="threads" />;
+}
+
+export function SettingsCoordinatorRouteScreen() {
+  return <ServerSettingsDetail page="coordinator" />;
 }
 
 export function SettingsEnvironmentSourceControlRouteScreen() {
@@ -559,7 +574,6 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onChange={(value) => write({ enableAgentBrowserAccess: value })}
                   />
                 </SettingsSection>
-                <CoordinatorProfileSettings />
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
                 <SettingsSection
                   separated
@@ -689,6 +703,19 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   </SettingsSection>
                 ) : null}
               </>
+            ) : null}
+
+            {props.page === "coordinator" ? (
+              <CoordinatorSettingsSections
+                targets={displayTargets}
+                projectSelected={projectSelected}
+                canWriteSettings={canWriteSettings}
+                pending={pendingWrites > 0}
+                write={write}
+                managed={managed}
+                disabledFor={disabledFor}
+                isMixed={isMixed}
+              />
             ) : null}
 
             {props.page === "source-control" ? (

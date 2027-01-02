@@ -69,6 +69,36 @@ export function isDefaultDelegateInheritSelected(input: {
   return !input.mixed && input.defaultDelegateModelSelection === null;
 }
 
+export function resolveDefaultCoordinatorModelSettingsPresentation(
+  input: {
+    readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+    readonly providers: ReadonlyArray<ServerProvider>;
+    readonly settings: UnifiedSettings;
+  },
+  resolve: MessageResolver = mSource,
+): DefaultModelSettingsPresentation {
+  const saved = input.settings.defaultCoordinatorModelSelection;
+  if (saved === null) {
+    return { selection: null, providerNote: null };
+  }
+  const savedEntry = input.entries.find((entry) => entry.instanceId === saved.instanceId);
+  const resolved = resolveDefaultProviderModelSelection(input.providers, saved);
+  if (
+    !savedEntry?.enabled ||
+    !savedEntry.isAvailable ||
+    resolved?.instanceId !== saved.instanceId
+  ) {
+    return {
+      selection: saved,
+      providerNote: providerNote(savedEntry, resolve),
+    };
+  }
+  return {
+    selection: saved,
+    providerNote: null,
+  };
+}
+
 export function resolveDefaultDelegateModelSettingsPresentation(
   input: {
     readonly entries: ReadonlyArray<ProviderInstanceEntry>;

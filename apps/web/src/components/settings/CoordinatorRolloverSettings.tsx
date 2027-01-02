@@ -3,8 +3,15 @@ import {
   type CoordinatorRolloverSettings,
 } from "@t3tools/contracts/coordinatorRollover";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  COORDINATOR_ROLLOVER_HARD_RATIO_OPTIONS,
+  COORDINATOR_ROLLOVER_RECENT_TURNS_OPTIONS,
+  COORDINATOR_ROLLOVER_SOFT_THRESHOLD_OPTIONS,
+  COORDINATOR_ROLLOVER_TTL_MINUTE_OPTIONS,
+  coordinatorSettingsCopy,
+} from "@t3tools/client-runtime/state/coordinator-settings";
 import * as Equal from "effect/Equal";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useEnvironmentProviders } from "../../state/environments";
@@ -20,10 +27,10 @@ import {
   useUpdateScopedSettings,
 } from "./useScopedSettings";
 
-const SOFT_THRESHOLD_OPTIONS = [30_000, 60_000, 100_000, 150_000, 200_000] as const;
-const HARD_RATIO_OPTIONS = [0.6, 0.75, 0.85, 0.9] as const;
-const RECENT_TURNS_OPTIONS = [2, 4, 6, 8] as const;
-const TTL_MINUTE_OPTIONS = [3, 5, 10, 15, 30, 60] as const;
+const SOFT_THRESHOLD_OPTIONS = COORDINATOR_ROLLOVER_SOFT_THRESHOLD_OPTIONS;
+const HARD_RATIO_OPTIONS = COORDINATOR_ROLLOVER_HARD_RATIO_OPTIONS;
+const RECENT_TURNS_OPTIONS = COORDINATOR_ROLLOVER_RECENT_TURNS_OPTIONS;
+const TTL_MINUTE_OPTIONS = COORDINATOR_ROLLOVER_TTL_MINUTE_OPTIONS;
 const AUTO_SUMMARY_MODEL_VALUE = "__auto__";
 
 function encodeModelChoice(selection: ModelSelection): string {
@@ -33,6 +40,7 @@ function encodeModelChoice(selection: ModelSelection): string {
 export function CoordinatorRolloverSettingsSection() {
   const setting = useSearchableSetting();
   const gt = useGT();
+  const m = useMessages();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const { environment, target, connectedEnvironments } = useSettingsScope();
@@ -84,7 +92,10 @@ export function CoordinatorRolloverSettingsSection() {
         `${rollover.summaryModelSelection.instanceId}: ${rollover.summaryModelSelection.model}`);
 
   return (
-    <SettingsSection id="coordinator-rollover-section" title={gt`Coordinator rolling sessions`}>
+    <SettingsSection
+      id="coordinator-rollover-section"
+      title={m(coordinatorSettingsCopy.rolloverSectionTitle)}
+    >
       <SettingsRow
         serverScoped
         settingKeys={["coordinatorRollover"]}
@@ -247,7 +258,7 @@ export function CoordinatorRolloverSettingsSection() {
             serverScoped
             settingKeys={["coordinatorRollover"]}
             title={gt`Prompt cache TTL assumptions`}
-            description={gt`Claude reads exact cache expiry from the API. For Antigravity and Codex, configure how many idle minutes mark the cache as cold.`}
+            description={gt`Claude reads exact cache expiry from the API. For Antigravity, Codex, and other providers, configure how many idle minutes mark the cache as cold (shared with worker context guardrails).`}
             control={
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <div className="flex items-center gap-1.5">
@@ -268,7 +279,11 @@ export function CoordinatorRolloverSettingsSection() {
                       }
                     }}
                   >
-                    <SelectTrigger size="sm" className="w-20 min-w-20!">
+                    <SelectTrigger
+                      size="sm"
+                      className="w-20 min-w-20!"
+                      aria-label={gt`Antigravity prompt cache TTL`}
+                    >
                       <SelectValue>{`${rollover.cacheTtlMinutes.antigravity}m`}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -299,8 +314,49 @@ export function CoordinatorRolloverSettingsSection() {
                       }
                     }}
                   >
-                    <SelectTrigger size="sm" className="w-20 min-w-20!">
+                    <SelectTrigger
+                      size="sm"
+                      className="w-20 min-w-20!"
+                      aria-label={gt`Codex prompt cache TTL`}
+                    >
                       <SelectValue>{`${rollover.cacheTtlMinutes.codex}m`}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {TTL_MINUTE_OPTIONS.map((minutes) => (
+                        <SelectItem key={minutes} value={String(minutes)}>
+                          {`${minutes}m`}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground">
+                    <T>Other</T>
+                  </span>
+                  <Select
+                    value={String(rollover.cacheTtlMinutes.other)}
+                    disabled={!hasServerTargets}
+                    onValueChange={(value) => {
+                      const parsed = Number(value);
+                      if (Number.isFinite(parsed) && parsed >= 1) {
+                        updateRollover({
+                          ...rollover,
+                          cacheTtlMinutes: {
+                            ...rollover.cacheTtlMinutes,
+                            other: Math.round(parsed),
+                          },
+                        });
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="w-20 min-w-20!"
+                      aria-label={gt`Other providers prompt cache TTL`}
+                    >
+                      <SelectValue>{`${rollover.cacheTtlMinutes.other}m`}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup align="end" alignItemWithTrigger={false}>
                       {TTL_MINUTE_OPTIONS.map((minutes) => (

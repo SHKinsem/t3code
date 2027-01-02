@@ -793,6 +793,59 @@ describe("limitRecoveryCommand arming", () => {
             regularAfter.messages.flatMap((m) => (m.role === "user" ? [m.text] : [])),
             ["Regular work", "Continue where you left off."],
           );
+
+          // 4. Auto Pace + auto_downgrade aligns UsageLimitRecoveryWorker with initial dispatch on ask-policy tiers.
+          yield* settings.updateSettings({
+            autoResumeLimitedThreads: false,
+            coordinatorProfileId: "auto",
+            quotaPacingActionMode: "advisory",
+            modelTiers: {
+              enabled: true,
+              version: 2,
+              tiers: {
+                T1: {
+                  name: "AskTop",
+                  scenario: "Ask before downgrade",
+                  candidates: [{ id: "c-codex", cost: "high", selection: primarySelection }],
+                  minRemainingPercent: 10,
+                  onExhausted: "ask",
+                },
+                T2: {
+                  name: "Fallback",
+                  scenario: "Downgrade target",
+                  candidates: [{ id: "c-claude", cost: "medium", selection: backupSelection }],
+                  minRemainingPercent: 10,
+                  onExhausted: "ask",
+                },
+              },
+            },
+            projectSettingsOverrides: {
+              [projectBlocked]: {
+                providerInstances: { [backupId]: { enabled: false } },
+              },
+            },
+          });
+
+          const askChildId = yield* startTieredChild(projectAllowed, "ask-downgrade");
+          const askFailedRunId = yield* failWithHardLimit(askChildId, null);
+
+          // Under advisory mode, ask-policy T1 stays blocked (no handoff to T2).
+          yield* sweep;
+          const afterAdvisory = yield* orchestrator.getThreadProjection(askChildId);
+          assert.isUndefined(afterAdvisory.messages.find((m) => isTierHandoffCommandId(m.id)));
+          assert.equal(afterAdvisory.runs.length, 1);
+
+          // Enabling Auto Pace + auto_downgrade triggers automatic downgrade handoff from T1 to T2.
+          const askHandoffRunning = yield* turnRunning();
+          yield* settings.updateSettings({ quotaPacingActionMode: "auto_downgrade" });
+          yield* sweep;
+          yield* Fiber.join(askHandoffRunning);
+          const afterAutoDowngrade = yield* orchestrator.getThreadProjection(askChildId);
+          const downgradedRun = afterAutoDowngrade.runs.find(
+            (run) => run.modelTierHandoffOfRunId === askFailedRunId,
+          );
+          assert.isDefined(downgradedRun);
+          assert.deepEqual(downgradedRun.modelSelection, backupSelection);
         }).pipe(Effect.provide(layerTest));
       }),
   );

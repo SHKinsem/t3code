@@ -4301,6 +4301,10 @@ export const layer: Layer.Layer<
               settingsForPolicy
                 ? resolveCoordinatorProfile(settingsForPolicy, projection.thread.projectId)
                 : undefined;
+            const quotaPacingActionMode = settingsForPolicy
+              ? (settingsForPolicy.projectSettingsOverrides[projection.thread.projectId]
+                  ?.quotaPacingActionMode ?? settingsForPolicy.quotaPacingActionMode)
+              : "advisory";
             const coordinatorQuotaPacing =
               coordinatorReadOnly &&
               !isDelegatedAppThread(projection.thread) &&
@@ -4312,8 +4316,16 @@ export const layer: Layer.Layer<
                         .pipe(
                           Effect.map((report) => ({
                             mode: "auto" as const,
-                            signature: quotaPacingSignature("auto", report.providers),
-                            block: formatQuotaPacingPromptBlock(report.providers, "auto"),
+                            signature: quotaPacingSignature(
+                              "auto",
+                              report.providers,
+                              quotaPacingActionMode,
+                            ),
+                            block: formatQuotaPacingPromptBlock(
+                              report.providers,
+                              "auto",
+                              quotaPacingActionMode,
+                            ),
                           })),
                           Effect.orElseSucceed(() => undefined),
                         )

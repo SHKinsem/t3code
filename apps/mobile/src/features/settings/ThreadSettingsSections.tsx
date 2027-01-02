@@ -1,5 +1,3 @@
-import { profileCopy } from "@t3tools/client-runtime/state/coordinator-profiles";
-import { CoordinatorProfilesSection } from "./CoordinatorProfiles";
 import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
 import {
   hiddenSettingInUse,
@@ -434,20 +432,6 @@ export function SidebarSettings() {
         </>
       ) : null}
     </View>
-  );
-}
-
-export function CoordinatorProfileSettings() {
-  const m = useMessages();
-  const { selectedTargets, selectedProjectKey } = useSettingsEnvironmentFilter();
-  if (selectedProjectKey !== null) return null;
-  const target = selectedTargets.length === 1 ? selectedTargets[0] : null;
-  return target ? (
-    <CoordinatorProfilesSection key={target.environmentId} environmentId={target.environmentId} />
-  ) : (
-    <SettingsSection title={m(profileCopy.title)}>
-      <Text className="px-4 py-3 text-foreground-muted">{m(profileCopy.chooseEnvironment)}</Text>
-    </SettingsSection>
   );
 }
 

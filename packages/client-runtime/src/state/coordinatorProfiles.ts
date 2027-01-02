@@ -8,7 +8,7 @@ import {
   resolveCoordinatorProfile,
   type CoordinatorBuiltinId,
 } from "@t3tools/contracts/coordinatorProfiles";
-import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
@@ -19,25 +19,50 @@ import { isCoordinatorInstance } from "./unstartedThreadModel.ts";
 export const profileCopy = {
   picker: msg("Dispatch profile"),
   back: msg("Back"),
-  title: msg("Dispatch profiles and prompt presets"),
+  title: msg("Dispatch profile"),
   description: msg(
-    "Switch profiles in the Coordinator model menu. The new strategy applies on the next turn. Running tasks continue.",
+    "Choose how the Coordinator paces quota, parallelism, and model choices. Changes apply on the next turn while running tasks continue.",
   ),
   manage: msg("Manage profile prompts…"),
-  add: msg("Add profile"),
+  add: msg("Custom profile"),
   name: msg("Profile name"),
-  prompt: msg("System prompt"),
+  prompt: msg("Dispatch prompt"),
+  editPrompt: msg("Edit prompt"),
+  hidePrompt: msg("Hide editor"),
   reset: msg("Restore default"),
   remove: msg("Delete"),
   cancel: msg("Cancel"),
   save: msg("Save"),
   current: msg("Current"),
-  default: msg("Default"),
+  default: msg("Recommended"),
+  recommended: msg("Recommended"),
   custom: msg("Custom"),
   auto: msg("Auto Pace"),
   economy: msg("Economy"),
   balanced: msg("Balanced"),
   turbo: msg("Turbo"),
+  autoDescription: msg(
+    "Tracks live provider quota windows against an even burn baseline and adapts dispatch intensity automatically.",
+  ),
+  economyDescription: msg(
+    "Conserves quota by favoring lighter models, reusing prior results, and keeping concurrency low.",
+  ),
+  balancedDescription: msg("Matches model strength and parallelism to task difficulty and risk."),
+  turboDescription: msg(
+    "Maximizes speed and depth with stronger models, parallel work, and independent review within scope.",
+  ),
+  paceActionLabel: msg("Auto Pace action"),
+  paceActionDescription: msg(
+    "Controls whether tight or critical quota windows only guide the Coordinator or automatically downgrade exhausted model tiers.",
+  ),
+  paceActionAdvisory: msg("Advisory only"),
+  paceActionAdvisoryDescription: msg(
+    "Injects live quota pacing guidance into the Coordinator prompt without overriding tier exhaustion policies.",
+  ),
+  paceActionAutoDowngrade: msg("Auto downgrade"),
+  paceActionAutoDowngradeDescription: msg(
+    "Allows exhausted or quota-critical model tiers to downgrade automatically instead of pausing to ask.",
+  ),
   failed: msg(
     "Could not save the profile. Check the connection and the latest settings, then try again.",
   ),
@@ -47,7 +72,7 @@ export const profileCopy = {
   invalid: msg("Enter a valid name and a non-empty prompt of up to 8,000 characters."),
   duplicate: msg("A profile with this name already exists."),
   unavailable: msg("Reconnect with permission to edit settings to change profiles."),
-  chooseEnvironment: msg("Select one environment to manage its profiles."),
+  chooseEnvironment: msg("Select one environment to edit profile prompts."),
 };
 
 export const profileLabel = (name: string) => msg`Dispatch profile · ${{ name }}`;
@@ -81,7 +106,10 @@ export function coordinatorProfileList(
   return { profiles, current, library };
 }
 
-export function profileSelectionLocked(config: ServerConfig, projectId: ProjectId) {
+export function profileSelectionLocked(
+  config: { readonly managedPolicy?: ManagedPolicySummary | undefined },
+  projectId: ProjectId,
+) {
   return (
     isManagedSettingPath(config.managedPolicy, "coordinatorProfileId") ||
     isManagedSettingPath(
@@ -89,6 +117,49 @@ export function profileSelectionLocked(config: ServerConfig, projectId: ProjectI
       `projectSettingsOverrides.${projectId}.coordinatorProfileId`,
     )
   );
+}
+
+/**
+ * Computes independent managed/permission locks for dispatch profile prompts, profile selection,
+ * and Auto Pace action mode so locking one never accidentally locks another.
+ */
+export function resolveCoordinatorProfileLocks(input: {
+  readonly canWrite: boolean;
+  readonly managedPolicy: ManagedPolicySummary | undefined;
+  readonly selectionDisabled?: boolean;
+  readonly actionModeDisabled?: boolean;
+  readonly projectId?: ProjectId | null;
+}): {
+  readonly promptLocked: boolean;
+  readonly selectLocked: boolean;
+  readonly actionModeLocked: boolean;
+} {
+  const projectProfileLocked =
+    input.projectId != null &&
+    isManagedSettingPath(
+      input.managedPolicy,
+      `projectSettingsOverrides.${input.projectId}.coordinatorProfileId`,
+    );
+  const projectActionModeLocked =
+    input.projectId != null &&
+    isManagedSettingPath(
+      input.managedPolicy,
+      `projectSettingsOverrides.${input.projectId}.quotaPacingActionMode`,
+    );
+  return {
+    promptLocked:
+      !input.canWrite || isManagedSettingPath(input.managedPolicy, "coordinatorProfiles"),
+    selectLocked:
+      input.selectionDisabled === true ||
+      !input.canWrite ||
+      projectProfileLocked ||
+      isManagedSettingPath(input.managedPolicy, "coordinatorProfileId"),
+    actionModeLocked:
+      input.actionModeDisabled === true ||
+      !input.canWrite ||
+      projectActionModeLocked ||
+      isManagedSettingPath(input.managedPolicy, "quotaPacingActionMode"),
+  };
 }
 
 export function selectProfile(

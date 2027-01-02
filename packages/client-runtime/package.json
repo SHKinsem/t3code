@@ -215,6 +215,8 @@
     "./state/coordinator-destination": "./src/state/coordinatorDestination.ts",
     "./state/coordinator-rollover": "./src/state/coordinatorRollover.ts",
     "./state/coordinator-profiles": "./src/state/coordinatorProfiles.ts",
+    "./state/coordinator-settings": "./src/state/coordinatorSettings.ts",
+    "./state/model-tiers": "./src/state/modelTiers.ts",
     "./state/provider-instance-display": "./src/state/providerInstanceDisplay.ts",
     "./state/issues": "./src/state/issues.ts",
     "./state/pull-requests": "./src/state/pullRequests.ts",

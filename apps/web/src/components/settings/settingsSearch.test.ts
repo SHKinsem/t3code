@@ -80,20 +80,44 @@ describe("searchSettings", () => {
         scope: "environment-defaults",
       });
     }
-    for (const query of ["default delegate model", "delegate subagent"]) {
+    for (const query of ["default thread model", "default delegate model", "delegate subagent"]) {
       expect(searchSettings(query)[0]).toMatchObject({
         id: "default-delegate-model",
-        to: "/settings/threads",
+        to: "/settings/coordinator",
         scope: "project-defaults",
       });
       expect(searchSettings(query)[0]?.environmentOnly).toBeUndefined();
     }
-    expect(searchSettings("default delegate environment")[0]).toMatchObject({
-      id: "default-delegate-environment",
-      to: "/settings/threads",
+    for (const query of ["default execution environment", "default delegate environment"]) {
+      expect(searchSettings(query)[0]).toMatchObject({
+        id: "default-delegate-environment",
+        to: "/settings/coordinator",
+        scope: "project-defaults",
+      });
+      expect(searchSettings(query)[0]?.environmentOnly).toBeUndefined();
+    }
+    expect(searchSettings("default coordinator model")[0]).toMatchObject({
+      id: "default-coordinator-model",
+      to: "/settings/coordinator",
       scope: "project-defaults",
     });
-    expect(searchSettings("default delegate environment")[0]?.environmentOnly).toBeUndefined();
+    expect(searchSettings("model capability tiers")[0]).toMatchObject({
+      id: "model-tiers",
+      to: "/settings/coordinator",
+      scope: "project-defaults",
+    });
+    expect(searchSettings("auto pace action")[0]).toMatchObject({
+      id: "quota-pacing-action",
+      to: "/settings/coordinator",
+      targetId: "coordinator-profiles",
+      scope: "project-defaults",
+    });
+    expect(searchSettings("peer message rounds")[0]).toMatchObject({
+      id: "peer-rounds",
+      to: "/settings/coordinator",
+      targetId: "coordinator-advanced-rules",
+      scope: "project-defaults",
+    });
   });
 
   it("finds settings by the section heading they sit under", () => {
@@ -236,6 +260,16 @@ describe("searchSettings", () => {
     expect(movedSettingsPath("/settings/labs", "worktree-fast-checkout")).toBe(
       "/settings/worktrees",
     );
+    expect(movedSettingsPath("/settings/threads", "coordinator-profiles")).toBe(
+      "/settings/coordinator",
+    );
+    expect(movedSettingsPath("/settings/threads", "coordinator-rollover")).toBe(
+      "/settings/coordinator",
+    );
+    expect(movedSettingsPath("/settings/threads", "default-delegate-model")).toBe(
+      "/settings/coordinator",
+    );
+    expect(movedSettingsPath("/settings/threads", "default-model")).toBeNull();
     expect(movedSettingsPath("/settings/labs", "")).toBeNull();
     expect(movedSettingsPath("/settings/labs", "guest-links")).toBeNull();
 

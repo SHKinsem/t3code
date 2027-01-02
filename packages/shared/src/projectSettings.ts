@@ -166,7 +166,8 @@ function resolveProjectOverrides(
       (key === "textGenerationModelSelection" ||
         key === "sourceControlWriterModelSelection" ||
         key === "reviewGuideModelSelection" ||
-        key === "defaultModelSelection") &&
+        key === "defaultModelSelection" ||
+        key === "defaultCoordinatorModelSelection") &&
       value !== undefined &&
       value !== null &&
       !(
@@ -180,7 +181,10 @@ function resolveProjectOverrides(
     // Clients resolve a hidden model to the catalog's first visible one, so a
     // hidden project default would silently pick a model nobody chose.
     // Custom models stay visible even when listed as hidden, as in the clients.
-    if (key === "defaultModelSelection" && value !== null) {
+    if (
+      (key === "defaultModelSelection" || key === "defaultCoordinatorModelSelection") &&
+      value !== null
+    ) {
       const { instanceId, model } = value as ModelSelection;
       const config = settings.providerInstances[instanceId]?.config as
         | { customModels?: unknown }

@@ -1,4 +1,6 @@
 import { profileCopy } from "@t3tools/client-runtime/state/coordinator-profiles";
+import { coordinatorSettingsCopy } from "@t3tools/client-runtime/state/coordinator-settings";
+import { modelTierCopy } from "@t3tools/client-runtime/state/model-tiers";
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
@@ -35,6 +37,7 @@ export type SettingsPath =
   | "/settings/providers"
   | "/settings/tools"
   | "/settings/threads"
+  | "/settings/coordinator"
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
@@ -120,6 +123,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
   "/settings/threads": msg("Threads"),
+  "/settings/coordinator": msg("Coordinator"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
@@ -172,6 +176,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/providers",
       "/settings/tools",
       "/settings/threads",
+      "/settings/coordinator",
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
@@ -368,18 +373,40 @@ const SETTINGS_ROWS = [
     environmentOnly: true,
   },
   {
-    id: "default-delegate-model",
-    title: msg("Default delegate model"),
-    to: "/settings/threads",
+    id: "default-coordinator-model",
+    title: coordinatorSettingsCopy.defaultCoordinatorModelTitle,
+    to: "/settings/coordinator",
     scope: "project-defaults",
-    searchTerms: [msg("delegate subagent worker target provider reasoning effort")],
+    searchTerms: [msg("coordinator default model provider reasoning effort hub")],
+  },
+  {
+    id: "default-delegate-model",
+    title: coordinatorSettingsCopy.defaultThreadModelTitle,
+    to: "/settings/coordinator",
+    scope: "project-defaults",
+    searchTerms: [
+      msg("default delegate model"),
+      msg("delegate subagent worker target thread model provider reasoning effort"),
+    ],
   },
   {
     id: "default-delegate-environment",
-    title: msg("Default delegate environment"),
-    to: "/settings/threads",
+    title: coordinatorSettingsCopy.defaultExecutionEnvironmentTitle,
+    to: "/settings/coordinator",
     scope: "project-defaults",
-    searchTerms: [msg("delegate subagent worker target linked environment remote project")],
+    searchTerms: [
+      msg("default delegate environment"),
+      msg("delegate subagent worker target execution linked environment remote project"),
+    ],
+  },
+  {
+    id: "model-tiers",
+    title: modelTierCopy.sectionTitle,
+    to: "/settings/coordinator",
+    scope: "project-defaults",
+    searchTerms: [
+      msg("model tiers t1 t2 t3 flagship primary light fallback downgrade quota routing"),
+    ],
   },
   {
     id: "default-permissions",
@@ -915,25 +942,79 @@ const SETTINGS_ROWS = [
   },
   {
     id: "coordinator-profiles",
-    scope: "environment-defaults",
+    scope: "project-defaults",
     title: profileCopy.title,
-    to: "/settings/threads",
+    to: "/settings/coordinator",
     searchTerms: [
       msg("Coordinator"),
+      profileCopy.auto,
       profileCopy.economy,
       profileCopy.balanced,
       profileCopy.turbo,
       profileCopy.prompt,
+      msg("quota pacing auto pace dispatch profile strategy"),
+    ],
+  },
+  {
+    id: "quota-pacing-action",
+    scope: "project-defaults",
+    title: profileCopy.paceActionLabel,
+    targetId: "coordinator-profiles",
+    to: "/settings/coordinator",
+    searchTerms: [
+      profileCopy.auto,
+      profileCopy.paceActionAdvisory,
+      profileCopy.paceActionAutoDowngrade,
+      msg("auto pace trigger intensity advisory downgrade quota"),
     ],
   },
   {
     id: "coordinator-rollover",
     title: msg("Coordinator rolling sessions"),
-    to: "/settings/threads",
+    to: "/settings/coordinator",
     scope: "project-defaults",
     searchTerms: [
       msg("coordinator compact rollover cache ttl rolling summary fresh session tokens"),
     ],
+  },
+  {
+    id: "coordinator-advanced-rules",
+    title: coordinatorSettingsCopy.advancedSectionTitle,
+    to: "/settings/coordinator",
+    scope: "project-defaults",
+    searchTerms: [msg("coordinator guardrails peer rounds wake commands triage timeout")],
+  },
+  {
+    id: "peer-rounds",
+    title: coordinatorSettingsCopy.peerRoundsTitle,
+    targetId: "coordinator-advanced-rules",
+    to: "/settings/coordinator",
+    scope: "project-defaults",
+    searchTerms: [msg("peer rounds warn limit linked environment loop guard")],
+  },
+  {
+    id: "coordinator-wake-commands",
+    title: coordinatorSettingsCopy.wakeCommandsTitle,
+    targetId: "coordinator-advanced-rules",
+    to: "/settings/coordinator",
+    scope: "environment-defaults",
+    searchTerms: [msg("wake command remote environment peer link start")],
+  },
+  {
+    id: "coordinator-context-guardrails",
+    title: coordinatorSettingsCopy.contextGuardrailsTitle,
+    targetId: "coordinator-advanced-rules",
+    to: "/settings/coordinator",
+    scope: "project-defaults",
+    searchTerms: [msg("hot cache large context guardrail runs session follow up")],
+  },
+  {
+    id: "coordinator-question-triage",
+    title: coordinatorSettingsCopy.questionTriageTitle,
+    targetId: "coordinator-advanced-rules",
+    to: "/settings/coordinator",
+    scope: "environment-defaults",
+    searchTerms: [msg("worker question quiet triage timeout seconds")],
   },
   {
     id: "auto-settle-merged-threads",
@@ -2014,6 +2095,10 @@ const SETTINGS_SUBSECTIONS = {
     title: msg("Repositories"),
     rows: ["automatic-pull", "remove-agent-credits-on-merge", "pull-request-merge-method"],
   },
+  "coordinator-defaults": {
+    title: coordinatorSettingsCopy.defaultsSectionTitle,
+    rows: ["default-coordinator-model", "default-delegate-model", "default-delegate-environment"],
+  },
   "project-defaults": {
     title: msg("New threads"),
     rows: [
@@ -2140,6 +2225,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/keybindings": null,
   "/settings/providers": null,
   "/settings/threads": null,
+  "/settings/coordinator": null,
   "/settings/browser": null,
   "/settings/devices": null,
   "/settings/source-control": "environment-defaults",
@@ -2165,6 +2251,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
   "/settings/source-control",
   "/settings/connections",
+  "/settings/threads",
   "/settings/labs",
   ...RENAMED_SETTINGS_PATHS.keys(),
 ]);

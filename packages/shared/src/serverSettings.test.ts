@@ -1087,6 +1087,40 @@ describe("defaultDelegateModelSelection", () => {
         "modelTierOverrides",
       ),
     ).toBe(false);
+
+    // Clearing modelTierOverrides over JSON wire transport sends `{}` (since JSON strips `undefined`).
+    const wireClearWithSibling = decodeServerSettingsPatch(
+      JSON.parse(
+        JSON.stringify({
+          projectSettingsOverrides: {
+            [projectId]: { defaultAutoPull: true, modelTierOverrides: {} },
+          },
+        }),
+      ),
+    );
+    const clearedOverWire = applyServerSettingsPatch(afterLegacyPatch, wireClearWithSibling);
+    expect(clearedOverWire.projectSettingsOverrides[projectId]).toEqual({
+      defaultAutoPull: true,
+    });
+    expect(
+      Object.hasOwn(
+        clearedOverWire.projectSettingsOverrides[projectId] ?? {},
+        "modelTierOverrides",
+      ),
+    ).toBe(false);
+
+    // When modelTierOverrides was the sole override on the project, clearing via `{}` prunes the entry.
+    const wireClearSole = decodeServerSettingsPatch(
+      JSON.parse(
+        JSON.stringify({
+          projectSettingsOverrides: {
+            [projectId]: { modelTierOverrides: {} },
+          },
+        }),
+      ),
+    );
+    const prunedOverWire = applyServerSettingsPatch(withTierOverrides, wireClearSole);
+    expect(prunedOverWire.projectSettingsOverrides[projectId]).toBeUndefined();
   });
 });
 

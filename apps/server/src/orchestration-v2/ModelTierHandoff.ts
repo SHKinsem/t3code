@@ -102,6 +102,7 @@ export function planModelTierHardLimitHandoff(input: {
   readonly modelTiers: ModelTiersConfig;
   readonly projectOverrides?: ProjectModelTierOverrides | undefined;
   readonly mode?: "economy" | "balanced" | "performance" | undefined;
+  readonly autoDowngradeOnQuotaPressure?: boolean | undefined;
   readonly providers: readonly ServerProvider[];
   readonly usageSources?: UsageLimitSourceSnapshots | undefined;
   readonly quotaBlocks?: readonly (readonly [ProviderInstanceId, string | null])[] | undefined;
@@ -129,6 +130,9 @@ export function planModelTierHardLimitHandoff(input: {
     tiers: input.modelTiers.tiers,
     ...(input.projectOverrides === undefined ? {} : { projectOverrides: input.projectOverrides }),
     ...(input.mode === undefined ? {} : { mode: input.mode }),
+    ...(input.autoDowngradeOnQuotaPressure === undefined
+      ? {}
+      : { autoDowngradeOnQuotaPressure: input.autoDowngradeOnQuotaPressure }),
     resume: {
       selection: input.currentSelection,
       tier: input.modelTier,

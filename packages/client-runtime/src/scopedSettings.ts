@@ -13,6 +13,7 @@ import { projectWorktreeCleanupOverride } from "./worktreeCleanupSettings.ts";
 
 const MODEL_SELECTION_KEYS: ReadonlySet<string> = new Set<ProjectScopedServerSettingKey>([
   "defaultModelSelection",
+  "defaultCoordinatorModelSelection",
   "defaultDelegateModelSelection",
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",

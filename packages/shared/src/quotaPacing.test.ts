@@ -568,4 +568,33 @@ describe("quotaPacing", () => {
     });
     expect(nanWindow.tier).toBe("unmeasured");
   });
+
+  it("differentiates advisory vs auto_downgrade actionMode in prompt block and signature", () => {
+    const provider = makeProvider({
+      instanceId: "codex",
+      driver: "codex",
+      usageLimits: {
+        checkedAt: iso(NOW_MS - MINUTE_MS),
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 85,
+            resetsAt: iso(NOW_MS + 2 * HOUR_MS),
+            windowDurationMins: 300,
+          },
+        ],
+      },
+    });
+    const snapshots = [evaluateProviderQuotaPace({ provider, nowMs: NOW_MS })];
+    const advisorySig = quotaPacingSignature("auto", snapshots, "advisory");
+    const autoDowngradeSig = quotaPacingSignature("auto", snapshots, "auto_downgrade");
+    expect(autoDowngradeSig).not.toBe(advisorySig);
+
+    const advisoryBlock = formatQuotaPacingPromptBlock(snapshots, "auto", "advisory");
+    const autoDowngradeBlock = formatQuotaPacingPromptBlock(snapshots, "auto", "auto_downgrade");
+    expect(autoDowngradeBlock).toContain('action="auto_downgrade"');
+    expect(autoDowngradeBlock).not.toBe(advisoryBlock);
+  });
 });

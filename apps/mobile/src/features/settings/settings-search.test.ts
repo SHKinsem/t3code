@@ -32,6 +32,7 @@ const SECTIONS = [
     title: "Server settings",
     rows: [
       { id: "SettingsProviderAccounts", label: "Provider accounts" },
+      { id: "SettingsCoordinator", label: "Coordinator" },
       { id: "SettingsEnvironmentSourceControl", label: "Source control & issues" },
     ],
   },
@@ -65,8 +66,13 @@ describe("filterSettingsSections", () => {
     { query: "compact idle threads", expected: [["Server settings", ["Provider accounts"]]] },
     {
       query: "server settings",
-      expected: [["Server settings", ["Provider accounts", "Source control & issues"]]],
+      expected: [
+        ["Server settings", ["Provider accounts", "Coordinator", "Source control & issues"]],
+      ],
     },
+    { query: "auto pace", expected: [["Server settings", ["Coordinator"]]] },
+    { query: "model tiers", expected: [["Server settings", ["Coordinator"]]] },
+    { query: "peer rounds", expected: [["Server settings", ["Coordinator"]]] },
     { query: "boring sidebar", expected: [["Preferences", ["General"]]] },
     { query: "fast worktree checkout", expected: [["Code", ["Worktrees"]]] },
   ])("$query", ({ query, expected }) => {

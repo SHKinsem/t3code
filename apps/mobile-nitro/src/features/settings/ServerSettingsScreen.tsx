@@ -16,8 +16,7 @@ import {
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
 } from "@t3tools/contracts/settings";
-import { CoordinatorProfilesSection } from "./CoordinatorProfiles.tsx";
-import { profileCopy } from "@t3tools/client-runtime/state/coordinator-profiles";
+import { CoordinatorSettingsSections } from "./CoordinatorSettingsSections.tsx";
 import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import {
   T3_TOOLS_TITLE,
@@ -100,6 +99,7 @@ import {
 
 export const SERVER_SETTINGS_TITLES: Record<ServerSettingsPage, string | Msg> = {
   threads: msg({ context: "settings page title" })`Threads`,
+  coordinator: msg("Coordinator"),
   "source-control": msg("Source control & issues"),
   worktrees: msg("Worktrees"),
   maintenance: msg("Maintenance"),
@@ -117,6 +117,15 @@ const PAGE_PROJECT_KEYS: Record<ServerSettingsPage, readonly ProjectScopedServer
     "sidebarAutoSettleKeepPullRequests",
     "textGenerationModelSelection",
     "threadTitleInstructions",
+  ],
+  coordinator: [
+    "defaultCoordinatorModelSelection",
+    "defaultDelegateModelSelection",
+    "defaultDelegateEnvironment",
+    "coordinatorProfileId",
+    "quotaPacingActionMode",
+    "coordinatorRollover",
+    "peerRounds",
   ],
   "source-control": [
     "sourceControlWritingStyle",
@@ -696,16 +705,6 @@ export function ServerSettingsScreen() {
 
         {page === "threads" ? (
           <>
-            {!projectSelected ? (
-              selectedTargets.length === 1 ? (
-                <CoordinatorProfilesSection
-                  key={selectedTargets[0]!.environmentId}
-                  environmentId={selectedTargets[0]!.environmentId}
-                />
-              ) : (
-                <Note>{m(profileCopy.chooseEnvironment)}</Note>
-              )
-            ) : null}
             <GroupedSection
               separated
               title={m(msg("New threads"))}
@@ -959,6 +958,19 @@ export function ServerSettingsScreen() {
               />
             ) : null}
           </GroupedSection>
+        ) : null}
+
+        {page === "coordinator" ? (
+          <CoordinatorSettingsSections
+            targets={displayTargets}
+            projectSelected={projectSelected}
+            canWrite={canWrite}
+            pending={pending}
+            write={write}
+            managed={managed}
+            disabledFor={disabledFor}
+            isMixed={isMixed}
+          />
         ) : null}
 
         {page === "source-control" ? (
