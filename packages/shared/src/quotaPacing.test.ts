@@ -445,4 +445,127 @@ describe("quotaPacing", () => {
     expect(block).not.toContain("kiro");
     expect(formatQuotaPacingPromptBlock([unmeasured], "auto")).toBe("");
   });
+
+  it("splits Cursor auto/api buckets so auto exhaustion does not taint healthy api models", () => {
+    const cursor = makeProvider({
+      instanceId: "cursor",
+      driver: "cursor",
+      usageLimits: {
+        checkedAt: iso(NOW_MS - MINUTE_MS),
+        windows: [
+          {
+            id: "totalPercentUsed",
+            kind: "monthly",
+            label: "Overall",
+            usedPercent: 60,
+            resetsAt: iso(NOW_MS + 15 * DAY_MS),
+            windowDurationMins: 30 * 24 * 60,
+          },
+          {
+            id: "autoPercentUsed",
+            kind: "monthly",
+            label: "Cursor Models",
+            usedPercent: 100, // critical
+            resetsAt: iso(NOW_MS + 15 * DAY_MS),
+            windowDurationMins: 30 * 24 * 60,
+          },
+          {
+            id: "apiPercentUsed",
+            kind: "monthly",
+            label: "Other Models",
+            usedPercent: 20, // 80% remaining vs 50% time -> turbo
+            resetsAt: iso(NOW_MS + 15 * DAY_MS),
+            windowDurationMins: 30 * 24 * 60,
+          },
+        ],
+      },
+    });
+    const snapshot = evaluateProviderQuotaPace({ provider: cursor, nowMs: NOW_MS });
+    expect(snapshot.tier).toBe("turbo");
+    expect(snapshot.primaryBucket?.bucketId).toBe("api");
+    expect(snapshot.tighterSubBuckets).toEqual([
+      { bucketId: "auto", label: "Auto", tier: "critical" },
+    ]);
+    expect(quotaPaceBucketForModel(snapshot, "claude-opus-5-5")?.bucketId).toBe("api");
+    expect(quotaPaceBucketForModel(snapshot, "claude-opus-5-5")?.tier).toBe("turbo");
+    // Auto/Composer/Grok can spill into healthy api pool (aligns with usageLimits.ts auto && api).
+    expect(quotaPaceBucketForModel(snapshot, "composer-2")?.tier).toBe("turbo");
+    expect(quotaPaceBucketForModel(snapshot, "auto")?.tier).toBe("turbo");
+  });
+
+  it("isolates OpenCode go_* windows, evaluates both weekly and monthly constraints, and spares non-Go models", () => {
+    const opencode = makeProvider({
+      instanceId: "opencode",
+      driver: "opencode",
+      usageLimits: {
+        checkedAt: iso(NOW_MS - MINUTE_MS),
+        windows: [
+          {
+            id: "go_rolling",
+            kind: "session",
+            label: "Go session",
+            usedPercent: 10,
+            resetsAt: iso(NOW_MS + 3 * HOUR_MS),
+            windowDurationMins: 5 * 60,
+          },
+          {
+            id: "go_weekly",
+            kind: "weekly",
+            label: "Go weekly",
+            usedPercent: 15, // healthy weekly
+            resetsAt: iso(NOW_MS + 3.5 * DAY_MS),
+            windowDurationMins: 7 * 24 * 60,
+          },
+          {
+            id: "go_monthly",
+            kind: "monthly",
+            label: "Go monthly",
+            usedPercent: 98, // 2% remaining -> critical monthly must win over healthy weekly!
+            resetsAt: iso(NOW_MS + 15 * DAY_MS),
+            windowDurationMins: 30 * 24 * 60,
+          },
+        ],
+      },
+    });
+    const snapshot = evaluateProviderQuotaPace({ provider: opencode, nowMs: NOW_MS });
+    expect(quotaPaceBucketForModel(snapshot, "opencode-go/big-pickle")?.bucketId).toBe("go");
+    expect(quotaPaceBucketForModel(snapshot, "opencode-go/big-pickle")?.tier).toBe("critical");
+    // Non-Go models are not governed by go_* windows.
+    expect(quotaPaceBucketForModel(snapshot, "opencode/big-pickle")).toBeNull();
+  });
+
+  it("falls back to critical/tight for resetless high-usage windows and ignores non-finite usedPercent", () => {
+    const exhaustedResetless = evaluateBucketQuotaPace({
+      bucketId: "default",
+      label: "default",
+      nowMs: NOW_MS,
+      windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 100 }],
+    });
+    expect(exhaustedResetless.tier).toBe("critical");
+    expect(exhaustedResetless.deltaPercent).toBeNull();
+
+    const tightResetless = evaluateBucketQuotaPace({
+      bucketId: "default",
+      label: "default",
+      nowMs: NOW_MS,
+      windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 85 }],
+    });
+    expect(tightResetless.tier).toBe("tight");
+
+    const nanWindow = evaluateBucketQuotaPace({
+      bucketId: "default",
+      label: "default",
+      nowMs: NOW_MS,
+      windows: [
+        {
+          id: "weekly",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: Number.NaN,
+          resetsAt: iso(NOW_MS + DAY_MS),
+        },
+      ],
+    });
+    expect(nanWindow.tier).toBe("unmeasured");
+  });
 });

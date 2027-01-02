@@ -95,6 +95,7 @@ export const ModelTiersConfig = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   version: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   tiers: ModelTierMap.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** Reserved for future role/complexity auto-tier mapping in ModelTierRouting; not yet consumed by live MCP dispatch. */
   taskTiers: Schema.optionalKey(ModelTierTaskMapping),
 });
 export type ModelTiersConfig = typeof ModelTiersConfig.Type;

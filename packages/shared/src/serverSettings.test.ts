@@ -948,6 +948,37 @@ describe("defaultDelegateModelSelection", () => {
       projectId,
       binding: bindingA,
     });
+
+    // Older clients omitting modelTierOverrides during whole-entry patch preserve it; explicit undefined clears it.
+    const withTierOverrides = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectSettingsOverrides: {
+        [projectId]: {
+          modelTierOverrides: { T1: { order: ["c-claude", "c-codex"] } },
+        },
+      },
+    });
+    const afterLegacyPatch = applyServerSettingsPatch(withTierOverrides, {
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: true },
+      },
+    });
+    expect(afterLegacyPatch.projectSettingsOverrides[projectId]?.modelTierOverrides).toEqual({
+      T1: { order: ["c-claude", "c-codex"] },
+    });
+    const afterExplicitClear = applyServerSettingsPatch(afterLegacyPatch, {
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: true, modelTierOverrides: undefined },
+      },
+    });
+    expect(
+      afterExplicitClear.projectSettingsOverrides[projectId]?.modelTierOverrides,
+    ).toBeUndefined();
+    expect(
+      Object.hasOwn(
+        afterExplicitClear.projectSettingsOverrides[projectId] ?? {},
+        "modelTierOverrides",
+      ),
+    ).toBe(false);
   });
 });
 

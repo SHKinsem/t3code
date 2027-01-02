@@ -8570,5 +8570,5 @@
   "24075f7379bf1b6a": "Reconecte-se com permissão para editar as configurações e alterar os perfis.",
   "aed09961da58d8e8": "Selecione um ambiente para gerenciar seus perfis.",
   "8f3507f5db8db26e": ["Perfil de distribuição · ", ["name"]],
-  "1ff4d04a78b5aa03": ["Excluir “", ["name"], "”? Os projetos que usam esse perfil mudarão para Equilibrado."]
+  "1bb30d539c9834ab": ["Excluir “", ["name"], "”? Os projetos que usam esse perfil mudarão para Ritmo automático."]
 }

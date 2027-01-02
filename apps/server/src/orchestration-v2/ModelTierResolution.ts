@@ -60,10 +60,12 @@ export const resolveModelTierCandidate = Effect.fn("ModelTierResolution.resolveC
       });
     }
     const configuredIds = Object.keys(modelTiers.tiers);
-    if (!modelTiers.enabled && configuredIds.length === 0) {
+    if (!modelTiers.enabled || configuredIds.length === 0) {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
-        message: `Model tier ${input.tier} was requested, but model tiers are not configured on this environment.`,
+        message: !modelTiers.enabled
+          ? `Model tier ${input.tier} was requested, but model tiers are disabled on this environment.`
+          : `Model tier ${input.tier} was requested, but model tiers are not configured on this environment.`,
       });
     }
 

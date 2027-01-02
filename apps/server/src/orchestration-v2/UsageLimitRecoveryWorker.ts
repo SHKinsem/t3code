@@ -7,6 +7,7 @@ import {
   delegatedAppThreadModelTier,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -42,12 +43,18 @@ const makeSweep = Effect.gen(function* () {
   const delegateLaunchesOpt = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
   const quotaPacingOpt = yield* Effect.serviceOption(QuotaPacingService.QuotaPacingService);
   const due = DueHint.make();
+  // Prevents a skipped/failed hard-limit handoff on the same failed run from busy-looping.
+  const skippedHandoffKeys = new Set<string>();
   yield* forkParked(
     Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,
     ),
   );
-  yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
+  yield* forkParked(
+    Stream.runForEach(settings.streamChanges, () =>
+      Effect.sync(() => skippedHandoffKeys.clear()).pipe(Effect.andThen(due.invalidate)),
+    ),
+  );
   return Effect.fn("UsageLimitRecoveryWorker.sweep", { attributes: routineSpan })(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -58,6 +65,7 @@ const makeSweep = Effect.gen(function* () {
       now,
       autoResume: preferences.autoResumeLimitedThreads,
       snooze: preferences.snoozeLimitedThreads,
+      modelTierHandoff: preferences.modelTiers.enabled,
     });
     let acted = false;
     for (const thread of candidates) {
@@ -71,81 +79,101 @@ const makeSweep = Effect.gen(function* () {
         thread.pendingRuntimeRequest === null &&
         Option.isSome(providerRegistryOpt)
       ) {
-        const handedOff = yield* Effect.gen(function* () {
-          const records = yield* projections.getThreadRecords(
-            thread.id,
-            ["runs", "messages", "turnItems"],
-            { turnItemTypes: ["error"], turnItemRunId: thread.latestRunId! },
-          );
-          const modelTier = delegatedAppThreadModelTier(records.thread);
-          if (modelTier === undefined) return false;
-          const latestRun = records.runs.find((run) => run.id === thread.latestRunId);
-          if (latestRun === undefined || latestRun.status !== "failed") return false;
-          const alreadyHandedOff = records.messages.some((message) =>
-            isTierHandoffCommandId(message.id),
-          );
-          const errorItem = records.turnItems.find(
-            (item): item is Extract<(typeof records.turnItems)[number], { type: "error" }> =>
-              item.type === "error" && item.status === "failed" && item.runId === latestRun.id,
-          );
-          const providers = yield* providerRegistryOpt.value.getProviders;
-          const usageSources = Option.isSome(usageLimitSourcesOpt)
-            ? yield* usageLimitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
-            : [];
-          const quotaBlocks = Option.isSome(delegateLaunchesOpt)
-            ? yield* delegateLaunchesOpt.value.quotaBlocks.pipe(Effect.orElseSucceed(() => []))
-            : [];
-          const quotaPaceSnapshots = Option.isSome(quotaPacingOpt)
-            ? yield* quotaPacingOpt.value
-                .evaluateProviders({
-                  providers,
-                  usageSources,
-                  projectId: records.thread.projectId,
-                  nowMs,
-                })
-                .pipe(Effect.orElseSucceed(() => []))
-            : [];
-          const plan = planModelTierHardLimitHandoff({
-            threadId: thread.id,
-            failedRunId: latestRun.id,
-            modelTier,
-            currentSelection: records.thread.modelSelection,
-            failure: errorItem?.failure ?? null,
-            alreadyHandedOff,
-            modelTiers: preferences.modelTiers,
-            projectOverrides:
-              preferences.projectSettingsOverrides[records.thread.projectId]?.modelTierOverrides,
-            mode: routingModeFromCoordinatorProfile(preferences, records.thread.projectId),
-            providers,
-            usageSources,
-            quotaBlocks,
-            quotaPaceSnapshots,
-            nowMs,
-          });
-          if (plan.action === "handoff") {
-            yield* threads.dispatch(plan.command);
-            return true;
-          }
-          if (plan.action === "blocked") {
-            yield* Effect.logInfo("orchestration-v2.model-tier-handoff.blocked", {
+        const handoffKey = `${thread.id}:${thread.latestRunId}`;
+        if (!skippedHandoffKeys.has(handoffKey)) {
+          const handedOff = yield* Effect.gen(function* () {
+            const records = yield* projections.getThreadRecords(
+              thread.id,
+              ["runs", "messages", "turnItems"],
+              { turnItemTypes: ["error"], turnItemRunId: thread.latestRunId! },
+            );
+            const modelTier = delegatedAppThreadModelTier(records.thread);
+            if (modelTier === undefined) return false;
+            const latestRun = records.runs.find((run) => run.id === thread.latestRunId);
+            if (latestRun === undefined || latestRun.status !== "failed") return false;
+            const alreadyHandedOff =
+              records.messages.some((message) => isTierHandoffCommandId(message.id)) ||
+              records.runs.some((run) => run.modelTierHandoffOfRunId !== undefined);
+            const errorItem = records.turnItems.find(
+              (item): item is Extract<(typeof records.turnItems)[number], { type: "error" }> =>
+                item.type === "error" && item.status === "failed" && item.runId === latestRun.id,
+            );
+            const allProviders = yield* providerRegistryOpt.value.getProviders;
+            const providers = allProviders.filter((provider) =>
+              resolveProjectProviderInstanceEnabled(
+                preferences,
+                records.thread.projectId,
+                provider.instanceId,
+              ),
+            );
+            const usageSources = Option.isSome(usageLimitSourcesOpt)
+              ? yield* usageLimitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
+              : [];
+            const quotaBlocks = Option.isSome(delegateLaunchesOpt)
+              ? yield* delegateLaunchesOpt.value.quotaBlocks.pipe(Effect.orElseSucceed(() => []))
+              : [];
+            const quotaPaceSnapshots = Option.isSome(quotaPacingOpt)
+              ? yield* quotaPacingOpt.value
+                  .evaluateProviders({
+                    providers,
+                    usageSources,
+                    projectId: records.thread.projectId,
+                    nowMs,
+                  })
+                  .pipe(Effect.orElseSucceed(() => []))
+              : [];
+            const plan = planModelTierHardLimitHandoff({
               threadId: thread.id,
-              requestedTier: plan.requestedTier,
-              reason: plan.reason,
-              retryAt: plan.retryAt,
+              failedRunId: latestRun.id,
+              modelTier,
+              currentSelection: records.thread.modelSelection,
+              failure: errorItem?.failure ?? null,
+              alreadyHandedOff,
+              modelTiers: preferences.modelTiers,
+              projectOverrides:
+                preferences.projectSettingsOverrides[records.thread.projectId]?.modelTierOverrides,
+              mode: routingModeFromCoordinatorProfile(preferences, records.thread.projectId),
+              providers,
+              usageSources,
+              quotaBlocks,
+              quotaPaceSnapshots,
+              nowMs,
             });
+            if (plan.action === "handoff") {
+              const result = yield* threads.dispatch(plan.command);
+              const startedRun = result.storedEvents.some(
+                (stored) => stored.event.type === "run.created",
+              );
+              if (startedRun) {
+                return true;
+              }
+              skippedHandoffKeys.add(handoffKey);
+              return false;
+            }
+            if (plan.action === "blocked") {
+              yield* Effect.logInfo("orchestration-v2.model-tier-handoff.blocked", {
+                threadId: thread.id,
+                requestedTier: plan.requestedTier,
+                reason: plan.reason,
+                retryAt: plan.retryAt,
+              });
+            }
+            return false;
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.model-tier-handoff.failed", {
+                threadId: thread.id,
+                cause,
+              }).pipe(
+                Effect.tap(() => Effect.sync(() => skippedHandoffKeys.add(handoffKey))),
+                Effect.as(false),
+              ),
+            ),
+          );
+          if (handedOff) {
+            acted = true;
+            continue;
           }
-          return false;
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("orchestration-v2.model-tier-handoff.failed", {
-              threadId: thread.id,
-              cause,
-            }).pipe(Effect.as(false)),
-          ),
-        );
-        if (handedOff) {
-          acted = true;
-          continue;
         }
       }
       const command = limitRecoveryCommand(

@@ -2308,6 +2308,7 @@ const make = Effect.gen(function* () {
       const coordinator = input.coordinator;
       let prompt: ReturnType<typeof prepareCoordinatorPrompt> | undefined;
       let quotaPacing: ReturnType<typeof prepareQuotaPacingPrompt> | undefined;
+      let preservedQuotaPacing: ProjectContextAnchorState["quotaPacing"];
       if (coordinator) {
         const previous =
           Option.isSome(priorDelivery) &&
@@ -2344,9 +2345,12 @@ const make = Effect.gen(function* () {
             block: coordinator.quotaPacing.block,
             classicView: coordinator.classicView,
           });
+        } else if (!rebuilt && anchor?.quotaPacing !== undefined) {
+          preservedQuotaPacing = anchor.quotaPacing;
         }
       }
 
+      const nextQuotaPacingState = quotaPacing?.state ?? preservedQuotaPacing;
       const buildWatermark = (
         deliveredItems: DeliveredProjectContextItems,
         anchorState: ProjectContextAnchorState,
@@ -2360,7 +2364,7 @@ const make = Effect.gen(function* () {
         anchorStateJson: encodeAnchorState({
           ...anchorState,
           ...(prompt?.state ? { coordinatorPrompt: prompt.state } : {}),
-          ...(quotaPacing?.state ? { quotaPacing: quotaPacing.state } : {}),
+          ...(nextQuotaPacingState ? { quotaPacing: nextQuotaPacingState } : {}),
         }),
       });
 

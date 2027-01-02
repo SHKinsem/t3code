@@ -1126,6 +1126,7 @@ export interface ProjectionStoreV2Shape {
     readonly threadId?: ThreadId;
     readonly includePendingResumes?: boolean;
     readonly activeLimitsOnly?: boolean;
+    readonly modelTierHandoff?: boolean;
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
     readonly snooze: boolean;
@@ -7831,6 +7832,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
+        const modelTierCandidate = sql`(
+          ${booleanInt(options.modelTierHandoff === true)}
+          AND (
+            json_extract(t.payload_json, '$.delegatedFrom.modelTier') IS NOT NULL
+            OR json_extract(t.payload_json, '$.lineage.modelTier') IS NOT NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs handoff
+            WHERE handoff.thread_id = t.thread_id
+              AND json_extract(handoff.payload_json, '$.modelTierHandoffOfRunId') IS NOT NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages handoff_msg
+            WHERE handoff_msg.thread_id = t.thread_id
+              AND handoff_msg.message_id LIKE 'tier-handoff:%'
+          )
+        )`;
+        const activeParentGuard = sql`NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads parent
+          WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+            AND (
+              json_extract(parent.payload_json, '$.settledOverride') = 'settled'
+              OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
+              OR parent.deleted_at IS NOT NULL
+            )
+        )`;
         const rows = yield* sql<{
           readonly thread_id: string;
           readonly payload_json: string;
@@ -7910,7 +7938,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ? sql`(julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)})
                   OR (json_extract(item.payload_json, '$.failure.resetAt') IS NULL
                       AND julianday(r.completed_at) > julianday(${DateTime.formatIso(options.now)}, '-7 days')))`
-                : sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
+                : sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL) OR ${modelTierCandidate})
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
@@ -7952,16 +7980,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
                 )
                 -- A subagent of a settled, archived or deleted parent is abandoned work.
-                AND NOT EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_threads parent
-                  WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                    AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
-                    AND (
-                      json_extract(parent.payload_json, '$.settledOverride') = 'settled'
-                      OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
-                      OR parent.deleted_at IS NOT NULL
-                    )
-                )
+                AND ${activeParentGuard}
+              )
+              OR (
+                ${modelTierCandidate}
+                AND ${activeParentGuard}
               )
             )
             AND NOT EXISTS (

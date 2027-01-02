@@ -100,11 +100,13 @@ function evaluateQuotaPaceWindow(
   window: ServerProviderUsageWindow,
   nowMs: number,
 ): QuotaPaceWindowMetric | null {
+  if (!Number.isFinite(window.usedPercent)) return null;
   if (!window.resetsAt) return null;
   const resetsAtMs = Date.parse(window.resetsAt);
   if (!Number.isFinite(resetsAtMs) || resetsAtMs <= nowMs) return null;
   const durationMins = window.windowDurationMins ?? defaultDurationMins(window.kind);
-  if (durationMins === undefined || durationMins <= 0) return null;
+  if (durationMins === undefined || !Number.isFinite(durationMins) || durationMins <= 0)
+    return null;
 
   const usedPercent = clamp(window.usedPercent, 0, 100);
   const remainingQuotaPercent = round1(clamp(100 - usedPercent, 0, 100));
@@ -125,11 +127,59 @@ function evaluateQuotaPaceWindow(
   };
 }
 
+function longWindowTier(
+  metric: QuotaPaceWindowMetric,
+  prev: QuotaPaceTier | undefined,
+  thresholds: QuotaPaceThresholds,
+): QuotaPaceTier {
+  if (
+    metric.remainingQuotaPercent <= thresholds.criticalEnterRemainingPercent ||
+    (prev === "critical" && metric.remainingQuotaPercent < thresholds.criticalExitRemainingPercent)
+  ) {
+    return "critical";
+  }
+  if (
+    metric.deltaPercent <= thresholds.tightEnterLongDeltaPercent ||
+    metric.remainingQuotaPercent <= thresholds.tightEnterLongRemainingPercent
+  ) {
+    return "tight";
+  }
+  if (
+    (prev === "tight" || prev === "critical") &&
+    (metric.deltaPercent <= thresholds.tightExitLongDeltaPercent ||
+      metric.remainingQuotaPercent <= thresholds.tightExitLongRemainingPercent)
+  ) {
+    return "tight";
+  }
+  if (
+    metric.deltaPercent >= thresholds.turboEnterLongDeltaPercent &&
+    metric.remainingQuotaPercent >= thresholds.turboEnterLongRemainingPercent
+  ) {
+    return "turbo";
+  }
+  if (
+    prev === "turbo" &&
+    metric.deltaPercent >= thresholds.turboExitLongDeltaPercent &&
+    metric.remainingQuotaPercent >= thresholds.turboExitLongRemainingPercent
+  ) {
+    return "turbo";
+  }
+  return "balanced";
+}
+
 function pickMostConstrained(
   metrics: readonly QuotaPaceWindowMetric[],
+  severityOf?: (metric: QuotaPaceWindowMetric) => number,
 ): QuotaPaceWindowMetric | null {
   if (metrics.length === 0) return null;
   return metrics.reduce((tightest, candidate) => {
+    if (severityOf !== undefined) {
+      const candidateSeverity = severityOf(candidate);
+      const tightestSeverity = severityOf(tightest);
+      if (candidateSeverity !== tightestSeverity) {
+        return candidateSeverity > tightestSeverity ? candidate : tightest;
+      }
+    }
     if (candidate.remainingQuotaPercent !== tightest.remainingQuotaPercent) {
       return candidate.remainingQuotaPercent < tightest.remainingQuotaPercent
         ? candidate
@@ -137,6 +187,70 @@ function pickMostConstrained(
     }
     return candidate.deltaPercent < tightest.deltaPercent ? candidate : tightest;
   });
+}
+
+function windowKindLabel(kind: ServerProviderUsageWindow["kind"]): string {
+  switch (kind) {
+    case "session":
+      return "5h";
+    case "weekly":
+      return "周窗";
+    case "monthly":
+      return "月窗";
+    case "other":
+      return "额度";
+  }
+}
+
+interface ResetlessConstraint {
+  readonly window: ServerProviderUsageWindow;
+  readonly remainingQuotaPercent: number;
+  readonly tier: "tight" | "critical";
+}
+
+function pickResetlessConstraint(
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+  prev: QuotaPaceTier | undefined,
+  thresholds: QuotaPaceThresholds,
+): ResetlessConstraint | null {
+  let tightest: ResetlessConstraint | null = null;
+  for (const window of windows) {
+    if (window.overageAllowed === true) continue;
+    if (!Number.isFinite(window.usedPercent) || window.usedPercent <= 0) continue;
+    if (window.resetsAt && Number.isFinite(Date.parse(window.resetsAt))) continue;
+    const usedPercent = clamp(window.usedPercent, 0, 100);
+    const remainingQuotaPercent = round1(clamp(100 - usedPercent, 0, 100));
+    const isShort = window.kind === "session";
+    const tightEnter = isShort
+      ? thresholds.tightEnterShortRemainingPercent
+      : thresholds.tightEnterLongRemainingPercent;
+    const tightExit = isShort
+      ? thresholds.tightExitShortRemainingPercent
+      : thresholds.tightExitLongRemainingPercent;
+    let tier: "tight" | "critical" | null = null;
+    if (
+      remainingQuotaPercent <= thresholds.criticalEnterRemainingPercent ||
+      (prev === "critical" && remainingQuotaPercent < thresholds.criticalExitRemainingPercent)
+    ) {
+      tier = "critical";
+    } else if (
+      remainingQuotaPercent <= tightEnter ||
+      ((prev === "tight" || prev === "critical") && remainingQuotaPercent <= tightExit)
+    ) {
+      tier = "tight";
+    }
+    if (tier === null) continue;
+    const candidate: ResetlessConstraint = { window, remainingQuotaPercent, tier };
+    if (
+      tightest === null ||
+      quotaPaceTierSeverity(candidate.tier) > quotaPaceTierSeverity(tightest.tier) ||
+      (candidate.tier === tightest.tier &&
+        candidate.remainingQuotaPercent < tightest.remainingQuotaPercent)
+    ) {
+      tightest = candidate;
+    }
+  }
+  return tightest;
 }
 
 function formatDurationCompact(ms: number): string {
@@ -170,12 +284,33 @@ export function evaluateBucketQuotaPace(input: {
       return metric === null ? [] : [metric];
     });
 
-  const weekly = pickMostConstrained(measurable.filter((metric) => metric.kind === "weekly"));
-  const monthly = pickMostConstrained(measurable.filter((metric) => metric.kind === "monthly"));
-  const longWindow = weekly ?? monthly;
+  const prev = input.previousTier;
+  const longWindow = pickMostConstrained(
+    measurable.filter((metric) => metric.kind === "weekly" || metric.kind === "monthly"),
+    (metric) => quotaPaceTierSeverity(longWindowTier(metric, prev, thresholds)),
+  );
   const shortWindow = pickMostConstrained(measurable.filter((metric) => metric.kind === "session"));
+  const resetlessConstraint = pickResetlessConstraint(input.windows, prev, thresholds);
 
   if (longWindow === null && shortWindow === null) {
+    if (resetlessConstraint !== null) {
+      const label = windowKindLabel(resetlessConstraint.window.kind);
+      const reason =
+        resetlessConstraint.tier === "critical"
+          ? `${label} 余 ${Math.round(resetlessConstraint.remainingQuotaPercent)}%`
+          : `${label}偏紧（余 ${Math.round(resetlessConstraint.remainingQuotaPercent)}%）`;
+      return {
+        bucketId: input.bucketId,
+        label: input.label,
+        tier: resetlessConstraint.tier,
+        deltaPercent: null,
+        longWindow: null,
+        shortWindow: null,
+        shortWindowCapped: false,
+        resetsAt: null,
+        reason,
+      };
+    }
     return {
       bucketId: input.bucketId,
       label: input.label,
@@ -189,7 +324,6 @@ export function evaluateBucketQuotaPace(input: {
     };
   }
 
-  const prev = input.previousTier;
   const shortResetsSoon =
     shortWindow !== null &&
     shortWindow.resetsAt !== undefined &&
@@ -217,38 +351,8 @@ export function evaluateBucketQuotaPace(input: {
   const isCritical = entersCritical || staysCritical;
 
   // 2. Long-window baseline tier (without short-window cap).
-  let longTier: QuotaPaceTier = "balanced";
-  if (longWindow !== null) {
-    if (
-      longCriticalEnter ||
-      (prev === "critical" &&
-        longWindow.remainingQuotaPercent < thresholds.criticalExitRemainingPercent)
-    ) {
-      longTier = "critical";
-    } else if (
-      longWindow.deltaPercent <= thresholds.tightEnterLongDeltaPercent ||
-      longWindow.remainingQuotaPercent <= thresholds.tightEnterLongRemainingPercent
-    ) {
-      longTier = "tight";
-    } else if (
-      (prev === "tight" || prev === "critical") &&
-      (longWindow.deltaPercent <= thresholds.tightExitLongDeltaPercent ||
-        longWindow.remainingQuotaPercent <= thresholds.tightExitLongRemainingPercent)
-    ) {
-      longTier = "tight";
-    } else if (
-      longWindow.deltaPercent >= thresholds.turboEnterLongDeltaPercent &&
-      longWindow.remainingQuotaPercent >= thresholds.turboEnterLongRemainingPercent
-    ) {
-      longTier = "turbo";
-    } else if (
-      prev === "turbo" &&
-      longWindow.deltaPercent >= thresholds.turboExitLongDeltaPercent &&
-      longWindow.remainingQuotaPercent >= thresholds.turboExitLongRemainingPercent
-    ) {
-      longTier = "turbo";
-    }
-  }
+  const longTier: QuotaPaceTier =
+    longWindow !== null ? longWindowTier(longWindow, prev, thresholds) : "balanced";
 
   // 3. Apply 5h short-window anti-429 cap.
   let tier: QuotaPaceTier = longTier;
@@ -285,13 +389,31 @@ export function evaluateBucketQuotaPace(input: {
     }
   }
 
+  let resetlessApplied = false;
+  if (
+    resetlessConstraint !== null &&
+    quotaPaceTierSeverity(resetlessConstraint.tier) > quotaPaceTierSeverity(tier)
+  ) {
+    tier = resetlessConstraint.tier;
+    resetlessApplied = true;
+    if (resetlessConstraint.window.kind === "session" && longWindow !== null) {
+      shortWindowCapped = true;
+    }
+  }
+
   const primaryMetric =
     shortWindowCapped && shortWindow !== null ? shortWindow : (longWindow ?? shortWindow);
-  const deltaPercent = primaryMetric?.deltaPercent ?? null;
+  const deltaPercent = resetlessApplied ? null : (primaryMetric?.deltaPercent ?? null);
   const resetsAt = primaryMetric?.resetsAt ?? longWindow?.resetsAt ?? shortWindow?.resetsAt ?? null;
 
   let reason: string;
-  if (tier === "critical") {
+  if (resetlessApplied && resetlessConstraint !== null) {
+    const label = windowKindLabel(resetlessConstraint.window.kind);
+    reason =
+      resetlessConstraint.tier === "critical"
+        ? `${label} 余 ${Math.round(resetlessConstraint.remainingQuotaPercent)}%`
+        : `${label}偏紧（余 ${Math.round(resetlessConstraint.remainingQuotaPercent)}%）`;
+  } else if (tier === "critical") {
     const source =
       shortWindowCapped && shortWindow !== null ? shortWindow : (longWindow ?? shortWindow)!;
     const label = source.kind === "session" ? "5h" : source.kind === "weekly" ? "周窗" : "月窗";
@@ -407,8 +529,38 @@ function groupProviderWindows(
     return [...groups.values()].sort((a, b) => Number(b.primary) - Number(a.primary));
   }
 
+  if (driver === "cursor") {
+    const hasApi = normalized.some((w) => w.id === "apiPercentUsed");
+    const hasAuto = normalized.some((w) => w.id === "autoPercentUsed");
+    const hasTotal = normalized.some((w) => w.id === "totalPercentUsed");
+    for (const window of normalized) {
+      if (hasApi && hasAuto && window.id === "totalPercentUsed") continue;
+      if (window.id === "apiPercentUsed") {
+        push("api", "API", true, window);
+      } else if (window.id === "autoPercentUsed") {
+        push("auto", "Auto", !hasApi && !hasTotal, window);
+      } else {
+        push("default", "default", !hasApi, window);
+      }
+    }
+    return [...groups.values()].sort((a, b) => Number(b.primary) - Number(a.primary));
+  }
+
+  if (driver === "opencode") {
+    for (const window of normalized) {
+      if (window.id.startsWith("go_")) {
+        push("go", "Go", false, window);
+      } else if (window.modelIds?.length || window.providerIds?.length) {
+        push(window.id, window.label, false, window);
+      } else {
+        push("default", "default", true, window);
+      }
+    }
+    return [...groups.values()].sort((a, b) => Number(b.primary) - Number(a.primary));
+  }
+
   for (const window of normalized) {
-    if (driver === "cursor" || driver === "copilot") {
+    if (driver === "copilot") {
       push("default", "default", true, window);
     } else if (window.modelIds?.length || window.providerIds?.length) {
       push(window.id, window.label, false, window);
@@ -530,6 +682,34 @@ export function quotaPaceBucketForModel(
     if (family === "claude" || family === "gpt") {
       return snapshot.buckets.find((bucket) => bucket.bucketId === "3p") ?? snapshot.primaryBucket;
     }
+  }
+  if (snapshot.driver === "cursor") {
+    const api = snapshot.buckets.find((bucket) => bucket.bucketId === "api");
+    const auto = snapshot.buckets.find((bucket) => bucket.bucketId === "auto");
+    if (api && auto) {
+      // Mirrors usageLimits.ts: Auto/Grok/Composer can spill from auto into api, while third-party models use api only.
+      if (/^(auto|default|grok|composer)/i.test(model)) {
+        if (auto.tier === "unmeasured") return api;
+        if (api.tier === "unmeasured") return auto;
+        return quotaPaceTierSeverity(auto.tier) <= quotaPaceTierSeverity(api.tier) ? auto : api;
+      }
+      return api;
+    }
+    return snapshot.primaryBucket;
+  }
+  if (snapshot.driver === "opencode") {
+    if (model.startsWith("opencode-go/")) {
+      const go = snapshot.buckets.find((bucket) => bucket.bucketId === "go");
+      const fallback = snapshot.buckets.find((bucket) => bucket.bucketId === "default");
+      if (go && fallback) {
+        return quotaPaceTierSeverity(go.tier) >= quotaPaceTierSeverity(fallback.tier)
+          ? go
+          : fallback;
+      }
+      return go ?? fallback ?? null;
+    }
+    // Non-Go OpenCode models are independent of `go_*` subscription windows.
+    return snapshot.buckets.find((bucket) => bucket.bucketId === "default") ?? null;
   }
   if (snapshot.driver === "claudeAgent") {
     const scoped = snapshot.buckets.find(

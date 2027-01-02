@@ -201,4 +201,85 @@ describe("QuotaPacingService", () => {
         }).pipe(Effect.provide(layer));
       }),
   );
+
+  it.effect(
+    "clears previousBucketTiers keys by provider prefix when a provider becomes unmeasured or a sub-bucket disappears",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>([
+          makeProvider("codex", "codex", {
+            usageLimits: { checkedAt: NOW_ISO, windows: [makeWeeklyWindow(50)] }, // delta +20% -> enters turbo
+          }),
+          makeProvider("antigravity", "antigravity", {
+            usageLimits: {
+              checkedAt: NOW_ISO,
+              windows: [
+                { ...makeWeeklyWindow(45), id: "gemini-weekly", label: "Weekly" },
+                { ...makeWeeklyWindow(50), id: "3p-weekly", label: "Claude and GPT weekly" }, // enters turbo
+              ],
+            },
+          }),
+        ]);
+        const usageSourcesRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot>>([]);
+
+        yield* Effect.gen(function* () {
+          const service = yield* QuotaPacingService.QuotaPacingService;
+          const first = yield* service.getSnapshot();
+          expect(first.providers.find((p) => p.providerInstanceId === "codex")?.tier).toBe("turbo");
+          expect(
+            first.providers
+              .find((p) => p.providerInstanceId === "antigravity")
+              ?.buckets.find((b) => b.bucketId === "3p")?.tier,
+          ).toBe("turbo");
+
+          // Codex becomes overall unmeasured (empty buckets), and Antigravity's 3p sub-bucket disappears.
+          yield* Ref.set(providersRef, [
+            makeProvider("codex", "codex", {
+              usageLimits: {
+                checkedAt: NOW_ISO,
+                windows: [],
+                unavailable: { reason: "probeFailed" },
+              },
+            }),
+            makeProvider("antigravity", "antigravity", {
+              usageLimits: {
+                checkedAt: NOW_ISO,
+                windows: [{ ...makeWeeklyWindow(45), id: "gemini-weekly", label: "Weekly" }],
+              },
+            }),
+          ]);
+          const mid = yield* service.getSnapshot();
+          expect(mid.providers.find((p) => p.providerInstanceId === "codex")?.tier).toBe(
+            "unmeasured",
+          );
+
+          // Both return at used=58% (delta=+12%, strictly inside turbo hysteresis band).
+          // Because old keys were pruned, neither retains stale turbo hysteresis and both evaluate as balanced.
+          yield* Ref.set(providersRef, [
+            makeProvider("codex", "codex", {
+              usageLimits: { checkedAt: NOW_ISO, windows: [makeWeeklyWindow(58)] },
+            }),
+            makeProvider("antigravity", "antigravity", {
+              usageLimits: {
+                checkedAt: NOW_ISO,
+                windows: [
+                  { ...makeWeeklyWindow(45), id: "gemini-weekly", label: "Weekly" },
+                  { ...makeWeeklyWindow(58), id: "3p-weekly", label: "Claude and GPT weekly" },
+                ],
+              },
+            }),
+          ]);
+          const recovered = yield* service.getSnapshot();
+          expect(recovered.providers.find((p) => p.providerInstanceId === "codex")?.tier).toBe(
+            "balanced",
+          );
+          expect(
+            recovered.providers
+              .find((p) => p.providerInstanceId === "antigravity")
+              ?.buckets.find((b) => b.bucketId === "3p")?.tier,
+          ).toBe("balanced");
+        }).pipe(Effect.provide(makeLayer({ providersRef, usageSourcesRef })));
+      }),
+  );
 });

@@ -27,11 +27,13 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
+import { isTierHandoffCommandId } from "./ModelTierHandoff.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -442,6 +444,354 @@ describe("limitRecoveryCommand arming", () => {
               message.role === "user" ? [message.text] : [],
             ),
             resumed ? ["Review the change", "Continue where you left off."] : ["Review the change"],
+          );
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "hands off a tiered child across providers through Orchestrator without autoResume/resetAt and never starves regular recovery or crosses project-disabled providers",
+    () =>
+      Effect.gen(function* () {
+        const primaryDriver = ProviderDriverKind.make("codex");
+        const backupDriver = ProviderDriverKind.make("claudeAgent");
+        const primaryId = ProviderInstanceId.make("codex");
+        const backupId = ProviderInstanceId.make("claudeAgent");
+        const primarySelection = { instanceId: primaryId, model: "gpt-6.1-sol" };
+        const backupSelection = { instanceId: backupId, model: "claude-opus-5-5" };
+        const projectAllowed = ProjectId.make("project:tier-handoff-allowed");
+        const projectBlocked = ProjectId.make("project:tier-handoff-blocked");
+        const cwd = yield* checkpointWorkspace("tier-handoff-e2e");
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const backupTurns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const primaryAdapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId: primaryId,
+          driver: primaryDriver,
+          model: primarySelection.model,
+          cwd,
+          capabilities: ClaudeProviderCapabilities,
+          turns,
+        });
+        const backupAdapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId: backupId,
+          driver: backupDriver,
+          model: backupSelection.model,
+          cwd,
+          capabilities: ClaudeProviderCapabilities,
+          turns: backupTurns,
+        });
+        const sweeps = new Map<string, Effect.Effect<void>>();
+        const base = McpToolkitSupport.makeMcpTestBaseLayer({
+          prefix: "t3-tier-handoff-e2e-",
+          name: "tier-handoff-e2e",
+          adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+            primaryAdapter,
+            backupAdapter,
+          ]),
+          providerRegistry: ProviderRegistryMock.layer([
+            {
+              instanceId: primaryId,
+              driver: primaryDriver,
+              installed: true,
+              enabled: true,
+              version: null,
+              status: "ready",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-10-19T12:00:00.000Z",
+              slashCommands: [],
+              skills: [],
+              models: [
+                {
+                  name: "GPT-6.1 Sol",
+                  slug: primarySelection.model,
+                  isCustom: false,
+                  capabilities: null,
+                },
+              ],
+            },
+            {
+              instanceId: backupId,
+              driver: backupDriver,
+              installed: true,
+              enabled: true,
+              version: null,
+              status: "ready",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-10-19T12:00:00.000Z",
+              slashCommands: [],
+              skills: [],
+              models: [
+                {
+                  name: "Claude Opus 5.5",
+                  slug: backupSelection.model,
+                  isCustom: false,
+                  capabilities: null,
+                },
+              ],
+            },
+          ]),
+          settings: {
+            autoResumeLimitedThreads: false,
+            snoozeLimitedThreads: false,
+            modelTiers: {
+              enabled: true,
+              version: 1,
+              tiers: {
+                T1: {
+                  name: "Top",
+                  scenario: "Heavy work",
+                  candidates: [
+                    { id: "c-codex", cost: "high", selection: primarySelection },
+                    { id: "c-claude", cost: "high", selection: backupSelection },
+                  ],
+                  minRemainingPercent: 10,
+                  onExhausted: "downgrade",
+                },
+              },
+            },
+            projectSettingsOverrides: {
+              [projectBlocked]: {
+                providerInstances: {
+                  [backupId]: { enabled: false },
+                },
+              },
+            },
+          },
+          environmentDescriptor: descriptorOf(
+            EnvironmentId.make("environment:tier-handoff-e2e"),
+            "Tier Handoff E2E",
+          ),
+        });
+        const layerTest = UsageLimitRecoveryWorker.layer.pipe(
+          Layer.provide(
+            Layer.succeed(Scheduler.Scheduler, {
+              register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+                Effect.gen(function* () {
+                  const context = yield* Effect.context<R>();
+                  sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+                }),
+            }),
+          ),
+          Layer.provideMerge(base),
+        );
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+            eventSink
+              .latestSequence()
+              .pipe(
+                Effect.flatMap((afterSequence) =>
+                  orchestrator
+                    .streamDomainEventsFrom(afterSequence)
+                    .pipe(
+                      Stream.filter(predicate),
+                      Stream.take(1),
+                      Stream.runDrain,
+                      Effect.forkScoped,
+                    ),
+                ),
+              );
+          const turnRunning = () =>
+            watch(
+              (event) =>
+                event.type === "provider-turn.updated" && event.payload.status === "running",
+            );
+          const sweep = Effect.andThen(
+            Effect.suspend(() => sweeps.get("usage-limit-recovery")!),
+            worker.drain(),
+          );
+
+          const startTieredChild = (projectId: ProjectId, tag: string) =>
+            Effect.gen(function* () {
+              const parentId = ThreadId.make(`thread:parent:${tag}`);
+              yield* orchestrator.dispatch({
+                type: "thread.create",
+                commandId: CommandId.make(`create-parent:${tag}`),
+                threadId: parentId,
+                projectId,
+                title: `Parent ${tag}`,
+                modelSelection: primarySelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: cwd,
+                createdBy: "user",
+                creationSource: "web",
+              });
+              const parentRunning = yield* turnRunning();
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`start-parent:${tag}`),
+                threadId: parentId,
+                messageId: MessageId.make(`msg:start-parent:${tag}`),
+                text: `Delegate ${tag}`,
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              yield* worker.drain();
+              yield* Fiber.join(parentRunning);
+              const parentRun = (yield* orchestrator.getThreadProjection(parentId)).runs[0]!;
+              const childRunning = yield* turnRunning();
+              yield* orchestrator.dispatch({
+                type: "delegated_task.request",
+                commandId: CommandId.make(`delegate:${tag}`),
+                parentThreadId: parentId,
+                parentRunId: parentRun.id,
+                parentNodeId: parentRun.rootNodeId!,
+                task: `Work on ${tag}`,
+                modelSelection: primarySelection,
+                modelTier: "T1",
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                completionWake: "always",
+                createdBy: "agent",
+                creationSource: "mcp",
+              });
+              yield* worker.drain();
+              yield* Fiber.join(childRunning);
+              const childThreadId = (yield* orchestrator.getThreadProjection(parentId))
+                .subagents[0]!.childThreadId!;
+              return childThreadId;
+            });
+
+          const failWithHardLimit = (
+            threadId: ThreadId,
+            resetAt: string | null,
+            message = "You have reached your usage limit.",
+          ) =>
+            Effect.gen(function* () {
+              const turn = turns.findLast((entry) => entry.turn.threadId === threadId)!;
+              const providerTurn = (yield* orchestrator.getThreadProjection(
+                threadId,
+              )).providerTurns.at(-1)!;
+              const now = yield* DateTime.now;
+              const failed = yield* watch(
+                (event) =>
+                  event.type === "run.updated" &&
+                  event.payload.id === turn.turn.runId &&
+                  event.payload.status === "failed",
+              );
+              yield* Effect.forEach(
+                [
+                  {
+                    type: "provider_turn.updated",
+                    driver: primaryDriver,
+                    providerTurn: { ...providerTurn, status: "failed", completedAt: now },
+                  },
+                  {
+                    type: "turn.terminal",
+                    driver: primaryDriver,
+                    providerThreadId: providerTurn.providerThreadId,
+                    providerTurnId: providerTurn.id,
+                    runOrdinal: turn.turn.runOrdinal,
+                    failureItemOrdinal: 1,
+                    status: "failed",
+                    failure: {
+                      class: "usage_limit",
+                      message,
+                      code: "quota_exceeded",
+                      retryable: false,
+                      resetAt,
+                    },
+                    threadDisposition: "reusable",
+                  },
+                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+                (event) => Queue.offer(turn.events, event),
+                { discard: true },
+              );
+              yield* Fiber.join(failed);
+              yield* worker.drain();
+              return turn.turn.runId;
+            });
+
+          // 1. Tiered child in allowed project hits hard limit with resetAt: null and autoResume: false.
+          const allowedChildId = yield* startTieredChild(projectAllowed, "allowed");
+          const allowedFailedRunId = yield* failWithHardLimit(allowedChildId, null);
+
+          // 2. Tiered child in project where backup provider is disabled hits hard limit.
+          const blockedChildId = yield* startTieredChild(projectBlocked, "blocked");
+          yield* failWithHardLimit(blockedChildId, null);
+
+          const handoffRunning = yield* turnRunning();
+          yield* sweep;
+          yield* Fiber.join(handoffRunning);
+
+          const allowedAfter = yield* orchestrator.getThreadProjection(allowedChildId);
+          const handoffMsg = allowedAfter.messages.find((m) => isTierHandoffCommandId(m.id));
+          assert.isDefined(handoffMsg);
+          const handoffRun = allowedAfter.runs.find(
+            (run) => run.modelTierHandoffOfRunId === allowedFailedRunId,
+          );
+          assert.isDefined(handoffRun);
+          assert.deepEqual(handoffRun.modelSelection, backupSelection);
+          assert.isTrue(
+            backupTurns.some(
+              (entry) =>
+                entry.turn.threadId === allowedChildId && entry.turn.runId === handoffRun.id,
+            ),
+          );
+
+          // Project-disabled backup provider must never receive a handoff.
+          const blockedAfter = yield* orchestrator.getThreadProjection(blockedChildId);
+          assert.isUndefined(blockedAfter.messages.find((m) => isTierHandoffCommandId(m.id)));
+          assert.equal(blockedAfter.runs.length, 1);
+
+          // Second sweep does not duplicate handoffs or spin-loop.
+          const backupTurnsBeforeSecondSweep = backupTurns.length;
+          yield* sweep;
+          assert.equal(backupTurns.length, backupTurnsBeforeSecondSweep);
+
+          // 3. Regular (non-tiered) limit recovery still works alongside a blocked tiered thread.
+          yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+          const regularThreadId = ThreadId.make("thread:regular-recovery");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-regular"),
+            threadId: regularThreadId,
+            projectId: projectBlocked,
+            title: "Regular thread",
+            modelSelection: primarySelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const regularRunning = yield* turnRunning();
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("start-regular"),
+            threadId: regularThreadId,
+            messageId: MessageId.make("msg:start-regular"),
+            text: "Regular work",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(regularRunning);
+          const now = yield* DateTime.now;
+          yield* failWithHardLimit(
+            regularThreadId,
+            DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+          );
+          yield* sweep;
+          yield* TestClock.adjust("1 minute");
+          const regularResumed = yield* turnRunning();
+          yield* sweep;
+          yield* Fiber.join(regularResumed);
+          const regularAfter = yield* orchestrator.getThreadProjection(regularThreadId);
+          assert.deepEqual(
+            regularAfter.messages.flatMap((m) => (m.role === "user" ? [m.text] : [])),
+            ["Regular work", "Continue where you left off."],
           );
         }).pipe(Effect.provide(layerTest));
       }),

@@ -13502,7 +13502,7 @@
   "24075f7379bf1b6a": "Anslut igen med behörighet att redigera inställningar för att ändra profiler.",
   "aed09961da58d8e8": "Välj en miljö för att hantera dess profiler.",
   "8f3507f5db8db26e": ["Fördelningsprofil · ", ["name"]],
-  "1ff4d04a78b5aa03": ["Vill du ta bort ”", ["name"], "”? Projekt som använder profilen växlar till Balanserad."],
+  "1bb30d539c9834ab": ["Vill du ta bort ”", ["name"], "”? Projekt som använder profilen växlar till Auto-tempo."],
   "eb3272672429b10a": "Auto-tempo",
   "d22b8c76a948336a": "Sparläge"
 }

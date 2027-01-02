@@ -665,7 +665,8 @@ function foldDatabase(
 export type AntigravityDatabaseData = Effect.Success<ReturnType<typeof readDatabase>>;
 
 export interface CachedDatabase {
-  readonly migratedFromV3?: true;
+  /** Entry loaded from an older cache version (v3/v4) or with poisoned null model mappings; kept for deleted-DB retention, rescanned when live on disk. */
+  readonly needsRescan?: true;
   readonly fingerprint: string;
   readonly data: AntigravityDatabaseData;
 }
@@ -708,7 +709,9 @@ export const makeAntigravityUsageCache = (): AntigravityUsageCache => ({
 });
 
 export const ANTIGRAVITY_CACHE_FILE_NAME = "usage-antigravity-cache-v1.json";
-const ANTIGRAVITY_CACHE_VERSION = 4 as const;
+const ANTIGRAVITY_CACHE_VERSION = 5 as const;
+// Version 4 caches predate `-s` effort-suffix normalization and may contain poisoned `[1532, null]` entries.
+const ANTIGRAVITY_V4_CACHE_VERSION = 4 as const;
 // Version 3 holds unfolded rows with plain keys. Dropping it would lose the usage of deleted databases.
 const ANTIGRAVITY_UNFOLDED_CACHE_VERSION = 3 as const;
 
@@ -830,6 +833,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
   const strings = root.strings;
   if (
     (root.version !== ANTIGRAVITY_CACHE_VERSION &&
+      root.version !== ANTIGRAVITY_V4_CACHE_VERSION &&
       root.version !== ANTIGRAVITY_UNFOLDED_CACHE_VERSION) ||
     !Array.isArray(strings) ||
     !strings.every((value): value is string => typeof value === "string") ||
@@ -840,6 +844,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
   }
   const stringAt = (index: unknown): string | undefined =>
     typeof index === "number" ? strings[index] : undefined;
+  const legacyVersion = root.version !== ANTIGRAVITY_CACHE_VERSION;
 
   for (const [canonical, raw] of Object.entries(root.databases as Record<string, unknown>)) {
     if (typeof raw !== "object" || raw === null) continue;
@@ -849,9 +854,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
       databases.set(canonical, {
         fingerprint: entry.f,
         data: null,
-        ...(root.version === ANTIGRAVITY_UNFOLDED_CACHE_VERSION
-          ? { migratedFromV3: true as const }
-          : {}),
+        ...(legacyVersion ? { needsRescan: true as const } : {}),
       });
       continue;
     }
@@ -860,18 +863,25 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     const latestTimestampMs = entry.t;
     if (!unfolded && latestTimestampMs !== null && !isFiniteNumber(latestTimestampMs)) continue;
     const models = new Map<number, string | null>();
+    let hasNullModel = false;
     let valid = true;
     for (const row of entry.m) {
       if (!Array.isArray(row) || row.length !== 2 || !isFiniteNumber(row[0])) {
         valid = false;
         break;
       }
-      const value = row[1] === null ? null : stringAt(row[1]);
-      if (row[1] !== null && value === undefined) {
+      if (row[1] === null) {
+        hasNullModel = true;
+        // Strip legacy poisoned null mappings so retained deleted v3/v4 DBs cannot poison live model IDs.
+        if (!legacyVersion) models.set(row[0], null);
+        continue;
+      }
+      const value = stringAt(row[1]);
+      if (value === undefined) {
         valid = false;
         break;
       }
-      models.set(row[0], value ?? null);
+      models.set(row[0], value);
     }
     if (!valid) continue;
     const candidates: UsageCandidate[] = [];
@@ -950,7 +960,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     if (!valid) continue;
     databases.set(canonical, {
       fingerprint: entry.f,
-      ...(unfolded ? { migratedFromV3: true as const } : {}),
+      ...(legacyVersion || hasNullModel ? { needsRescan: true as const } : {}),
       data:
         unfolded || latestTimestampMs === undefined
           ? foldDatabase(candidates, models, unfolded)
@@ -1328,7 +1338,7 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
         entry.data.latestTimestampMs !== null &&
         entry.data.latestTimestampMs >= retentionCutoffMs
       ) {
-        if (entry.migratedFromV3) {
+        if (entry.needsRescan) {
           cache.databases.set(canonical, { fingerprint: entry.fingerprint, data: entry.data });
           cache.dirty = true;
         }
@@ -1360,8 +1370,16 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
       continue;
     }
     const cached = cache?.databases.get(item.canonical);
+    const hasPoisonedModelMapping =
+      cached?.data !== null &&
+      cached?.data !== undefined &&
+      Array.from(cached.data.models.values()).some((model) => model === null);
     let data: AntigravityDatabaseData;
-    if (cached?.fingerprint === item.fingerprint && !cached.migratedFromV3) {
+    if (
+      cached?.fingerprint === item.fingerprint &&
+      !cached.needsRescan &&
+      !hasPoisonedModelMapping
+    ) {
       data = cached.data;
     } else {
       allCacheHit = false;

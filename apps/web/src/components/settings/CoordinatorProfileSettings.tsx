@@ -2,6 +2,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   COORDINATOR_PROFILE_NAME_LIMIT,
   COORDINATOR_PROMPT_LIMIT,
+  DEFAULT_COORDINATOR_PROFILE_ID,
 } from "@t3tools/contracts/coordinatorProfiles";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import { useSearch } from "@tanstack/react-router";
@@ -203,7 +204,7 @@ function ProfileLibrary({
                 <span className="truncate" dir="auto">
                   {profile.name}
                 </span>
-                {profile.id === "balanced" || !profile.builtin ? (
+                {profile.id === DEFAULT_COORDINATOR_PROFILE_ID || !profile.builtin ? (
                   <span className="text-xs font-normal text-muted-foreground">
                     {m(profile.builtin ? profileCopy.default : profileCopy.custom)}
                   </span>

@@ -528,6 +528,7 @@ const launchesThread = McpToolAccess.startsThreads(
           ? workspaceStrategy.worktreePath
           : project?.workspaceRoot;
       let requestedModelSelection = input.modelSelection;
+      let modelTierWarning: string | undefined;
       if (!replaying && requestedModelSelection === undefined && input.modelTier !== undefined) {
         if (rawServerSettings === undefined) {
           return yield* new OrchestratorMcpFailure({
@@ -558,6 +559,8 @@ const launchesThread = McpToolAccess.startsThreads(
           projectId,
           tier: input.modelTier,
           policyVersion: input.modelTierPolicyVersion,
+          providerInstanceId: input.modelTierProviderInstanceId,
+          driverKind: input.modelTierDriverKind,
           settings: rawServerSettings,
           providers,
           usageSources,
@@ -565,7 +568,12 @@ const launchesThread = McpToolAccess.startsThreads(
           quotaPaceSnapshots,
           nowMs,
         });
-        requestedModelSelection = picked.selection;
+        const mergedOptions = input.modelTierOptions ?? picked.selection.options;
+        requestedModelSelection = {
+          ...picked.selection,
+          ...(mergedOptions === undefined ? {} : { options: mergedOptions }),
+        };
+        modelTierWarning = picked.warning;
       }
       let validatedModelSelection = requestedModelSelection;
       if (!replaying && requestedModelSelection !== undefined) {
@@ -841,6 +849,7 @@ const launchesThread = McpToolAccess.startsThreads(
         modelSelection: thread.modelSelection,
         runId: run?.id ?? null,
         status: run?.status ?? null,
+        ...(modelTierWarning === undefined ? {} : { warning: modelTierWarning }),
       });
     }),
   // The launched thread carries the caller's link, if it has one.

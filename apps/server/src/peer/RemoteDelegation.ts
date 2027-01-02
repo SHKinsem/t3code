@@ -953,6 +953,15 @@ const make = Effect.gen(function* () {
             ...(requestedPolicyVersion === undefined
               ? {}
               : { modelTierPolicyVersion: requestedPolicyVersion }),
+            ...(requestedTier !== undefined && target.providerInstanceId !== undefined
+              ? { modelTierProviderInstanceId: target.providerInstanceId }
+              : {}),
+            ...(requestedTier !== undefined && target.driverKind !== undefined
+              ? { modelTierDriverKind: target.driverKind }
+              : {}),
+            ...(requestedTier !== undefined && target.options !== undefined
+              ? { modelTierOptions: target.options }
+              : {}),
             ...(runtimeMode === undefined ? {} : { runtimeMode }),
             ...(interactionMode === undefined ? {} : { interactionMode }),
             // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
@@ -1103,7 +1112,8 @@ const make = Effect.gen(function* () {
         .subscribe(parent.thread, target.environmentId, launched.threadId)
         .pipe(Effect.ignoreCause({ log: true }));
       yield* ensureFollowing(scope.thread.threadId, taskId);
-      return { taskId, ...(modelWarning === undefined ? {} : { warning: modelWarning }) };
+      const warning = modelWarning ?? launched.warning;
+      return { taskId, ...(warning === undefined ? {} : { warning }) };
     },
   );
 

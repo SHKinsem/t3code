@@ -112,6 +112,19 @@ type Decision =
       readonly retryAt: number | null;
     });
 
+function resolveAdvertisedModel(
+  provider: ModelTierRoutingInput["providers"][number] | undefined,
+  model: string,
+): ServerProviderModel | undefined {
+  if (!provider) return undefined;
+  return (
+    provider.models.find((entry) => entry.slug === model) ??
+    provider.models.find((entry) =>
+      entry.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+    )
+  );
+}
+
 function validOptions(model: ServerProviderModel, selection: ModelSelection) {
   const descriptors = model.capabilities?.optionDescriptors;
   const seen = new Set<string>();
@@ -155,11 +168,7 @@ function assess(
     provider.auth.status === "unauthenticated"
   )
     return skip("provider_unavailable");
-  const advertised =
-    provider.models.find((entry) => entry.slug === model) ??
-    provider.models.find((entry) =>
-      entry.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-    );
+  const advertised = resolveAdvertisedModel(provider, model);
   if (!advertised) return skip("model_unavailable");
   if (!validOptions(advertised, selection)) return skip("invalid_options");
 
@@ -257,7 +266,13 @@ function rankTier(
           const snapshot = input.quotaPaceSnapshots?.find(
             (item) => item.providerInstanceId === candidate.selection.instanceId,
           );
-          const bucket = quotaPaceBucketForModel(snapshot, candidate.selection.model);
+          const provider = input.providers.find(
+            (item) => item.instanceId === candidate.selection.instanceId,
+          );
+          const resolvedSlug =
+            resolveAdvertisedModel(provider, candidate.selection.model)?.slug ??
+            candidate.selection.model;
+          const bucket = quotaPaceBucketForModel(snapshot, resolvedSlug);
           const bonus = bucket ? paceBonus[bucket.tier] : 0;
           const score =
             entry.remainingPercent * weight + affordability[candidate.cost] * (1 - weight) + bonus;

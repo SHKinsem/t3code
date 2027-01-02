@@ -52,7 +52,7 @@ export const profileCopy = {
 
 export const profileLabel = (name: string) => msg`Dispatch profile · ${{ name }}`;
 export const confirmProfileDeletion = (name: string) =>
-  msg`Delete “${{ name }}”? Projects using it will switch to Balanced.`;
+  msg`Delete “${{ name }}”? Projects using it will switch to Auto Pace.`;
 
 export interface CoordinatorProfile {
   readonly id: string;
@@ -211,8 +211,10 @@ export function mobileProfileHint(list: ReturnType<typeof coordinatorProfileList
   const icon =
     list.current.builtin === "economy"
       ? "leaf"
-      : list.current.builtin === "turbo"
-        ? "flame"
-        : "slider.horizontal.3";
+      : list.current.builtin === "balanced"
+        ? "scalemass"
+        : list.current.builtin === "turbo"
+          ? "flame"
+          : "slider.horizontal.3";
   return { icon, label: m(profileLabel(list.current.name)) } as const;
 }

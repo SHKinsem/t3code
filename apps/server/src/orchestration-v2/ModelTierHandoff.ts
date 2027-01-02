@@ -25,11 +25,16 @@ const TRANSIENT_PRESSURE_CODES = new Set([
   "provider.rate-limit",
 ]);
 
+const SHORT_TRANSIENT_RETRY_WINDOW_MS = 5 * 60_000;
+
+const TRANSIENT_PRESSURE_MESSAGE_PATTERN =
+  /\b(?:too many requests|rate[-_\s]?limit(?:ed)?|overloaded|try again (?:in|shortly|later)|temporar(?:y|ily)|capacity|retry after)\b/i;
+
 const HARD_LIMIT_MESSAGE_PATTERN =
   /\b(?:quota reached|quota exhausted|usage limit|reached your .* quota|limit reached|out of .* quota)\b/i;
 
 const MODEL_SCOPED_LIMIT_PATTERN =
-  /\b(?:model(?:[-_\s]scoped)?|seven_day_[a-z0-9_]+|opus|sonnet|haiku|gemini|gpt|claude)\b.*\b(?:limit|quota)\b|\b(?:model quota|per-model)\b/i;
+  /\b(?:model(?:[-_\s]scoped)?|seven_day_[a-z0-9_]+|opus|sonnet|haiku|gemini-\d[a-z0-9.-]*|gpt-\d[a-z0-9.-]*|codex-\d[a-z0-9.-]*|o[134](?:-(?:mini|pro|preview))?)\b.*\b(?:limit|quota)\b|\b(?:model quota|per-model)\b/i;
 
 const TIER_HANDOFF_COMMAND_PREFIX = "tier-handoff:";
 
@@ -39,22 +44,22 @@ const TIER_HANDOFF_COMMAND_PREFIX = "tier-handoff:";
  */
 export function classifyHardLimitScope(
   failure: OrchestrationV2ProviderFailure | null | undefined,
+  nowMs?: number | undefined,
 ): "model" | "account" | null {
   if (!failure || failure.class !== "usage_limit") return null;
   const code = failure.code?.trim() ?? "";
+  const hasHardLimitMessage = HARD_LIMIT_MESSAGE_PATTERN.test(failure.message);
+  const isTransientSignal =
+    code === "429" ||
+    TRANSIENT_PRESSURE_CODES.has(code) ||
+    (!hasHardLimitMessage && TRANSIENT_PRESSURE_MESSAGE_PATTERN.test(failure.message));
+  const resetAtMs = failure.resetAt ? Date.parse(failure.resetAt) : Number.NaN;
+  const hasShortOrMissingReset =
+    failure.resetAt === null ||
+    !Number.isFinite(resetAtMs) ||
+    (nowMs !== undefined && resetAtMs - nowMs <= SHORT_TRANSIENT_RETRY_WINDOW_MS);
   // Transient overload / short rate-limit without explicit quota exhaustion keeps hot thread locked.
-  if (
-    TRANSIENT_PRESSURE_CODES.has(code) &&
-    !HARD_LIMIT_MESSAGE_PATTERN.test(failure.message) &&
-    failure.resetAt === null
-  ) {
-    return null;
-  }
-  if (
-    code === "429" &&
-    !HARD_LIMIT_MESSAGE_PATTERN.test(failure.message) &&
-    failure.resetAt === null
-  ) {
+  if (isTransientSignal && !hasHardLimitMessage && hasShortOrMissingReset) {
     return null;
   }
   if (MODEL_SCOPED_LIMIT_PATTERN.test(`${code} ${failure.message}`)) {
@@ -107,7 +112,7 @@ export function planModelTierHardLimitHandoff(input: {
   if (!input.modelTiers.enabled || !input.modelTier || input.alreadyHandedOff) {
     return { action: "none" };
   }
-  const hardLimit = classifyHardLimitScope(input.failure);
+  const hardLimit = classifyHardLimitScope(input.failure, input.nowMs);
   if (hardLimit === null) {
     return { action: "none" };
   }
@@ -157,7 +162,7 @@ export function planModelTierHardLimitHandoff(input: {
         messageId: MessageId.make(id),
         threadId: input.threadId,
         modelSelection: decision.selection,
-        usageLimitContinuationOfRunId: input.failedRunId,
+        modelTierHandoffOfRunId: input.failedRunId,
         text:
           `Model tier ${input.modelTier} automatic hard-limit handoff: ${fromLabel} hit a hard quota limit; continuing on ${toLabel}${downgradeNote}. ` +
           "Continue the remaining work from the carried-over context. Preserve completed actions and pending todos, and NEVER replay side-effecting tool calls that already succeeded.",

@@ -1981,3 +1981,51 @@ it.effect(
       expect(mixedSelectedFull).toContain(mixedActiveLib);
     }).pipe(Effect.provide(makeTestLayer())),
 );
+
+it.effect(
+  "preserves anchor.quotaPacing watermark across turns that skip quotaPacing so identical blocks are not re-injected",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectContextService.ProjectContextService;
+      const projectId = ProjectId.make("project-quota-watermark");
+      const deliveryKey = "pthread-quota-watermark:native-1";
+      const coordinatorBase = {
+        guide: null,
+        strategy: "Coordinator base prompt.",
+        recentTurnsToKeep: 4,
+        priorDeliveryKeys: [deliveryKey],
+        classicView: false,
+      };
+      const pacingPayload = {
+        mode: "auto" as const,
+        signature: "auto|codex:turbo",
+        block: '<quota_pacing mode="auto">\n- codex: turbo\n</quota_pacing>',
+      };
+
+      // Turn 1: injects <quota_pacing> via quotaPacingUpdate and stores watermark.
+      const turn1 = yield* service.preparePromptContextDelivery({
+        projectId,
+        deliveryKey,
+        coordinator: { ...coordinatorBase, quotaPacing: pacingPayload },
+      });
+      expect(turn1.quotaPacingUpdate).toContain("<quota_pacing");
+      yield* service.recordPromptContextDelivery(turn1.watermark);
+
+      // Turn 2: skips quotaPacing (undefined) -> must preserve prior anchor.quotaPacing.
+      const turn2 = yield* service.preparePromptContextDelivery({
+        projectId,
+        deliveryKey,
+        coordinator: coordinatorBase,
+      });
+      expect(turn2.quotaPacingUpdate ?? "").not.toContain("<quota_pacing");
+      yield* service.recordPromptContextDelivery(turn2.watermark);
+
+      // Turn 3: same signature arrives -> must NOT re-inject <quota_pacing>.
+      const turn3 = yield* service.preparePromptContextDelivery({
+        projectId,
+        deliveryKey,
+        coordinator: { ...coordinatorBase, quotaPacing: pacingPayload },
+      });
+      expect(turn3.quotaPacingUpdate ?? "").not.toContain("<quota_pacing");
+    }).pipe(Effect.provide(makeTestLayer())),
+);

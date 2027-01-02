@@ -382,6 +382,21 @@ describe("OrchestratorMcpService model tier wiring (#59)", () => {
             instanceId: codexId,
             model: "gpt-6.1-sol",
           });
+
+          // 4. prepareRemoteSend preserves tier when forwarding t3_thread_send across environments.
+          const remoteSend = yield* service.prepareRemoteSend(
+            scope,
+            {
+              threadId: childThreadId,
+              message: "Continue on T1",
+              tier: "T1",
+              freshContext: true,
+              clientRequestId: CommandId.make("req-remote-send-tier"),
+            },
+            EnvironmentId.make("environment-remote-box"),
+          );
+          expect(remoteSend.tier).toBe("T1");
+          expect(remoteSend.freshContext).toBe(true);
         }).pipe(Effect.provide(testLayer));
       }),
   );

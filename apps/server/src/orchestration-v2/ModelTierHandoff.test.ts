@@ -161,6 +161,20 @@ describe("ModelTierResolution (#59)", () => {
       );
       expect(versionErr.code).toBe("invalid_request");
       expect(versionErr.message).toContain("mismatch");
+
+      const disabledErr = yield* Effect.flip(
+        resolveModelTierCandidate({
+          projectId,
+          tier: "T1",
+          settings: decodeServerSettings({
+            modelTiers: { ...sampleModelTiers, enabled: false },
+          }),
+          providers,
+          nowMs: NOW_MS,
+        }),
+      );
+      expect(disabledErr.code).toBe("invalid_request");
+      expect(disabledErr.message).toContain("disabled");
     }),
   );
 });
@@ -168,41 +182,109 @@ describe("ModelTierResolution (#59)", () => {
 describe("ModelTierHandoff (#59)", () => {
   it("keeps warm threads locked on transient 429 / overload and distinguishes model vs account hard limits", () => {
     expect(
-      classifyHardLimitScope({
-        class: "usage_limit",
-        code: "429",
-        message: "Too many requests, retry in a moment.",
-        retryable: true,
-        resetAt: null,
-      }),
+      classifyHardLimitScope(
+        {
+          class: "usage_limit",
+          code: "429",
+          message: "Too many requests, retry in a moment.",
+          retryable: true,
+          resetAt: null,
+        },
+        NOW_MS,
+      ),
     ).toBeNull();
     expect(
-      classifyHardLimitScope({
-        class: "usage_limit",
-        code: "serverOverloaded",
-        message: "Temporary capacity pressure.",
-        retryable: true,
-        resetAt: null,
-      }),
+      classifyHardLimitScope(
+        {
+          class: "usage_limit",
+          code: "429",
+          message: "Too many requests, retry shortly.",
+          retryable: true,
+          resetAt: "2026-12-28T12:00:45.000Z", // 45s transient window
+        },
+        NOW_MS,
+      ),
     ).toBeNull();
     expect(
-      classifyHardLimitScope({
-        class: "usage_limit",
-        code: "quota_exceeded",
-        message: "Weekly Claude Opus model quota reached.",
-        retryable: false,
-        resetAt: "2026-12-29T00:00:00.000Z",
-      }),
+      classifyHardLimitScope(
+        {
+          class: "usage_limit",
+          code: "serverOverloaded",
+          message: "Temporary capacity pressure.",
+          retryable: true,
+          resetAt: "2026-12-28T12:02:00.000Z", // 2m transient window
+        },
+        NOW_MS,
+      ),
+    ).toBeNull();
+    expect(
+      classifyHardLimitScope(
+        {
+          class: "usage_limit",
+          code: "429",
+          message: "Rate limited until window resets.",
+          retryable: false,
+          resetAt: "2026-12-28T14:00:00.000Z", // 2h hard reset
+        },
+        NOW_MS,
+      ),
+    ).toBe("account");
+    expect(
+      classifyHardLimitScope(
+        {
+          class: "usage_limit",
+          code: "quota_exceeded",
+          message: "Weekly Claude Opus model quota reached.",
+          retryable: false,
+          resetAt: "2026-12-29T00:00:00.000Z",
+        },
+        NOW_MS,
+      ),
     ).toBe("model");
     expect(
-      classifyHardLimitScope({
-        class: "usage_limit",
-        code: "quota_exceeded",
-        message: "You have reached your usage limit.",
-        retryable: false,
-        resetAt: "2026-12-29T00:00:00.000Z",
-      }),
-    ).toBe("account");
+      classifyHardLimitScope(
+        {
+          class: "usage_limit",
+          code: "seven_day_sonnet",
+          message: "seven_day_sonnet limit reached.",
+          retryable: false,
+          resetAt: "2026-12-29T00:00:00.000Z",
+        },
+        NOW_MS,
+      ),
+    ).toBe("model");
+    expect(
+      classifyHardLimitScope(
+        {
+          class: "usage_limit",
+          code: "quota_exceeded",
+          message: "gemini-4-neon quota exhausted.",
+          retryable: false,
+          resetAt: "2026-12-29T00:00:00.000Z",
+        },
+        NOW_MS,
+      ),
+    ).toBe("model");
+    // Generic brand names without specific sub-model identifiers must classify as account-scoped.
+    for (const msg of [
+      "Claude usage limit reached.",
+      "Gemini quota reached.",
+      "GPT usage limit reached.",
+      "You have reached your usage limit.",
+    ]) {
+      expect(
+        classifyHardLimitScope(
+          {
+            class: "usage_limit",
+            code: "quota_exceeded",
+            message: msg,
+            retryable: false,
+            resetAt: "2026-12-29T00:00:00.000Z",
+          },
+          NOW_MS,
+        ),
+      ).toBe("account");
+    }
   });
 
   it("plans a single-shot idempotent hard-limit handoff command with anti-replay instructions", () => {
@@ -233,7 +315,8 @@ describe("ModelTierHandoff (#59)", () => {
     expect(plan.resolvedTier).toBe("T1");
     expect(plan.downgraded).toBe(false);
     expect(isTierHandoffCommandId(plan.command.commandId)).toBe(true);
-    expect(plan.command.usageLimitContinuationOfRunId).toBe(failedRunId);
+    expect(plan.command.modelTierHandoffOfRunId).toBe(failedRunId);
+    expect(plan.command.usageLimitContinuationOfRunId).toBeUndefined();
     expect(plan.command.text).toContain("NEVER replay side-effecting tool calls");
 
     // Second failure on same thread after already handing off once => stops (single-shot).

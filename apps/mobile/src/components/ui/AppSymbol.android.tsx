@@ -2,6 +2,7 @@ import type { Icon } from "@tabler/icons-react-native/types";
 /* Package-root imports eagerly register the entire Tabler icon set in Metro. */
 import IconLeaf from "@tabler/icons-react-native/IconLeaf";
 import IconFlame from "@tabler/icons-react-native/IconFlame";
+import IconScale from "@tabler/icons-react-native/IconScale";
 import IconAdjustmentsHorizontal from "@tabler/icons-react-native/IconAdjustmentsHorizontal";
 import IconAlarm from "@tabler/icons-react-native/IconAlarm";
 import IconAlarmFilled from "@tabler/icons-react-native/IconAlarmFilled";
@@ -304,6 +305,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "sidebar.right": IconLayoutSidebarRight,
   leaf: IconLeaf,
   flame: IconFlame,
+  scalemass: IconScale,
   "slider.horizontal.3": IconAdjustmentsHorizontal,
   "square.and.arrow.up": IconShare,
   "square.and.pencil": IconEdit,

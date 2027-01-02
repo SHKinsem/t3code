@@ -3766,6 +3766,7 @@ const make = Effect.gen(function* () {
       mode: input.mode,
       providerInstanceId: input.providerInstanceId,
       model: input.model,
+      tier: input.tier,
       options: input.options,
       cacheBreakReason: input.cacheBreakReason,
       freshContext: input.freshContext,

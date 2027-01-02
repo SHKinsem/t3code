@@ -8626,5 +8626,5 @@
   "24075f7379bf1b6a": "Reconnectez-vous avec le droit de modifier les paramètres pour changer les profils.",
   "aed09961da58d8e8": "Sélectionnez un environnement pour gérer ses profils.",
   "8f3507f5db8db26e": ["Profil de répartition · ", ["name"]],
-  "1ff4d04a78b5aa03": ["Supprimer « ", ["name"], " » ? Les projets qui l’utilisent passeront au profil Équilibré."]
+  "1bb30d539c9834ab": ["Supprimer « ", ["name"], " » ? Les projets qui l’utilisent passeront au profil Rythme auto."]
 }

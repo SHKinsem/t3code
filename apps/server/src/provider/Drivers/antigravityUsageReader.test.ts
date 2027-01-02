@@ -795,7 +795,7 @@ describe("readAntigravityUsage", () => {
           readonly version: number;
           readonly databases: Record<string, { readonly c?: unknown[][] }>;
         };
-        assert.strictEqual(encoded.version, 4);
+        assert.strictEqual(encoded.version, 5);
         assert.strictEqual(encoded.databases[file]?.c?.length, 1);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -934,8 +934,8 @@ describe("readAntigravityUsage", () => {
 
         const decoded = decodeAntigravityUsageCache(v3Document);
         assert.strictEqual(decoded.size, 3);
-        assert.isTrue(decoded.get(liveFile)?.migratedFromV3);
-        assert.isTrue(decoded.get(deletedRetainedFile)?.migratedFromV3);
+        assert.isTrue(decoded.get(liveFile)?.needsRescan);
+        assert.isTrue(decoded.get(deletedRetainedFile)?.needsRescan);
         // Duplicate candidate in deleted v3 DB is already deduplicated on decode.
         assert.strictEqual(decoded.get(deletedRetainedFile)?.data?.candidates.length, 1);
 
@@ -956,19 +956,19 @@ describe("readAntigravityUsage", () => {
             ["live-session", "antigravity:11:live-fresh-req", 777],
           ],
         );
-        // Expired deleted DB was pruned; retained deleted DB and live DB are clean v4 entries.
+        // Expired deleted DB was pruned; retained deleted DB and live DB are clean v5 entries.
         assert.isFalse(migratedCache.databases.has(deletedExpiredFile));
-        assert.isUndefined(migratedCache.databases.get(liveFile)?.migratedFromV3);
-        assert.isUndefined(migratedCache.databases.get(deletedRetainedFile)?.migratedFromV3);
+        assert.isUndefined(migratedCache.databases.get(liveFile)?.needsRescan);
+        assert.isUndefined(migratedCache.databases.get(deletedRetainedFile)?.needsRescan);
 
-        const encodedV4 = JSON.parse(encodeAntigravityUsageCache(migratedCache)) as {
+        const encodedV5 = JSON.parse(encodeAntigravityUsageCache(migratedCache)) as {
           readonly version: number;
           readonly databases: Record<string, { readonly c?: unknown[][] }>;
         };
-        assert.strictEqual(encodedV4.version, 4);
-        assert.strictEqual(encodedV4.databases[deletedRetainedFile]?.c?.length, 1);
-        assert.strictEqual(encodedV4.databases[liveFile]?.c?.length, 1);
-        assert.isUndefined(encodedV4.databases[deletedExpiredFile]);
+        assert.strictEqual(encodedV5.version, 5);
+        assert.strictEqual(encodedV5.databases[deletedRetainedFile]?.c?.length, 1);
+        assert.strictEqual(encodedV5.databases[liveFile]?.c?.length, 1);
+        assert.isUndefined(encodedV5.databases[deletedExpiredFile]);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -1059,7 +1059,7 @@ describe("readAntigravityUsage", () => {
           readonly version: number;
           readonly databases: Record<string, { readonly c?: unknown[][] }>;
         };
-        assert.strictEqual(persisted.version, 4);
+        assert.strictEqual(persisted.version, 5);
         assert.strictEqual(persisted.databases[deletedDb]?.c?.length, 1);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -1114,13 +1114,13 @@ describe("readAntigravityUsage", () => {
       );
 
       const encoded = JSON.parse(encodeAntigravityUsageCache(cache));
-      assert.strictEqual(encoded.version, 4);
+      assert.strictEqual(encoded.version, 5);
       assert.deepStrictEqual(encoded.databases[file].c[0].at(-1), [7, "a"]);
       const reloaded = load(encoded);
-      // The in-memory marker requests a rescan of live v3 files and is not persisted in v4.
+      // The in-memory marker requests a rescan of live legacy files and is not persisted in v5.
       const expected = new Map(cache.databases);
       const entry = expected.get(file)!;
-      assert.isTrue(entry.migratedFromV3);
+      assert.isTrue(entry.needsRescan);
       expected.set(file, { fingerprint: entry.fingerprint, data: entry.data });
       assert.deepStrictEqual(reloaded.databases, expected);
 
@@ -1266,6 +1266,221 @@ describe("readAntigravityUsage", () => {
           found.map((record) => [record.sessionId, record.totals.uncachedInputTokens]),
           [["worker-allowed", 12_000]],
         );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "self-heals poisoned v4 [1532, null] caches to v5 while preserving deleted-DB retention without poisoning live DBs",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.realPath(yield* tempDir);
+        const liveFile = path.join(dir, "live-neon.db");
+        const deletedFile = path.join(dir, "deleted-poisoned.db");
+        const stamp = protoNumber(1, 1_786_000_000);
+        const retentionCutoffMs = 1_780_000_000_000;
+
+        yield* seedDatabase(liveFile, (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            // Both `gemini-4-neon` and `gemini-4-neon-s` under modelId 1532 used to poison v4 to null.
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoText(19, "gemini-4-neon"),
+                  ...protoNumber(3, 1532),
+                  ...protoBytes(4, [
+                    ...protoNumber(2, 1_000),
+                    ...protoNumber(3, 200),
+                    ...protoText(11, "live-neon-1"),
+                  ]),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              1,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoText(19, "gemini-4-neon-s"),
+                  ...protoNumber(3, 1532),
+                  ...protoBytes(4, [
+                    ...protoNumber(2, 2_000),
+                    ...protoNumber(3, 300),
+                    ...protoText(11, "live-neon-2"),
+                  ]),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+            // Step-only row carrying modelId 1532 with no model name must resolve to gemini-4-neon.
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              2,
+              new Uint8Array(
+                protoBytes(9, [
+                  ...protoNumber(1, 1532),
+                  ...protoNumber(2, 5_000),
+                  ...protoNumber(3, 400),
+                  ...protoText(11, "live-neon-step"),
+                ]),
+              ),
+            ]);
+          }),
+        );
+
+        // Compute the exact matching live fingerprint so only v5 invalidation can force a rescan.
+        const probeCache = makeAntigravityUsageCache();
+        yield* readAntigravityUsage(dir, 0, probeCache, retentionCutoffMs);
+        const liveFingerprint = probeCache.databases.get(liveFile)!.fingerprint;
+
+        const poisonedV4 = {
+          version: 4,
+          strings: ["", "live-neon", "deleted-poisoned"],
+          databases: {
+            [liveFile]: {
+              f: liveFingerprint,
+              t: 1_786_000_000_000,
+              m: [[1532, null]],
+              c: [
+                [
+                  1_786_000_000_000,
+                  0,
+                  1,
+                  5_000,
+                  0,
+                  0,
+                  400,
+                  0,
+                  0,
+                  1532,
+                  0,
+                  2,
+                  [1, "live-neon-step"],
+                ],
+              ],
+            },
+            [deletedFile]: {
+              f: "deleted-fp",
+              t: 1_786_000_000_000,
+              m: [[1532, null]],
+              c: [
+                [
+                  1_786_000_000_000,
+                  0,
+                  2,
+                  9_000,
+                  0,
+                  0,
+                  500,
+                  0,
+                  0,
+                  1532,
+                  0,
+                  2,
+                  [1, "deleted-neon-step"],
+                ],
+              ],
+            },
+          },
+        };
+
+        const healedCache = makeAntigravityUsageCache();
+        for (const [canonical, entry] of decodeAntigravityUsageCache(poisonedV4)) {
+          assert.isTrue(entry.needsRescan);
+          healedCache.databases.set(canonical, entry);
+        }
+
+        const scan = yield* readAntigravityUsage(dir, 0, healedCache, retentionCutoffMs);
+        assert.isTrue(healedCache.dirty);
+        const byKey = new Map(records(scan).map((r) => [r.dedupeKey, r]));
+        assert.strictEqual(byKey.get("antigravity:11:live-neon-step")?.model, "gemini-4-neon");
+        assert.strictEqual(byKey.get("antigravity:11:deleted-neon-step")?.model, "gemini-4-neon");
+        assert.strictEqual(
+          byKey.get("antigravity:11:deleted-neon-step")?.totals.uncachedInputTokens,
+          9_000,
+        );
+        const reencoded = JSON.parse(encodeAntigravityUsageCache(healedCache)) as {
+          readonly version: number;
+        };
+        assert.strictEqual(reencoded.version, 5);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips coordinator-worker/antigravity-acp when conversations/ is absent instead of scanning brain/ or log/",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.realPath(yield* tempDir);
+        const emptyDataDir = yield* fs.realPath(yield* tempDir);
+        const { resolveAntigravityInstanceDirectories } = yield* Effect.promise(
+          () => import("../antigravityAuthSupport.ts"),
+        );
+        const instanceId = ProviderInstanceId.make("antigravity");
+        const profile = (yield* resolveAntigravityInstanceDirectories(stateDir, instanceId).pipe(
+          Effect.provide(NodeCrypto.layer),
+        )).profile;
+        const workerAcpDir = path.join(profile, "coordinator-worker", "antigravity-acp");
+        const brainDir = path.join(workerAcpDir, "brain");
+        const logDir = path.join(workerAcpDir, "log");
+        yield* fs.makeDirectory(brainDir, { recursive: true });
+        yield* fs.makeDirectory(logDir, { recursive: true });
+
+        const stamp = protoNumber(1, 1_786_000_000);
+        yield* seedDatabase(path.join(brainDir, "stray-brain.db"), (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoText(19, "gemini-4-neon"),
+                  ...protoBytes(4, [
+                    ...protoNumber(2, 77_000),
+                    ...protoNumber(3, 1_000),
+                    ...protoText(11, "stray-brain-req"),
+                  ]),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+          }),
+        );
+
+        const hostLayer = Layer.succeed(ProviderHost.ProviderHost, {
+          paths: { stateDir },
+        } as unknown as ProviderHost.ProviderHost["Service"]);
+
+        const scans = yield* Effect.gen(function* () {
+          const usage = yield* AntigravityUsage.AntigravityUsage;
+          return yield* usage.scan({
+            instances: [
+              {
+                instanceId,
+                config: undefined,
+                environment: { ANTIGRAVITY_DATA_DIR: emptyDataDir },
+                configured: true,
+              },
+            ],
+            unreadInstanceIds: [],
+            windowStartMs: 0,
+            retentionCutoffMs: 0,
+          });
+        }).pipe(
+          Effect.provide(
+            AntigravityUsage.layer.pipe(
+              Layer.provide(hostLayer),
+              Layer.provide(NodeCrypto.layer),
+              Layer.provide(Layer.succeed(HostProcess.HomeDirectory, stateDir)),
+            ),
+          ),
+        );
+
+        const found = scans.flatMap((scan) => (scan.files ?? []).flatMap((file) => file.records));
+        assert.deepStrictEqual(found, []);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

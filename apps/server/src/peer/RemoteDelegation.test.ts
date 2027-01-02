@@ -31,6 +31,7 @@ import {
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { questionCursor, runtimeRequestCursor } from "./remoteQuestion.ts";
 import { threadCode } from "@t3tools/shared/threadShortId";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -309,6 +310,7 @@ interface BoxOptions {
   readonly workspaceRoot?: string;
   readonly projects?: ReadonlyArray<Project>;
   readonly omitThreadToolkit?: boolean;
+  readonly settingsPatch?: ServerSettingsPatch;
 }
 
 const isProjectList = (
@@ -320,13 +322,15 @@ const serveBox = (thread: BoxThread, options?: BoxOptions | ReadonlyArray<Projec
     ? { projects: options }
     : options;
   return servePeer(box, boxToolkitLayer(thread, normalizedOptions)).pipe(
-    Effect.tap((peer) =>
-      normalizedOptions?.defaultThreadEnvMode === undefined
-        ? Effect.void
-        : peer.settings.updateSettings({
-            defaultThreadEnvMode: normalizedOptions.defaultThreadEnvMode,
-          }),
-    ),
+    Effect.tap((peer) => {
+      const patch: ServerSettingsPatch = {
+        ...normalizedOptions?.settingsPatch,
+        ...(normalizedOptions?.defaultThreadEnvMode === undefined
+          ? {}
+          : { defaultThreadEnvMode: normalizedOptions.defaultThreadEnvMode }),
+      };
+      return Object.keys(patch).length === 0 ? Effect.void : peer.settings.updateSettings(patch);
+    }),
   );
 };
 
@@ -6990,4 +6994,107 @@ it.effect("prevents a racing 3-minute offline alert timer from overwriting recov
       expect(afterDone?.remoteChild?.peerOfflineAlert).toBeUndefined();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "preserves explicit providerInstanceId/driverKind/options with remote tier delegation and returns downgrade warning",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, {
+          settingsPatch: {
+            providerInstances: {
+              [boxClaude.instanceId]: {
+                driver: boxClaude.driver,
+                enabled: true,
+                config: {},
+              },
+            },
+            modelTiers: {
+              enabled: true,
+              version: 1,
+              tiers: {
+                T1: {
+                  name: "Top",
+                  scenario: "Heavy",
+                  candidates: [
+                    {
+                      id: "c-other",
+                      cost: "high",
+                      selection: {
+                        instanceId: ProviderInstanceId.make("codex-missing"),
+                        model: "gpt-6.1-sol",
+                      },
+                    },
+                  ],
+                  minRemainingPercent: 10,
+                  onExhausted: "downgrade",
+                },
+                T2: {
+                  name: "Standard",
+                  scenario: "Fallback",
+                  candidates: [
+                    {
+                      id: "c-box-claude",
+                      cost: "medium",
+                      selection: {
+                        instanceId: boxClaude.instanceId,
+                        model: "claude-sonnet-4-6",
+                      },
+                    },
+                  ],
+                  minRemainingPercent: 10,
+                  onExhausted: "ask",
+                },
+              },
+            },
+          },
+        });
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const db = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(db, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        // Mismatched driverKind filter must be respected on the target environment.
+        const rejected = yield* a.call("delegate_task", {
+          task: "Should reject mismatched driverKind.",
+          mode: "async",
+          tier: "T1",
+          target: {
+            environmentId: box.environmentId,
+            driverKind: "codex",
+          },
+          clientRequestId: "remote-tier-mismatch-driver",
+        });
+        expect(rejected.isError).toBe(true);
+
+        // Matching providerInstanceId/driverKind + explicit options are preserved across the peer link,
+        // and downgrade warning from T1 -> T2 flows back to the delegate_task caller.
+        const delegated = yield* a.call("delegate_task", {
+          task: "Run on remote tier with explicit options.",
+          mode: "async",
+          tier: "T1",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: boxClaude.instanceId,
+            driverKind: boxClaude.driver,
+            options: { effort: "high" },
+          },
+          clientRequestId: "remote-tier-preserve-and-warn",
+        });
+        expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
+        expect((delegated.structuredContent as { warning?: string }).warning).toContain(
+          "downgraded to T2",
+        );
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+          instanceId: boxClaude.instanceId,
+          model: "claude-sonnet-4-6",
+          options: [{ id: "effort", value: "high" }],
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

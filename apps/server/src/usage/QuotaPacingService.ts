@@ -139,12 +139,20 @@ const make = Effect.gen(function* () {
         previousBucketTiers,
         maxUsageAgeMs: DEFAULT_QUOTA_PACE_MAX_USAGE_AGE_MS,
       });
+      const prefix = `${provider.instanceId}\0`;
+      const activeKeys = new Set<string>();
       for (const bucket of snapshot.buckets) {
         const key = quotaPaceBucketKey(provider.instanceId, bucket.bucketId);
         if (bucket.tier === "unmeasured") {
           previousBucketTiers.delete(key);
         } else {
+          activeKeys.add(key);
           previousBucketTiers.set(key, bucket.tier);
+        }
+      }
+      for (const key of previousBucketTiers.keys()) {
+        if (key.startsWith(prefix) && !activeKeys.has(key)) {
+          previousBucketTiers.delete(key);
         }
       }
       snapshots.push(snapshot);

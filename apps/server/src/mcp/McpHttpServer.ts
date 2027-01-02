@@ -952,6 +952,11 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const acceptedText = [...accepted].join(", ") || "none";
   if (tool.name === "t3_thread_launch" || tool.name === "t3_thread_send")
     accepted.add("peerEnvelope");
+  if (tool.name === "t3_thread_launch") {
+    accepted.add("modelTierProviderInstanceId");
+    accepted.add("modelTierDriverKind");
+    accepted.add("modelTierOptions");
+  }
   const targetSchema =
     tool.name === "delegate_task" && Predicate.isObject(properties) ? properties.target : undefined;
   const acceptedTarget =

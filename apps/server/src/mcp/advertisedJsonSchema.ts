@@ -172,9 +172,23 @@ export const advertisedJsonSchema = (tool: Tool.Any) => {
     typeof Tool.getJsonSchema
   >;
   // Peer transport metadata is server-generated, never a model argument.
-  if (Predicate.isObject(schema.properties) && "peerEnvelope" in schema.properties) {
-    const { peerEnvelope: _, ...properties } = schema.properties;
-    return { ...schema, properties };
+  if (Predicate.isObject(schema.properties)) {
+    let changed = false;
+    const properties = { ...schema.properties };
+    for (const hiddenKey of [
+      "peerEnvelope",
+      "modelTierProviderInstanceId",
+      "modelTierDriverKind",
+      "modelTierOptions",
+    ]) {
+      if (hiddenKey in properties) {
+        delete properties[hiddenKey];
+        changed = true;
+      }
+    }
+    if (changed) {
+      return { ...schema, properties };
+    }
   }
   return schema;
 };

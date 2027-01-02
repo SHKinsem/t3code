@@ -76,7 +76,7 @@ const make = Effect.gen(function* () {
       Effect.map((document) => {
         for (const [canonical, entry] of decodeAntigravityUsageCache(document)) {
           cache.databases.set(canonical, entry);
-          if (entry.migratedFromV3) cache.dirty = true;
+          if (entry.needsRescan) cache.dirty = true;
         }
       }),
     ),
@@ -227,14 +227,21 @@ const make = Effect.gen(function* () {
     // No allowed instance means nothing to count, not even T3's own Antigravity profiles.
     if (instances.length === 0) return [];
     yield* ensureLoaded;
-    const roots: Array<string> = [];
-    for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
+    const roots: Array<{ readonly dir: string; readonly requireConversations?: boolean }> = [];
+    for (const instance of instances) {
+      for (const dir of yield* dataRoots(instance.environment)) {
+        roots.push({ dir });
+      }
+    }
     for (const { instanceId } of instances) {
       const dir = yield* profileDirectory(instanceId);
       roots.push(
-        path.join(dir, "antigravity-acp"),
-        path.join(dir, ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR, "antigravity-acp"),
-        path.join(workerProfileDirectory(dir, path), "antigravity-acp"),
+        { dir: path.join(dir, "antigravity-acp") },
+        { dir: path.join(dir, ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR, "antigravity-acp") },
+        {
+          dir: path.join(workerProfileDirectory(dir, path), "antigravity-acp"),
+          requireConversations: true,
+        },
       );
     }
     const unreadProfiles = new Set<string>();
@@ -250,21 +257,26 @@ const make = Effect.gen(function* () {
       const profileDir = path.join(profilesDir, profile);
       if (!unreadProfiles.has(profileDir)) {
         roots.push(
-          path.join(profileDir, "antigravity-acp"),
-          path.join(profileDir, ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR, "antigravity-acp"),
-          path.join(workerProfileDirectory(profileDir, path), "antigravity-acp"),
+          { dir: path.join(profileDir, "antigravity-acp") },
+          { dir: path.join(profileDir, ANTIGRAVITY_COORDINATOR_PROFILE_SUBDIR, "antigravity-acp") },
+          {
+            dir: path.join(workerProfileDirectory(profileDir, path), "antigravity-acp"),
+            requireConversations: true,
+          },
         );
       }
     }
     const conversationDirs = new Set<string>();
     for (const root of roots) {
-      const resolvedRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
+      const resolvedRoot = yield* fileSystem
+        .realPath(root.dir)
+        .pipe(Effect.orElseSucceed(() => root.dir));
       const nested = path.join(resolvedRoot, "conversations");
-      const dir = (yield* fileSystem
+      const hasNested = yield* fileSystem
         .exists(nested)
-        .pipe(Effect.catchCause(() => Effect.succeed(false))))
-        ? nested
-        : resolvedRoot;
+        .pipe(Effect.catchCause(() => Effect.succeed(false)));
+      if (!hasNested && root.requireConversations) continue;
+      const dir = hasNested ? nested : resolvedRoot;
       conversationDirs.add(yield* fileSystem.realPath(dir).pipe(Effect.orElseSucceed(() => dir)));
     }
     const dirs = [...conversationDirs];

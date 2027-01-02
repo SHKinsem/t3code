@@ -8120,5 +8120,5 @@
   "24075f7379bf1b6a": "Reconnect with permission to edit settings to change profiles.",
   "aed09961da58d8e8": "Select one environment to manage its profiles.",
   "8f3507f5db8db26e": ["Dispatch profile · ", ["name"]],
-  "1ff4d04a78b5aa03": ["Delete “", ["name"], "”? Projects using it will switch to Balanced."]
+  "1bb30d539c9834ab": ["Delete “", ["name"], "”? Projects using it will switch to Auto Pace."]
 }

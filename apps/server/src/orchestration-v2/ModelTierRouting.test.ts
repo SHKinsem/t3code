@@ -630,4 +630,165 @@ describe("quota pace engine integration (#80 + #59)", () => {
       selectedBy: "project_order",
     });
   });
+
+  it("resolves model aliases when scoring weighted pace bonus and spares non-Go OpenCode models from critical go_* buckets", () => {
+    const agId = ProviderInstanceId.make("antigravity");
+    const agProvider = provider(agId, {
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        {
+          name: "Gemini 4 Neon",
+          slug: "gemini-4-neon",
+          aliases: ["default"],
+          isCustom: false,
+          capabilities: null,
+        },
+        {
+          name: "Claude Opus",
+          slug: "claude-opus-4-6",
+          aliases: ["opus-alias"],
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      usageLimits: {
+        checkedAt,
+        windows: [
+          window(50, { id: "gemini-weekly", kind: "weekly", label: "Weekly" }),
+          window(50, { id: "3p-weekly", kind: "weekly", label: "Claude and GPT weekly" }),
+        ],
+      },
+    });
+    const agPace: ProviderQuotaPaceSnapshot = {
+      providerInstanceId: agId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity",
+      tier: "tight",
+      primaryBucket: {
+        bucketId: "gemini",
+        label: "Gemini",
+        tier: "tight",
+        deltaPercent: -20,
+        longWindow: null,
+        shortWindow: null,
+        shortWindowCapped: false,
+        resetsAt: IsoDateTime.make(soon),
+        reason: "gemini_tight",
+      },
+      buckets: [
+        {
+          bucketId: "gemini",
+          label: "Gemini",
+          tier: "tight",
+          deltaPercent: -20,
+          longWindow: null,
+          shortWindow: null,
+          shortWindowCapped: false,
+          resetsAt: IsoDateTime.make(soon),
+          reason: "gemini_tight",
+        },
+        {
+          bucketId: "3p",
+          label: "3P",
+          tier: "turbo",
+          deltaPercent: 30,
+          longWindow: null,
+          shortWindow: null,
+          shortWindowCapped: false,
+          resetsAt: IsoDateTime.make(soon),
+          reason: "3p_turbo",
+        },
+      ],
+      tighterSubBuckets: [],
+      checkedAt: IsoDateTime.make(checkedAt),
+    };
+    const aliasResult = decideModelTierRoute({
+      now,
+      maxUsageAgeMs: 600_000,
+      providers: [agProvider],
+      quotaPaceSnapshots: [agPace],
+      tiers: {
+        T1: {
+          minRemainingPercent: 10,
+          onExhausted: "ask",
+          ranking: "weighted",
+          candidates: [
+            { id: "c-gemini", cost: "high", selection: { instanceId: agId, model: "default" } },
+            { id: "c-3p", cost: "high", selection: { instanceId: agId, model: "opus-alias" } },
+          ],
+        },
+      },
+      tier: "T1",
+      mode: "balanced",
+    });
+    // `opus-alias` resolves to `claude-opus-4-6` -> 3P bucket (turbo +15) beats Gemini (tight -10).
+    expect(aliasResult).toMatchObject({ type: "selected", candidateId: "c-3p" });
+
+    const ocId = ProviderInstanceId.make("opencode");
+    const ocProvider = provider(ocId, {
+      driver: ProviderDriverKind.make("opencode"),
+      models: [
+        { name: "Big Pickle", slug: "opencode/big-pickle", isCustom: false, capabilities: null },
+        { name: "Go Pickle", slug: "opencode-go/big-pickle", isCustom: false, capabilities: null },
+      ],
+    });
+    const ocPace: ProviderQuotaPaceSnapshot = {
+      providerInstanceId: ocId,
+      driver: ProviderDriverKind.make("opencode"),
+      displayName: "OpenCode",
+      tier: "critical",
+      primaryBucket: {
+        bucketId: "go",
+        label: "Go",
+        tier: "critical",
+        deltaPercent: -45,
+        longWindow: null,
+        shortWindow: null,
+        shortWindowCapped: false,
+        resetsAt: IsoDateTime.make(soon),
+        reason: "go_critical",
+      },
+      buckets: [
+        {
+          bucketId: "go",
+          label: "Go",
+          tier: "critical",
+          deltaPercent: -45,
+          longWindow: null,
+          shortWindow: null,
+          shortWindowCapped: false,
+          resetsAt: IsoDateTime.make(soon),
+          reason: "go_critical",
+        },
+      ],
+      tighterSubBuckets: [],
+      checkedAt: IsoDateTime.make(checkedAt),
+    };
+    const ocResult = decideModelTierRoute({
+      now,
+      maxUsageAgeMs: 600_000,
+      providers: [ocProvider],
+      quotaPaceSnapshots: [ocPace],
+      tiers: {
+        T1: {
+          minRemainingPercent: 10,
+          onExhausted: "ask",
+          candidates: [
+            {
+              id: "c-go",
+              cost: "low",
+              selection: { instanceId: ocId, model: "opencode-go/big-pickle" },
+            },
+            {
+              id: "c-non-go",
+              cost: "low",
+              selection: { instanceId: ocId, model: "opencode/big-pickle" },
+            },
+          ],
+        },
+      },
+      tier: "T1",
+    });
+    expect(ocResult).toMatchObject({ type: "selected", candidateId: "c-non-go" });
+  });
 });
