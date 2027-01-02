@@ -103,6 +103,7 @@ import {
 import { useTimelineRewind } from "./chat/useTimelineRewind";
 import {
   backgroundTasksForBanner,
+  delegatedTasksById,
   delegatedThreads,
   isCoordinatorThreadTitle,
 } from "./coordinator/coordinatorHub.logic";
@@ -2493,6 +2494,7 @@ export default function ChatView(props: ChatViewProps) {
   const { eligible: projectedSubagents, rolledBackOnlyChildThreadIds } =
     partitionProjectionSubagents(serverProjection);
   const delegated = delegatedThreads(routeThreadRef, projectedSubagents);
+  const delegatedByTaskId = delegatedTasksById(routeThreadRef, projectedSubagents);
   const bannerTasks = coordinatorTimeline
     ? pendingBackgroundTasks.filter((task) => task.kind !== "subagent")
     : backgroundTasksForBanner(pendingBackgroundTasks, delegated);
@@ -4612,6 +4614,7 @@ export default function ChatView(props: ChatViewProps) {
                     delegated.size || onInspectChildThread
                       ? {
                           byChild: delegated,
+                          byTaskId: delegatedByTaskId,
                           projectId: activeThreadProjectId,
                           parent: routeThreadRef,
                           inspect: onInspectChildThread,

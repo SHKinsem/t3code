@@ -18,7 +18,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ComposerContextId, type ResponseContextRecord } from "@t3tools/contracts/composerContext";
-import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { type LegendListRef } from "@legendapp/list/react";
@@ -47,7 +50,12 @@ import { findAssistantCitationSourceAnchor } from "~/lib/assistantTextSelection"
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { confirmDialogsFor } from "../../confirmDialog";
 import { MessagesTimeline } from "./MessagesTimeline";
-import { delegatedThreads, backgroundTasksForBanner } from "../coordinator/coordinatorHub.logic";
+import { ReadOnlyThreadTimeline } from "./ReadOnlyThreadTimeline";
+import {
+  delegatedTasksById,
+  delegatedThreads,
+  backgroundTasksForBanner,
+} from "../coordinator/coordinatorHub.logic";
 import { SecretRequestCard, fillPendingSecretRequest } from "./SecretRequestCard";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
@@ -795,10 +803,16 @@ describe("MessagesTimeline work rows", () => {
       screen.container.style.height = "360px";
       screen.container.style.width = "320px";
       expect(screen.text()).not.toContain("Redundant notification");
-      expect(screen.buttons(/Open Review/)).toHaveLength(0);
+      const wakeAnchor = screen.container.querySelector("[data-coordinator-wake-anchor]");
+      expect(wakeAnchor).not.toBeNull();
+      expect(wakeAnchor?.getAttribute("data-wake-kind")).toBe("completed");
+      expect(wakeAnchor?.textContent).toContain("Completed");
+      expect(screen.buttons(/Open Review/)).toHaveLength(1);
+      expect(screen.text()).not.toContain("Cloud");
       const code = threadCode(ref.environmentId, ref.threadId).slice(0, 6);
       await screen.rerender(timeline("| Task |\n|---|\n| t3://" + code + " |"));
-      const pill = screen.getByRole("button", { name: "Open " + title });
+      expect(screen.buttons(/Open Review/)).toHaveLength(2);
+      const pill = screen.getByRole("cell").getByRole("button", { name: "Open " + title });
       await expect.element(pill).toBeVisible();
       expect(pill.element().textContent).toBe(title);
       expect(pill.element().getAttribute("aria-description")).toBe(description);
@@ -848,6 +862,291 @@ describe("MessagesTimeline work rows", () => {
       expect(open).not.toHaveBeenCalled();
     },
   );
+
+  it("renders minimal coordinator wake anchors for outcomes, questions, approvals, remote taskIds, and ReadOnlyThreadTimeline", async () => {
+    setup();
+    using _shell = vi
+      .spyOn(environmentThreadShells, "quietThreadShellAtom")
+      .mockReturnValue(Atom.make(null) as never);
+    const parent = { environmentId: ENVIRONMENT_ID, threadId: ThreadId.make("coord-root") };
+    const peerEnv = EnvironmentId.make("peer-box");
+    const localRef = { environmentId: ENVIRONMENT_ID, threadId: ThreadId.make("child-local") };
+    const remoteRef = { environmentId: peerEnv, threadId: ThreadId.make("child-remote") };
+    const now = DateTime.makeUnsafe(CREATED_AT);
+    const later = DateTime.makeUnsafe("2026-01-01T00:05:00.000Z");
+
+    const earlierCompletedTask: OrchestrationV2Subagent = {
+      id: NodeId.make("task-old-completed"),
+      parentNodeId: NodeId.make("parent-root"),
+      createdBy: "agent",
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerThreadId: null,
+      nativeTaskRef: null,
+      prompt: "Run lint suite",
+      title: "Run lint suite",
+      model: "gpt-5",
+      result: "All lint checks passed.",
+      status: "completed",
+      origin: "app_owned",
+      icon: "wrench",
+      threadId: parent.threadId,
+      runId: RunId.make("run-1"),
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      childThreadId: localRef.threadId,
+    };
+    const rerunLocalTask: OrchestrationV2Subagent = {
+      ...earlierCompletedTask,
+      id: NodeId.make("task-rerun-active"),
+      status: "running",
+      result: null,
+      progress: "Re-running after fix.",
+      executedModel: "gpt-5",
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      startedAt: later,
+      completedAt: null,
+      updatedAt: later,
+    };
+    const remoteTask: OrchestrationV2Subagent = {
+      ...earlierCompletedTask,
+      id: NodeId.make("task-remote-1"),
+      title: "Build firmware",
+      icon: "shield",
+      status: "failed",
+      result: "Linker error in main.c",
+      childThreadId: null,
+      remoteChild: { ...remoteRef, label: "GCP-DevBox" },
+    };
+
+    const tasks = [earlierCompletedTask, rerunLocalTask, remoteTask];
+    const byChild = delegatedThreads(parent, tasks);
+    const byTaskId = delegatedTasksById(parent, tasks);
+    const openWorker = vi.fn();
+    const open = vi.fn();
+    const props = baseProps();
+
+    await using screen = await renderElement(
+      <CoordinatorHubContext value={{ openWorker, coordinatorRef: parent }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey={`${parent.environmentId}:${parent.threadId}`}
+          delegation={{ parent, byChild, byTaskId, stop: undefined, inspect: openWorker, open }}
+          timelineEntries={[
+            work("wake-completed", {
+              label: "Old completed banner",
+              tone: "info",
+              itemType: "notification",
+              projectedItem: v2Item("notification", {
+                id: TurnItemId.make("turn-item:wake-completed"),
+                source: { kind: "delegated_task", taskIds: [earlierCompletedTask.id] },
+                outcome: "completed",
+                summary: 'Delegated task "Run lint suite" finished',
+              }),
+            }),
+            message("Lint finished, follow-up running.", {
+              role: "assistant",
+              runId: RunId.make("run-2"),
+            }),
+            work("wake-failed-remote", {
+              label: "Old failed banner",
+              tone: "info",
+              itemType: "notification",
+              projectedItem: v2Item("notification", {
+                id: TurnItemId.make("turn-item:wake-failed"),
+                source: { kind: "delegated_task", taskIds: [remoteTask.id] },
+                outcome: "failed",
+                summary: 'Delegated task "Build firmware" failed',
+              }),
+            }),
+            work("wake-question", {
+              label: "Old question banner",
+              tone: "info",
+              itemType: "notification",
+              projectedItem: v2Item("notification", {
+                id: TurnItemId.make(
+                  "turn-item:message:message:delegated-task-question:coord-root:req-q1",
+                ),
+                source: {
+                  kind: "delegated_task",
+                  childThreadId: localRef.threadId,
+                  taskIds: [rerunLocalTask.id],
+                },
+                outcome: "updated",
+                summary: 'Delegated task "Run lint suite" has a question',
+              }),
+            }),
+            work("wake-approval", {
+              label: "Old approval banner",
+              tone: "info",
+              itemType: "notification",
+              projectedItem: v2Item("notification", {
+                id: TurnItemId.make(
+                  "turn-item:message:message:remote-approval:task-remote-1:req-a1",
+                ),
+                source: { kind: "delegated_task", taskIds: [remoteTask.id] },
+                outcome: "updated",
+                summary: "Delegated task needs approval",
+                threads: [{ ...remoteRef, title: "Build firmware" }],
+              }),
+            }),
+            work("wake-stopped", {
+              label: "Old stopped banner",
+              tone: "info",
+              itemType: "notification",
+              projectedItem: v2Item("notification", {
+                id: TurnItemId.make("turn-item:wake-stopped"),
+                source: { kind: "delegated_task", taskIds: [remoteTask.id] },
+                outcome: "cancelled",
+                summary: 'Delegated task "Build firmware" stopped',
+              }),
+            }),
+          ]}
+        />
+      </CoordinatorHubContext>,
+    );
+
+    const anchors = [
+      ...screen.container.querySelectorAll<HTMLElement>("[data-coordinator-wake-anchor]"),
+    ];
+    expect(anchors.map((el) => el.dataset.wakeKind)).toEqual([
+      "completed",
+      "failed",
+      "needs_input",
+      "needs_approval",
+      "stopped",
+    ]);
+    // Historical outcome stays "Completed" even though the worker is now running a follow-up.
+    expect(anchors[0]!.textContent).toContain("Completed");
+    expect(anchors[0]!.getAttribute("aria-label")).toBe("Woken by Run lint suite: completed");
+    expect(anchors[1]!.textContent).toContain("Failed");
+    expect(anchors[2]!.textContent).toContain("Waiting for input");
+    expect(anchors[3]!.textContent).toContain("Waiting for approval");
+    expect(anchors[4]!.textContent).toContain("Stopped");
+    // Raw banners and bare-pill metadata suffixes stay out of the main stream.
+    expect(screen.text()).not.toContain("Old completed banner");
+    expect(screen.text()).not.toContain("Linker error in main.c");
+    expect(screen.text()).not.toContain("GCP-DevBox");
+    expect(screen.text()).not.toContain("GPT-5");
+
+    // Keyboard focus on the wake pill opens the live HoverCard and Enter navigates to the worker.
+    const completedPill = anchors[0]!.querySelector<HTMLButtonElement>("button")!;
+    expect(completedPill.textContent).toBe("Run lint suite");
+    await userEvent.keyboard("{Tab}");
+    completedPill.focus();
+    await expect.element(page.getByRole("button", { name: "View in right panel" })).toBeVisible();
+    expect(page.getByText("Re-running after fix.").element().isConnected).toBe(true);
+    await userEvent.keyboard("{Enter}");
+    expect(openWorker).toHaveBeenCalledWith(localRef);
+
+    const failedPill = anchors[1]!.querySelector<HTMLButtonElement>("button")!;
+    expect(failedPill.textContent).toBe("Build firmware");
+    await userEvent.click(failedPill);
+    expect(openWorker).toHaveBeenCalledWith(remoteRef);
+
+    // Hub ReadOnlyThreadTimeline (e.g. linked topic coordinator) renders the same wake anchor.
+    openWorker.mockClear();
+    const topicRef = { environmentId: peerEnv, threadId: ThreadId.make("topic-remote") };
+    const topicWorkerRef = { environmentId: peerEnv, threadId: ThreadId.make("topic-worker") };
+    const topicTask: OrchestrationV2Subagent = {
+      ...earlierCompletedTask,
+      id: NodeId.make("topic-task-1"),
+      threadId: topicRef.threadId,
+      title: "Verify topic build",
+      childThreadId: topicWorkerRef.threadId,
+    };
+    const topicWakeItem: OrchestrationV2ProjectedTurnItem = v2Item("notification", {
+      id: TurnItemId.make("turn-item:topic-wake"),
+      threadId: topicRef.threadId,
+      runId: RunId.make("run-topic-wake"),
+      source: { kind: "delegated_task", taskIds: [topicTask.id] },
+      outcome: "completed",
+      summary: 'Delegated task "Verify topic build" finished',
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    });
+    const topicReplyItem: OrchestrationV2ProjectedTurnItem = v2Item("assistant_message", {
+      id: TurnItemId.make("turn-item:topic-reply"),
+      threadId: topicRef.threadId,
+      runId: RunId.make("run-topic-wake"),
+      messageId: MessageId.make("msg-topic-reply"),
+      text: "Topic build verified.",
+      streaming: false,
+      startedAt: later,
+      completedAt: later,
+      updatedAt: later,
+    });
+    await using readOnlyScreen = await renderElement(
+      <div style={{ height: "360px", width: "420px", display: "flex", flexDirection: "column" }}>
+        <CoordinatorHubContext
+          value={{
+            openWorker,
+            coordinatorRef: parent,
+            activeTopic: {
+              key: `${topicRef.environmentId}:${topicRef.threadId}`,
+              children: delegatedThreads(topicRef, [topicTask]),
+              tasksById: delegatedTasksById(topicRef, [topicTask]),
+            },
+          }}
+        >
+          <ReadOnlyThreadTimeline
+            threadKey="linked-topic-remote"
+            linkedEnvironmentId={topicRef.environmentId}
+            projection={
+              {
+                thread: {
+                  id: topicRef.threadId,
+                  projectId: "project-1",
+                  title: "Remote Topic",
+                  status: "live",
+                  archivedAt: null,
+                  deletedAt: null,
+                  lineage: { rootThreadId: topicRef.threadId, parentThreadId: null },
+                },
+                visibleTurnItems: [topicWakeItem, topicReplyItem],
+                turnItems: [topicWakeItem.item, topicReplyItem.item],
+                attempts: [],
+                nodes: [],
+                plans: [],
+                runs: [],
+                providerSessions: [],
+                providerThreads: [],
+                providerTurns: [],
+                runtimeRequests: [],
+                messages: [],
+                checkpointScopes: [],
+                checkpoints: [],
+                contextHandoffs: [],
+                contextTransfers: [],
+                subagents: [topicTask],
+                updatedAt: later,
+              } as never
+            }
+            historyControls={undefined}
+            turnItemSource={{ detail: () => Atom.make(AsyncResult.initial()) as never }}
+            attachmentUrls={() => new Map()}
+            onImageExpand={() => {}}
+            onFileOpen={() => {}}
+            renderHtmlRender={() => null}
+          >
+            {() => null}
+          </ReadOnlyThreadTimeline>
+        </CoordinatorHubContext>
+      </div>,
+    );
+    await expect.element(readOnlyScreen.getByText("Topic build verified.")).toBeVisible();
+    const readOnlyAnchor = readOnlyScreen.container.querySelector("[data-coordinator-wake-anchor]");
+    expect(readOnlyAnchor).not.toBeNull();
+    expect(readOnlyAnchor?.getAttribute("data-wake-kind")).toBe("completed");
+    await readOnlyScreen.getByRole("button", { name: "Open Verify topic build" }).click();
+    expect(openWorker).toHaveBeenCalledWith(topicWorkerRef);
+  });
 
   it("hides paged batch notifications on the coordinator and open topic, retaining native agents in a nested worker", async () => {
     setup();

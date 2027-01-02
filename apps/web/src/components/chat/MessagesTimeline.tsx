@@ -16,7 +16,9 @@ import {
   CoordinatorHubContext,
   isHubCoordinator,
   hubTopicChildren,
+  hubTopicTasksById,
 } from "~/components/coordinator/CoordinatorHubContext";
+import { collectCoordinatorWakeTaskIds } from "~/components/coordinator/coordinatorWakeAnchor.logic";
 import { DelegatedThreadFallback, DelegationContext, type Delegation } from "./DelegatedThreadPill";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
@@ -783,8 +785,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const hub = use(CoordinatorHubContext);
   const parentRef = delegation?.parent ?? citationThreadRef;
-  const coordinatorTimeline =
-    isHubCoordinator(hub, parentRef) || hubTopicChildren(hub, parentRef) !== null;
+  const topicChildren = hubTopicChildren(hub, parentRef);
+  const topicTasksById = hubTopicTasksById(hub, parentRef);
+  const coordinatorTimeline = isHubCoordinator(hub, parentRef) || topicChildren !== null;
+  const coordinatorWakeTaskIds = coordinatorTimeline
+    ? collectCoordinatorWakeTaskIds(
+        delegation,
+        topicChildren
+          ? { children: topicChildren, ...(topicTasksById ? { tasksById: topicTasksById } : {}) }
+          : null,
+      )
+    : undefined;
   // The finished run the loaded history starts inside. A folded run's anchor is its start.
   const firstWork = timelineEntries.find((entry) => timelineEntryRunId(entry) !== null);
   const cutOffRunId =
@@ -804,6 +815,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     hiddenDelegatedCards: coordinatorTimeline
       ? "coordinator"
       : delegatedCardIds(timelineEntries, delegation),
+    coordinatorWakeTaskIds,
     subagentRequests,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds: paintedExpandedWorkGroupIds,
@@ -1586,6 +1598,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           hub.openWorker({ threadId, environmentId })
       : onOpenThread,
     subagentRequests,
+    delegation,
     renderHtmlRender,
     turnItemSource,
     workflowOpening,
