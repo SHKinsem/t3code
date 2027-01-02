@@ -97,9 +97,26 @@ import type {
   ThreadListGroupHeading,
   ThreadListProjectFolderListItem,
   ThreadListProjectFolderMoreListItem,
+  ThreadListProjectSectionListItem,
   ThreadListVariant,
 } from "@t3tools/client-runtime/state/thread-list";
-import type { HomeProjectScope } from "../home/homeThreadList";
+import {
+  homeProjectScopeSectionLookupKeys,
+  homeProjectScopeSectionStorageKey,
+  homeProjectScopeStorageKey,
+  type HomeProjectScope,
+} from "@t3tools/client-runtime/state/home-project-scopes";
+import {
+  addSidebarProjectSection,
+  assignProjectToSidebarSection,
+  deleteSidebarProjectSection,
+  listSidebarSectionMoveTargets,
+  resolveProjectSectionId,
+  updateSidebarProjectSection,
+  type SidebarProjectSectionPeer,
+} from "@t3tools/client-runtime/state/sidebar-project-sections";
+import type { SidebarProjectSectionsConfig } from "@t3tools/contracts/settings";
+import { uuidv4 } from "../../lib/uuid";
 import {
   ProviderIcon,
   ProviderInstanceIcon,
@@ -599,23 +616,192 @@ const FOLDER_DOT_CLASS_NAME: Record<ProjectFolderDot, string> = {
   working: "bg-adaptive-sky-600-400",
 };
 
+const ThreadListProjectSectionHeader = memo(function ThreadListProjectSectionHeader(props: {
+  readonly sectionId: string;
+  readonly name: string;
+  readonly depth: number;
+  readonly collapsed: boolean;
+  readonly projectCount: number;
+  readonly dot: ProjectFolderDot | null;
+  readonly disabled?: boolean;
+  readonly pane?: "screen" | "sidebar";
+  readonly onToggle: (sectionId: string) => void;
+  readonly sectionsConfig?: SidebarProjectSectionsConfig | undefined;
+  readonly canEditSections?: boolean | undefined;
+  readonly onSaveSectionsConfig?: ((next: SidebarProjectSectionsConfig) => void) | undefined;
+}) {
+  const gt = useGT();
+  const sidebarPane = props.pane === "sidebar";
+  const mutedText = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
+  const mutedTint = sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted";
+  const indentPadding = Math.min(props.depth, 6) * 12;
+  const menuActions: MenuAction[] =
+    props.canEditSections && props.sectionsConfig && props.onSaveSectionsConfig
+      ? [
+          {
+            id: "section:new-sub",
+            title: gt`New sub-section`,
+            image: "folder.badge.plus",
+          },
+          {
+            id: "section:rename",
+            title: gt`Rename section`,
+            image: "pencil",
+          },
+          {
+            id: "section:delete",
+            title: gt`Delete section`,
+            image: "trash",
+            attributes: { destructive: true },
+          },
+        ]
+      : [];
+
+  const handleMenuAction = (event: { readonly nativeEvent: { readonly event: string } }) => {
+    const config = props.sectionsConfig;
+    const save = props.onSaveSectionsConfig;
+    if (!config || !save) return;
+    switch (event.nativeEvent.event) {
+      case "section:new-sub":
+        void Dialog.prompt({
+          title: gt`New sub-section`,
+          placeholder: gt`Section name`,
+          initialValue: "",
+          confirmText: gt`Create`,
+          onConfirm: (value) => {
+            const trimmed = value.trim();
+            if (!trimmed) return;
+            save(
+              addSidebarProjectSection(config, {
+                id: uuidv4(),
+                name: trimmed,
+                parentId: props.sectionId,
+              }),
+            );
+          },
+        });
+        break;
+      case "section:rename":
+        void Dialog.prompt({
+          title: gt`Rename section`,
+          placeholder: gt`Section name`,
+          initialValue: props.name,
+          confirmText: gt`Save`,
+          onConfirm: (value) => {
+            const trimmed = value.trim();
+            if (!trimmed) return;
+            save(updateSidebarProjectSection(config, props.sectionId, { name: trimmed }));
+          },
+        });
+        break;
+      case "section:delete":
+        void Dialog.confirm({
+          title: gt`Delete section "${{ name: props.name }}"?`,
+          message: gt`Projects and sub-sections inside it will move up one level.`,
+          confirmText: gt`Delete`,
+          destructive: true,
+          onConfirm: () => {
+            save(deleteSidebarProjectSection(config, props.sectionId));
+          },
+        });
+        break;
+    }
+  };
+
+  const trigger = (
+    <Pressable
+      accessibilityLabel={props.name}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
+      className="min-h-9 flex-1 flex-row items-center gap-2 pr-2"
+      disabled={props.disabled}
+      onPress={() => props.onToggle(props.sectionId)}
+      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    >
+      <SymbolView name="folder" size={16} tintColorClassName={mutedTint} type="monochrome" />
+      <Text className={cn("min-w-0 flex-1 text-sm font-t3-medium", mutedText)} numberOfLines={1}>
+        {props.name}
+      </Text>
+      {props.dot ? (
+        <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[props.dot])} />
+      ) : null}
+      {props.collapsed && props.projectCount > 0 ? (
+        <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>{props.projectCount}</Text>
+      ) : null}
+    </Pressable>
+  );
+
+  return (
+    <View
+      className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}
+      style={indentPadding > 0 ? { marginLeft: indentPadding } : undefined}
+    >
+      {menuActions.length > 0 ? (
+        <Menu
+          className="min-w-0 flex-1"
+          shouldOpenOnLongPress
+          actions={menuActions}
+          onPressAction={handleMenuAction}
+        >
+          {trigger}
+        </Menu>
+      ) : (
+        trigger
+      )}
+      <Pressable
+        accessibilityElementsHidden
+        importantForAccessibility="no"
+        className="h-9 w-7 items-center justify-center"
+        disabled={props.disabled}
+        onPress={() => props.onToggle(props.sectionId)}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        <SymbolView
+          name="chevron.down"
+          size={12}
+          tintColorClassName={mutedTint}
+          type="monochrome"
+          style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
+        />
+      </Pressable>
+    </View>
+  );
+});
+
 const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeader(props: {
   readonly scope: HomeProjectScope;
+  readonly depth?: number | undefined;
   readonly collapsed: boolean;
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly disabled?: boolean;
   readonly pane?: "screen" | "sidebar";
-  readonly onToggle: (folderKey: string) => void;
+  readonly otherStorageKeys?: ReadonlySet<string> | undefined;
+  readonly orderedScopes?: ReadonlyArray<HomeProjectScope> | undefined;
+  readonly prevSiblingFolderKey?: string | null | undefined;
+  readonly nextSiblingFolderKey?: string | null | undefined;
+  readonly sectionsConfig?: SidebarProjectSectionsConfig | undefined;
+  readonly canEditSections?: boolean | undefined;
+  readonly onSaveSectionsConfig?: ((next: SidebarProjectSectionsConfig) => void) | undefined;
+  readonly manualProjectOrder?: boolean | undefined;
+  readonly onReorderProjectFolders?:
+    | ((scopes: ReadonlyArray<HomeProjectScope>, fromIndex: number, toIndex: number) => void)
+    | undefined;
+  readonly onToggle: (
+    folderKey: string,
+    scope?: HomeProjectScope,
+    otherStorageKeys?: ReadonlySet<string>,
+  ) => void;
   readonly targetProject?: EnvironmentProject | undefined;
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
 }) {
   const gt = useGT();
-  const { scope, targetProject, onNewThreadInProject } = props;
+  const { scope, targetProject, onNewThreadInProject, orderedScopes, sectionsConfig } = props;
   const project = scope.representative;
   const sidebarPane = props.pane === "sidebar";
   const mutedText = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
   const mutedTint = sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted";
+  const indentPadding = Math.min(props.depth ?? 0, 6) * 12;
   const folderLabel =
     props.dot === "attention"
       ? gt`${{ project: scope.title }}, needs you`
@@ -626,44 +812,249 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
           : props.dot === "working"
             ? gt`${{ project: scope.title }}, working`
             : scope.title;
-  return (
-    <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
-      <Pressable
-        accessibilityLabel={folderLabel}
-        accessibilityRole="button"
-        accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
-        className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
-        disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+
+  const {
+    menuActions,
+    currentSectionId,
+    sectionStorageKey,
+    sectionLookupKeys,
+    sectionPeers,
+    scopeIndex,
+    prevTargetIndex,
+    nextTargetIndex,
+  } = useMemo(() => {
+    const actions: MenuAction[] = [];
+    const scopesList = orderedScopes ?? [];
+    const index = scopesList.findIndex((candidate) => candidate.key === scope.key);
+    const prevIndex =
+      props.prevSiblingFolderKey != null
+        ? scopesList.findIndex((candidate) => candidate.key === props.prevSiblingFolderKey)
+        : -1;
+    const nextIndex =
+      props.nextSiblingFolderKey != null
+        ? scopesList.findIndex((candidate) => candidate.key === props.nextSiblingFolderKey)
+        : -1;
+    const storageKey = homeProjectScopeSectionStorageKey(scope);
+    const allSectionKeys = new Set(scopesList.map(homeProjectScopeSectionStorageKey));
+    const otherSectionKeys = new Set(allSectionKeys);
+    otherSectionKeys.delete(storageKey);
+    const lookupKeys = homeProjectScopeSectionLookupKeys(scope, otherSectionKeys);
+    const peers: SidebarProjectSectionPeer[] = scopesList.map((candidate) => {
+      const key = homeProjectScopeSectionStorageKey(candidate);
+      const others = new Set(allSectionKeys);
+      others.delete(key);
+      return {
+        storageKey: key,
+        lookupKeys: homeProjectScopeSectionLookupKeys(candidate, others),
+      };
+    });
+    const sectionId = sectionsConfig ? resolveProjectSectionId(sectionsConfig, lookupKeys) : null;
+
+    if (props.canEditSections && sectionsConfig && props.onSaveSectionsConfig) {
+      const targets = listSidebarSectionMoveTargets(sectionsConfig);
+      const sectionSubactions: MenuAction[] = [];
+      if (sectionId !== null) {
+        sectionSubactions.push({
+          id: "section:top-level",
+          title: gt`Top level`,
+          image: "arrow.up.left",
+        });
+      }
+      for (const target of targets) {
+        sectionSubactions.push({
+          id: `section:assign:${target.section.id}`,
+          title: `${"  ".repeat(Math.min(target.depth, 4))}${target.section.name}`,
+          ...(target.section.id === sectionId ? { state: "on" as const } : {}),
+        });
+      }
+      sectionSubactions.push({
+        id: "section:new",
+        title: gt`New section…`,
+        image: "folder.badge.plus",
+      });
+      actions.push({
+        id: "section:menu",
+        title: gt`Move to section`,
+        image: "folder",
+        subactions: sectionSubactions,
+      });
+    }
+
+    if (props.manualProjectOrder && props.onReorderProjectFolders && index >= 0) {
+      if (prevIndex >= 0 && prevIndex !== index) {
+        actions.push({
+          id: "project:move-up",
+          title: gt`Move up`,
+          image: "arrow.up",
+        });
+      }
+      if (nextIndex >= 0 && nextIndex !== index) {
+        actions.push({
+          id: "project:move-down",
+          title: gt`Move down`,
+          image: "arrow.down",
+        });
+      }
+    }
+
+    return {
+      menuActions: actions,
+      currentSectionId: sectionId,
+      sectionStorageKey: storageKey,
+      sectionLookupKeys: lookupKeys,
+      sectionPeers: peers,
+      scopeIndex: index,
+      prevTargetIndex: prevIndex,
+      nextTargetIndex: nextIndex,
+    };
+  }, [
+    gt,
+    orderedScopes,
+    props.canEditSections,
+    props.manualProjectOrder,
+    props.nextSiblingFolderKey,
+    props.onReorderProjectFolders,
+    props.onSaveSectionsConfig,
+    props.prevSiblingFolderKey,
+    scope,
+    sectionsConfig,
+  ]);
+
+  const handleMenuAction = (event: { readonly nativeEvent: { readonly event: string } }) => {
+    const actionId = event.nativeEvent.event;
+    if (
+      actionId === "project:move-up" &&
+      orderedScopes &&
+      props.onReorderProjectFolders &&
+      scopeIndex >= 0 &&
+      prevTargetIndex >= 0 &&
+      prevTargetIndex !== scopeIndex
+    ) {
+      props.onReorderProjectFolders(orderedScopes, scopeIndex, prevTargetIndex);
+      return;
+    }
+    if (
+      actionId === "project:move-down" &&
+      orderedScopes &&
+      props.onReorderProjectFolders &&
+      scopeIndex >= 0 &&
+      nextTargetIndex >= 0 &&
+      nextTargetIndex !== scopeIndex
+    ) {
+      props.onReorderProjectFolders(orderedScopes, scopeIndex, nextTargetIndex);
+      return;
+    }
+    if (!sectionsConfig || !props.onSaveSectionsConfig) return;
+    if (actionId === "section:top-level") {
+      props.onSaveSectionsConfig(
+        assignProjectToSidebarSection(
+          sectionsConfig,
+          sectionStorageKey,
+          null,
+          sectionLookupKeys,
+          sectionPeers,
+        ),
+      );
+      return;
+    }
+    if (actionId === "section:new") {
+      const save = props.onSaveSectionsConfig;
+      void Dialog.prompt({
+        title: gt`New section`,
+        placeholder: gt`Section name`,
+        initialValue: "",
+        confirmText: gt`Create`,
+        onConfirm: (value) => {
+          const trimmed = value.trim();
+          if (!trimmed) return;
+          const newId = uuidv4();
+          const withSection = addSidebarProjectSection(sectionsConfig, {
+            id: newId,
+            name: trimmed,
+            parentId: null,
+          });
+          save(
+            assignProjectToSidebarSection(
+              withSection,
+              sectionStorageKey,
+              newId,
+              sectionLookupKeys,
+              sectionPeers,
+            ),
+          );
+        },
+      });
+      return;
+    }
+    if (actionId.startsWith("section:assign:")) {
+      const targetSectionId = actionId.slice("section:assign:".length);
+      if (targetSectionId === currentSectionId) return;
+      props.onSaveSectionsConfig(
+        assignProjectToSidebarSection(
+          sectionsConfig,
+          sectionStorageKey,
+          targetSectionId,
+          sectionLookupKeys,
+          sectionPeers,
+        ),
+      );
+    }
+  };
+
+  const trigger = (
+    <Pressable
+      accessibilityLabel={folderLabel}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
+      className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
+      disabled={props.disabled}
+      onPress={() => props.onToggle(scope.key, scope, props.otherStorageKeys)}
+      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    >
+      <ProjectFavicon
+        environmentId={project.environmentId}
+        faviconPath={project.faviconPath}
+        projectIcon={project.projectIcon}
+        size={20}
+        projectTitle={project.title}
+        workspaceRoot={project.workspaceRoot}
+        fallbackProjects={groupIconFallbacks(scope.projects, project)}
+      />
+      <Text
+        className={cn(
+          "min-w-0 flex-1 text-base font-t3-medium",
+          sidebarPane ? "text-drawer-foreground" : "text-foreground",
+        )}
+        numberOfLines={1}
       >
-        <ProjectFavicon
-          environmentId={project.environmentId}
-          faviconPath={project.faviconPath}
-          projectIcon={project.projectIcon}
-          size={20}
-          projectTitle={project.title}
-          workspaceRoot={project.workspaceRoot}
-          fallbackProjects={groupIconFallbacks(scope.projects, project)}
-        />
-        <Text
-          className={cn(
-            "min-w-0 flex-1 text-base font-t3-medium",
-            sidebarPane ? "text-drawer-foreground" : "text-foreground",
-          )}
-          numberOfLines={1}
+        {scope.title}
+      </Text>
+      {props.dot ? (
+        <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[props.dot])} />
+      ) : null}
+      {props.collapsed && props.hiddenCount > 0 ? (
+        <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>{props.hiddenCount}</Text>
+      ) : null}
+    </Pressable>
+  );
+
+  return (
+    <View
+      className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}
+      style={indentPadding > 0 ? { marginLeft: indentPadding } : undefined}
+    >
+      {menuActions.length > 0 ? (
+        <Menu
+          className="min-w-0 flex-1"
+          shouldOpenOnLongPress
+          actions={menuActions}
+          onPressAction={handleMenuAction}
         >
-          {scope.title}
-        </Text>
-        {props.dot ? (
-          <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[props.dot])} />
-        ) : null}
-        {props.collapsed && props.hiddenCount > 0 ? (
-          <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>
-            {props.hiddenCount}
-          </Text>
-        ) : null}
-      </Pressable>
+          {trigger}
+        </Menu>
+      ) : (
+        trigger
+      )}
       {targetProject && onNewThreadInProject ? (
         <Pressable
           accessibilityLabel={gt`New thread in ${{ project: scope.title }}`}
@@ -680,7 +1071,7 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
         importantForAccessibility="no"
         className="h-10 w-7 items-center justify-center"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
+        onPress={() => props.onToggle(scope.key, scope, props.otherStorageKeys)}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <SymbolView
@@ -1102,14 +1493,49 @@ const ThreadListProjectFolderMoreRow = memo(function ThreadListProjectFolderMore
 });
 
 export function renderThreadListProjectFolderRow(input: {
-  readonly item: ThreadListProjectFolderListItem | ThreadListProjectFolderMoreListItem;
+  readonly item:
+    | ThreadListProjectSectionListItem
+    | ThreadListProjectFolderListItem
+    | ThreadListProjectFolderMoreListItem;
   readonly scopeByKey: ReadonlyMap<string, HomeProjectScope>;
+  readonly orderedScopes?: ReadonlyArray<HomeProjectScope> | undefined;
+  readonly allStorageKeys?: ReadonlySet<string> | undefined;
+  readonly sectionsConfig?: SidebarProjectSectionsConfig | undefined;
+  readonly canEditSections?: boolean | undefined;
+  readonly onSaveSectionsConfig?: ((next: SidebarProjectSectionsConfig) => void) | undefined;
+  readonly manualProjectOrder?: boolean | undefined;
+  readonly onReorderProjectFolders?:
+    | ((scopes: ReadonlyArray<HomeProjectScope>, fromIndex: number, toIndex: number) => void)
+    | undefined;
   readonly resolveNewThreadProject: (scope: HomeProjectScope) => EnvironmentProject | undefined;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
-  readonly onToggle: (folderKey: string) => void;
+  readonly onToggle: (
+    folderKey: string,
+    scope?: HomeProjectScope,
+    otherStorageKeys?: ReadonlySet<string>,
+  ) => void;
+  readonly onToggleSection?: ((sectionId: string) => void) | undefined;
   readonly onToggleShowAll: (folderKey: string) => void;
   readonly pane: "screen" | "sidebar";
 }) {
+  if (input.item.type === "list-project-section") {
+    return (
+      <ThreadListProjectSectionHeader
+        sectionId={input.item.section.id}
+        name={input.item.section.name}
+        depth={input.item.depth}
+        collapsed={input.item.collapsed}
+        projectCount={input.item.projectCount}
+        dot={input.item.dot}
+        disabled={input.item.disabled}
+        onToggle={(sectionId) => input.onToggleSection?.(sectionId)}
+        sectionsConfig={input.sectionsConfig}
+        canEditSections={input.canEditSections}
+        onSaveSectionsConfig={input.onSaveSectionsConfig}
+        pane={input.pane}
+      />
+    );
+  }
   if (input.item.type === "list-project-folder-more") {
     return (
       <ThreadListProjectFolderMoreRow
@@ -1123,13 +1549,29 @@ export function renderThreadListProjectFolderRow(input: {
   const scope = input.scopeByKey.get(input.item.folderKey);
   if (scope === undefined) return null;
   const targetProject = input.resolveNewThreadProject(scope);
+  let otherStorageKeys: ReadonlySet<string> | undefined;
+  if (input.allStorageKeys) {
+    const next = new Set(input.allStorageKeys);
+    next.delete(homeProjectScopeStorageKey(scope));
+    otherStorageKeys = next;
+  }
   return (
     <ThreadListProjectFolderHeader
       scope={scope}
+      depth={input.item.depth}
       collapsed={input.item.collapsed}
       hiddenCount={input.item.hiddenCount}
       dot={input.item.dot}
       disabled={input.item.disabled}
+      otherStorageKeys={otherStorageKeys}
+      orderedScopes={input.orderedScopes}
+      prevSiblingFolderKey={input.item.prevSiblingFolderKey}
+      nextSiblingFolderKey={input.item.nextSiblingFolderKey}
+      sectionsConfig={input.sectionsConfig}
+      canEditSections={input.canEditSections}
+      onSaveSectionsConfig={input.onSaveSectionsConfig}
+      manualProjectOrder={input.manualProjectOrder}
+      onReorderProjectFolders={input.onReorderProjectFolders}
       onToggle={input.onToggle}
       targetProject={targetProject}
       onNewThreadInProject={input.onNewThreadInProject}

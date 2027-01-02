@@ -62,12 +62,18 @@ import {
   buildHomeProjectScopes,
   homeProjectDisplayNamesByKey,
   homeProjectIconFallbacksByKey,
+  homeProjectScopeLookupKeys,
+  homeProjectScopeSectionLookupKeys,
+  homeProjectScopeSectionStorageKey,
+  homeProjectScopeStorageKey,
   resolveHomeProjectFilterScope,
   resolveProjectFolderNewThreadProject,
   sortHomeProjectScopes,
   toProjectFolderGroups,
   type HomeProjectScope,
 } from "@t3tools/client-runtime/state/home-project-scopes";
+import { resolveProjectCollapsed } from "@t3tools/client-runtime/state/sidebar-layout-sync";
+import type { SidebarProjectSectionsConfig } from "@t3tools/contracts/settings";
 import {
   pickableProjectGroups,
   sameProjects,
@@ -130,8 +136,14 @@ import {
   useOlderSettledShelf,
   useOlderSettledShelfGrowth,
 } from "../../state/olderSettledShelf.ts";
-import type { Preferences } from "../../state/preferences.logic.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
+import {
+  nitroSidebarLayoutAtom,
+  reorderNitroSyncedProjects,
+  saveNitroSidebarProjectSections,
+  toggleNitroSyncedProjectFolder,
+  toggleNitroSyncedSection,
+} from "../../state/sidebarLayoutSync.ts";
 import {
   environmentOperateScopesAtom,
   threadGroupEnvironmentIdsAtom,
@@ -190,6 +202,7 @@ import {
   ListEmptyCard,
   ProjectFolderHeader,
   ProjectFolderMoreRow,
+  ProjectSectionHeader,
   SHELF_MIN_HEIGHT,
   ShelfHeader,
   ShowMoreRow,
@@ -236,12 +249,38 @@ type Rows = {
     readonly sidebarPane: boolean;
     readonly jumpHint: string | undefined;
   };
+  projectSection: {
+    readonly sectionId: string;
+    readonly name: string;
+    readonly depth: number;
+    readonly collapsed: boolean;
+    readonly projectCount: number;
+    readonly dot: ProjectFolderDot | null;
+    readonly sectionsConfig: SidebarProjectSectionsConfig;
+    readonly canEditSections: boolean;
+    readonly onSaveSectionsConfig: (next: SidebarProjectSectionsConfig) => void;
+    readonly sidebarPane: boolean;
+    readonly onToggle: () => void;
+  };
   projectFolder: {
     readonly scope: HomeProjectScope;
+    readonly depth: number;
     readonly collapsed: boolean;
     readonly hiddenCount: number;
     readonly dot: ProjectFolderDot | null;
     readonly newThreadProjectKey?: string;
+    readonly orderedScopes: ReadonlyArray<HomeProjectScope>;
+    readonly prevSiblingFolderKey: string | null;
+    readonly nextSiblingFolderKey: string | null;
+    readonly sectionsConfig: SidebarProjectSectionsConfig;
+    readonly canEditSections: boolean;
+    readonly onSaveSectionsConfig: (next: SidebarProjectSectionsConfig) => void;
+    readonly manualProjectOrder: boolean;
+    readonly onReorderProjectFolders: (
+      scopes: ReadonlyArray<HomeProjectScope>,
+      fromIndex: number,
+      toIndex: number,
+    ) => void;
     readonly sidebarPane: boolean;
     readonly onToggle: () => void;
     readonly onNewThread?: () => void;
@@ -293,6 +332,7 @@ const chatRenderers: ListRenderers<Rows> = {
       jumpHint={item.data.jumpHint}
     />
   ),
+  projectSection: ({ item }) => <ProjectSectionHeader {...item.data} />,
   projectFolder: ({ item }) => {
     const { newThreadProjectKey: _, ...headerProps } = item.data;
     return <ProjectFolderHeader {...headerProps} />;
@@ -373,6 +413,7 @@ function measureChatRows(
     threadGroup: measured("threadGroup"),
     threadSlim: measured("threadSlim"),
     pending: measured("pending"),
+    projectSection: measured("projectSection"),
     projectFolder: measured("projectFolder"),
     projectFolderMore: measured("projectFolderMore"),
     shelf: measured("shelf"),
@@ -424,15 +465,32 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.machine === right.data.machine &&
     left.data.sidebarPane === right.data.sidebarPane &&
     sameProjects(left.data.projectIconFallbacks, right.data.projectIconFallbacks),
+  projectSection: (left, right) =>
+    left.data.sectionId === right.data.sectionId &&
+    left.data.name === right.data.name &&
+    left.data.depth === right.data.depth &&
+    left.data.collapsed === right.data.collapsed &&
+    left.data.projectCount === right.data.projectCount &&
+    left.data.dot === right.data.dot &&
+    left.data.sectionsConfig === right.data.sectionsConfig &&
+    left.data.canEditSections === right.data.canEditSections &&
+    left.data.sidebarPane === right.data.sidebarPane,
   projectFolder: (left, right) =>
     left.data.scope.key === right.data.scope.key &&
     left.data.scope.title === right.data.scope.title &&
     left.data.scope.representative === right.data.scope.representative &&
     sameProjects(left.data.scope.projects, right.data.scope.projects) &&
+    left.data.depth === right.data.depth &&
     left.data.collapsed === right.data.collapsed &&
     left.data.hiddenCount === right.data.hiddenCount &&
     left.data.dot === right.data.dot &&
     left.data.newThreadProjectKey === right.data.newThreadProjectKey &&
+    left.data.orderedScopes === right.data.orderedScopes &&
+    left.data.prevSiblingFolderKey === right.data.prevSiblingFolderKey &&
+    left.data.nextSiblingFolderKey === right.data.nextSiblingFolderKey &&
+    left.data.sectionsConfig === right.data.sectionsConfig &&
+    left.data.canEditSections === right.data.canEditSections &&
+    left.data.manualProjectOrder === right.data.manualProjectOrder &&
     left.data.sidebarPane === right.data.sidebarPane,
   projectFolderMore: (left, right) =>
     left.data.hiddenCount === right.data.hiddenCount &&
@@ -557,15 +615,17 @@ function observeInbox(
   return threadListInboxReturns.observe(threads);
 }
 
-const tracksInboxReturns = (preferences: Preferences) =>
-  preferences.workingShelfEnabled && !preferences.boringSidebarEnabled;
-
 /**
  * Covered Chats holds its rows, but a thread's place in the inbox is set when it is seen to stop
  * working. These keep seeing that, and read the setting live: Settings can change it meanwhile.
  */
 function HiddenInboxObserver(props: { readonly searching: boolean }) {
-  const tracked = useAtomValue(preferencesAtom, tracksInboxReturns);
+  const workingShelfEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.workingShelfEnabled);
+  const boringSidebarEnabled = useAtomValue(
+    nitroSidebarLayoutAtom,
+    (layout) => layout.boringSidebarEnabled,
+  );
+  const tracked = workingShelfEnabled && !boringSidebarEnabled;
   useLayoutEffect(() => {
     if (!tracked) threadListInboxReturns.observe(null);
   }, [tracked]);
@@ -694,6 +754,7 @@ function ChatsContent() {
     focused,
   );
   const preferences = useAtomValueWhileVisible(preferencesAtom, focused);
+  const sidebarLayout = useAtomValueWhileVisible(nitroSidebarLayoutAtom, focused);
   const connectionStatus = useConnectionStatus();
   const changeQuery = useCallback((text: string) => {
     setActiveThreadSearch(text);
@@ -726,7 +787,10 @@ function ChatsContent() {
     )
       ? savedFilters.environmentId
       : "all";
-  const projectGroupingMode = preferences.projectGroupingMode;
+  const projectGroupingMode = sidebarLayout.projectGroupingMode;
+  const projectGroupingOverrides = sidebarLayout.projectGroupingOverrides;
+  const projectSortOrder = sidebarLayout.projectSortOrder;
+  const projectOrder = sidebarLayout.projectOrder;
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
@@ -734,10 +798,11 @@ function ChatsContent() {
           projects,
           environmentId: environmentFilter === "all" ? null : environmentFilter,
           projectGroupingMode,
+          projectGroupingOverrides,
         },
         m,
       ),
-    [projects, environmentFilter, projectGroupingMode, m],
+    [projects, environmentFilter, projectGroupingMode, projectGroupingOverrides, m],
   );
   const projectOptions = useMemo(
     () =>
@@ -746,14 +811,16 @@ function ChatsContent() {
           scopes: projectScopes,
           threads,
           pendingTasks: [],
-          projectSortOrder: "updated_at",
+          projectSortOrder,
+          projectOrder,
         }),
       ),
-    [projectScopes, threads],
+    [projectScopes, threads, projectSortOrder, projectOrder],
   );
   const projectScope = resolveHomeProjectFilterScope(projectScopes, projects, {
     selectedProjectKey: savedFilters.projectKey,
     projectGroupingMode,
+    projectGroupingOverrides,
   });
   const projectFilter = projectScope?.key ?? "all";
   const projectRefs = projectScope?.projectRefs ?? null;
@@ -899,41 +966,93 @@ function ChatsContent() {
   const now = useThreadListNow(threads, focused);
   const layoutTime = threadListLayoutTime({ threads, now, searchQuery: query });
   const workingShelfEnabled = preferences.workingShelfEnabled;
-  const boringSidebarEnabled = preferences.boringSidebarEnabled;
+  const boringSidebarEnabled = sidebarLayout.boringSidebarEnabled;
+  const sectionsConfig = sidebarLayout.sectionsConfig;
+  const canEditSections = sidebarLayout.canEditSections;
   const activeReorderDisabled = workingShelfEnabled || boringSidebarEnabled;
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const { projectFolders, folderScopeByKey } = useMemo(() => {
-    if (!boringSidebarEnabled) {
-      return { projectFolders: null, folderScopeByKey: new Map<string, HomeProjectScope>() };
-    }
-    const scopes = buildBoringProjectFolderScopes({
+  const { projectFolders, folderScopeByKey, orderedFolderScopes, allFolderStorageKeys } =
+    useMemo(() => {
+      if (!boringSidebarEnabled) {
+        return {
+          projectFolders: null,
+          folderScopeByKey: new Map<string, HomeProjectScope>(),
+          orderedFolderScopes: [] as ReadonlyArray<HomeProjectScope>,
+          allFolderStorageKeys: new Set<string>(),
+        };
+      }
+      const scopes = buildBoringProjectFolderScopes({
+        projectScopes,
+        threads,
+        filterScope: projectScope,
+        projectSortOrder,
+        projectOrder,
+      });
+      const scopeByKey = new Map(scopes.map((scope) => [scope.key, scope] as const));
+      const allStorageKeys = new Set(scopes.map(homeProjectScopeStorageKey));
+      const allSectionStorageKeys = new Set(scopes.map(homeProjectScopeSectionStorageKey));
+      const effectiveCollapsedKeys = new Set<string>(sidebarLayout.collapsedProjectKeySet);
+      for (const scope of scopes) {
+        const ownKey = homeProjectScopeStorageKey(scope);
+        const others = new Set(allStorageKeys);
+        others.delete(ownKey);
+        if (
+          resolveProjectCollapsed(
+            sidebarLayout.collapsedProjects,
+            homeProjectScopeLookupKeys(scope, others),
+          )
+        ) {
+          effectiveCollapsedKeys.add(scope.key);
+        }
+      }
+      return {
+        folderScopeByKey: scopeByKey,
+        orderedFolderScopes: scopes,
+        allFolderStorageKeys: allStorageKeys,
+        projectFolders: {
+          groups: toProjectFolderGroups(scopes, projectScope !== null, sectionsConfig),
+          collapsedKeys: effectiveCollapsedKeys,
+          showAllKeys: showAllFolderKeys,
+          ...(sectionsConfig.sections.length > 0
+            ? {
+                sections: {
+                  config: sectionsConfig,
+                  collapsedSectionIds: sidebarLayout.collapsedSectionIdSet,
+                  getFolderSectionLookupKeys: (folderKey: string) => {
+                    const scope = scopeByKey.get(folderKey);
+                    if (!scope) return [folderKey];
+                    const ownSectionKey = homeProjectScopeSectionStorageKey(scope);
+                    const otherSectionKeys = new Set(allSectionStorageKeys);
+                    otherSectionKeys.delete(ownSectionKey);
+                    return homeProjectScopeSectionLookupKeys(scope, otherSectionKeys);
+                  },
+                  hideEmptySections: searching || projectScope !== null,
+                },
+              }
+            : {}),
+        } satisfies ThreadListProjectFolders,
+      };
+    }, [
+      boringSidebarEnabled,
       projectScopes,
       threads,
-      filterScope: projectScope,
-    });
-    return {
-      folderScopeByKey: new Map(scopes.map((scope) => [scope.key, scope] as const)),
-      projectFolders: {
-        groups: toProjectFolderGroups(scopes, projectScope !== null),
-        collapsedKeys: new Set(preferences.threadListCollapsedProjectFolders),
-        showAllKeys: showAllFolderKeys,
-      } satisfies ThreadListProjectFolders,
-    };
-  }, [
-    boringSidebarEnabled,
-    projectScopes,
-    threads,
-    projectScope,
-    preferences.threadListCollapsedProjectFolders,
-    showAllFolderKeys,
-  ]);
+      projectScope,
+      projectSortOrder,
+      projectOrder,
+      sectionsConfig,
+      sidebarLayout.collapsedProjectKeySet,
+      sidebarLayout.collapsedProjects,
+      sidebarLayout.collapsedSectionIdSet,
+      searching,
+      showAllFolderKeys,
+    ]);
   // A thread can stop working when the threads change, or when its exit grace expires.
   const inboxVersion = useSyncExternalStoreWhileVisible(
     threadListInboxReturns.subscribe,
     threadListInboxReturns.getSnapshot,
     focused,
   );
-  const inboxTracked = tracksInboxReturns(preferences);
+  const inboxTracked = workingShelfEnabled && !boringSidebarEnabled;
   const inbox = useMemo(
     () => observeInbox(inboxTracked ? threads : null, inboxVersion),
     [threads, inboxTracked, inboxVersion],
@@ -1090,6 +1209,7 @@ function ChatsContent() {
         items: layout.items,
         pendingTasks,
         projectFolders: layout.projectFolders,
+        projectFolderRows: layout.projectFolderRows,
         workingCount: layout.workingCount,
         workingShelfExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
@@ -1367,10 +1487,14 @@ function ChatsContent() {
     const key = SHELF_PREFERENCE[kind];
     void savePreferences({ [key]: !readPreferences()[key] });
   }, []);
-  const toggleProjectFolder = useCallback((folderKey: string) => {
-    const next = new Set(readPreferences().threadListCollapsedProjectFolders);
-    if (!next.delete(folderKey)) next.add(folderKey);
-    void savePreferences({ threadListCollapsedProjectFolders: [...next] });
+  const toggleProjectFolder = useCallback(
+    (scope: HomeProjectScope, otherStorageKeys: ReadonlySet<string>) => {
+      toggleNitroSyncedProjectFolder(scope, otherStorageKeys);
+    },
+    [],
+  );
+  const toggleProjectSection = useCallback((sectionId: string) => {
+    toggleNitroSyncedSection(sectionId);
   }, []);
   const toggleThreadGroup = useCallback((heading: ThreadListGroupHeading) => {
     void savePreferences({
@@ -1497,7 +1621,8 @@ function ChatsContent() {
     (boringSidebarEnabled &&
       (projects.some((project) => project.pinnedAt != null && project.archivedAt == null) ||
         projectScope !== null ||
-        (layout.projectFolders?.length ?? 0) > 0));
+        (layout.projectFolders?.length ?? 0) > 0 ||
+        (layout.projectFolderRows?.length ?? 0) > 0));
   const preferredFolderProjectRef = useMemo(() => {
     if (selectedThreadKey === null) return null;
     const thread = threads.find(
@@ -1581,6 +1706,24 @@ function ChatsContent() {
             jumpHint: jumpHintByKey?.get(entry.key),
           },
         });
+      } else if (entry.type === "list-project-section") {
+        listRows.push({
+          type: "projectSection",
+          key: entry.key,
+          data: {
+            sectionId: entry.section.id,
+            name: entry.section.name,
+            depth: entry.depth,
+            collapsed: entry.collapsed,
+            projectCount: entry.projectCount,
+            dot: entry.dot,
+            sectionsConfig,
+            canEditSections,
+            onSaveSectionsConfig: saveNitroSidebarProjectSections,
+            sidebarPane: inSidebar,
+            onToggle: () => toggleProjectSection(entry.section.id),
+          },
+        });
       } else if (entry.type === "list-project-folder") {
         const scope = folderScopeByKey.get(entry.folderKey);
         if (scope === undefined) continue;
@@ -1589,16 +1732,27 @@ function ChatsContent() {
           preferredProjectRef: preferredFolderProjectRef,
           canOperate: (environmentId) => operateScopes.get(environmentId)?.canOperate ?? false,
         });
+        const otherStorageKeys = new Set(allFolderStorageKeys);
+        otherStorageKeys.delete(homeProjectScopeStorageKey(scope));
         listRows.push({
           type: "projectFolder",
           key: entry.key,
           data: {
             scope,
+            depth: entry.depth ?? 0,
             collapsed: entry.collapsed,
             hiddenCount: entry.hiddenCount,
             dot: entry.dot,
+            orderedScopes: orderedFolderScopes,
+            prevSiblingFolderKey: entry.prevSiblingFolderKey ?? null,
+            nextSiblingFolderKey: entry.nextSiblingFolderKey ?? null,
+            sectionsConfig,
+            canEditSections,
+            onSaveSectionsConfig: saveNitroSidebarProjectSections,
+            manualProjectOrder: projectSortOrder === "manual",
+            onReorderProjectFolders: reorderNitroSyncedProjects,
             sidebarPane: inSidebar,
-            onToggle: () => toggleProjectFolder(entry.folderKey),
+            onToggle: () => toggleProjectFolder(scope, otherStorageKeys),
             ...(targetProject
               ? {
                   newThreadProjectKey: `${targetProject.environmentId}:${targetProject.id}`,
@@ -1702,8 +1856,14 @@ function ChatsContent() {
     settlementEnvironmentIds,
     snoozeEnvironmentIds,
     folderScopeByKey,
+    orderedFolderScopes,
+    allFolderStorageKeys,
+    sectionsConfig,
+    canEditSections,
+    projectSortOrder,
     preferredFolderProjectRef,
     toggleProjectFolder,
+    toggleProjectSection,
     toggleThreadGroup,
     groupDestinationsOf,
     toggleProjectFolderShowAll,

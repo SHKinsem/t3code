@@ -1,5 +1,6 @@
 import { useGT } from "gt-react";
 
+import { setSyncedBoringSidebarEnabled, useSidebarLayout } from "../../hooks/useSidebarLayoutSync";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -7,23 +8,21 @@ import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings"
 
 export function BoringSidebarRow() {
   const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
+  const sidebarLayout = useSidebarLayout();
   const gt = useGT();
   return (
     <SettingsRow
       {...searchableSetting("boring-sidebar")}
-      devicePreference
       description={gt`Organize threads into project folders, similar to ${{ claudeCode: "Claude Code" }} and ${{ codex: "Codex" }}.`}
       control={
         <Switch
-          checked={settings.boringSidebarEnabled}
-          onCheckedChange={(checked) => updateSettings({ boringSidebarEnabled: Boolean(checked) })}
+          checked={sidebarLayout.boringSidebarEnabled}
+          onCheckedChange={(checked) => setSyncedBoringSidebarEnabled(Boolean(checked))}
           aria-label={gt`Boring sidebar (group by project)`}
         />
       }
     >
-      {settings.boringSidebarEnabled ? (
+      {sidebarLayout.boringSidebarEnabled ? (
         <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
           <BoringSidebarMultilineRow />
         </div>

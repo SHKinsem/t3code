@@ -1,8 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  getProjectOrderKey,
-  selectProjectGroupingSettings,
-} from "@t3tools/client-runtime/state/project-grouping";
+  orderProjectGroupsManually,
+  sidebarProjectLookupKeys,
+  sidebarProjectStorageKey,
+} from "@t3tools/client-runtime/state/sidebar-layout-sync";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import {
   getThreadSortTimestamp,
@@ -14,14 +15,12 @@ import type { SidebarProjectSortOrder } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
 import { useMessages } from "gt-react";
 
-import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { useProjects } from "../state/entities";
 import { environmentProjects } from "../state/projects";
 import { environmentThreadShells } from "../state/threads";
-import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
-import { useClientSettings } from "./useSettings";
+import { useSidebarLayout } from "./useSidebarLayoutSync";
 
 interface ProjectSortRankEntry {
   readonly physicalProjectKey: string;
@@ -168,28 +167,22 @@ export function sortLogicalProjectsByRanks<
 
 export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<EnvironmentId>) {
   const projects = useProjects();
-  const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const sortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
+  const sidebarLayout = useSidebarLayout();
+  const sortOrder = sidebarLayout.projectSortOrder;
   const ranks = useProjectSortRanks(sortOrder, "visible");
-  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const groupingSettings = {
+    sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+    sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
+  };
   const environments = useEnvironmentIdentities();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const resolve = useMessages();
-  const orderedProjects = orderItemsByPreferredIds({
-    items: projects,
-    preferredIds: projectOrder,
-    getId: getProjectOrderKey,
-    getPreferenceIds: (project) => [
-      getProjectOrderKey(project),
-      legacyProjectCwdPreferenceKey(project.workspaceRoot),
-    ],
-  });
   const labels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
   const unsortedGroups = buildSidebarProjectSnapshots(
     {
-      projects: sortOrder === "manual" ? orderedProjects : projects,
+      projects,
       excludedEnvironmentIds,
       groupScratchProjects: true,
       settings: groupingSettings,
@@ -198,5 +191,30 @@ export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<Env
     },
     resolve,
   );
+  if (sortOrder === "manual") {
+    const allStorageKeys = new Set(
+      unsortedGroups.map((group) =>
+        sidebarProjectStorageKey({ key: group.projectKey, isScratch: group.isScratch }),
+      ),
+    );
+    return orderProjectGroupsManually({
+      groups: unsortedGroups,
+      preferredOrder: sidebarLayout.projectOrder,
+      getLookupKeys: (group) => {
+        const ownStorageKey = sidebarProjectStorageKey({
+          key: group.projectKey,
+          isScratch: group.isScratch,
+        });
+        const otherStorageKeys = new Set(allStorageKeys);
+        otherStorageKeys.delete(ownStorageKey);
+        return sidebarProjectLookupKeys({
+          key: group.projectKey,
+          isScratch: group.isScratch,
+          members: group.memberProjects,
+          otherStorageKeys,
+        });
+      },
+    });
+  }
   return sortLogicalProjectsByRanks(unsortedGroups, ranks);
 }

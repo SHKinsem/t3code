@@ -11,15 +11,27 @@ import { mSource, type M } from "gt-i18n";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
 import {
   buildProjectGroups,
+  derivePhysicalProjectKey,
   memberIconFallbacks,
   pickableProjectGroups,
   projectDisplayNamesByKey,
   resolveScratchProjectScopeKey,
 } from "./projectGrouping.ts";
+import {
+  orderProjectGroupsManually,
+  sidebarProjectLookupKeys,
+  sidebarProjectStorageKey,
+} from "./sidebarLayoutSync.ts";
+import {
+  resolveProjectSectionId,
+  sidebarProjectSectionLookupKeys,
+  sidebarProjectSectionStorageKey,
+} from "./sidebarProjectSections.ts";
+import type { SidebarProjectSectionsConfig } from "@t3tools/contracts/settings";
 import { getThreadSortTimestamp, toSortableTimestamp } from "./threadSort.ts";
 
 /** The project choices of a mobile thread list's filter: one per project group. */
-export type HomeProjectSortOrder = Exclude<SidebarProjectSortOrder, "manual">;
+export type HomeProjectSortOrder = SidebarProjectSortOrder;
 
 export interface HomeProjectScope {
   readonly key: string;
@@ -36,7 +48,7 @@ const projectKey = (environmentId: EnvironmentId, projectId: ProjectId) =>
 
 function getProjectSortTimestamp(
   project: EnvironmentProject,
-  sortOrder: HomeProjectSortOrder,
+  sortOrder: Exclude<HomeProjectSortOrder, "manual">,
 ): number {
   return sortOrder === "created_at"
     ? (toSortableTimestamp(project.createdAt) ?? Number.NEGATIVE_INFINITY)
@@ -45,11 +57,66 @@ function getProjectSortTimestamp(
         Number.NEGATIVE_INFINITY);
 }
 
+export function homeProjectScopeStorageKey(scope: HomeProjectScope): string {
+  return sidebarProjectStorageKey({
+    key: scope.key,
+    isScratch: scope.representative.isScratch,
+  });
+}
+
+export function homeProjectScopeLookupKeys(
+  scope: HomeProjectScope,
+  otherStorageKeys?: ReadonlySet<string>,
+): string[] {
+  return sidebarProjectLookupKeys({
+    key: scope.key,
+    isScratch: scope.representative.isScratch,
+    members: scope.projects.map((project) => ({
+      environmentId: project.environmentId,
+      id: project.id,
+      workspaceRoot: project.workspaceRoot,
+      physicalProjectKey: derivePhysicalProjectKey(project),
+      repositoryIdentity: project.repositoryIdentity,
+      isScratch: project.isScratch,
+    })),
+    otherStorageKeys,
+  });
+}
+
+export function homeProjectScopeSectionLookupKeys(
+  scope: HomeProjectScope,
+  otherStorageKeys?: ReadonlySet<string>,
+): string[] {
+  return sidebarProjectSectionLookupKeys({
+    isScratch: scope.representative.isScratch,
+    projectKey: scope.key,
+    settingsKey: scope.key,
+    memberProjects: scope.projects.map((project) => ({
+      environmentId: project.environmentId,
+      id: project.id,
+      workspaceRoot: project.workspaceRoot,
+      physicalProjectKey: derivePhysicalProjectKey(project),
+      repositoryIdentity: project.repositoryIdentity,
+      ...(project.isScratch ? { isScratch: true as const } : {}),
+    })),
+    otherStorageKeys,
+  });
+}
+
+export function homeProjectScopeSectionStorageKey(scope: HomeProjectScope): string {
+  return sidebarProjectSectionStorageKey({
+    isScratch: scope.representative.isScratch,
+    projectKey: scope.key,
+    settingsKey: scope.key,
+  });
+}
+
 export function buildHomeProjectScopes(
   input: {
     readonly projects: ReadonlyArray<EnvironmentProject>;
     readonly environmentId: EnvironmentId | null;
     readonly projectGroupingMode: SidebarProjectGroupingMode;
+    readonly projectGroupingOverrides?: Record<string, SidebarProjectGroupingMode> | undefined;
   },
   resolve: M = mSource,
 ): ReadonlyArray<HomeProjectScope> {
@@ -62,7 +129,7 @@ export function buildHomeProjectScopes(
       groupScratchProjects: true,
       settings: {
         sidebarProjectGroupingMode: input.projectGroupingMode,
-        sidebarProjectGroupingOverrides: {},
+        sidebarProjectGroupingOverrides: input.projectGroupingOverrides ?? {},
       },
     },
     resolve,
@@ -114,13 +181,14 @@ export function resolveHomeProjectFilterScope(
   options: {
     readonly selectedProjectKey: string | null;
     readonly projectGroupingMode: SidebarProjectGroupingMode;
+    readonly projectGroupingOverrides?: Record<string, SidebarProjectGroupingMode> | undefined;
   },
 ): HomeProjectScope | null {
   // A legacy per-environment scratch key resolves here; the stored value is only
   // rewritten when the user picks a filter.
   const key = resolveScratchProjectScopeKey(options.selectedProjectKey, projects, {
     sidebarProjectGroupingMode: options.projectGroupingMode,
-    sidebarProjectGroupingOverrides: {},
+    sidebarProjectGroupingOverrides: options.projectGroupingOverrides ?? {},
   });
   return pickableProjectGroups(scopes).find((scope) => scope.key === key) ?? null;
 }
@@ -152,7 +220,22 @@ export function sortHomeProjectScopes(input: {
     readonly createdAt: string;
   }>;
   readonly projectSortOrder: HomeProjectSortOrder;
+  readonly projectOrder?: ReadonlyArray<string> | undefined;
 }): ReadonlyArray<HomeProjectScope> {
+  if (input.projectSortOrder === "manual") {
+    const allStorageKeys = new Set(input.scopes.map(homeProjectScopeStorageKey));
+    return orderProjectGroupsManually({
+      groups: input.scopes,
+      preferredOrder: input.projectOrder ?? [],
+      getLookupKeys: (scope) => {
+        const ownStorageKey = homeProjectScopeStorageKey(scope);
+        const otherStorageKeys = new Set(allStorageKeys);
+        otherStorageKeys.delete(ownStorageKey);
+        return homeProjectScopeLookupKeys(scope, otherStorageKeys);
+      },
+    });
+  }
+  const sortOrder = input.projectSortOrder;
   const scopeKeyByProjectRef = new Map(
     input.scopes.flatMap((scope) =>
       scope.projectRefs.map(
@@ -174,7 +257,7 @@ export function sortHomeProjectScopes(input: {
     if (thread.archivedAt !== null) continue;
     recordActivity(
       scopeKeyByProjectRef.get(projectKey(thread.environmentId, thread.projectId)),
-      getThreadSortTimestamp(thread, input.projectSortOrder),
+      getThreadSortTimestamp(thread, sortOrder),
     );
   }
   for (const pendingTask of input.pendingTasks) {
@@ -195,11 +278,7 @@ export function sortHomeProjectScopes(input: {
       (scope: HomeProjectScope) => ({
         timestamp:
           latestActivityByScope.get(scope.key) ??
-          Math.max(
-            ...scope.projects.map((project) =>
-              getProjectSortTimestamp(project, input.projectSortOrder),
-            ),
-          ),
+          Math.max(...scope.projects.map((project) => getProjectSortTimestamp(project, sortOrder))),
         title: scope.title,
         key: scope.key,
       }),
@@ -213,6 +292,9 @@ export function homeProjectGroupOrder(
     readonly projects: ReadonlyArray<EnvironmentProject>;
     readonly threads: ReadonlyArray<EnvironmentThreadShell>;
     readonly projectGroupingMode: SidebarProjectGroupingMode;
+    readonly projectGroupingOverrides?: Record<string, SidebarProjectGroupingMode> | undefined;
+    readonly projectSortOrder?: HomeProjectSortOrder | undefined;
+    readonly projectOrder?: ReadonlyArray<string> | undefined;
   },
   resolve: M = mSource,
 ) {
@@ -222,12 +304,14 @@ export function homeProjectGroupOrder(
         projects: input.projects,
         environmentId: null,
         projectGroupingMode: input.projectGroupingMode,
+        projectGroupingOverrides: input.projectGroupingOverrides,
       },
       resolve,
     ),
     threads: input.threads,
     pendingTasks: [],
-    projectSortOrder: "updated_at",
+    projectSortOrder: input.projectSortOrder ?? "updated_at",
+    projectOrder: input.projectOrder,
   }).map((scope) => ({
     memberProjectRefs: scope.projectRefs,
     pinned: scope.pinned,
@@ -235,18 +319,21 @@ export function homeProjectGroupOrder(
   }));
 }
 
-/** Boring-mode folder scopes in activity order with archived projects last. */
+/** Boring-mode folder scopes in configured sort order with pinned first and archived projects last. */
 export function buildBoringProjectFolderScopes(input: {
   readonly projectScopes: ReadonlyArray<HomeProjectScope>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly filterScope: HomeProjectScope | null;
+  readonly projectSortOrder?: HomeProjectSortOrder | undefined;
+  readonly projectOrder?: ReadonlyArray<string> | undefined;
 }): ReadonlyArray<HomeProjectScope> {
   if (input.filterScope !== null) return [input.filterScope];
   const sorted = sortHomeProjectScopes({
     scopes: input.projectScopes,
     threads: input.threads,
     pendingTasks: [],
-    projectSortOrder: "updated_at",
+    projectSortOrder: input.projectSortOrder ?? "updated_at",
+    projectOrder: input.projectOrder,
   });
   return [...pickableProjectGroups(sorted), ...sorted.filter((scope) => scope.archived)];
 }
@@ -255,12 +342,30 @@ export function buildBoringProjectFolderScopes(input: {
 export function toProjectFolderGroups(
   scopes: ReadonlyArray<HomeProjectScope>,
   filterActive: boolean,
+  sectionsConfig?: SidebarProjectSectionsConfig | null,
 ) {
-  return scopes.map((scope) => ({
-    key: scope.key,
-    memberProjectRefs: scope.projectRefs,
-    keepEmpty: filterActive || (scope.pinned && !scope.archived),
-  }));
+  const hasSections = (sectionsConfig?.sections.length ?? 0) > 0;
+  const allStorageKeys = hasSections
+    ? new Set(scopes.map(homeProjectScopeSectionStorageKey))
+    : null;
+  return scopes.map((scope) => {
+    let assignedToSection = false;
+    if (hasSections && sectionsConfig && allStorageKeys) {
+      const ownStorageKey = homeProjectScopeSectionStorageKey(scope);
+      const otherStorageKeys = new Set(allStorageKeys);
+      otherStorageKeys.delete(ownStorageKey);
+      assignedToSection =
+        resolveProjectSectionId(
+          sectionsConfig,
+          homeProjectScopeSectionLookupKeys(scope, otherStorageKeys),
+        ) !== null;
+    }
+    return {
+      key: scope.key,
+      memberProjectRefs: scope.projectRefs,
+      keepEmpty: filterActive || (scope.pinned && !scope.archived) || assignedToSection,
+    };
+  });
 }
 
 /** Target project for a folder's `+` button, preferring the open thread's checkout when eligible. */

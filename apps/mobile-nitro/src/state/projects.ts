@@ -6,7 +6,7 @@ import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { m as mNow } from "../i18n/messages.ts";
-import { preferencesAtom } from "./preferences.ts";
+import { nitroSidebarLayoutAtom } from "./sidebarLayoutSync.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentProjects } from "./threads.ts";
 
@@ -15,18 +15,19 @@ export const projectEnvironment = createProjectEnvironmentAtoms(connectionAtomRu
 });
 
 /** Projects across environments, grouped the way Settings → General says. */
-export const projectGroupsAtom = Atom.make((get) =>
-  buildProjectGroups(
+export const projectGroupsAtom = Atom.make((get) => {
+  const sidebarLayout = get(nitroSidebarLayoutAtom);
+  return buildProjectGroups(
     {
       projects: get(environmentProjects.projectsAtom),
       settings: {
-        sidebarProjectGroupingMode: get(preferencesAtom).projectGroupingMode,
-        sidebarProjectGroupingOverrides: {},
+        sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+        sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
       },
     },
     mNow,
-  ),
-).pipe(Atom.withLabel("nitro:project-groups"));
+  );
+}).pipe(Atom.withLabel("nitro:project-groups"));
 
 /**
  * Resolves the project once it reaches this device: a create command can succeed before its

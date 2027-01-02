@@ -11,6 +11,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { environmentCatalog } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
+import { readNitroSidebarLayout } from "./sidebarLayoutSync.ts";
 import { appAtomRegistry } from "./registry.ts";
 import {
   connectedEnvironmentIdsAtom,
@@ -24,12 +25,13 @@ export function readNewThreadProject(project: EnvironmentProject): EnvironmentPr
   const configs = appAtomRegistry.get(environmentServerConfigsAtom);
   const connectedIds = appAtomRegistry.get(connectedEnvironmentIdsAtom);
   const operateScopes = appAtomRegistry.get(environmentOperateScopesAtom);
+  const sidebarLayout = readNitroSidebarLayout();
   return resolveNewThreadProject({
     project,
     projects: appAtomRegistry.get(environmentProjects.projectsAtom),
     settings: {
-      sidebarProjectGroupingMode: readPreferences().projectGroupingMode,
-      sidebarProjectGroupingOverrides: {},
+      sidebarProjectGroupingMode: sidebarLayout.projectGroupingMode,
+      sidebarProjectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
     },
     hasReadyProvider: ({ environmentId, id }) =>
       projectHasReadyProvider(

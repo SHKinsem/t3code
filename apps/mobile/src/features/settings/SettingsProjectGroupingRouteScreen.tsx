@@ -1,17 +1,17 @@
 import { msg, useGT, useMessages } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { useAtomValue } from "@effect/atom-react";
-import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type {
+  SidebarProjectGroupingMode,
+  SidebarProjectSortOrder,
+} from "@t3tools/contracts/settings";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SettingsScreen } from "./components/SettingsScreen";
 import {
-  mobileProjectGroupingModePatch,
-  resolveMobileProjectGroupingSettings,
-} from "../../state/project-grouping";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
-import { useAtomCommand } from "../../state/use-atom-command";
+  setMobileSyncedProjectGroupingMode,
+  setMobileSyncedProjectSortOrder,
+  useMobileSidebarLayout,
+} from "../../state/sidebar-layout-sync";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
@@ -39,16 +39,36 @@ const GROUPING_OPTIONS: ReadonlyArray<{
   },
 ];
 
+const SORT_ORDER_OPTIONS: ReadonlyArray<{
+  readonly sortOrder: SidebarProjectSortOrder;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    sortOrder: "updated_at",
+    label: msg("Recent activity"),
+    description: msg("Sort projects by their most recently updated thread."),
+  },
+  {
+    sortOrder: "created_at",
+    label: msg("Recently created"),
+    description: msg("Sort projects by when their newest thread was created."),
+  },
+  {
+    sortOrder: "manual",
+    label: msg("Manual"),
+    description: msg("Keep your custom project order across devices."),
+  },
+];
+
 export function SettingsProjectGroupingRouteScreen() {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const savePreferences = useAtomCommand(saveMobilePreferences);
-  const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
-  const selectedMode = AsyncResult.isSuccess(preferencesResult)
-    ? resolveMobileProjectGroupingSettings(preferencesResult.value).sidebarProjectGroupingMode
-    : null;
+  const sidebarLayout = useMobileSidebarLayout();
+  const preferencesReady = sidebarLayout.loaded;
+  const selectedMode = preferencesReady ? sidebarLayout.projectGroupingMode : null;
+  const selectedSortOrder = preferencesReady ? sidebarLayout.projectSortOrder : null;
 
   return (
     <SettingsScreen title={gt`General`}>
@@ -70,7 +90,22 @@ export function SettingsProjectGroupingRouteScreen() {
               separated={index > 0}
               disabled={!preferencesReady}
               onPress={() => {
-                void savePreferences(mobileProjectGroupingModePatch(option.mode));
+                setMobileSyncedProjectGroupingMode(option.mode);
+              }}
+            />
+          ))}
+        </SettingsSection>
+        <SettingsSection title={gt`Project order`}>
+          {SORT_ORDER_OPTIONS.map((option, index) => (
+            <SettingsChoiceRow
+              key={option.sortOrder}
+              label={m(option.label)}
+              description={m(option.description)}
+              selected={selectedSortOrder === option.sortOrder}
+              separated={index > 0}
+              disabled={!preferencesReady}
+              onPress={() => {
+                setMobileSyncedProjectSortOrder(option.sortOrder);
               }}
             />
           ))}

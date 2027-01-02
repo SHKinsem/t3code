@@ -217,6 +217,8 @@
     "./state/issues": "./src/state/issues.ts",
     "./state/pull-requests": "./src/state/pullRequests.ts",
     "./state/project-grouping": "./src/state/projectGrouping.ts",
+    "./state/sidebar-project-sections": "./src/state/sidebarProjectSections.ts",
+    "./state/sidebar-layout-sync": "./src/state/sidebarLayoutSync.ts",
     "./state/scratch-project-title": "./src/state/scratchProjectTitle.ts",
     "./state/relay": "./src/state/relayDiscovery.ts",
     "./state/review": "./src/state/review.ts",

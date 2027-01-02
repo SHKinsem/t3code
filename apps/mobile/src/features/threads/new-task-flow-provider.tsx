@@ -87,7 +87,7 @@ import {
   sortHomeProjectScopes,
   type HomeProjectScope,
 } from "../home/homeThreadList";
-import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
+import { useMobileSidebarLayout } from "../../state/sidebar-layout-sync";
 import {
   resolveNewTaskDraftWorkspace,
   resolveNewTaskBranchWorktreePath,
@@ -254,20 +254,22 @@ export function NewTaskFlowProvider(
   const messages = useMessages();
   const threads = useThreadShells();
   const { savedConnectionsById } = useSavedRemoteConnections();
-  const groupingSettings = useMobileProjectGroupingSettings();
+  const sidebarLayout = useMobileSidebarLayout();
 
   const projectScopes = sortHomeProjectScopes({
     scopes: buildHomeProjectScopes(
       {
         projects,
         environmentId: null,
-        projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
+        projectGroupingMode: sidebarLayout.projectGroupingMode,
+        projectGroupingOverrides: sidebarLayout.projectGroupingOverrides,
       },
       messages,
     ),
     threads,
     pendingTasks: [],
-    projectSortOrder: "updated_at",
+    projectSortOrder: sidebarLayout.projectSortOrder,
+    projectOrder: sidebarLayout.projectOrder,
   });
 
   const flowKey = props.flowKey ?? INACTIVE_FLOW_KEY;

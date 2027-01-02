@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>T3 Code · Coordinator Hub 真机壳模板</title>
+    <link rel="stylesheet" href="../t3-theme.css" />
+    <link rel="stylesheet" href="../t3-shell-base.css" />
+  </head>
+  <body>
+    <div class="t3-app-stage" style="height: 100vh; overflow: hidden">
+      <div class="t3-hub-shell">
+        <!-- Left Project Sidebar -->
+        <aside class="t3-hub-left-rail" data-app-sidebar aria-label="项目侧栏">
+          <div class="t3-hub-topbar">
+            <span class="t3-row-title">T3 Code</span>
+          </div>
+          <div class="t3-settings-nav-scroll">
+            <!-- SLOT:SIDEBAR_PROJECTS -->
+            <div class="t3-nav-group">
+              <h3 class="t3-nav-group-heading">项目</h3>
+              <ul class="t3-nav-menu">
+                <li>
+                  <button type="button" class="t3-nav-btn" aria-current="page">T3 Code Mod</button>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Center Coordinator Chat Column -->
+        <main class="t3-hub-main">
+          <header class="t3-hub-topbar">
+            <div class="t3-breadcrumb">
+              <span class="t3-breadcrumb-item">T3 Code Mod</span>
+              <span class="t3-breadcrumb-sep">/</span>
+              <button type="button" class="t3-btn t3-btn-ghost">
+                <!-- SLOT:COORDINATOR_TITLE -->主控会话 ▾
+              </button>
+            </div>
+            <div class="t3-settings-header-actions">
+              <!-- SLOT:HUB_TOPBAR_CONTROLS -->
+              <span class="t3-badge t3-badge-success">只读锁</span>
+            </div>
+          </header>
+          <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 1.5rem">
+            <!-- SLOT:COORDINATOR_CHAT -->
+          </div>
+        </main>
+
+        <!-- Right Desks Board -->
+        <aside class="t3-hub-board" aria-label="工位看板">
+          <header class="t3-hub-topbar">
+            <div class="t3-segmented" role="group" aria-label="右栏视图">
+              <button type="button" class="t3-segmented-btn" aria-pressed="true">工位</button>
+              <button type="button" class="t3-segmented-btn" aria-pressed="false">差异</button>
+              <button type="button" class="t3-segmented-btn" aria-pressed="false">产出库</button>
+              <button type="button" class="t3-segmented-btn" aria-pressed="false">上下文</button>
+            </div>
+            <!-- SLOT:BOARD_HEADER_ACTIONS -->
+          </header>
+          <div
+            style="
+              flex: 1;
+              min-height: 0;
+              overflow-y: auto;
+              padding: 0.75rem;
+              display: flex;
+              flex-direction: column;
+              gap: 0.75rem;
+            "
+          >
+            <!-- SLOT:DESKS_CARDS -->
+          </div>
+          <!-- SLOT:BOARD_FOOTER_QUICK_COMPOSER -->
+        </aside>
+      </div>
+    </div>
+  </body>
+</html>

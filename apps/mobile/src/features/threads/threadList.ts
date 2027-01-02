@@ -21,6 +21,7 @@ export function isThreadListRowItem(value: { readonly type: string }): value is 
     value.type === "list-thread" ||
     value.type === "list-group" ||
     value.type === "list-pending" ||
+    value.type === "list-project-section" ||
     value.type === "list-project-folder" ||
     value.type === "list-project-folder-more" ||
     value.type === "list-working-shelf" ||

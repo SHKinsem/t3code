@@ -1,25 +1,21 @@
-import { useAtomValue } from "@effect/atom-react";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
-import type * as Atom from "effect/reactivity/Atom";
+import type { ProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 
-import { appAtomRegistry } from "./atom-registry";
-import { mobilePreferencesAtom } from "./preferences";
-import {
-  DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS,
-  resolveMobileProjectGroupingSettings,
-} from "./project-grouping.logic";
+import { readMobileSidebarLayout, useMobileSidebarLayout } from "./sidebar-layout-sync";
 
 export * from "./project-grouping.logic";
 
-const settingsOf = (preferences: Atom.Type<typeof mobilePreferencesAtom>) =>
-  AsyncResult.isSuccess(preferences)
-    ? resolveMobileProjectGroupingSettings(preferences.value)
-    : DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS;
-
-export function useMobileProjectGroupingSettings() {
-  return settingsOf(useAtomValue(mobilePreferencesAtom));
+export function useMobileProjectGroupingSettings(): ProjectGroupingSettings {
+  const layout = useMobileSidebarLayout();
+  return {
+    sidebarProjectGroupingMode: layout.projectGroupingMode,
+    sidebarProjectGroupingOverrides: layout.projectGroupingOverrides,
+  };
 }
 
-export function readMobileProjectGroupingSettings() {
-  return settingsOf(appAtomRegistry.get(mobilePreferencesAtom));
+export function readMobileProjectGroupingSettings(): ProjectGroupingSettings {
+  const layout = readMobileSidebarLayout();
+  return {
+    sidebarProjectGroupingMode: layout.projectGroupingMode,
+    sidebarProjectGroupingOverrides: layout.projectGroupingOverrides,
+  };
 }

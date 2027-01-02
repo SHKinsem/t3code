@@ -23,6 +23,7 @@ import {
 } from "../../state/newChat.ts";
 import { newChatFallbackProject } from "../../state/newThreadProject.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
+import { nitroSidebarLayoutAtom } from "../../state/sidebarLayoutSync.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { workspaceConnections } from "../../state/threadList.ts";
@@ -96,7 +97,9 @@ function useWorktreeRepositoryChoices(project: EnvironmentProject | null): {
 export function useNewChatContext(draft: NewChatDraft) {
   const m = useMessages();
   const useLastProject = useAtomValue(preferencesAtom, (p) => p.useLastProjectForNewThreads);
-  const projectGroupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
+  const sidebarLayout = useAtomValue(nitroSidebarLayoutAtom);
+  const projectGroupingMode = sidebarLayout.projectGroupingMode;
+  const projectGroupingOverrides = sidebarLayout.projectGroupingOverrides;
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const targets = useAtomValue(newChatTargetsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
@@ -141,10 +144,15 @@ export function useNewChatContext(draft: NewChatDraft) {
   const scopes = useMemo(
     () =>
       buildHomeProjectScopes(
-        { projects: allProjects, environmentId: null, projectGroupingMode },
+        {
+          projects: allProjects,
+          environmentId: null,
+          projectGroupingMode,
+          projectGroupingOverrides,
+        },
         m,
       ),
-    [allProjects, projectGroupingMode, m],
+    [allProjects, projectGroupingMode, projectGroupingOverrides, m],
   );
   const projectLabel =
     project === null

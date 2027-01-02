@@ -24,6 +24,11 @@ import {
   type ProjectCoordinatorBinding,
   type ProjectScopedServerSettingKey,
   type ServerSettingsPatch,
+  type SidebarLayoutSettings,
+  type SidebarLayoutSettingsPatch,
+  SIDEBAR_COLLAPSED_ITEMS_MAX_COUNT,
+  SIDEBAR_PROJECT_GROUPING_OVERRIDES_MAX_COUNT,
+  SIDEBAR_PROJECT_ORDER_MAX_COUNT,
   codexMcpToolApprovalKey,
   globalIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -477,6 +482,110 @@ function setMembership(names: readonly string[], name: string, include: boolean)
   return include ? [...names, name] : names.filter((entry) => entry !== name);
 }
 
+function mergeSparseCollapsedMap(
+  current: Readonly<Record<string, boolean>>,
+  patch: Readonly<Record<string, boolean | null>>,
+): Record<string, boolean> {
+  const next = new Map<string, boolean>();
+  for (const [key, collapsed] of Object.entries(current)) {
+    if (key.length > 0 && collapsed === true) next.set(key, true);
+  }
+  for (const [rawKey, collapsed] of Object.entries(patch)) {
+    const key = rawKey.trim();
+    if (!key) continue;
+    if (collapsed === true) {
+      next.set(key, true);
+    } else {
+      next.delete(key);
+    }
+  }
+  if (next.size <= SIDEBAR_COLLAPSED_ITEMS_MAX_COUNT) {
+    return Object.fromEntries(next);
+  }
+  // Keep the most recently written entries within the schema cap.
+  return Object.fromEntries([...next.entries()].slice(-SIDEBAR_COLLAPSED_ITEMS_MAX_COUNT));
+}
+
+function mergeBoundedRecord<Value>(
+  current: Readonly<Record<string, Value>>,
+  patch: Readonly<Record<string, Value | null>>,
+  maxCount: number,
+): Record<string, Value> {
+  const next = new Map(Object.entries(current));
+  for (const [rawKey, value] of Object.entries(patch)) {
+    const key = rawKey.trim();
+    if (!key) continue;
+    if (value === null) {
+      next.delete(key);
+    } else {
+      next.set(key, value);
+    }
+  }
+  if (next.size <= maxCount) {
+    return Object.fromEntries(next);
+  }
+  return Object.fromEntries([...next.entries()].slice(-maxCount));
+}
+
+export function applySidebarLayoutPatch(
+  current: SidebarLayoutSettings,
+  patch: SidebarLayoutSettingsPatch,
+): SidebarLayoutSettings {
+  const nextOverrides =
+    patch.replaceProjectGroupingOverrides !== undefined
+      ? Object.fromEntries(
+          Object.entries(patch.replaceProjectGroupingOverrides)
+            .map(([key, value]) => [key.trim(), value] as const)
+            .filter(([key]) => key.length > 0)
+            .slice(0, SIDEBAR_PROJECT_GROUPING_OVERRIDES_MAX_COUNT),
+        )
+      : patch.projectGroupingOverrides !== undefined
+        ? mergeBoundedRecord(
+            current.projectGroupingOverrides,
+            patch.projectGroupingOverrides,
+            SIDEBAR_PROJECT_GROUPING_OVERRIDES_MAX_COUNT,
+          )
+        : current.projectGroupingOverrides;
+
+  const nextProjectOrder =
+    patch.projectOrder !== undefined
+      ? [
+          ...new Set(
+            patch.projectOrder.map((entry) => entry.trim()).filter((entry) => entry.length > 0),
+          ),
+        ].slice(0, SIDEBAR_PROJECT_ORDER_MAX_COUNT)
+      : current.projectOrder;
+
+  const nextCollapsedSections =
+    patch.collapsedSections !== undefined
+      ? mergeSparseCollapsedMap(current.collapsedSections, patch.collapsedSections)
+      : current.collapsedSections;
+
+  const nextCollapsedProjects =
+    patch.collapsedProjects !== undefined
+      ? mergeSparseCollapsedMap(current.collapsedProjects, patch.collapsedProjects)
+      : current.collapsedProjects;
+
+  return {
+    initialized: patch.initialized ?? true,
+    updatedAt: patch.updatedAt ?? current.updatedAt,
+    boringSidebarEnabled:
+      patch.boringSidebarEnabled !== undefined
+        ? patch.boringSidebarEnabled
+        : current.boringSidebarEnabled,
+    projectGroupingMode:
+      patch.projectGroupingMode !== undefined
+        ? patch.projectGroupingMode
+        : current.projectGroupingMode,
+    projectGroupingOverrides: nextOverrides,
+    projectSortOrder:
+      patch.projectSortOrder !== undefined ? patch.projectSortOrder : current.projectSortOrder,
+    projectOrder: nextProjectOrder,
+    collapsedSections: nextCollapsedSections,
+    collapsedProjects: nextCollapsedProjects,
+  };
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -515,6 +624,8 @@ export function applyServerSettingsPatch(
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     sidebarProjectSections: sidebarProjectSectionsPatch,
+    sidebarLayout: sidebarLayoutPatch,
+    migrateSidebarLayout,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
     projectScriptOverrides: _legacyScripts,
@@ -619,6 +730,33 @@ export function applyServerSettingsPatch(
         modelOrder: [...setProviderModelOrder.modelOrder],
       },
     };
+  }
+  let nextSidebarLayout = current.sidebarLayout;
+  if (migrateSidebarLayout !== undefined && !nextSidebarLayout.initialized) {
+    nextSidebarLayout = applySidebarLayoutPatch(nextSidebarLayout, migrateSidebarLayout);
+  }
+  if (sidebarLayoutPatch !== undefined) {
+    nextSidebarLayout = applySidebarLayoutPatch(nextSidebarLayout, sidebarLayoutPatch);
+  }
+  if (
+    sidebarProjectSectionsPatch !== undefined &&
+    Object.keys(nextSidebarLayout.collapsedSections).length > 0
+  ) {
+    const validSectionIds = new Set(
+      sidebarProjectSectionsPatch.sections.map((section) => section.id),
+    );
+    const pruned: Record<string, boolean> = {};
+    let droppedAny = false;
+    for (const [sectionId, collapsed] of Object.entries(nextSidebarLayout.collapsedSections)) {
+      if (collapsed && validSectionIds.has(sectionId)) {
+        pruned[sectionId] = true;
+      } else {
+        droppedAny = true;
+      }
+    }
+    if (droppedAny) {
+      nextSidebarLayout = { ...nextSidebarLayout, collapsedSections: pruned };
+    }
   }
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
@@ -812,6 +950,7 @@ export function applyServerSettingsPatch(
     ...(sidebarProjectSectionsPatch !== undefined
       ? { sidebarProjectSections: sidebarProjectSectionsPatch }
       : {}),
+    ...(nextSidebarLayout !== current.sidebarLayout ? { sidebarLayout: nextSidebarLayout } : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
       ? { sourceControlWriterModelSelection: patch.sourceControlWriterModelSelection }
       : {}),

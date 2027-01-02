@@ -12,6 +12,9 @@ import {
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_SIDEBAR_LAYOUT_SETTINGS,
+  decodeSparseServerSettings,
+  encodeSparseServerSettings,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -482,6 +485,36 @@ describe("sidebar project sections settings", () => {
         },
       }),
     ).toThrow();
+  });
+
+  it("defaults sidebarLayout to uninitialized and round-trips sparse wire settings", () => {
+    expect(decodeServerSettings({}).sidebarLayout).toEqual(DEFAULT_SIDEBAR_LAYOUT_SETTINGS);
+    const decoded = decodeServerSettings({
+      sidebarLayout: {
+        initialized: true,
+        updatedAt: "2026-08-01T12:00:00.000Z",
+        boringSidebarEnabled: false,
+        projectGroupingMode: "repository_path",
+        projectGroupingOverrides: { "github.com/org/repo": "separate" },
+        projectSortOrder: "manual",
+        projectOrder: ["github.com/org/repo", "\0no-project"],
+        collapsedSections: { "sec-1": true },
+        collapsedProjects: { "github.com/org/repo": true, "\0no-project": true },
+      },
+    });
+    const sparse = encodeSparseServerSettings(decoded);
+    expect(sparse.sidebarLayout).toEqual({
+      initialized: true,
+      updatedAt: "2026-08-01T12:00:00.000Z",
+      boringSidebarEnabled: false,
+      projectGroupingMode: "repository_path",
+      projectGroupingOverrides: { "github.com/org/repo": "separate" },
+      projectSortOrder: "manual",
+      projectOrder: ["github.com/org/repo", "\0no-project"],
+      collapsedSections: { "sec-1": true },
+      collapsedProjects: { "github.com/org/repo": true, "\0no-project": true },
+    });
+    expect(decodeSparseServerSettings(sparse).sidebarLayout).toEqual(decoded.sidebarLayout);
   });
 });
 

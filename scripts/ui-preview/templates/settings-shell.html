@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>T3 Code · 设置页真机壳模板</title>
+    <link rel="stylesheet" href="../t3-theme.css" />
+    <link rel="stylesheet" href="../t3-shell-base.css" />
+  </head>
+  <body>
+    <div class="t3-app-stage">
+      <div class="t3-modal-viewport">
+        <div class="t3-modal" role="dialog" aria-label="设置">
+          <div class="t3-settings-shell">
+            <!-- Left Sidebar Nav (240px, matches SettingsSidebarNav.tsx) -->
+            <nav class="t3-settings-nav" aria-label="设置分类">
+              <div class="t3-settings-nav-scroll">
+                <div class="t3-nav-search">
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.75"
+                    aria-hidden="true"
+                  >
+                    <circle cx="11" cy="11" r="8" />
+                    <path d="m21 21-4.3-4.3" />
+                  </svg>
+                  <input type="text" placeholder="搜索" aria-label="搜索设置" />
+                  <kbd class="t3-kbd">/</kbd>
+                </div>
+                <div class="t3-nav-groups">
+                  <div class="t3-nav-group">
+                    <h3 class="t3-nav-group-heading">智能体</h3>
+                    <ul class="t3-nav-menu">
+                      <li><button type="button" class="t3-nav-btn">智能体提供方</button></li>
+                      <li>
+                        <button type="button" class="t3-nav-btn" aria-current="page">会话</button>
+                      </li>
+                      <!-- SLOT:EXTRA_AGENT_NAV_ITEMS -->
+                    </ul>
+                  </div>
+                  <div class="t3-nav-group">
+                    <h3 class="t3-nav-group-heading">代码</h3>
+                    <ul class="t3-nav-menu">
+                      <li><button type="button" class="t3-nav-btn">项目</button></li>
+                      <li><button type="button" class="t3-nav-btn">版本控制与 issue</button></li>
+                      <li><button type="button" class="t3-nav-btn">工作树</button></li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </nav>
+
+            <!-- Main Content Column (matches _chat.settings.tsx) -->
+            <main class="t3-settings-main">
+              <header class="t3-settings-header">
+                <nav class="t3-breadcrumb" aria-label="设置面包屑">
+                  <span class="t3-breadcrumb-item">设置</span>
+                  <span class="t3-breadcrumb-sep">/</span>
+                  <span class="t3-breadcrumb-current"><!-- SLOT:PAGE_TITLE -->会话</span>
+                </nav>
+                <div class="t3-settings-header-actions">
+                  <!-- SLOT:HEADER_ACTIONS -->
+                  <button
+                    type="button"
+                    class="t3-btn t3-btn-ghost t3-btn-icon-sm"
+                    aria-label="关闭"
+                  >
+                    ×
+                  </button>
+                </div>
+              </header>
+
+              <div class="t3-settings-scroll">
+                <div class="t3-page-container">
+                  <p class="t3-scope-sentence">
+                    <span>正在为</span>
+                    <button type="button" class="t3-btn t3-btn-outline">所有项目 ▾</button>
+                    <span>在</span>
+                    <button type="button" class="t3-btn t3-btn-outline">所有环境 ▾</button>
+                    <span>上应用设置</span>
+                  </p>
+
+                  <!-- SLOT:SETTINGS_SECTIONS -->
+                  <section class="t3-section">
+                    <div class="t3-section-header">
+                      <h2 class="t3-section-title">示例分组</h2>
+                    </div>
+                    <div class="t3-group t3-group-divided">
+                      <div class="t3-row">
+                        <div class="t3-row-grid">
+                          <div class="t3-row-meta">
+                            <h3 class="t3-row-title">示例配置项</h3>
+                            <p class="t3-row-desc">在此处插入 1:1 SettingsRow 内容。</p>
+                          </div>
+                          <div class="t3-row-control">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked="true"
+                              class="t3-switch"
+                              aria-label="示例开关"
+                            ></button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

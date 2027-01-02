@@ -1,10 +1,19 @@
 import { foldSearchText } from "@t3tools/shared/path";
 import {
   buildBoringProjectFolderScopes,
+  homeProjectScopeLookupKeys,
+  homeProjectScopeSectionLookupKeys,
+  homeProjectScopeSectionStorageKey,
+  homeProjectScopeStorageKey,
   resolveProjectFolderNewThreadProject,
   toProjectFolderGroups,
   type HomeProjectScope,
 } from "@t3tools/client-runtime/state/home-project-scopes";
+import { resolveProjectCollapsed } from "@t3tools/client-runtime/state/sidebar-layout-sync";
+import type {
+  SidebarProjectSectionsConfig,
+  SidebarProjectSortOrder,
+} from "@t3tools/contracts/settings";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -388,6 +397,7 @@ export function useThreadList(input: {
       items: layout.items,
       pendingTasks,
       projectFolders: layout.projectFolders,
+      projectFolderRows: layout.projectFolderRows,
       workingCount: layout.workingCount,
       workingShelfExpanded: input.workingShelfExpanded,
       workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
@@ -432,24 +442,108 @@ export function useThreadListProjectFolders(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly filterScope: HomeProjectScope | null;
   readonly collapsedKeys: ReadonlySet<string>;
+  readonly collapsedProjectsMap?: Readonly<Record<string, boolean>> | undefined;
+  readonly projectSortOrder?: SidebarProjectSortOrder | undefined;
+  readonly projectOrder?: ReadonlyArray<string> | undefined;
+  readonly sectionsConfig?: SidebarProjectSectionsConfig | undefined;
+  readonly collapsedSectionIds?: ReadonlySet<string> | undefined;
+  readonly hideEmptySections?: boolean | undefined;
   readonly selectedThreadKey: string | null;
 }) {
-  const { enabled, projectScopes, threads, filterScope, collapsedKeys, selectedThreadKey } = input;
+  const {
+    enabled,
+    projectScopes,
+    threads,
+    filterScope,
+    collapsedKeys,
+    collapsedProjectsMap,
+    projectSortOrder = "updated_at",
+    projectOrder = [],
+    sectionsConfig,
+    collapsedSectionIds,
+    hideEmptySections,
+    selectedThreadKey,
+  } = input;
   const [showAllKeys, setShowAllKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const orderedScopes = useMemo(
+    () =>
+      enabled
+        ? buildBoringProjectFolderScopes({
+            projectScopes,
+            threads,
+            filterScope,
+            projectSortOrder,
+            projectOrder,
+          })
+        : [],
+    [enabled, projectScopes, threads, filterScope, projectSortOrder, projectOrder],
+  );
   const scopeByKey = useMemo(() => {
     if (!enabled) return EMPTY_PROJECT_SCOPES;
-    const scopes = filterScope !== null ? [filterScope] : projectScopes;
-    return new Map(scopes.map((scope) => [scope.key, scope] as const));
-  }, [enabled, projectScopes, filterScope]);
+    return new Map(orderedScopes.map((scope) => [scope.key, scope] as const));
+  }, [enabled, orderedScopes]);
+  const allStorageKeys = useMemo(
+    () => new Set(orderedScopes.map(homeProjectScopeStorageKey)),
+    [orderedScopes],
+  );
+  const allSectionStorageKeys = useMemo(
+    () => new Set(orderedScopes.map(homeProjectScopeSectionStorageKey)),
+    [orderedScopes],
+  );
   const projectFolders = useMemo((): ThreadListProjectFolders | null => {
     if (!enabled) return null;
-    const scopes = buildBoringProjectFolderScopes({ projectScopes, threads, filterScope });
+    const effectiveCollapsedKeys = new Set<string>(collapsedKeys);
+    if (collapsedProjectsMap) {
+      for (const scope of orderedScopes) {
+        const ownStorageKey = homeProjectScopeStorageKey(scope);
+        const otherStorageKeys = new Set(allStorageKeys);
+        otherStorageKeys.delete(ownStorageKey);
+        if (
+          resolveProjectCollapsed(
+            collapsedProjectsMap,
+            homeProjectScopeLookupKeys(scope, otherStorageKeys),
+          )
+        ) {
+          effectiveCollapsedKeys.add(scope.key);
+        }
+      }
+    }
     return {
-      groups: toProjectFolderGroups(scopes, filterScope !== null),
-      collapsedKeys,
+      groups: toProjectFolderGroups(orderedScopes, filterScope !== null, sectionsConfig),
+      collapsedKeys: effectiveCollapsedKeys,
       showAllKeys,
+      ...(sectionsConfig && sectionsConfig.sections.length > 0
+        ? {
+            sections: {
+              config: sectionsConfig,
+              collapsedSectionIds: collapsedSectionIds ?? new Set<string>(),
+              getFolderSectionLookupKeys: (folderKey: string) => {
+                const scope = scopeByKey.get(folderKey);
+                if (!scope) return [folderKey];
+                const ownSectionKey = homeProjectScopeSectionStorageKey(scope);
+                const otherSectionKeys = new Set(allSectionStorageKeys);
+                otherSectionKeys.delete(ownSectionKey);
+                return homeProjectScopeSectionLookupKeys(scope, otherSectionKeys);
+              },
+              ...(hideEmptySections !== undefined ? { hideEmptySections } : {}),
+            },
+          }
+        : {}),
     };
-  }, [enabled, projectScopes, threads, filterScope, collapsedKeys, showAllKeys]);
+  }, [
+    enabled,
+    orderedScopes,
+    filterScope,
+    collapsedKeys,
+    collapsedProjectsMap,
+    allStorageKeys,
+    allSectionStorageKeys,
+    showAllKeys,
+    sectionsConfig,
+    collapsedSectionIds,
+    scopeByKey,
+    hideEmptySections,
+  ]);
   const selectedThread =
     selectedThreadKey === null
       ? undefined
@@ -465,6 +559,8 @@ export function useThreadListProjectFolders(input: {
     });
   return {
     projectFolders,
+    orderedScopes,
+    allStorageKeys,
     scopeByKey,
     preferredProjectKey: preferredProjectRef
       ? scopedProjectKey(preferredProjectRef.environmentId, preferredProjectRef.projectId)
