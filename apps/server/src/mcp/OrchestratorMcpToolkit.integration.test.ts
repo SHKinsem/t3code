@@ -468,17 +468,25 @@ describe("orchestrator MCP toolkit", () => {
         ).toBe(false);
 
         const beforeProgress = threadRecordReads.length;
-        const progress = yield* invoke("t3_thread_read", {
+        const compactProgress = yield* invoke("t3_thread_read", {
           threadId: delegated.childThreadId,
           limit: 1,
         });
-        const progressPage = yield* decodeThreadRead(progress.structuredContent);
-        expect(progressPage.items.map((item) => item.runId)).toEqual([runningFollowup.runId]);
+        const compactProgressPage = yield* decodeThreadRead(compactProgress.structuredContent);
+        expect(compactProgressPage.items.map((item) => item.runId)).toEqual([undefined]);
         expect(
           threadRecordReads
             .slice(beforeProgress)
             .some(({ fields }) => fields.includes("turnItems")),
         ).toBe(false);
+
+        const progress = yield* invoke("t3_thread_read", {
+          threadId: delegated.childThreadId,
+          limit: 1,
+          verbose: true,
+        });
+        const progressPage = yield* decodeThreadRead(progress.structuredContent);
+        expect(progressPage.items.map((item) => item.runId)).toEqual([runningFollowup.runId]);
         const recordReadCountBefore = threadRecordReads.length;
         const pendingStatusCall = yield* invoke("task_status", {
           taskId: delegated.taskId,
@@ -721,9 +729,9 @@ describe("orchestrator MCP toolkit", () => {
         expect(read.isError).not.toBe(true);
         expect(transferReads.length).toBeGreaterThan(0);
         const firstPage = yield* decodeThreadRead(read.structuredContent);
-        const finalItem = firstPage.items.find((item) => item.text === result.slice(0, 500));
+        const finalItem = firstPage.items.find((item) => item.text === result.slice(0, 1_600));
         expect(finalItem).toBeDefined();
-        if (result.length > 500) {
+        if (result.length > 1_600) {
           yield* invoke("t3_thread_read", {
             threadId: delegated.childThreadId,
             itemId: finalItem!.itemId,
@@ -731,8 +739,8 @@ describe("orchestrator MCP toolkit", () => {
           });
         } else {
           const parentlessPage = yield* decodeThreadRead(parentlessRead.structuredContent);
-          expect(firstPage.items.map((item) => [item.itemId, item.text])).toEqual(
-            parentlessPage.items.map((item) => [item.itemId, item.text]),
+          expect(firstPage.items.map((item) => [item.position, item.text])).toEqual(
+            parentlessPage.items.map((item) => [item.position, item.text]),
           );
         }
         let text = finalItem!.text ?? "";

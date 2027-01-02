@@ -1,8 +1,12 @@
 import { isDelegatedAppThread } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import type {
-  ProjectHistorySearchHit,
-  ProjectMemorySource,
+import {
+  PROJECT_CONTEXT_READ_MAX_IDS,
+  partitionProjectContextReadIds,
+  type ProjectHistorySearchHit,
+  type ProjectLibraryItemId,
+  type ProjectMemoryId,
+  type ProjectMemorySource,
 } from "@t3tools/contracts/projectContext";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -11,6 +15,7 @@ import { isCoordinatorThread } from "../../../orchestration-v2/CoordinatorRollov
 import * as CoordinatorRolloverService from "../../../orchestration-v2/CoordinatorRolloverService.ts";
 import * as ProjectHistorySearch from "../../../orchestration-v2/ProjectHistorySearch.ts";
 import * as ProjectContextService from "../../../project/ProjectContextService.ts";
+import { assertNotLinked } from "../../linkOrigin.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { redactSensitiveToolOutput } from "../../ToolOutputGuard.ts";
@@ -64,6 +69,46 @@ function mapContextError(error: ProjectContextService.ProjectContextServiceError
   return unavailable();
 }
 
+const prepareProjectContextReadIds = Effect.fn("ProjectContext.prepareProjectContextReadIds")(
+  function* (input: {
+    readonly memoryIds?: ReadonlyArray<ProjectMemoryId> | undefined;
+    readonly libraryItemIds?: ReadonlyArray<ProjectLibraryItemId> | undefined;
+    readonly ids?: ReadonlyArray<string> | undefined;
+    readonly includeInstructions?: boolean | undefined;
+  }) {
+    const partitioned = partitionProjectContextReadIds({
+      memoryIds: input.memoryIds,
+      libraryItemIds: input.libraryItemIds,
+      ids: input.ids,
+    });
+    if (
+      partitioned.memoryIds.length === 0 &&
+      partitioned.libraryItemIds.length === 0 &&
+      partitioned.unknownIds.length === 0 &&
+      input.includeInstructions !== true
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          'Pass at least one of memoryIds, libraryItemIds, ids, or includeInstructions: true (e.g. { memoryIds: ["m_..."], libraryItemIds: ["lib_..."] }).',
+      });
+    }
+    if (partitioned.memoryIds.length > PROJECT_CONTEXT_READ_MAX_IDS) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `At most ${PROJECT_CONTEXT_READ_MAX_IDS} memoryIds may be read per request (got ${partitioned.memoryIds.length}).`,
+      });
+    }
+    if (partitioned.libraryItemIds.length > PROJECT_CONTEXT_READ_MAX_IDS) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `At most ${PROJECT_CONTEXT_READ_MAX_IDS} libraryItemIds may be read per request (got ${partitioned.libraryItemIds.length}).`,
+      });
+    }
+    return partitioned;
+  },
+);
+
 export const layer = McpToolAccess.toLayer(ProjectContextToolkit, {
   t3_project_memory_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
@@ -102,35 +147,74 @@ export const layer = McpToolAccess.toLayer(ProjectContextToolkit, {
       }),
     { linkedCallers: "allowed" },
   ),
-  t3_project_context_read: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const memoryIds = input.memoryIds ?? [];
-      const libraryItemIds = input.libraryItemIds ?? [];
-      if (
-        memoryIds.length === 0 &&
-        libraryItemIds.length === 0 &&
-        input.includeInstructions !== true
-      ) {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            "Pass at least one memoryId, libraryItemId, or includeInstructions: true to read project context.",
+  t3_project_context_read: McpToolAccess.aroundForwarding(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const { memoryIds, libraryItemIds, unknownIds } =
+          yield* prepareProjectContextReadIds(input);
+        const caller = yield* readCaller();
+        const projectId = yield* resolveProjectId(caller, input.projectId);
+        const projectContext = yield* ProjectContextService.ProjectContextService;
+        return yield* projectContext
+          .readContextItems({
+            projectId,
+            memoryIds,
+            libraryItemIds,
+            ...(unknownIds.length === 0 ? {} : { ids: unknownIds }),
+            ...(input.includeInstructions === undefined
+              ? {}
+              : { includeInstructions: input.includeInstructions }),
+          })
+          .pipe(Effect.mapError(mapContextError));
+      }),
+    ),
+    (input, _environmentId, forward) =>
+      Effect.gen(function* () {
+        const { memoryIds, libraryItemIds, unknownIds } =
+          yield* prepareProjectContextReadIds(input);
+        // Short-circuit unknown-prefix-only reads locally so legacy peers never reject `ids` or empty payloads.
+        if (
+          memoryIds.length === 0 &&
+          libraryItemIds.length === 0 &&
+          input.includeInstructions !== true
+        ) {
+          const caller = yield* readCaller();
+          yield* assertNotLinked(caller, "use this environment's links");
+          if (input.projectId === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "target_required",
+              message: "Pass projectId explicitly for calls to a linked environment.",
+            });
+          }
+          return {
+            projectId: input.projectId,
+            memories: [],
+            libraryItems: [],
+            missingIds: [...unknownIds],
+          };
+        }
+        const {
+          ids: _omittedIds,
+          memoryIds: _rawMemoryIds,
+          libraryItemIds: _rawLibraryItemIds,
+          ...rest
+        } = input;
+        const result = yield* forward({
+          ...rest,
+          ...(memoryIds.length === 0 ? {} : { memoryIds: [...memoryIds] }),
+          ...(libraryItemIds.length === 0 ? {} : { libraryItemIds: [...libraryItemIds] }),
         });
-      }
-      const caller = yield* readCaller();
-      const projectId = yield* resolveProjectId(caller, input.projectId);
-      const projectContext = yield* ProjectContextService.ProjectContextService;
-      return yield* projectContext
-        .readContextItems({
-          projectId,
-          memoryIds,
-          libraryItemIds,
-          ...(input.includeInstructions === undefined
-            ? {}
-            : { includeInstructions: input.includeInstructions }),
-        })
-        .pipe(Effect.mapError(mapContextError));
-    }),
+        if (unknownIds.length === 0) return result;
+        const seenMissing = new Set<string>(result.missingIds);
+        const mergedMissing = [...result.missingIds];
+        for (const id of unknownIds) {
+          if (!seenMissing.has(id)) {
+            seenMissing.add(id);
+            mergedMissing.push(id);
+          }
+        }
+        return { ...result, missingIds: mergedMissing };
+      }),
   ),
   t3_project_history_search: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {

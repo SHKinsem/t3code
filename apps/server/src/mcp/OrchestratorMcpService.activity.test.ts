@@ -199,7 +199,7 @@ function makeTimelineRow(input: {
   readonly title: string | null;
   readonly content:
     | string
-    | { readonly input: string; readonly output: string }
+    | { readonly input: string; readonly output: string; readonly description?: string }
     | { readonly messageId: MessageId; readonly text: string };
 }): OrchestrationV2ThreadProjection["visibleTurnItems"][number] {
   return {
@@ -672,7 +672,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             sourceItemId: TurnItemId.make(`turn-item-mcp-${index}`),
             runId: activeRunId,
             title: null,
-            content: "x".repeat(600),
+            content: "x".repeat(1_800),
           }),
         ),
         makeDynamicToolTimelineRow({
@@ -777,9 +777,25 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           view: "activity",
         });
         expect(first.items[1]).toMatchObject({
-          text: "x".repeat(500),
+          itemId: TurnItemId.make("turn-item-mcp-0"),
+          text: "x".repeat(1_600),
           textTruncated: true,
-          nextTextOffset: 500,
+          nextTextOffset: 1_600,
+        });
+        expect("itemId" in first.items[0]!).toBe(false);
+        expect("runId" in first.items[0]!).toBe(false);
+        expect("updatedAt" in first.items[0]!).toBe(false);
+        expect("createdBy" in first.items[0]!).toBe(false);
+        expect("createdBy" in first.thread).toBe(false);
+        expect("providerInstanceId" in first.thread).toBe(false);
+        expect("worktreePath" in first.thread).toBe(false);
+        expect(first.thread).toMatchObject({
+          threadId: parentThreadId,
+          projectId,
+          title: "Parent",
+          status: "running",
+          itemCount: rows.length,
+          pendingRequestCount: 0,
         });
         expect(first.items).toHaveLength(10);
         expect(first).toMatchObject({ nextPosition: 9, hasMore: true });
@@ -787,6 +803,31 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         const firstHint = JSON.stringify(firstEnvelope);
         expect(firstHint).toContain("maxCharsPerItem");
         expect(firstHint).toContain("textOffset");
+
+        // Truncated item retains itemId so continuation succeeds without verbose: true.
+        const continued = yield* service.readThread(makeScope(), {
+          threadId: parentThreadId,
+          view: "activity",
+          itemId: first.items[1]!.itemId!,
+          textOffset: first.items[1]!.nextTextOffset!,
+        });
+        expect(continued.items[0]?.text).toBe("x".repeat(200));
+        expect(continued.items[0]?.textTruncated).toBeUndefined();
+        expect("itemId" in continued.items[0]!).toBe(false);
+
+        // verbose: true restores full thread & item metadata; default compact is meaningfully smaller.
+        const verboseFirst = yield* service.readThread(makeScope(), {
+          threadId: parentThreadId,
+          view: "activity",
+          verbose: true,
+        });
+        expect(verboseFirst.thread.createdBy).toBe("user");
+        expect(verboseFirst.items[0]?.itemId).toBe(itemId);
+        expect(verboseFirst.items[0]?.runId).toBe(activeRunId);
+        expect(verboseFirst.items[0]?.updatedAt).toBeDefined();
+        expect(JSON.stringify(first).length).toBeLessThan(
+          JSON.stringify(verboseFirst).length - 1_500,
+        );
 
         expect(first.recentRuns.map((run) => run.ordinal)).toEqual([6]);
         expect("executedModel" in first.recentRuns[0]!).toBe(false);
@@ -941,22 +982,22 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(linked.earlierPosition).toBe(linked.items[0]?.position);
         expect(linked.hasMore).toBe(false);
 
-        // An agent's items carry each command once, and the page holds more of them for it.
+        // An agent's compact items omit redundant internal metadata and carry each command once.
         const newest = rows[99]!;
         expect(result.items.length).toBeGreaterThan(outside.items.length * 1.5);
         expect(result.items.at(-1)).toEqual({
           position: 99,
-          itemId: newest.sourceItemId,
-          runId: activeRunId,
           type: "command_execution",
           commandInput: "ls",
           commandOutput: "x".repeat(1_400),
-          updatedAt: DateTime.formatIso(newest.item.updatedAt),
         });
-        for (const full of [outside, linked]) {
+        const verboseAgent = yield* service.readThread(makeScope(), { ...read, verbose: true });
+        for (const full of [outside, linked, verboseAgent]) {
           expect(full.items.at(-1)).toMatchObject({
             visibility: "local",
             sourceThreadId: parentThreadId,
+            itemId: newest.sourceItemId,
+            runId: activeRunId,
             messageId: null,
             createdBy: null,
             creationSource: null,
@@ -2038,6 +2079,97 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(forwardMatch.items.map((item) => item.position)).toEqual([4_150]);
           expect(forwardMatch.hasMore).toBe(false);
           expect(forwardMatch.nextPosition).toBe(4_150);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "enforces 30KB CJK byte budget under relaxed default maxChars while independently capping command/background descriptions at 500 chars",
+    () =>
+      Effect.gen(function* () {
+        const longDescription = "cmd ".repeat(300); // 1,200 chars > 500
+        const shell: OrchestrationV2ThreadShell = {
+          ...makeShell({ threadId: parentThreadId, title: "CJK & Description Cap" }),
+          pendingBackgroundTasks: [
+            { taskId: "bg-1", kind: "command", description: longDescription },
+          ],
+        };
+        const projection = makeProjection(shell, {
+          runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
+        });
+        const rows = [
+          makeTimelineRow({
+            position: 0,
+            visibility: "local",
+            sourceThreadId: parentThreadId,
+            sourceItemId: TurnItemId.make("turn-item-cmd-desc"),
+            runId: activeRunId,
+            title: null,
+            content: { input: "echo ok", output: "ok", description: longDescription },
+          }),
+          ...Array.from({ length: 10 }, (_, index) =>
+            makeTimelineRow({
+              position: index + 1,
+              visibility: "local",
+              sourceThreadId: parentThreadId,
+              sourceItemId: TurnItemId.make(`turn-item-cjk-${index}`),
+              runId: activeRunId,
+              title: null,
+              content: "中".repeat(1_800),
+            }),
+          ),
+        ];
+
+        const layer = layerService({
+          getTimelinePage: (_threadId, options) => {
+            const slice =
+              options.itemId !== undefined
+                ? rows.filter((row) => row.sourceItemId === options.itemId)
+                : rows.slice(-options.limit);
+            return Effect.succeed({
+              items: slice,
+              totalItems: rows.length,
+              hasMore: false,
+              hasEarlier: slice.length < rows.length,
+            });
+          },
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getRunCount: () => Effect.succeed(1),
+          getThreadShell: () => Effect.succeed(shell),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          const cjkPage = yield* service.readThread(makeScope(), {
+            threadId: parentThreadId,
+            view: "activity",
+          });
+          expect(Buffer.byteLength(JSON.stringify(cjkPage), "utf8")).toBeLessThanOrEqual(30_000);
+          expect(cjkPage.items.length).toBeGreaterThan(0);
+          expect(cjkPage.items.length).toBeLessThan(10);
+          expect(cjkPage.items.at(-1)?.text?.length).toBe(1_600);
+          expect(cjkPage.items.at(-1)?.textTruncated).toBe(true);
+          expect(cjkPage.items.at(-1)?.itemId).toBeDefined();
+          expect(
+            cjkPage.thread.pendingBackgroundTasks?.[0]?.description?.length,
+          ).toBeLessThanOrEqual(500);
+          expect(cjkPage.thread.pendingBackgroundTasks?.[0]?.description?.endsWith("...")).toBe(
+            true,
+          );
+
+          const cmdPage = yield* service.readThread(makeScope(), {
+            threadId: parentThreadId,
+            view: "activity",
+            itemId: TurnItemId.make("turn-item-cmd-desc"),
+          });
+          expect(cmdPage.items[0]?.commandDescription?.length).toBe(500);
+          expect(cmdPage.items[0]?.commandDescriptionTruncated).toBe(true);
+
+          // Contract round-trip accepts compact payloads with optional metadata omitted.
+          const encoded = yield* encodeThreadRead(cjkPage);
+          expect(encoded.items.at(-1)?.textTruncated).toBe(true);
         }).pipe(Effect.provide(layer));
       }),
   );

@@ -66,7 +66,7 @@ const ProjectMemoryListTool = Tool.make("t3_project_memory_list", {
 
 const ProjectMemoryUpsertTool = Tool.make("t3_project_memory_upsert", {
   description:
-    "Append a shared project memory (omit memoryId) or update an existing entry (pass memoryId). Reserve shared memory for durable cross-session principles, architecture decisions, and hard constraints (track transient todos or feature ideas in issues instead). Set pinned=true only for short, cross-task L0 invariants. Records source and timestamp; never deletes entries.",
+    "Create (omit memoryId) or update (pass memoryId) a durable project memory (principles, architecture decisions, hard constraints; track todos/ideas in issues). Set pinned=true only for short L0 invariants.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -84,7 +84,7 @@ const ProjectMemoryUpsertTool = Tool.make("t3_project_memory_upsert", {
 
 const ProjectContextReadTool = Tool.make("t3_project_context_read", {
   description:
-    "Read full L2 details for specific project memory IDs, library item IDs, or project instructions listed in <project_context_index>. Defaults to the caller's project.",
+    "Read L2 project details by `memoryIds`, `libraryItemIds`, mixed `ids` (`m_`/`pmem_`/`lib_`/`plib_`), or `includeInstructions: true`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -94,6 +94,11 @@ const ProjectContextReadTool = Tool.make("t3_project_context_read", {
     libraryItemIds: Schema.optional(
       Schema.Array(ProjectLibraryItemId).check(Schema.isMaxLength(PROJECT_CONTEXT_READ_MAX_IDS)),
     ),
+    ids: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(PROJECT_CONTEXT_READ_MAX_IDS)),
+    ).annotate({
+      description: "Mixed prefixed memory or library IDs.",
+    }),
     includeInstructions: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({

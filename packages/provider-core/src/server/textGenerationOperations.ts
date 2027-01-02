@@ -26,6 +26,7 @@ export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: 
 
 export const CoordinatorSummaryOutput = Schema.Struct({
   summaryText: Schema.String,
+  activeQueue: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   openItems: Schema.Array(Schema.String),
   keyDecisions: Schema.Array(Schema.String),
   userPreferences: Schema.Array(Schema.String),
@@ -53,7 +54,7 @@ export const ProjectMemoryAuditOutput = Schema.Struct({
 });
 
 const COORDINATOR_SUMMARY_JSON_REPLY_INSTRUCTION =
-  'Return only a JSON object with keys "summaryText" (string), "openItems" (string[]), "keyDecisions" (string[]), "userPreferences" (string[]), and "memoryCandidates" (array of { "category": "decision" | "convention" | "context", "title": string, "content": string }). Do not include Markdown fences or commentary.';
+  'Return only a JSON object with keys "summaryText" (string), "activeQueue" (string[], up to 6 concise single-line items for active waves, conflict dependencies, and queued next dispatches), "openItems" (string[]), "keyDecisions" (string[]), "userPreferences" (string[]), and "memoryCandidates" (array of { "category": "decision" | "convention" | "context", "title": string, "content": string }). Do not include Markdown fences or commentary.';
 
 const PROJECT_MEMORY_AUDIT_JSON_REPLY_INSTRUCTION =
   'Return only a JSON object with key "suggestions" (array of { "kind": "archive" | "merge" | "delete", "memoryIds": string[], "reason": string, "mergedCategory": "decision" | "convention" | "context", "mergedTitle": string, "mergedContent": string, "mergedPinned": boolean }). For "archive" or "delete", set "memoryIds" to [id], "mergedCategory" to "context", "mergedTitle" to "", "mergedContent" to "", and "mergedPinned" to false. Do not include Markdown fences or commentary.';

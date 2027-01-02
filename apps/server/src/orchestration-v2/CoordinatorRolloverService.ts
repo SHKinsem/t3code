@@ -25,6 +25,7 @@ import {
   resolveCoordinatorRolloverSettings,
   type ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts/settings";
+import type { CoordinatorSummaryGenerationResult } from "@t3tools/provider-core/server/textGeneration";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -74,6 +75,7 @@ const SummaryRow = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
   summaryText: Schema.String,
+  activeQueue: StringArrayFromJson,
   openItems: StringArrayFromJson,
   keyDecisions: StringArrayFromJson,
   userPreferences: StringArrayFromJson,
@@ -237,6 +239,7 @@ const make = Effect.gen(function* () {
         thread_id AS "threadId",
         project_id AS "projectId",
         summary_text AS "summaryText",
+        active_queue_json AS "activeQueue",
         open_items_json AS "openItems",
         key_decisions_json AS "keyDecisions",
         user_preferences_json AS "userPreferences",
@@ -271,6 +274,7 @@ const make = Effect.gen(function* () {
     threadId: row.threadId,
     projectId: row.projectId,
     summaryText: row.summaryText,
+    activeQueue: row.activeQueue,
     openItems: row.openItems,
     keyDecisions: row.keyDecisions,
     userPreferences: row.userPreferences,
@@ -400,14 +404,15 @@ const make = Effect.gen(function* () {
         : encodeModelSelectionJson(summary.summaryModelSelection);
     yield* sql`
       INSERT INTO coordinator_rolling_summaries (
-        thread_id, project_id, summary_text, open_items_json, key_decisions_json,
-        user_preferences_json, last_summarized_run_ordinal, pending_manual_rollover,
-        source, summary_model_json, updated_at
+        thread_id, project_id, summary_text, active_queue_json, open_items_json,
+        key_decisions_json, user_preferences_json, last_summarized_run_ordinal,
+        pending_manual_rollover, source, summary_model_json, updated_at
       )
       VALUES (
         ${summary.threadId},
         ${summary.projectId},
         ${summary.summaryText},
+        ${encodeStringArrayJson(summary.activeQueue)},
         ${encodeStringArrayJson(summary.openItems)},
         ${encodeStringArrayJson(summary.keyDecisions)},
         ${encodeStringArrayJson(summary.userPreferences)},
@@ -420,6 +425,7 @@ const make = Effect.gen(function* () {
       ON CONFLICT (thread_id) DO UPDATE SET
         project_id = excluded.project_id,
         summary_text = excluded.summary_text,
+        active_queue_json = excluded.active_queue_json,
         open_items_json = excluded.open_items_json,
         key_decisions_json = excluded.key_decisions_json,
         user_preferences_json = excluded.user_preferences_json,
@@ -453,6 +459,7 @@ const make = Effect.gen(function* () {
         threadId: existing.threadId,
         projectId: existing.projectId,
         summaryText: "",
+        activeQueue: [],
         openItems: [],
         keyDecisions: [],
         userPreferences: [],
@@ -526,6 +533,7 @@ const make = Effect.gen(function* () {
                 threadId,
                 projectId,
                 summaryText: "",
+                activeQueue: [],
                 openItems: [],
                 keyDecisions: [],
                 userPreferences: [],
@@ -620,7 +628,7 @@ const make = Effect.gen(function* () {
 
           let source: "llm" | "deterministic" = "deterministic";
           let usedModel: ModelSelection | null = null;
-          let generated = deterministicCoordinatorSummary({
+          let generated: CoordinatorSummaryGenerationResult = deterministicCoordinatorSummary({
             previousSummary,
             newTurns,
           });
@@ -662,6 +670,7 @@ const make = Effect.gen(function* () {
             threadId,
             projectId,
             summaryText: normalized.summaryText,
+            activeQueue: normalized.activeQueue,
             openItems: normalized.openItems,
             keyDecisions: normalized.keyDecisions,
             userPreferences: normalized.userPreferences,

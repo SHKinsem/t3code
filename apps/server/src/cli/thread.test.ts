@@ -1197,6 +1197,61 @@ it.effect("show widens back to the first item when the thread has fewer messages
   }),
 );
 
+it.effect("CLI t3_thread_read calls omit verbose for pre-#84 daemon compatibility", () =>
+  Effect.gen(function* () {
+    const wakeRun = RunId.make("run-2");
+    const { tools, calls } = scriptedTools({
+      t3_thread_wait: [
+        { threadId, runId, status: "running", timedOut: true },
+        { threadId, runId, status: "completed", timedOut: false },
+        {
+          threadId,
+          runId,
+          status: "completed",
+          timedOut: false,
+          resultRun: { runId: wakeRun, status: "completed" },
+        },
+      ],
+      t3_thread_read: [
+        { thread: { pendingRequestCount: 0 } },
+        ...laterRunReads(wakeRun, []),
+        { thread: { itemCount: 1 } },
+        {
+          items: [
+            {
+              position: 0,
+              itemId: "item-0",
+              type: "assistant_message",
+              status: "completed",
+              text: "Hello, world.",
+              textTruncated: false,
+            },
+          ],
+          hasMore: false,
+        },
+      ],
+    });
+
+    const outcome = yield* waitForRun(tools, threadId, runId, true);
+    assert.deepStrictEqual(outcome, { type: "ended", runId: wakeRun, status: "completed" });
+
+    const { messages } = yield* readLatestMessages(tools, threadId, 1);
+    assert.deepStrictEqual(
+      messages.map((item) => item.text),
+      ["Hello, world."],
+    );
+
+    const readCalls = calls.filter((entry) => entry.tool === "t3_thread_read");
+    assert.isAtLeast(readCalls.length, 5);
+    assert.isTrue(
+      readCalls.every(
+        (entry) =>
+          typeof entry.args === "object" && entry.args !== null && !("verbose" in entry.args),
+      ),
+    );
+  }),
+);
+
 const git = Effect.fn("test.git")(function* (cwd: string, args: ReadonlyArray<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const exitCode = yield* spawner.exitCode(ChildProcess.make("git", args, { cwd }));

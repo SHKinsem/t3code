@@ -94,6 +94,61 @@ export function isProjectLibraryItemIdPrefix(id: string): boolean {
   );
 }
 
+interface PartitionedProjectContextReadIds {
+  readonly memoryIds: ReadonlyArray<ProjectMemoryId>;
+  readonly libraryItemIds: ReadonlyArray<ProjectLibraryItemId>;
+  readonly unknownIds: ReadonlyArray<string>;
+}
+
+/**
+ * Splits optional mixed `ids` into typed `memoryIds` / `libraryItemIds` by unambiguous prefix
+ * (`m_`/`pmem_` vs `lib_`/`plib_`), preserving explicit lists and surfacing unrecognized prefixes.
+ */
+export function partitionProjectContextReadIds(input: {
+  readonly memoryIds?: ReadonlyArray<ProjectMemoryId> | undefined;
+  readonly libraryItemIds?: ReadonlyArray<ProjectLibraryItemId> | undefined;
+  readonly ids?: ReadonlyArray<string> | undefined;
+}): PartitionedProjectContextReadIds {
+  const memoryIds: Array<ProjectMemoryId> = [];
+  const libraryItemIds: Array<ProjectLibraryItemId> = [];
+  const unknownIds: Array<string> = [];
+  const seenMemory = new Set<string>();
+  const seenLibrary = new Set<string>();
+  const seenUnknown = new Set<string>();
+
+  for (const raw of input.memoryIds ?? []) {
+    const id = raw.trim();
+    if (id.length === 0 || seenMemory.has(id)) continue;
+    seenMemory.add(id);
+    memoryIds.push(ProjectMemoryId.make(id));
+  }
+  for (const raw of input.libraryItemIds ?? []) {
+    const id = raw.trim();
+    if (id.length === 0 || seenLibrary.has(id)) continue;
+    seenLibrary.add(id);
+    libraryItemIds.push(ProjectLibraryItemId.make(id));
+  }
+  for (const raw of input.ids ?? []) {
+    const id = raw.trim();
+    if (id.length === 0) continue;
+    if (isProjectMemoryIdPrefix(id)) {
+      if (!seenMemory.has(id)) {
+        seenMemory.add(id);
+        memoryIds.push(ProjectMemoryId.make(id));
+      }
+    } else if (isProjectLibraryItemIdPrefix(id)) {
+      if (!seenLibrary.has(id)) {
+        seenLibrary.add(id);
+        libraryItemIds.push(ProjectLibraryItemId.make(id));
+      }
+    } else if (!seenUnknown.has(id)) {
+      seenUnknown.add(id);
+      unknownIds.push(id);
+    }
+  }
+  return { memoryIds, libraryItemIds, unknownIds };
+}
+
 export function shortenLegacyProjectContextId(id: string): string {
   const memoryMatch = LEGACY_PROJECT_MEMORY_UUID_PATTERN.exec(id);
   if (memoryMatch?.[1] !== undefined) {
@@ -800,7 +855,9 @@ export function formatProjectContextManifestForPrompt(input: {
   const omittedMemoryCount = activeMemories.length - selectedMemories.length;
   const omittedLibraryCount = activeLibrary.length - selectedLibrary.length;
 
-  const sections: Array<string> = ["On-demand index (read via t3_project_context_read):"];
+  const sections: Array<string> = [
+    "On-demand index (read via t3_project_context_read({ memoryIds, libraryItemIds })):",
+  ];
   if (selectedMemories.length > 0) {
     const note =
       omittedMemoryCount > 0
@@ -1184,7 +1241,9 @@ export function formatProjectContextDeltaResultForPrompt(input: {
 
   const indexLines: Array<string> = [];
   if (selectedManifestMemories.length > 0) {
-    indexLines.push("Updated/added memories (read on demand via t3_project_context_read):");
+    indexLines.push(
+      "Updated/added memories (read on demand via t3_project_context_read({ memoryIds })):",
+    );
     for (const item of selectedManifestMemories) {
       indexLines.push(item.line);
     }
@@ -1199,7 +1258,9 @@ export function formatProjectContextDeltaResultForPrompt(input: {
     );
   }
   if (selectedManifestLibrary.length > 0) {
-    indexLines.push("Updated/added library items (read on demand via t3_project_context_read):");
+    indexLines.push(
+      "Updated/added library items (read on demand via t3_project_context_read({ libraryItemIds })):",
+    );
     for (const item of selectedManifestLibrary) {
       indexLines.push(item.line);
     }
@@ -1303,7 +1364,7 @@ export function formatProjectContextReanchorResultForPrompt(input: {
       ? ""
       : `\nProject context home: environmentId="${input.remoteHome.environmentId}", projectId="${input.remoteHome.projectId}".`;
   return {
-    text: `<project_context_reanchor reason="${input.reason}">\nL0 project invariants re-anchored; use t3_project_context_read for any L1/L2 details.\n${sections.join("\n\n")}${homeLine}\n</project_context_reanchor>`,
+    text: `<project_context_reanchor reason="${input.reason}">\nL0 project invariants re-anchored; use t3_project_context_read({ memoryIds, libraryItemIds }) for any L1/L2 details.\n${sections.join("\n\n")}${homeLine}\n</project_context_reanchor>`,
     includedPinnedIds: pinnedResult.includedIds,
     overflowedPinnedIds: pinnedResult.overflowedMemories.map((entry) => entry.id),
   };

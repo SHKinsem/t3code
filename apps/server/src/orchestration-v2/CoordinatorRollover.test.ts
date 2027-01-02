@@ -16,7 +16,10 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { decodeCloudEnv } from "@t3tools/contracts/cloudProjectEnv";
 import { DEFAULT_COORDINATOR_PROMPTS } from "@t3tools/contracts/coordinatorProfiles";
-import type { CoordinatorRollingSummary } from "@t3tools/contracts/coordinatorRollover";
+import {
+  COORDINATOR_ROLLOVER_SEED_MAX_CHARS,
+  CoordinatorRollingSummary,
+} from "@t3tools/contracts/coordinatorRollover";
 import type {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2ProviderThread,
@@ -42,6 +45,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
@@ -57,7 +61,9 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import {
   buildCoordinatorRolloverSeed,
+  buildCoordinatorSummaryPrompt,
   deduplicateMemoryCandidates,
+  deterministicCoordinatorSummary,
   evaluateCoordinatorContextStatus,
   isCoordinatorThread,
   isRollingSummaryInvalidatedByRollback,
@@ -81,6 +87,7 @@ const providerThreadId = ProviderThreadId.make("pthread-1");
 const runId = RunId.make("run-1");
 const msgId = MessageId.make("msg-1");
 const t0 = DateTime.makeUnsafe("2026-12-13T10:00:00.000Z");
+const decodeRollingSummary = Schema.decodeSync(CoordinatorRollingSummary);
 
 function makeRecords(overrides?: {
   readonly title?: string;
@@ -279,6 +286,7 @@ describe("CoordinatorRollover", () => {
       threadId,
       projectId,
       summaryText: "Existing summary",
+      activeQueue: [],
       openItems: [],
       keyDecisions: [],
       userPreferences: [],
@@ -499,11 +507,21 @@ describe("CoordinatorRollover", () => {
     expect(accepted[0]?.title).toBe("Use SQLite for coordinator summaries");
   });
 
-  it("builds a structured seed with rolling summary, kanban snapshot, recent turns, and recall hint", () => {
+  it("builds a structured seed with rolling summary, active queue wave slot (<=6 lines), kanban snapshot, recent turns, and recall hint", () => {
     const rollingSummary: CoordinatorRollingSummary = {
       threadId,
       projectId,
       summaryText: "Building rolling session support for Coordinator Hub.",
+      activeQueue: [
+        "Wave 1: #84 harness (t3code-harness84) || #83 env code || #80/#59 quota",
+        "Conflict:\n#84 and #83 must stay file-isolated",
+        "Wave 2: review & merge #84 -> #83 -> #80",
+        "Queued: #85 follow-up",
+        "Queued: #86 cleanup",
+        "Queued: #87 docs",
+        "Overflow line 7 must be dropped",
+        "Overflow line 8 must be dropped",
+      ],
       openItems: ["Wire Web UI status pill"],
       keyDecisions: ["Keep project memories in createdAt ASC order"],
       userPreferences: ["Reply concisely in Chinese"],
@@ -539,9 +557,54 @@ describe("CoordinatorRollover", () => {
     });
     expect(seed).toContain("<coordinator_handoff>");
     expect(seed).toContain("Building rolling session support");
+    expect(seed).toContain("### Active queue / wave plan");
+    const waveSection = /### Active queue \/ wave plan\n([\s\S]*?)\n\n###/.exec(seed)?.[1] ?? "";
+    const waveLines = waveSection.split("\n").filter((line) => line.length > 0);
+    expect(waveLines).toHaveLength(6);
+    expect(waveLines[1]).toBe("- Conflict: #84 and #83 must stay file-isolated");
+    expect(seed).not.toContain("Overflow line 7");
+    expect(seed.length).toBeLessThanOrEqual(COORDINATOR_ROLLOVER_SEED_MAX_CHARS);
     expect(seed).toContain("[running] Add t3_thread_read query threadId=thread-worker-1");
     expect(seed).toContain("[Turn #5]");
     expect(seed).toContain(`t3_thread_read({ threadId: "${threadId}", query: "<keywords>" })`);
+
+    // Legacy summary payloads without activeQueue decode cleanly and omit the wave slot.
+    const legacyDecoded = decodeRollingSummary({
+      threadId,
+      projectId,
+      summaryText: "Legacy summary without activeQueue.",
+      openItems: ["Item 1"],
+      keyDecisions: [],
+      userPreferences: [],
+      lastSummarizedRunOrdinal: 2,
+      pendingManualRollover: false,
+      source: "deterministic",
+      summaryModelSelection: null,
+      updatedAt: "2026-12-13T10:05:00.000Z",
+    });
+    expect(legacyDecoded.activeQueue).toEqual([]);
+    const legacySeed = buildCoordinatorRolloverSeed({
+      threadId,
+      rollingSummary: legacyDecoded,
+      subagents: [],
+      recentTurns: [],
+      recentTurnsToKeep: 4,
+    });
+    expect(legacySeed).not.toContain("### Active queue / wave plan");
+
+    // Prompt carries previous activeQueue; deterministic fallback preserves up to 6 entries.
+    const prompt = buildCoordinatorSummaryPrompt({
+      previousSummary: rollingSummary,
+      newTurns: [{ runOrdinal: 6, userText: "Status?", assistantText: "Wave 1 running." }],
+      existingMemoryTitles: [],
+    });
+    expect(prompt).toContain("Active queue / wave plan:");
+    expect(prompt).toContain("activeQueue: up to 6");
+    const deterministic = deterministicCoordinatorSummary({
+      previousSummary: rollingSummary,
+      newTurns: [{ runOrdinal: 6, userText: "Status?", assistantText: "Wave 1 running." }],
+    });
+    expect(deterministic.activeQueue).toHaveLength(6);
   });
 
   it("prefers lightweight cheap models when summaryModelSelection is auto", () => {
@@ -751,6 +814,7 @@ describe("CoordinatorRollover", () => {
             generateCoordinatorSummary: () =>
               Effect.succeed({
                 summaryText: "Coordinator rolling session design confirmed.",
+                activeQueue: ["Wave 1: Hub pill + #84 handoff", "Next: verify rollover seed"],
                 openItems: ["Finish Hub status pill"],
                 keyDecisions: ["Append-only project memory ordering"],
                 userPreferences: ["Concise Chinese replies"],
@@ -806,12 +870,19 @@ describe("CoordinatorRollover", () => {
       expect(prepared?.coordinatorRollover.beforeTokenCount).toBe(70_000);
 
       // Seed persisted in SQLite and readable by ProviderTurnStartService helper
+      const storedSummary = yield* rollover.getRollingSummary(threadId);
+      expect(storedSummary?.activeQueue).toEqual([
+        "Wave 1: Hub pill + #84 handoff",
+        "Next: verify rollover seed",
+      ]);
       const storedSeed = yield* CoordinatorRolloverService.readCoordinatorRolloverSeed(
         sql,
         nextMessageId,
       );
       expect(storedSeed).toContain("<coordinator_handoff>");
       expect(storedSeed).toContain("Coordinator rolling session design confirmed.");
+      expect(storedSeed).toContain("### Active queue / wave plan");
+      expect(storedSeed).toContain("- Wave 1: Hub pill + #84 handoff");
       expect(storedSeed).toContain(
         `t3_thread_read({ threadId: "${threadId}", query: "<keywords>" })`,
       );

@@ -1,6 +1,10 @@
 import { EnvironmentId, NonNegativeInt, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CoordinatorRolloverTriggerInput } from "@t3tools/contracts/coordinatorRollover";
-import { ProjectMemoryId } from "@t3tools/contracts/projectContext";
+import {
+  PROJECT_CONTEXT_READ_MAX_IDS,
+  ProjectLibraryItemId,
+  ProjectMemoryId,
+} from "@t3tools/contracts/projectContext";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -278,7 +282,32 @@ it.effect("appends, updates, and lists project memories with source tracking via
         expect(readArchivedRes.result.missingIds).toEqual([archivedForRead.id]);
       }
 
-      // Empty read request fails cleanly with invalid_request.
+      // Mixed `ids` shorthand partitions m_/pmem_/lib_/plib_ prefixes and surfaces unknown prefixes in missingIds.
+      const readByMixedIds = yield* toolkit
+        .handle("t3_project_context_read", {
+          ids: [
+            created.result.id,
+            registered.result.id,
+            "pmem_deadbeef",
+            "plib_cafebabe",
+            "bogus_1",
+          ],
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, workerScope),
+          Effect.provide(dependencies),
+        );
+      const mixedRes = readByMixedIds.at(-1);
+      expect(mixedRes?.isFailure).toBe(false);
+      if (mixedRes && !mixedRes.isFailure && "missingIds" in mixedRes.result) {
+        expect(mixedRes.result.memories.map((m) => m.id)).toEqual([created.result.id]);
+        expect(mixedRes.result.libraryItems.map((i) => i.id)).toEqual([registered.result.id]);
+        expect(mixedRes.result.missingIds).toEqual(["pmem_deadbeef", "plib_cafebabe", "bogus_1"]);
+      }
+
+      // Empty read request fails cleanly with invalid_request naming exact plural fields.
       const emptyReadItems = yield* toolkit
         .handle("t3_project_context_read", {})
         .pipe(
@@ -293,6 +322,11 @@ it.effect("appends, updates, and lists project memories with source tracking via
         expect("code" in emptyRead.result ? emptyRead.result.code : undefined).toBe(
           "invalid_request",
         );
+        const msg = "message" in emptyRead.result ? String(emptyRead.result.message) : "";
+        expect(msg).toContain("memoryIds");
+        expect(msg).toContain("libraryItemIds");
+        expect(msg).toContain("includeInstructions");
+        expect(msg).not.toContain("memoryId,");
       }
 
       // Pinning via t3_project_memory_upsert works and updates pinned flag.
@@ -750,6 +784,56 @@ it.effect(
           expect("code" in deniedRes.result ? deniedRes.result.code : undefined).toBe(
             "capability_denied",
           );
+        }
+      }),
+    ),
+);
+
+it.effect(
+  "rejects t3_project_context_read when combined memoryIds or libraryItemIds exceed PROJECT_CONTEXT_READ_MAX_IDS",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const env = yield* Layer.build(makeDependencies());
+        const dependencies = Layer.succeedContext(env);
+        const toolkit = yield* ProjectContextToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectContextHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+        const workerScope = scopeFor(WORKER_THREAD_ID, ProviderInstanceId.make("codex"));
+
+        const readLocal = (
+          input: Parameters<typeof toolkit.handle<"t3_project_context_read">>[1],
+        ) =>
+          toolkit.handle("t3_project_context_read", input).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((items) => items.at(-1)),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, workerScope),
+            Effect.provide(dependencies),
+          );
+
+        const tooManyMemories = yield* readLocal({
+          memoryIds: Array.from({ length: 15 }, (_, i) => ProjectMemoryId.make(`m_a_${i}`)),
+          ids: Array.from({ length: PROJECT_CONTEXT_READ_MAX_IDS - 14 }, (_, i) => `pmem_b_${i}`),
+        });
+        expect(tooManyMemories?.isFailure).toBe(true);
+        if (tooManyMemories?.isFailure && "code" in tooManyMemories.result) {
+          expect(tooManyMemories.result.code).toBe("invalid_request");
+        }
+
+        const tooManyLibraries = yield* readLocal({
+          libraryItemIds: Array.from({ length: 15 }, (_, i) =>
+            ProjectLibraryItemId.make(`lib_a_${i}`),
+          ),
+          ids: Array.from({ length: PROJECT_CONTEXT_READ_MAX_IDS - 14 }, (_, i) => `plib_b_${i}`),
+        });
+        expect(tooManyLibraries?.isFailure).toBe(true);
+        if (tooManyLibraries?.isFailure && "code" in tooManyLibraries.result) {
+          expect(tooManyLibraries.result.code).toBe("invalid_request");
         }
       }),
     ),

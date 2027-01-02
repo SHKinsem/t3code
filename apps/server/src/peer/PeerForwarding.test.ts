@@ -14,7 +14,16 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadListItem,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
+  PROJECT_CONTEXT_READ_MAX_IDS,
+  ProjectLibraryItemId,
+  ProjectMemoryId,
+} from "@t3tools/contracts/projectContext";
 import { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
@@ -38,6 +47,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
@@ -50,7 +60,10 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
+import * as ProjectContextHandlers from "../mcp/toolkits/projectContext/handlers.ts";
+import { ProjectContextToolkit } from "../mcp/toolkits/projectContext/tools.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -1655,4 +1668,374 @@ it.effect(
         expect(denied.isError).toBe(true);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const decodeLegacyThreadReadResult = Schema.decodeEffect(OrchestratorMcpThreadReadResult);
+const decodeLegacyProjectContextReadResult = Schema.decodeEffect(
+  ProjectContextToolkit.tools.t3_project_context_read.successSchema,
+);
+
+it.effect("retries t3_thread_read without verbose when a pre-#84 peer rejects it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      expect(
+        PeerForwarding.refusesVerbose({
+          code: "invalid_request",
+          message:
+            "Invalid parameters for tool 't3_thread_read': Unknown argument \"verbose\". Accepted arguments: threadId, limit.",
+        }),
+      ).toBe(true);
+      expect(
+        PeerForwarding.refusesVerbose({
+          code: "invalid_request",
+          message:
+            'Invalid parameters for tool \'t3_thread_read\': Unknown arguments "beforePosition", "verbose". Accepted arguments: threadId, limit.',
+        }),
+      ).toBe(true);
+      expect(
+        PeerForwarding.refusesVerbose({
+          code: "invalid_request",
+          message:
+            "Invalid parameters for tool 't3_thread_read': Expected no excess property\n  at [\"verbose\"]",
+        }),
+      ).toBe(true);
+
+      const fullReadResult = {
+        thread: {
+          threadId: boxThread,
+          projectId: boxProject,
+          title: "Legacy peer thread",
+          createdBy: "user",
+          creationSource: "web",
+          status: "idle",
+          latestRunId: null,
+          lastErrorClass: null,
+          lastErrorCode: null,
+          usageLimitResetAt: null,
+          activeRunId: null,
+          providerInstanceId: "codex",
+          model: "gpt-5.4",
+          runtimeMode: "auto",
+          interactionMode: "default",
+          linkedPullRequest: null,
+          titleRegeneration: null,
+          branch: null,
+          worktreePath: null,
+          parentThreadId: null,
+          relationshipToParent: null,
+          runCount: 0,
+          itemCount: 1,
+          pendingRequestCount: 0,
+          archived: false,
+          settled: false,
+          settledAt: null,
+          snoozed: false,
+          snoozedUntil: null,
+          createdAt: "2026-10-18T00:00:00.000Z",
+          updatedAt: "2026-10-18T00:00:00.000Z",
+        },
+        recentRuns: [],
+        items: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: boxThread,
+            itemId: "item-0",
+            runId: null,
+            messageId: null,
+            createdBy: "user",
+            creationSource: "web",
+            type: "user_message",
+            status: "completed",
+            title: null,
+            text: "Hello from legacy peer",
+            textTruncated: false,
+            updatedAt: "2026-10-18T00:00:00.000Z",
+          },
+        ],
+        nextPosition: null,
+        hasMore: false,
+      } as const;
+
+      const runWithLegacyPeer = (rejectBeforePosition: boolean) =>
+        Effect.gen(function* () {
+          const sentArgs: Array<Record<string, unknown>> = [];
+          const mockPeerClient = Layer.succeed(
+            PeerMcpClient.PeerMcpClient,
+            PeerMcpClient.PeerMcpClient.of({
+              call: (input) => {
+                sentArgs.push(input.arguments);
+                const unknown = [
+                  ...(rejectBeforePosition && "beforePosition" in input.arguments
+                    ? ['"beforePosition"']
+                    : []),
+                  ...("verbose" in input.arguments ? ['"verbose"'] : []),
+                ];
+                if (unknown.length > 0) {
+                  return Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: `Invalid parameters for tool 't3_thread_read': Unknown argument${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}. Accepted arguments: threadId, limit.`,
+                    }),
+                  );
+                }
+                return decodeLegacyThreadReadResult(fullReadResult).pipe(
+                  Effect.map((result) => result as never),
+                  Effect.orDie,
+                );
+              },
+            }),
+          );
+          const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
+          const scope: McpInvocationContext.McpInvocationScope = {
+            environmentId: laptop.environmentId,
+            requestNamespace: "client:legacy-test",
+            thread: undefined,
+            client: { sessionId: "test", label: "Test", access: "full-access" },
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+
+          const result = yield* Effect.gen(function* () {
+            const forwarding = yield* PeerForwarding.PeerForwarding;
+            // 1. verbose: true is stripped before hitting the peer (single round-trip on pre-#84 peer).
+            const verboseTrueRes = yield* forwarding.call(
+              scope,
+              OrchestratorToolkit.tools.t3_thread_read,
+              box.environmentId,
+              { environmentId: box.environmentId, threadId: boxThread, verbose: true },
+            );
+            // 2. verbose: false hits pre-#84 rejection and retries without verbose.
+            const verboseFalseRes = yield* forwarding.call(
+              scope,
+              OrchestratorToolkit.tools.t3_thread_read,
+              box.environmentId,
+              { environmentId: box.environmentId, threadId: boxThread, verbose: false },
+            );
+            return { verboseTrueRes, verboseFalseRes };
+          }).pipe(
+            Effect.provide(
+              PeerForwarding.layer.pipe(
+                Layer.provide(mockPeerClient),
+                Layer.provide(
+                  layerOrchestrationCore("peer-forwarding-legacy-verbose").pipe(
+                    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+                  ),
+                ),
+              ),
+            ),
+            Effect.provideContext(linking),
+          );
+          return { sentArgs, ...result };
+        });
+
+      // Pre-#84 peer that supports beforePosition but rejects verbose:
+      const pre84 = yield* runWithLegacyPeer(false);
+      expect(pre84.verboseTrueRes.thread.createdBy).toBe("user");
+      expect(pre84.verboseFalseRes.thread.threadId).toBe(boxThread);
+      expect(pre84.sentArgs).toEqual([
+        { threadId: boxThread, beforePosition: Number.MAX_SAFE_INTEGER },
+        { threadId: boxThread, beforePosition: Number.MAX_SAFE_INTEGER, verbose: false },
+        { threadId: boxThread, beforePosition: Number.MAX_SAFE_INTEGER },
+      ]);
+
+      // Even older peer that rejects both beforePosition and verbose:
+      const older = yield* runWithLegacyPeer(true);
+      expect(older.verboseTrueRes.thread.createdBy).toBe("user");
+      expect(older.verboseFalseRes.thread.threadId).toBe(boxThread);
+      expect(older.sentArgs).toEqual([
+        { threadId: boxThread, beforePosition: Number.MAX_SAFE_INTEGER },
+        { threadId: boxThread },
+        { threadId: boxThread, beforePosition: Number.MAX_SAFE_INTEGER, verbose: false },
+        { threadId: boxThread },
+      ]);
+    }),
+  ),
+);
+
+it.effect(
+  "partitions t3_project_context_read ids before forwarding for pre-#84 peers, enforces max IDs, and short-circuits unknown-only reads",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sentCalls: Array<{
+          readonly tool: string;
+          readonly arguments: Record<string, unknown>;
+        }> = [];
+        const mockPeerClient = Layer.succeed(
+          PeerMcpClient.PeerMcpClient,
+          PeerMcpClient.PeerMcpClient.of({
+            call: (input) => {
+              sentCalls.push({ tool: input.tool, arguments: input.arguments });
+              if ("ids" in input.arguments) {
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message:
+                      "Invalid parameters for tool 't3_project_context_read': Unknown argument \"ids\". Accepted arguments: environmentId, projectId, memoryIds, libraryItemIds, includeInstructions.",
+                  }),
+                );
+              }
+              return decodeLegacyProjectContextReadResult({
+                projectId: (input.arguments.projectId as ProjectId | undefined) ?? boxProject,
+                ...(input.arguments.includeInstructions === true
+                  ? { instructions: "Remote instructions." }
+                  : {}),
+                memories: [],
+                libraryItems: [],
+                missingIds: ["pmem_remote_missing"],
+              }).pipe(
+                Effect.map((result) => result as never),
+                Effect.orDie,
+              );
+            },
+          }),
+        );
+
+        const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
+        const core = layerOrchestrationCore("peer-forwarding-legacy-context-read").pipe(
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const projectContext = ProjectContextService.layer.pipe(
+          Layer.provide(core),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const forwardingLayer = PeerForwarding.layer.pipe(
+          Layer.provide(mockPeerClient),
+          Layer.provide(core),
+          Layer.provide(Layer.succeedContext(linking)),
+        );
+        const env = yield* Layer.build(Layer.mergeAll(core, projectContext, forwardingLayer));
+        const dependencies = Layer.succeedContext(env);
+        const toolkit = yield* ProjectContextToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectContextHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+        const clientScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:legacy-ctx",
+          thread: undefined,
+          client: { sessionId: "test", label: "Test", access: "full-access" },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        const readRemote = (
+          input: Parameters<typeof toolkit.handle<"t3_project_context_read">>[1],
+        ) =>
+          toolkit.handle("t3_project_context_read", input).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((items) => items.at(-1)),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope),
+            Effect.provide(dependencies),
+          );
+
+        // 1. Mixed `ids` splits into memoryIds/libraryItemIds, strips `ids`, and merges unknownIds into missingIds.
+        const mixed = yield* readRemote({
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          memoryIds: [ProjectMemoryId.make("m_existing")],
+          ids: ["m_existing", "pmem_legacy1", "lib_item1", "plib_legacy2", "bogus_prefix"],
+        });
+        expect(mixed?.isFailure).toBe(false);
+        if (mixed && !mixed.isFailure && "missingIds" in mixed.result) {
+          expect(mixed.result.missingIds).toEqual(["pmem_remote_missing", "bogus_prefix"]);
+        }
+        expect(sentCalls).toEqual([
+          {
+            tool: "t3_project_context_read",
+            arguments: {
+              projectId: boxProject,
+              memoryIds: ["m_existing", "pmem_legacy1"],
+              libraryItemIds: ["lib_item1", "plib_legacy2"],
+            },
+          },
+        ]);
+
+        // 2. Exceeding PROJECT_CONTEXT_READ_MAX_IDS after merging fails with invalid_request without calling peer.
+        const tooManyMemories = yield* readRemote({
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          memoryIds: Array.from({ length: 15 }, (_, i) => ProjectMemoryId.make(`m_a_${i}`)),
+          ids: Array.from({ length: PROJECT_CONTEXT_READ_MAX_IDS - 14 }, (_, i) => `pmem_b_${i}`),
+        });
+        expect(tooManyMemories?.isFailure).toBe(true);
+        if (tooManyMemories?.isFailure && "code" in tooManyMemories.result) {
+          expect(tooManyMemories.result.code).toBe("invalid_request");
+        }
+        const tooManyLibraries = yield* readRemote({
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          libraryItemIds: Array.from({ length: 15 }, (_, i) =>
+            ProjectLibraryItemId.make(`lib_a_${i}`),
+          ),
+          ids: Array.from({ length: PROJECT_CONTEXT_READ_MAX_IDS - 14 }, (_, i) => `plib_b_${i}`),
+        });
+        expect(tooManyLibraries?.isFailure).toBe(true);
+        if (tooManyLibraries?.isFailure && "code" in tooManyLibraries.result) {
+          expect(tooManyLibraries.result.code).toBe("invalid_request");
+        }
+        expect(sentCalls).toHaveLength(1);
+
+        // 3. Unknown-only `ids` without includeInstructions short-circuits locally without calling peer.
+        const unknownOnly = yield* readRemote({
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          ids: ["bogus_one", "bogus_two"],
+        });
+        expect(unknownOnly?.isFailure).toBe(false);
+        if (unknownOnly && !unknownOnly.isFailure && "missingIds" in unknownOnly.result) {
+          expect(unknownOnly.result).toEqual({
+            projectId: boxProject,
+            memories: [],
+            libraryItems: [],
+            missingIds: ["bogus_one", "bogus_two"],
+          });
+        }
+        expect(sentCalls).toHaveLength(1);
+
+        // 4. Unknown-only `ids` without projectId returns target_required without calling peer.
+        const missingProject = yield* readRemote({
+          environmentId: box.environmentId,
+          ids: ["bogus_only"],
+        });
+        expect(missingProject?.isFailure).toBe(true);
+        if (missingProject?.isFailure && "code" in missingProject.result) {
+          expect(missingProject.result.code).toBe("target_required");
+        }
+        expect(sentCalls).toHaveLength(1);
+
+        // 5. Unknown-only `ids` WITH includeInstructions still forwards (without `ids`) and appends unknownIds.
+        const withInstructions = yield* readRemote({
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          ids: ["bogus_with_instr"],
+          includeInstructions: true,
+        });
+        expect(withInstructions?.isFailure).toBe(false);
+        if (
+          withInstructions &&
+          !withInstructions.isFailure &&
+          "missingIds" in withInstructions.result
+        ) {
+          expect(withInstructions.result.instructions).toBe("Remote instructions.");
+          expect(withInstructions.result.missingIds).toEqual([
+            "pmem_remote_missing",
+            "bogus_with_instr",
+          ]);
+        }
+        expect(sentCalls).toHaveLength(2);
+        expect(sentCalls[1]).toEqual({
+          tool: "t3_project_context_read",
+          arguments: {
+            projectId: boxProject,
+            includeInstructions: true,
+          },
+        });
+      }),
+    ),
 );
