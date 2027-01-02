@@ -358,6 +358,8 @@
   "473d15fff51f041c": [["count", "plural", { "one": ["Versucht, das Thread-Modell ", ["count"], "-mal festzulegen"], "other": ["Versucht, das Thread-Modell ", ["count"], "-mal festzulegen"] }]],
   "30547d1f4715abfa": [["count", "plural", { "one": ["Threads ", ["count"], "-mal durchsucht"], "other": ["Threads ", ["count"], "-mal durchsucht"] }]],
   "5431f3353811fbc6": [["count", "plural", { "one": ["Versucht, Threads ", ["count"], "-mal zu durchsuchen"], "other": ["Versucht, Threads ", ["count"], "-mal zu durchsuchen"] }]],
+  "da3adf92497abe94": [["count", "plural", { "one": ["Projektverlauf ", ["count"], "-mal durchsucht"], "other": ["Projektverlauf ", ["count"], "-mal durchsucht"] }]],
+  "5f729f5739ea709d": [["count", "plural", { "one": ["Versucht, Projektverlauf ", ["count"], "-mal zu durchsuchen"], "other": ["Versucht, Projektverlauf ", ["count"], "-mal zu durchsuchen"] }]],
   "dabd13e188044e64": [["count", "plural", { "one": ["Thread-Übertragungen ", ["count"], "-mal geprüft"], "other": ["Thread-Übertragungen ", ["count"], "-mal geprüft"] }]],
   "0b91b4754f5ddaf2": [["count", "plural", { "one": ["Versucht, Thread-Übertragungen ", ["count"], "-mal zu prüfen"], "other": ["Versucht, Thread-Übertragungen ", ["count"], "-mal zu prüfen"] }]],
   "4b4e3f89847aaaef": [["count", "plural", { "one": ["Threads ", ["count"], "-mal organisiert"], "other": ["Threads ", ["count"], "-mal organisiert"] }]],
@@ -2141,6 +2143,13 @@
       { "completed": "Thread-Inhalte durchsucht", "declined": "Durchsuchen von Thread-Inhalten abgelehnt", "failed": "Thread-Inhalte konnten nicht durchsucht werden", "inProgress": "Thread-Inhalte werden durchsucht", "other": "Thread-Inhalte werden durchsucht", "stopped": "Durchsuchen von Thread-Inhalten abgebrochen" }
     ]
   ],
+  "db632fe3c85ef9b5": [
+    [
+      "status",
+      "select",
+      { "completed": "Projektverlauf durchsucht", "declined": "Durchsuchen des Projektverlaufs abgelehnt", "failed": "Projektverlauf konnte nicht durchsucht werden", "inProgress": "Projektverlauf wird durchsucht", "other": "Projektverlauf wird durchsucht", "stopped": "Durchsuchen des Projektverlaufs abgebrochen" }
+    ]
+  ],
   "11c0cd6577972f59": [
     [
       "status",
@@ -2548,6 +2557,7 @@
   "7f749da297b2a09d": "Diesen Thread forken",
   "f1e708f4bc1674c2": "Thread-Kontext zusammenführen",
   "b8f026420851a65e": "Thread-Inhalte durchsuchen",
+  "cb92aae9fcc3f85e": "Projektverlauf durchsuchen",
   "5f92fd5ae0997594": "Thread-Übertragungen lesen",
   "51dba0dc3fafe4af": "Thread organisieren",
   "aabc7679b1936396": "Metadaten des T3-Threads aktualisieren",
@@ -13523,6 +13533,12 @@
   "cfea0c9626898e8e": "Original",
   "57c31d59843875ca": "Projekterinnerungen",
   "75dc14366dad165d": "Nutzeranfrage",
+  "e476ba3973ecf137": "Coordinator-Diskussion",
+  "6f61b38f95ea4819": "Subagent-Ergebnis",
+  "ed9ab28c0da6e040": "Antwort des Assistenten",
+  "609195eede9271fb": "Agent-Nachricht",
+  "d7384fe73b0435f6": "Gastnachricht",
+  "5f0d40b5e03b327c": "Werkzeugausgabe",
   "d46f1a6ccd64ca1a": "Delegationsprotokoll",
   "226042715c0d1d3d": ["Failed to read ", ["path"]],
   "bedad85e76fdcf85": "Failed to read file",

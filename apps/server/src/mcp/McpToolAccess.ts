@@ -592,6 +592,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           }
           if (
             name === "t3_thread_search" ||
+            name === "t3_project_history_search" ||
             registeringArtifact ||
             (name === "t3_thread_launch" && projectId !== undefined)
           ) {

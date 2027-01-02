@@ -1,6 +1,10 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
-import { liveQuestionRequestIds } from "@t3tools/contracts/orchestrationV2";
+import {
+  isDelegatedAppThread,
+  liveQuestionRequestIds,
+  withMessageSenderNote,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   MessageId,
   ProviderSessionId,
@@ -11,7 +15,6 @@ import {
   type NodeId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,12 +25,21 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { isCoordinatorThread } from "./CoordinatorRollover.ts";
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
+const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
+const escapeXmlAttr = (value: string): string =>
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
 
 export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnControlError>()(
   "ProviderTurnControlError",
@@ -119,6 +131,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -467,6 +480,40 @@ export const layer: Layer.Layer<
               });
             }
           }
+          const rawSteerText = withMessageSenderNote(
+            message,
+            projectComposerContextForProvider({
+              text: message.text,
+              records: message.context?.records ?? [],
+            }),
+          );
+          const isHumanSteer =
+            storedMessage.createdBy === "user" &&
+            storedMessage.scheduledTaskId === undefined &&
+            storedMessage.notification === undefined &&
+            storedMessage.delegatedCompletion === undefined &&
+            !storedMessage.context?.guest &&
+            !LEADING_COMMAND.test(rawSteerText);
+          let steerText = rawSteerText;
+          if (isHumanSteer) {
+            const threadRecord = yield* projections
+              .getThreadRecords(input.threadId, [])
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const settingsValue = Option.isSome(serverSettings)
+              ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+              : undefined;
+            if (
+              threadRecord !== undefined &&
+              !isDelegatedAppThread(threadRecord.thread) &&
+              isCoordinatorThread(
+                threadRecord.thread,
+                settingsValue?.providerInstances[run.modelSelection.instanceId]?.displayName,
+              )
+            ) {
+              const meta = `<user_message_meta messageId="${escapeXmlAttr(message.id)}" />`;
+              steerText = rawSteerText === "" ? meta : `${meta}\n\n${rawSteerText}`;
+            }
+          }
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -480,13 +527,7 @@ export const layer: Layer.Layer<
               ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
-                  message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
-                ),
+                text: steerText,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

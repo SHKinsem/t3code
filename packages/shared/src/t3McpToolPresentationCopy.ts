@@ -94,6 +94,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Fork this thread", msg("Fork this thread")],
   ["Merge thread context", msg("Merge thread context")],
   ["Search thread content", msg("Search thread content")],
+  ["Search project history", msg("Search project history")],
   ["Read thread transfers", msg("Read thread transfers")],
   ["Organize a thread", msg("Organize a thread")],
   ["Update T3 thread metadata", msg("Update T3 thread metadata")],

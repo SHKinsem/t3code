@@ -1499,6 +1499,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Search\nSearching\nSearched\nproject history",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Searching project history",
+            completed: "Searched project history",
+            failed: "Failed to search project history",
+            declined: "Declined to search project history",
+            stopped: "Stopped searching project history",
+            other: "Searching project history",
+          },
+        )}`,
+    },
+  ],
+  [
     "Read\nReading\nRead\nthread transfers",
     {
       detail: ({ status }: { status: string }) =>

@@ -1400,10 +1400,12 @@ export function delegatedCompletionWakeDetail(
     const link = links?.get(taskId);
     const thread = id == null ? "" : link ? " " + link : " in child thread " + id;
     const title = task?.title?.replace(/\s+/g, " ").trim();
+    const resultMsg =
+      task?.resultMessageId === undefined ? "" : ` messageId=${task.resultMessageId}`;
     const label =
       task === undefined
         ? `Delegated task ${taskId} reached a terminal state`
-        : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})`;
+        : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})${resultMsg}`;
     const guardrailSuffix =
       task?.contextGuardrailNote === undefined ? "" : `\n${task.contextGuardrailNote}`;
     const fallback = `${label}. Use task_status with taskId ${taskId} to read the result.${guardrailSuffix}`;
@@ -13826,6 +13828,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.remoteResultRunId === undefined
         ? {}
         : { remoteResultRunId: command.remoteResultRunId }),
+      ...(command.resultMessageId === undefined
+        ? {}
+        : { resultMessageId: command.resultMessageId }),
       ...(command.openQuestionRequestIds === undefined
         ? {}
         : { openQuestionRequestIds: command.openQuestionRequestIds }),
@@ -20156,6 +20161,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: terminalStatus,
         result:
           deliveryFailure + (missingReport ? result.text + "\n\n[未收到结构化报告]" : result.text),
+        ...(result.messageId === null ? {} : { resultMessageId: result.messageId }),
         ...(report === undefined ? {} : { report }),
         completedAt: now,
         updatedAt: now,

@@ -1492,13 +1492,17 @@ function agentReadItem(
  */
 export function threadReadPageFor(
   scope: Pick<McpInvocationScope, "thread">,
-  input: Pick<OrchestratorMcpThreadReadInput, "itemId" | "afterPosition" | "beforePosition">,
+  input: Pick<
+    OrchestratorMcpThreadReadInput,
+    "itemId" | "messageId" | "afterPosition" | "beforePosition"
+  >,
   read: OrchestratorMcpThreadReadPage,
 ): OrchestratorMcpThreadReadPage {
   if (scope.thread === undefined) return read;
   const { threadId, title, link, itemCount = 0 } = read.thread;
   const laterPage =
     input.itemId !== undefined ||
+    input.messageId !== undefined ||
     (input.beforePosition === undefined
       ? (input.afterPosition ?? -1) >= 0 && read.hasMore
       : input.beforePosition < itemCount);
@@ -3148,7 +3152,7 @@ const make = Effect.gen(function* () {
               turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
             })
             .pipe(Effect.mapError(threadManagementFailure));
-    const resultText = (run: OrchestrationV2Run) =>
+    const resultForRun = (run: OrchestrationV2Run) =>
       subagentResultForRun(
         {
           providerTurns: childControls.providerTurns,
@@ -3157,10 +3161,12 @@ const make = Effect.gen(function* () {
           runs: run.id === taskResultRun?.id ? reportRuns : [],
         },
         run,
-      ).text;
-    const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+      );
+    const derivedSummary = summaryRun === undefined ? undefined : resultForRun(summaryRun);
+    const derivedResult = summaryRun === undefined ? task.result : derivedSummary!.text;
+    const derivedResultMessageId = task.resultMessageId ?? derivedSummary?.messageId ?? undefined;
     const latestTerminalSummary =
-      latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
+      latestSummaryRun === undefined ? null : resultForRun(latestSummaryRun).text;
     const resultTransfers = childControls.contextTransfers.filter(
       (transfer) =>
         transfer.type === "subagent_result" &&
@@ -3232,6 +3238,7 @@ const make = Effect.gen(function* () {
       ...(executedModel === null ? {} : { executedModel }),
       ...(modelOptions.length === 0 ? {} : { options: modelOptions }),
       ...(derivedResult === null ? {} : { summary: derivedResult }),
+      ...(derivedResultMessageId === undefined ? {} : { resultMessageId: derivedResultMessageId }),
       ...(resultContextTransferId === null ? {} : { resultContextTransferId }),
       ...(terminalRun === undefined ? {} : { latestTerminalRunId: terminalRun.id }),
       ...(latestTerminalStatus === null ? {} : { latestTerminalStatus }),
@@ -3394,6 +3401,7 @@ const make = Effect.gen(function* () {
       ...(task.executedModel == null ? {} : { executedModel: task.executedModel }),
       ...(modelOptions.length === 0 ? {} : { options: modelOptions }),
       ...(task.result === null ? {} : { summary: task.result }),
+      ...(task.resultMessageId === undefined ? {} : { resultMessageId: task.resultMessageId }),
       ...(task.report === undefined ? {} : { output: task.report }),
       ...(terminal
         ? {
@@ -3617,6 +3625,11 @@ const make = Effect.gen(function* () {
       input,
       { environmentId },
       parent?.thread.projectId,
+      undefined,
+      {
+        checkRemoteProject: (s, envId, tid) =>
+          remoteDelegation.checkProject(s, envId, tid, { wakeIfUnreachable: true }),
+      },
     );
     return {
       threadId: input.threadId,
@@ -4837,6 +4850,11 @@ const make = Effect.gen(function* () {
             input,
             { threadId: IdAllocator.derive.delegatedTaskThread({ commandId }) },
             parent.thread.projectId,
+            undefined,
+            {
+              checkRemoteProject: (s, envId, tid) =>
+                remoteDelegation.checkProject(s, envId, tid, { wakeIfUnreachable: true }),
+            },
           );
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
@@ -5571,16 +5589,13 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadListResult;
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
-      if (input.messageId !== undefined)
-        input = {
-          ...input,
-          itemId: IdAllocator.derive.userTurnItem({ messageId: input.messageId }),
-        };
+      if (input.messageId !== undefined && input.itemId !== undefined) {
+        return yield* failure("invalid_request", "Pass either messageId or itemId, not both.");
+      }
+      const exactLookup = input.itemId !== undefined || input.messageId !== undefined;
       const requestedRunLimit =
         input.runLimit ??
-        (input.itemId !== undefined || input.afterPosition !== undefined
-          ? 0
-          : DEFAULT_THREAD_RUN_LIMIT);
+        (exactLookup || input.afterPosition !== undefined ? 0 : DEFAULT_THREAD_RUN_LIMIT);
       const { parent, target, shell, runCount, runsSliced } = yield* loadReadableThread(
         scope,
         input.threadId,
@@ -5591,7 +5606,7 @@ const make = Effect.gen(function* () {
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
       const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
       const queryTerms =
-        input.query === undefined || input.itemId !== undefined
+        input.query === undefined || exactLookup
           ? []
           : input.query.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean);
       let timeline: {
@@ -5612,6 +5627,7 @@ const make = Effect.gen(function* () {
             limit,
             view,
             ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
+            ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
           })
           .pipe(Effect.mapError(threadManagementFailure));
       } else {
@@ -5713,8 +5729,12 @@ const make = Effect.gen(function* () {
             : {}),
         };
       }
-      const { itemId } = input;
-      const exactActivity = view === "activity" && itemId !== undefined;
+      const exactActivityItemId =
+        input.itemId ??
+        (input.messageId === undefined
+          ? undefined
+          : IdAllocator.derive.userTurnItem({ messageId: input.messageId }));
+      const exactActivity = view === "activity" && exactActivityItemId !== undefined;
       if (
         exactActivity &&
         timeline.items.length === 0 &&
@@ -5722,7 +5742,9 @@ const make = Effect.gen(function* () {
         target.thread.forkedFrom?.type === "run"
       ) {
         const { contextHandoffs } = yield* threadManagement
-          .getThreadRecords(shell.id, ["contextHandoffs"], { fullHandoffOmittingItemId: itemId })
+          .getThreadRecords(shell.id, ["contextHandoffs"], {
+            fullHandoffOmittingItemId: exactActivityItemId,
+          })
           .pipe(Effect.mapError(threadRecordFailure("timeline")));
         // The handoff records fork-time visibility. Live timelines hide side chat prefixes
         // and runs the source later rewound, even when a descendant inherited them.
@@ -5733,7 +5755,7 @@ const make = Effect.gen(function* () {
             const { threadId } = current.forkedFrom;
             seen.add(threadId);
             const source: Pick<OrchestrationV2ThreadProjection, "thread" | "turnItems"> | null =
-              yield* loadTargetThread(scope, threadId, itemId).pipe(
+              yield* loadTargetThread(scope, threadId, exactActivityItemId).pipe(
                 Effect.catchIf(
                   (error) => error.code === "thread_not_found",
                   () => Effect.succeed(null),
@@ -5741,10 +5763,10 @@ const make = Effect.gen(function* () {
               );
             if (source === null) break;
             const item: OrchestrationV2TurnItem | undefined = source.turnItems[0];
-            if (item?.id === itemId) {
+            if (item?.id === exactActivityItemId) {
               const row = {
                 sourceThreadId: threadId,
-                sourceItemId: itemId,
+                sourceItemId: exactActivityItemId,
                 position: item.ordinal,
                 item,
               };
@@ -5774,7 +5796,7 @@ const make = Effect.gen(function* () {
       const messagesByThreadId = new Map(sourceMessages);
       const firstPage =
         input.afterPosition === undefined &&
-        input.itemId === undefined &&
+        !exactLookup &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
       const nowMs = yield* Clock.currentTimeMillis;
       const contextSignal = firstPage
@@ -5823,7 +5845,7 @@ const make = Effect.gen(function* () {
             exactActivity && row.item.type === "user_message"
               ? ContextHandoffService.pastedTextSources(row.item, attachmentsDir)
               : "",
-          ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
+          ...(exactLookup ? { textOffset: input.textOffset ?? 0 } : {}),
         })),
         newestFirst,
         pageFor,
@@ -5992,6 +6014,11 @@ const make = Effect.gen(function* () {
           input,
           { threadId: input.threadId, messageId },
           parent?.thread.projectId,
+          undefined,
+          {
+            checkRemoteProject: (s, envId, tid) =>
+              remoteDelegation.checkProject(s, envId, tid, { wakeIfUnreachable: true }),
+          },
         );
         const mode = input.mode ?? "auto";
         const result = yield* threadManagement

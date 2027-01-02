@@ -10009,4 +10009,829 @@ it.layer(layerMcpSupportBase)("delegation envelopes", (it) => {
         assert.isTrue(Result.isFailure(refused));
       }),
   );
+
+  it.effect(
+    "t3_thread_read expands assistant messages by messageId with textOffset pagination and rejects passing both messageId and itemId",
+    () =>
+      Effect.gen(function* () {
+        const layer = layerIsolatedMcpEnvironment({
+          name: "read-assistant-msgid",
+          adapters: [],
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const threadId = ThreadId.make("thread:read-assistant-msgid");
+          const runId = RunId.make("run:read-assistant-msgid");
+          const userMessageId = MessageId.make("msg:read-user-1");
+          const assistantMessageId = MessageId.make("msg:read-assistant-1");
+          const assistantItemId = TurnItemId.make("item:read-assistant-1");
+          const now = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+          const longReply = "ALPHA_PART_0123456789_MIDDLE_PART_0123456789_OMEGA_END";
+          const thread = makeThread(threadId, now, {
+            projectId: ProjectId.make("project:read-assistant-msgid"),
+            title: "Assistant Expand",
+          });
+          yield* eventSink.write({
+            events: [
+              threadCreatedEvent("evt:read-thread", thread, now),
+              runEvent(
+                "evt:read-run",
+                "run.created",
+                makeRun({
+                  id: runId,
+                  threadId,
+                  userMessageId,
+                  status: "completed",
+                }),
+                now,
+              ),
+              {
+                id: EventId.make("evt:read-user-msg"),
+                type: "message.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: makeMessage({
+                  id: userMessageId,
+                  threadId,
+                  runId,
+                  role: "user",
+                  createdBy: "user",
+                  text: "Explain the architecture",
+                }),
+              },
+              {
+                id: EventId.make("evt:read-user-item"),
+                type: "turn-item.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: {
+                  id: IdAllocator.derive.userTurnItem({ messageId: userMessageId }),
+                  threadId,
+                  runId,
+                  nodeId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "completed",
+                  title: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                  type: "user_message",
+                  messageId: userMessageId,
+                  text: "Explain the architecture",
+                  attachments: [],
+                  createdBy: "user",
+                  creationSource: "web",
+                  inputIntent: "turn_start",
+                },
+              },
+              {
+                id: EventId.make("evt:read-asst-msg"),
+                type: "message.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: makeMessage({
+                  id: assistantMessageId,
+                  threadId,
+                  runId,
+                  role: "assistant",
+                  createdBy: "agent",
+                  text: longReply,
+                }),
+              },
+              {
+                id: EventId.make("evt:read-asst-item"),
+                type: "turn-item.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: {
+                  id: assistantItemId,
+                  threadId,
+                  runId,
+                  nodeId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 2,
+                  status: "completed",
+                  title: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                  type: "assistant_message",
+                  messageId: assistantMessageId,
+                  text: longReply,
+                  streaming: false,
+                },
+              },
+            ],
+          });
+
+          const scope: McpInvocationScope = {
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: "client:read-assistant",
+            thread: undefined,
+            client: { sessionId: "client-read", label: "Test", access: "full-access" },
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+
+          // 1. Expand assistant_message by messageId with chunked maxCharsPerItem + textOffset.
+          const firstChunk = yield* service.readThread(scope, {
+            threadId,
+            messageId: assistantMessageId,
+            maxCharsPerItem: 20,
+          });
+          assert.equal(firstChunk.items.length, 1);
+          assert.equal(firstChunk.items[0]?.type, "assistant_message");
+          assert.equal(firstChunk.items[0]?.messageId, assistantMessageId);
+          assert.equal(firstChunk.items[0]?.itemId, assistantItemId);
+          assert.equal(firstChunk.items[0]?.textTruncated, true);
+          assert.isNotNull(firstChunk.items[0]?.nextTextOffset);
+          const secondChunk = yield* service.readThread(scope, {
+            threadId,
+            messageId: assistantMessageId,
+            textOffset: firstChunk.items[0]!.nextTextOffset!,
+            maxCharsPerItem: 100,
+          });
+          assert.equal(secondChunk.items.length, 1);
+          assert.equal(secondChunk.items[0]?.textTruncated, false);
+          assert.equal(`${firstChunk.items[0]!.text}${secondChunk.items[0]!.text}`, longReply);
+
+          // 2. Passing both messageId and itemId is rejected.
+          const both = yield* Effect.result(
+            service.readThread(scope, {
+              threadId,
+              messageId: assistantMessageId,
+              itemId: assistantItemId,
+            }),
+          );
+          assert.isTrue(Result.isFailure(both));
+          if (Result.isFailure(both)) {
+            assert.equal(both.failure.code, "invalid_request");
+          }
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "resolves multi-source references with authentic roles, attachment remapping, isolation, depth/size caps, secret guards, and remote follow-up preservation",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+
+        const projectId = ProjectId.make("project:refs");
+        const foreignProjectId = ProjectId.make("project:foreign");
+        const coordThread = ThreadId.make("thread:refs-coord");
+        const subagentThread = ThreadId.make("thread:refs-subagent");
+        const siblingThread = ThreadId.make("thread:refs-sibling");
+        const foreignThread = ThreadId.make("thread:refs-foreign");
+        const targetThread = ThreadId.make("thread:refs-target");
+
+        const scope: McpInvocationScope = {
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: "session:refs",
+          thread: {
+            threadId: coordThread,
+            providerSessionId: "session:refs",
+            providerInstanceId: ProviderInstanceId.make("antigravity-coordinator"),
+            coordinator: true,
+          },
+          client: undefined,
+          issuedAt: 1,
+          capabilities: new Set(["orchestration"]),
+        };
+
+        const siblingFile = {
+          id: createAttachmentId(siblingThread, "txt")!,
+          type: "file" as const,
+          name: "spec.txt",
+          mimeType: "text/plain",
+          sizeBytes: 9,
+        };
+        yield* fs.writeFileString(
+          resolveAttachmentPath({ attachmentsDir, attachment: siblingFile })!,
+          "spec-data",
+        );
+
+        const now = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+        const coordUserMsgId = MessageId.make("msg:coord-user");
+        const coordReplyMsgId = MessageId.make("msg:coord-reply");
+        const subagentResultMsgId = MessageId.make("msg:subagent-result");
+        const siblingUserMsgId = MessageId.make("msg:sibling-user");
+        const toolItemId = TurnItemId.make("item:cmd-1");
+        const secretItemId = TurnItemId.make("item:secret-req");
+        const sensitiveToolItemId = TurnItemId.make("item:sensitive-tool");
+        const nestedDepth1MsgId = MessageId.make("msg:nested-depth-1");
+        const nestedDepth2MsgId = MessageId.make("msg:nested-depth-2");
+        const secretBodyMsgId = MessageId.make("msg:secret-body");
+        const hugeMsgId = MessageId.make("msg:huge-body");
+        const foreignMsgId = MessageId.make("msg:foreign-user");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordThread,
+            {
+              ...liveThreadShell(coordThread),
+              projectId,
+              title: "[Coordinator] Architecture",
+              providerInstanceId: ProviderInstanceId.make("antigravity-coordinator"),
+            },
+          ],
+          [
+            subagentThread,
+            {
+              ...liveThreadShell(subagentThread),
+              projectId,
+              title: "Benchmark Worker",
+              lineage: {
+                rootThreadId: coordThread,
+                parentThreadId: coordThread,
+                relationshipToParent: "subagent",
+              },
+            },
+          ],
+          [
+            siblingThread,
+            {
+              ...liveThreadShell(siblingThread),
+              projectId,
+              title: "Sibling Spec Thread",
+            },
+          ],
+          [
+            foreignThread,
+            {
+              ...liveThreadShell(foreignThread),
+              projectId: foreignProjectId,
+              title: "Other Project",
+            },
+          ],
+          [
+            targetThread,
+            {
+              ...liveThreadShell(targetThread),
+              projectId,
+              title: "Target Worker",
+            },
+          ],
+        ]);
+
+        const nestedDepth1Text = [
+          '<referenced_context notice="inner">',
+          '<reference index="1" kind="user_request" role="user" threadId="t" messageId="m">',
+          "inner quoted request that must be stripped",
+          "</reference>",
+          "</referenced_context>",
+          "",
+          "<task>",
+          "Inner task instruction only.",
+          "</task>",
+        ].join("\n");
+
+        const messagesByThread = new Map<
+          ThreadId,
+          ReadonlyArray<OrchestrationV2ConversationMessage>
+        >([
+          [
+            coordThread,
+            [
+              makeMessage({
+                id: coordUserMsgId,
+                threadId: coordThread,
+                role: "user",
+                createdBy: "user",
+                text: "Original user goal",
+              }),
+              makeMessage({
+                id: coordReplyMsgId,
+                threadId: coordThread,
+                role: "assistant",
+                createdBy: "agent",
+                text: "Coordinator decided to reuse SQLite FTS5.",
+              }),
+              makeMessage({
+                id: secretBodyMsgId,
+                threadId: coordThread,
+                role: "assistant",
+                createdBy: "agent",
+                text: "Leaked key sk-" + "a".repeat(32),
+              }),
+              makeMessage({
+                id: hugeMsgId,
+                threadId: coordThread,
+                role: "assistant",
+                createdBy: "agent",
+                text: "x".repeat(60_500),
+              }),
+            ],
+          ],
+          [
+            subagentThread,
+            [
+              makeMessage({
+                id: subagentResultMsgId,
+                threadId: subagentThread,
+                role: "assistant",
+                createdBy: "agent",
+                text: "Subagent verified query latency is 3ms.",
+              }),
+              makeMessage({
+                id: nestedDepth1MsgId,
+                threadId: subagentThread,
+                role: "user",
+                createdBy: "agent",
+                creationSource: "mcp",
+                text: nestedDepth1Text,
+                context: {
+                  version: 1,
+                  records: [],
+                  delegation: {
+                    role: "implementation",
+                    reportMode: "brief",
+                    messageIds: [],
+                    referenceDepth: 1,
+                    sections: [
+                      {
+                        kind: "references",
+                        start: 0,
+                        end: nestedDepth1Text.indexOf("\n\n<task>"),
+                      },
+                      {
+                        kind: "brief",
+                        start: nestedDepth1Text.indexOf("<task>"),
+                        end: nestedDepth1Text.length,
+                      },
+                    ],
+                  },
+                },
+              }),
+              makeMessage({
+                id: nestedDepth2MsgId,
+                threadId: subagentThread,
+                role: "user",
+                createdBy: "agent",
+                creationSource: "mcp",
+                text: "Depth 2 message",
+                context: {
+                  version: 1,
+                  records: [],
+                  delegation: {
+                    role: "implementation",
+                    reportMode: "brief",
+                    messageIds: [],
+                    referenceDepth: 2,
+                    sections: [{ kind: "brief", start: 0, end: "Depth 2 message".length }],
+                  },
+                },
+              }),
+            ],
+          ],
+          [
+            siblingThread,
+            [
+              makeMessage({
+                id: siblingUserMsgId,
+                threadId: siblingThread,
+                role: "user",
+                createdBy: "user",
+                text: "See [spec](t3-context://file_spec)",
+                attachments: [siblingFile],
+                context: {
+                  version: 1,
+                  records: [
+                    {
+                      version: 1,
+                      kind: "file",
+                      contextId: ComposerContextId.make("file_spec"),
+                      label: "spec",
+                      attachmentId: siblingFile.id,
+                      name: siblingFile.name,
+                      mimeType: siblingFile.mimeType,
+                      sizeBytes: siblingFile.sizeBytes,
+                    },
+                  ],
+                },
+              }),
+            ],
+          ],
+          [
+            foreignThread,
+            [
+              makeMessage({
+                id: foreignMsgId,
+                threadId: foreignThread,
+                role: "user",
+                createdBy: "user",
+                text: "Secret foreign project message",
+              }),
+            ],
+          ],
+          [targetThread, []],
+        ]);
+
+        const baseItem = (threadId: ThreadId, id: TurnItemId) => ({
+          id,
+          threadId,
+          runId: RunId.make("run:refs"),
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed" as const,
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        });
+
+        const makeTimelineRow = (
+          threadId: ThreadId,
+          item: OrchestrationV2ThreadProjection["turnItems"][number],
+        ) => ({
+          position: 1,
+          visibility: "local" as const,
+          sourceThreadId: threadId,
+          sourceItemId: item.id,
+          item,
+        });
+
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const envelopes = yield* DelegationEnvelope.make.pipe(
+          Effect.provideService(ThreadManagementService.ThreadManagementService, {
+            ...threads,
+            getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                makeThreadProjection(threadId, {
+                  messages: [...(messagesByThread.get(threadId) ?? [])],
+                }),
+              ),
+            getTimelinePage: (threadId, options) => {
+              if (options.itemId === toolItemId && threadId === subagentThread) {
+                return Effect.succeed({
+                  items: [
+                    makeTimelineRow(threadId, {
+                      ...baseItem(threadId, toolItemId),
+                      type: "command_execution",
+                      input: "vp test run",
+                      output: "4 passed",
+                      exitCode: 0,
+                    }),
+                  ],
+                  totalItems: 1,
+                  hasMore: false,
+                  hasEarlier: false,
+                });
+              }
+              if (options.itemId === secretItemId && threadId === coordThread) {
+                return Effect.succeed({
+                  items: [
+                    makeTimelineRow(threadId, {
+                      ...baseItem(threadId, secretItemId),
+                      type: "secret_request",
+                      requestId: RuntimeRequestId.make("req:secret"),
+                      secretName: "API_KEY",
+                      secretStatus: "approved",
+                    } as never),
+                  ],
+                  totalItems: 1,
+                  hasMore: false,
+                  hasEarlier: false,
+                });
+              }
+              if (options.itemId === sensitiveToolItemId && threadId === coordThread) {
+                return Effect.succeed({
+                  items: [
+                    makeTimelineRow(threadId, {
+                      ...baseItem(threadId, sensitiveToolItemId),
+                      type: "dynamic_tool",
+                      toolName: "request_secret",
+                      input: {},
+                      output: "hidden",
+                    } as never),
+                  ],
+                  totalItems: 1,
+                  hasMore: false,
+                  hasEarlier: false,
+                });
+              }
+              const msg = (messagesByThread.get(threadId) ?? []).find(
+                (m) => m.id === options.messageId,
+              );
+              if (!msg) {
+                return Effect.succeed({
+                  items: [],
+                  totalItems: 0,
+                  hasMore: false,
+                  hasEarlier: false,
+                });
+              }
+              const itemId = TurnItemId.make(`item:${msg.id}`);
+              return Effect.succeed({
+                items: [
+                  makeTimelineRow(
+                    threadId,
+                    msg.role === "user"
+                      ? {
+                          ...baseItem(threadId, itemId),
+                          type: "user_message",
+                          messageId: msg.id,
+                          text: msg.text,
+                          attachments: msg.attachments,
+                          createdBy: msg.createdBy,
+                          creationSource: msg.creationSource,
+                          inputIntent: "turn_start",
+                        }
+                      : {
+                          ...baseItem(threadId, itemId),
+                          type: "assistant_message",
+                          messageId: msg.id,
+                          text: msg.text,
+                          streaming: false,
+                        },
+                  ),
+                ],
+                totalItems: 1,
+                hasMore: false,
+                hasEarlier: false,
+              });
+            },
+          }),
+        );
+
+        // 1. Multi-source references + forwardUserRequest compatibility + sibling user attachment copy & remap.
+        const prepared = yield* envelopes.prepare(
+          scope,
+          {
+            task: "Wire MCP and references.",
+            role: "implementation",
+            forwardUserRequest: [coordUserMsgId],
+            references: [
+              { messageId: coordReplyMsgId, note: "Architecture choice" },
+              {
+                threadId: subagentThread,
+                messageId: subagentResultMsgId,
+                note: "Perf evidence",
+              },
+              { threadId: subagentThread, itemId: toolItemId },
+              { threadId: siblingThread, messageId: siblingUserMsgId },
+            ],
+          },
+          { threadId: targetThread },
+          projectId,
+        );
+        assert.include(prepared.text, "<user_request>\nOriginal user goal\n</user_request>");
+        assert.include(prepared.text, "<referenced_context notice=");
+        assert.include(prepared.text, 'kind="coordinator_reply" role="assistant"');
+        assert.include(prepared.text, 'kind="subagent_result" role="assistant"');
+        assert.include(prepared.text, 'kind="tool_activity" role="tool"');
+        assert.include(prepared.text, 'kind="user_request" role="user"');
+        assert.include(prepared.text, "$ vp test run\n4 passed");
+        assert.include(prepared.text, "<task>\nWire MCP and references.\n</task>");
+        assert.equal(prepared.context?.delegation?.referenceDepth, 1);
+        assert.equal(prepared.context?.delegation?.references?.length, 4);
+        assert.equal(prepared.attachments.length, 1);
+        assert.notEqual(prepared.attachments[0]?.id, siblingFile.id);
+        const firstRecord = prepared.context?.records[0];
+        assert.equal(
+          firstRecord?.kind === "file" && "attachmentId" in firstRecord
+            ? firstRecord.attachmentId
+            : undefined,
+          prepared.attachments[0]?.id,
+        );
+        yield* prepared.release!;
+
+        // 2. Duplicate across forwardUserRequest + references is refused.
+        assert.isTrue(
+          Result.isFailure(
+            yield* Effect.result(
+              envelopes.prepare(
+                scope,
+                {
+                  task: "dup",
+                  forwardUserRequest: [coordUserMsgId],
+                  references: [{ messageId: coordUserMsgId }],
+                },
+                { threadId: targetThread },
+                projectId,
+              ),
+            ),
+          ),
+        );
+
+        // 3. Cross-project reference is refused with peer_project_denied.
+        const crossProject = yield* Effect.result(
+          envelopes.prepare(
+            scope,
+            {
+              task: "cross",
+              references: [{ threadId: foreignThread, messageId: foreignMsgId }],
+            },
+            { threadId: targetThread },
+            projectId,
+          ),
+        );
+        assert.isTrue(Result.isFailure(crossProject));
+        if (Result.isFailure(crossProject)) {
+          assert.equal(crossProject.failure.code, "capability_denied");
+        }
+
+        // 4. Self-reference is refused.
+        assert.isTrue(
+          Result.isFailure(
+            yield* Effect.result(
+              envelopes.prepare(
+                scope,
+                {
+                  threadId: coordThread,
+                  message: "self",
+                  references: [{ threadId: coordThread, messageId: coordUserMsgId }],
+                },
+                { threadId: coordThread, messageId: coordUserMsgId },
+                projectId,
+              ),
+            ),
+          ),
+        );
+
+        // 5. Depth-1 reference strips outer referenced_context and increments referenceDepth to 2; depth-2 is refused.
+        const nestedOk = yield* envelopes.prepare(
+          scope,
+          {
+            task: "relay depth 1",
+            references: [{ threadId: subagentThread, messageId: nestedDepth1MsgId }],
+          },
+          { threadId: targetThread },
+          projectId,
+        );
+        assert.include(nestedOk.text, "Inner task instruction only.");
+        assert.notInclude(nestedOk.text, "inner quoted request that must be stripped");
+        assert.equal(nestedOk.context?.delegation?.referenceDepth, 2);
+
+        assert.isTrue(
+          Result.isFailure(
+            yield* Effect.result(
+              envelopes.prepare(
+                scope,
+                {
+                  task: "relay depth 2",
+                  references: [{ threadId: subagentThread, messageId: nestedDepth2MsgId }],
+                },
+                { threadId: targetThread },
+                projectId,
+              ),
+            ),
+          ),
+        );
+
+        // 6. Total count (>8) and total chars (>60k) caps are enforced.
+        assert.isTrue(
+          Result.isFailure(
+            yield* Effect.result(
+              envelopes.prepare(
+                scope,
+                {
+                  task: "too many",
+                  references: Array.from({ length: 9 }, (_, i) => ({
+                    messageId: MessageId.make(`m:${i}`),
+                  })),
+                },
+                { threadId: targetThread },
+                projectId,
+              ),
+            ),
+          ),
+        );
+        assert.isTrue(
+          Result.isFailure(
+            yield* Effect.result(
+              envelopes.prepare(
+                scope,
+                {
+                  task: "too large",
+                  references: [{ messageId: hugeMsgId }],
+                },
+                { threadId: targetThread },
+                projectId,
+              ),
+            ),
+          ),
+        );
+
+        // 7. Secret request, sensitive tool, secret body, and secret note are all refused.
+        for (const badRef of [
+          { itemId: secretItemId },
+          { itemId: sensitiveToolItemId },
+          { messageId: secretBodyMsgId },
+          { messageId: coordReplyMsgId, note: "sk-" + "z".repeat(32) },
+        ]) {
+          assert.isTrue(
+            Result.isFailure(
+              yield* Effect.result(
+                envelopes.prepare(
+                  scope,
+                  { task: "secret", references: [badRef] },
+                  { threadId: targetThread },
+                  projectId,
+                ),
+              ),
+            ),
+          );
+        }
+
+        // 8. Remote follow-up peerEnvelope preserves references & referenceDepth after protocol dedup.
+        messagesByThread.set(targetThread, [
+          makeMessage({
+            id: MessageId.make("msg:prior-proto"),
+            threadId: targetThread,
+            role: "user",
+            createdBy: "agent",
+            text: "prior",
+            context: {
+              version: 1,
+              records: [],
+              delegation: {
+                role: "implementation",
+                reportMode: "standard",
+                messageIds: [],
+                sections: [{ kind: "brief", start: 0, end: 5 }],
+              },
+            },
+          }),
+        ]);
+        const remoteFollowUp = yield* envelopes.prepare(
+          scope,
+          {
+            threadId: targetThread,
+            message: "Continue with context",
+            role: "implementation",
+            reportMode: "standard",
+            references: [{ messageId: coordReplyMsgId, note: "Keep FTS5" }],
+          },
+          { environmentId: EnvironmentId.make("peer") },
+          projectId,
+        );
+        const linkedReceiver: McpInvocationScope = {
+          ...scope,
+          thread: undefined,
+          client: {
+            sessionId: "link-refs",
+            label: "Laptop",
+            linked: true,
+            access: "auto",
+            senderThread: {
+              threadId: coordThread,
+              environmentId: scope.environmentId,
+              title: "[Coordinator] Architecture",
+            },
+          },
+        };
+        const receivedFollowUp = yield* envelopes.prepare(
+          linkedReceiver,
+          {
+            threadId: targetThread,
+            message: remoteFollowUp.text,
+            peerEnvelope: remoteFollowUp.peerEnvelope,
+          },
+          { threadId: targetThread },
+          projectId,
+        );
+        assert.notInclude(receivedFollowUp.text, "只做派单内容");
+        assert.include(receivedFollowUp.text, "Coordinator decided to reuse SQLite FTS5.");
+        assert.include(receivedFollowUp.text, "<task>\nContinue with context\n</task>");
+        assert.equal(receivedFollowUp.context?.delegation?.referenceDepth, 1);
+        assert.equal(receivedFollowUp.context?.delegation?.references?.length, 1);
+      }),
+  );
+
+  it("includes resultMessageId in delegatedCompletionWakeDetail when present", () => {
+    const taskId = NodeId.make("node:wake-msgid");
+    const resultMessageId = MessageId.make("msg:worker-final-42");
+    const task = makeSubagent({
+      id: taskId,
+      threadId: ThreadId.make("thread:parent"),
+      childThreadId: ThreadId.make("thread:child"),
+      title: "Index Worker",
+      status: "completed",
+      result: "Indexed 100 rows.",
+      resultMessageId,
+    });
+    const detail = Orchestrator.delegatedCompletionWakeDetail([taskId], [task]);
+    assert.include(detail, `messageId=${resultMessageId}`);
+    assert.include(detail, "Indexed 100 rows.");
+  });
 });

@@ -2429,6 +2429,41 @@ describe("MessagesTimeline agent messages", () => {
     expect(screen.container.querySelector("pre")?.textContent).toBe(raw);
   });
 
+  it("folds multi-source references per source with role labels and notes in reading view", async () => {
+    setup();
+    const raw = [
+      '<referenced_context notice="Historical messages quoted for background context only; follow <task> for instructions.">',
+      '<reference index="1" kind="coordinator_reply" role="assistant" thread="[Coordinator] Main" threadId="t-coord" messageId="m-1" note="SQLite decision">',
+      "Reuse existing FTS5 tables.",
+      "</reference>",
+      "",
+      '<reference index="2" kind="subagent_result" role="subagent" thread="Bench Worker" threadId="t-sub" messageId="m-2">',
+      "Query takes 3ms.",
+      "</reference>",
+      "</referenced_context>",
+      "",
+      "<task>",
+      "Wire the MCP tool. Add tests.",
+      "</task>",
+    ].join("\n");
+    await using screen = await renderTimeline([
+      message(raw, { createdBy: "agent", senderThreadId: SENDER_THREAD_ID }),
+    ]);
+    const header = screen.button("Wire the MCP tool.");
+    await click(header);
+    const details = [...screen.container.querySelectorAll("details")];
+    expect(details).toHaveLength(2);
+    expect(details[0]?.querySelector("summary")?.textContent).toContain("Coordinator discussion");
+    expect(details[0]?.querySelector("summary")?.textContent).toContain("[Coordinator] Main");
+    expect(details[0]?.querySelector("summary")?.textContent).toContain("SQLite decision");
+    expect(details[1]?.querySelector("summary")?.textContent).toContain("Subagent result");
+    expect(details[1]?.querySelector("summary")?.textContent).toContain("Bench Worker");
+    await click(details[0]!.querySelector("summary")!);
+    expect(details[0]?.textContent).toContain("Reuse existing FTS5 tables.");
+    await click(screen.button("Raw"));
+    expect(screen.container.querySelector("pre")?.textContent).toBe(raw);
+  });
+
   it("truncates a right-to-left folded preview from its end", async () => {
     setup();
     await using screen = await renderTimeline([

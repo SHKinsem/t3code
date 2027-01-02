@@ -474,6 +474,10 @@
   "473d15fff51f041c": [["count", "plural", { "few": ["Próbowano ustawić model wątku ", ["count"], " razy"], "many": ["Próbowano ustawić model wątku ", ["count"], " razy"], "one": ["Próbowano ustawić model wątku ", ["count"], " raz"], "other": ["Próbowano ustawić model wątku ", ["count"], " razy"] }]],
   "30547d1f4715abfa": [["count", "plural", { "few": ["Przeszukano wątki ", ["count"], " razy"], "many": ["Przeszukano wątki ", ["count"], " razy"], "one": ["Przeszukano wątki ", ["count"], " raz"], "other": ["Przeszukano wątki ", ["count"], " razy"] }]],
   "5431f3353811fbc6": [["count", "plural", { "few": ["Próbowano przeszukać wątki ", ["count"], " razy"], "many": ["Próbowano przeszukać wątki ", ["count"], " razy"], "one": ["Próbowano przeszukać wątki ", ["count"], " raz"], "other": ["Próbowano przeszukać wątki ", ["count"], " razy"] }]],
+  "da3adf92497abe94": [["count", "plural", { "few": ["Przeszukano historię projektu ", ["count"], " razy"], "many": ["Przeszukano historię projektu ", ["count"], " razy"], "one": ["Przeszukano historię projektu ", ["count"], " raz"], "other": ["Przeszukano historię projektu ", ["count"], " razy"] }]],
+  "5f729f5739ea709d": [
+    ["count", "plural", { "few": ["Próbowano przeszukać historię projektu ", ["count"], " razy"], "many": ["Próbowano przeszukać historię projektu ", ["count"], " razy"], "one": ["Próbowano przeszukać historię projektu ", ["count"], " raz"], "other": ["Próbowano przeszukać historię projektu ", ["count"], " razy"] }]
+  ],
   "dabd13e188044e64": [["count", "plural", { "few": ["Sprawdzono transfery wątków ", ["count"], " razy"], "many": ["Sprawdzono transfery wątków ", ["count"], " razy"], "one": ["Sprawdzono transfery wątków ", ["count"], " raz"], "other": ["Sprawdzono transfery wątków ", ["count"], " razy"] }]],
   "0b91b4754f5ddaf2": [
     ["count", "plural", { "few": ["Próbowano sprawdzić transfery wątków ", ["count"], " razy"], "many": ["Próbowano sprawdzić transfery wątków ", ["count"], " razy"], "one": ["Próbowano sprawdzić transfery wątków ", ["count"], " raz"], "other": ["Próbowano sprawdzić transfery wątków ", ["count"], " razy"] }]
@@ -2457,6 +2461,20 @@
   "0fcc836b691057f8": [
     ["status", "select", { "completed": "Przeszukano treść wątku", "declined": "Odrzucono przeszukiwanie treści wątku", "failed": "Nie udało się przeszukać treści wątku", "inProgress": "Przeszukiwanie treści wątku", "other": "Przeszukiwanie treści wątku", "stopped": "Zatrzymano przeszukiwanie treści wątku" }]
   ],
+  "db632fe3c85ef9b5": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Przeszukano historię projektu",
+        "declined": "Odrzucono przeszukiwanie historii projektu",
+        "failed": "Nie udało się przeszukać historii projektu",
+        "inProgress": "Przeszukiwanie historii projektu",
+        "other": "Przeszukiwanie historii projektu",
+        "stopped": "Zatrzymano przeszukiwanie historii projektu"
+      }
+    ]
+  ],
   "11c0cd6577972f59": [
     ["status", "select", { "completed": "Przeczytano transfery wątków", "declined": "Odrzucono czytanie transferów wątków", "failed": "Nie udało się przeczytać transferów wątków", "inProgress": "Czytanie transferów wątków", "other": "Czytanie transferów wątków", "stopped": "Zatrzymano czytanie transferów wątków" }]
   ],
@@ -2844,6 +2862,7 @@
   "7f749da297b2a09d": "Sforkuj ten wątek",
   "f1e708f4bc1674c2": "Scal kontekst wątku",
   "b8f026420851a65e": "Przeszukaj treść wątku",
+  "cb92aae9fcc3f85e": "Przeszukaj historię projektu",
   "5f92fd5ae0997594": "Przeczytaj transfery wątków",
   "51dba0dc3fafe4af": "Zorganizuj wątek",
   "aabc7679b1936396": "Zaktualizuj metadane wątku T3",
@@ -14142,6 +14161,12 @@
   "cfea0c9626898e8e": "Oryginał",
   "57c31d59843875ca": "Pamięć projektu",
   "75dc14366dad165d": "Prośba użytkownika",
+  "e476ba3973ecf137": "Dyskusja koordynatora",
+  "6f61b38f95ea4819": "Wynik podagenta",
+  "ed9ab28c0da6e040": "Odpowiedź asystenta",
+  "609195eede9271fb": "Wiadomość agenta",
+  "d7384fe73b0435f6": "Wiadomość gościa",
+  "5f0d40b5e03b327c": "Dane wyjściowe narzędzia",
   "d46f1a6ccd64ca1a": "Zasady delegowania",
   "226042715c0d1d3d": ["Failed to read ", ["path"]],
   "bedad85e76fdcf85": "Failed to read file",

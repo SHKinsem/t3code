@@ -88,6 +88,7 @@ import {
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   COMPACT_HANDOFF_ITEM_ID_MAX_CHARS,
@@ -833,6 +834,7 @@ export interface ProjectionTimelinePageOptions {
   readonly afterPosition?: number;
   readonly beforePosition?: number;
   readonly itemId?: TurnItemId;
+  readonly messageId?: MessageId;
   readonly attachmentId?: string;
   readonly view?: "messages" | "activity";
   readonly limit: number;
@@ -12986,20 +12988,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const empty = { page: [], totalItems, hasMore: false, hasEarlier: false };
       if (totalItems === 0) return empty;
       const after = options.afterPosition ?? -1;
-      if (options.itemId !== undefined) {
-        let [item] = yield* local.read(sql`AND item.turn_item_id = ${options.itemId}`);
-        if (item === undefined && isHandoffItemRef(options.itemId)) {
-          const longIds = yield* sql<{ readonly turn_item_id: string }>`
-            SELECT turn_item_id
-            FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId}
-              AND length(turn_item_id) > ${COMPACT_HANDOFF_ITEM_ID_MAX_CHARS}
-          `;
-          const matched = longIds.filter(
-            (row) => compactHandoffItemRef(row.turn_item_id) === options.itemId,
-          );
-          if (matched.length === 1) {
-            [item] = yield* local.read(sql`AND item.turn_item_id = ${matched[0]!.turn_item_id}`);
+      if (options.itemId !== undefined || options.messageId !== undefined) {
+        let item: TimelineIndexItem | undefined;
+        if (options.itemId !== undefined) {
+          [item] = yield* local.read(sql`AND item.turn_item_id = ${options.itemId}`);
+          if (item === undefined && isHandoffItemRef(options.itemId)) {
+            const longIds = yield* sql<{ readonly turn_item_id: string }>`
+              SELECT turn_item_id
+              FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${threadId}
+                AND length(turn_item_id) > ${COMPACT_HANDOFF_ITEM_ID_MAX_CHARS}
+            `;
+            const matched = longIds.filter(
+              (row) => compactHandoffItemRef(row.turn_item_id) === options.itemId,
+            );
+            if (matched.length === 1) {
+              [item] = yield* local.read(sql`AND item.turn_item_id = ${matched[0]!.turn_item_id}`);
+            }
+          }
+        } else if (options.messageId !== undefined) {
+          const userItemId = IdAllocator.derive.userTurnItem({ messageId: options.messageId });
+          [item] = yield* local.read(sql`AND item.turn_item_id = ${userItemId}`);
+          if (item === undefined) {
+            const matched = yield* local.read(
+              sql`AND item.type IN ('user_message', 'assistant_message')
+                AND json_extract(item.payload_json, '$.messageId') = ${options.messageId}`,
+              undefined,
+              "DESC",
+            );
+            item = matched.find((candidate) => local.isVisible(candidate));
           }
         }
         if (item === undefined || !local.isVisible(item)) return empty;
@@ -13149,7 +13166,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     );
               const positioned = index.visible.map((row, position) => ({ ...row, position }));
               const inView = (() => {
-                if (options.itemId === undefined) {
+                if (options.itemId === undefined && options.messageId === undefined) {
                   return positioned.filter(
                     (row) =>
                       options.view === "activity" ||
@@ -13158,10 +13175,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       ),
                   );
                 }
-                const exact = positioned.filter((row) => row.sourceItemId === options.itemId);
-                if (exact.length > 0 || !isHandoffItemRef(options.itemId)) return exact;
+                if (options.itemId === undefined && options.messageId !== undefined) {
+                  return positioned.filter(
+                    (row) =>
+                      (row.item.type === "user_message" || row.item.type === "assistant_message") &&
+                      row.item.messageId === options.messageId,
+                  );
+                }
+                const targetItemId = options.itemId!;
+                const exact = positioned.filter((row) => row.sourceItemId === targetItemId);
+                if (exact.length > 0 || !isHandoffItemRef(targetItemId)) return exact;
                 const refMatched = positioned.filter(
-                  (row) => compactHandoffItemRef(row.sourceItemId) === options.itemId,
+                  (row) => compactHandoffItemRef(row.sourceItemId) === targetItemId,
                 );
                 const distinctIds = new Set(refMatched.map((row) => row.sourceItemId));
                 return distinctIds.size === 1 ? refMatched : [];
@@ -13170,7 +13195,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               );
               const before = options.beforePosition ?? Number.POSITIVE_INFINITY;
               const matching =
-                options.itemId === undefined
+                options.itemId === undefined && options.messageId === undefined
                   ? inView.filter(
                       (row) =>
                         row.position > (options.afterPosition ?? -1) && row.position < before,

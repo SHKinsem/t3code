@@ -266,7 +266,7 @@ const ThreadListTool = Tool.make("t3_thread_list", {
 
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
-    "Read messages or activity. Filter by query. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Expand a user message with messageId. Continue itemId with nextTextOffset. Reading final results acknowledges delivery.",
+    "Read messages or activity. Filter by query. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Expand a message with messageId. Continue itemId with nextTextOffset. Reading final results acknowledges delivery.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadPage,
   failure: OrchestratorMcpFailure,

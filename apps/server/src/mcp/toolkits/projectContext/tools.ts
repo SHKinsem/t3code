@@ -9,6 +9,7 @@ import {
   CoordinatorRolloverTriggerResult,
 } from "@t3tools/contracts/coordinatorRollover";
 import {
+  clampedPositiveInt,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
@@ -20,6 +21,8 @@ import {
   PROJECT_LIBRARY_URL_MAX_CHARS,
   PROJECT_MEMORY_CONTENT_MAX_CHARS,
   PROJECT_MEMORY_TITLE_MAX_CHARS,
+  ProjectHistorySearchResult,
+  ProjectHistorySearchScope,
   ProjectLibraryItem,
   ProjectLibraryItemId,
   ProjectLibraryItemKind,
@@ -30,6 +33,7 @@ import {
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
+import * as ProjectHistorySearch from "../../../orchestration-v2/ProjectHistorySearch.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectContextService from "../../../project/ProjectContextService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -180,10 +184,31 @@ const CoordinatorRolloverTool = Tool.make("t3_coordinator_rollover", {
   dependencies: sharedDependencies,
 }).annotate(Tool.Destructive, false);
 
+const ProjectHistorySearchTool = Tool.make("t3_project_history_search", {
+  description:
+    "Search full project history (Coordinator history across rollovers, delegated subagents, archived threads, memories, library). Message hits return threadId, messageId and link for direct jumping or `references` forwarding.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    projectId: Schema.optional(ProjectId),
+    query: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+    scope: Schema.optional(ProjectHistorySearchScope),
+    limit: Schema.optional(clampedPositiveInt(50)),
+  }),
+  success: ProjectHistorySearchResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [...sharedDependencies, ProjectHistorySearch.ProjectHistorySearch],
+})
+  .annotate(Tool.Title, "Search project history")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 export const ProjectContextToolkit = Toolkit.make(
   ProjectMemoryListTool,
   ProjectMemoryUpsertTool,
   ProjectContextReadTool,
+  ProjectHistorySearchTool,
   ProjectLibraryListTool,
   ProjectLibraryRegisterTool,
   CoordinatorContextStatusTool,

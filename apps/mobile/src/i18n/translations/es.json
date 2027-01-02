@@ -3296,6 +3296,8 @@
   "473d15fff51f041c": [["count", "plural", { "one": ["Intentó definir el modelo del hilo ", ["count"], " vez"], "other": ["Intentó definir el modelo del hilo ", ["count"], " veces"] }]],
   "30547d1f4715abfa": [["count", "plural", { "one": ["Buscó hilos ", ["count"], " vez"], "other": ["Buscó hilos ", ["count"], " veces"] }]],
   "5431f3353811fbc6": [["count", "plural", { "one": ["Intentó buscar hilos ", ["count"], " vez"], "other": ["Intentó buscar hilos ", ["count"], " veces"] }]],
+  "da3adf92497abe94": [["count", "plural", { "one": ["Buscó en el historial del proyecto ", ["count"], " vez"], "other": ["Buscó en el historial del proyecto ", ["count"], " veces"] }]],
+  "5f729f5739ea709d": [["count", "plural", { "one": ["Intentó buscar en el historial del proyecto ", ["count"], " vez"], "other": ["Intentó buscar en el historial del proyecto ", ["count"], " veces"] }]],
   "dabd13e188044e64": [["count", "plural", { "one": ["Consultó transferencias de hilos ", ["count"], " vez"], "other": ["Consultó transferencias de hilos ", ["count"], " veces"] }]],
   "0b91b4754f5ddaf2": [["count", "plural", { "one": ["Intentó consultar transferencias de hilos ", ["count"], " vez"], "other": ["Intentó consultar transferencias de hilos ", ["count"], " veces"] }]],
   "4b4e3f89847aaaef": [["count", "plural", { "one": ["Organizó hilos ", ["count"], " vez"], "other": ["Organizó hilos ", ["count"], " veces"] }]],
@@ -4990,6 +4992,20 @@
       }
     ]
   ],
+  "db632fe3c85ef9b5": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Buscó en el historial del proyecto",
+        "declined": "Se rechazó buscar en el historial del proyecto",
+        "failed": "No se pudo buscar en el historial del proyecto",
+        "inProgress": "Buscando en el historial del proyecto",
+        "other": "Buscando en el historial del proyecto",
+        "stopped": "Se dejó de buscar en el historial del proyecto"
+      }
+    ]
+  ],
   "11c0cd6577972f59": [
     [
       "status",
@@ -5406,6 +5422,7 @@
   "7f749da297b2a09d": "Bifurcar este hilo",
   "f1e708f4bc1674c2": "Fusionar el contexto del hilo",
   "b8f026420851a65e": "Buscar en el contenido de los hilos",
+  "cb92aae9fcc3f85e": "Buscar en el historial del proyecto",
   "5f92fd5ae0997594": "Leer las transferencias de hilos",
   "51dba0dc3fafe4af": "Organizar un hilo",
   "aabc7679b1936396": "Actualizar los metadatos del hilo de T3",
@@ -8570,6 +8587,12 @@
   "cfea0c9626898e8e": "Original",
   "57c31d59843875ca": "Memorias del proyecto",
   "75dc14366dad165d": "Solicitud del usuario",
+  "e476ba3973ecf137": "Conversación del coordinador",
+  "6f61b38f95ea4819": "Resultado del subagente",
+  "ed9ab28c0da6e040": "Respuesta del asistente",
+  "609195eede9271fb": "Mensaje del agente",
+  "d7384fe73b0435f6": "Mensaje de invitado",
+  "5f0d40b5e03b327c": "Salida de herramienta",
   "d46f1a6ccd64ca1a": "Protocolo de delegación",
   "86881b3b78000c03": "Compacting idle thread…",
   "238a0aa71d91c1ee": "Auto-compacted while idle",

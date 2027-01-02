@@ -201,6 +201,28 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+export const ORCHESTRATOR_MCP_MAX_REFERENCES = 8;
+export const ORCHESTRATOR_MCP_MAX_REFERENCES_CHARS = 60_000;
+export const ORCHESTRATOR_MCP_MAX_REFERENCE_DEPTH = 2;
+const ORCHESTRATOR_MCP_REFERENCE_NOTE_MAX_CHARS = 500;
+
+export const OrchestratorMcpMessageReference = Schema.Struct({
+  environmentId: Schema.optional(EnvironmentId),
+  threadId: Schema.optional(ThreadId),
+  messageId: Schema.optional(MessageId),
+  itemId: Schema.optional(TurnItemId),
+  note: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(ORCHESTRATOR_MCP_REFERENCE_NOTE_MAX_CHARS)),
+  ),
+}).check(
+  Schema.makeFilter((ref) =>
+    (ref.messageId !== undefined) !== (ref.itemId !== undefined)
+      ? true
+      : "Each reference must specify exactly one of messageId or itemId.",
+  ),
+);
+export type OrchestratorMcpMessageReference = typeof OrchestratorMcpMessageReference.Type;
+
 const envelopeFields = {
   role: Schema.optional(OrchestratorMcpTaskRole),
   reportMode: Schema.optional(
@@ -219,6 +241,14 @@ const envelopeFields = {
       description:
         "Forward Markdown/files: string latest/none or ID array. No booleans or secrets.",
     }),
+  ),
+  references: Schema.optional(
+    Schema.Array(OrchestratorMcpMessageReference)
+      .check(Schema.isMinLength(1), Schema.isMaxLength(ORCHESTRATOR_MCP_MAX_REFERENCES))
+      .annotate({
+        description:
+          "Same-project refs: [{environmentId?,threadId?,messageId?|itemId?,note?}]. Default current env/thread.",
+      }),
   ),
   contextIds: Schema.optional(
     Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128)))
@@ -384,6 +414,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.optional(Schema.NullOr(Schema.String)),
+  resultMessageId: Schema.optional(MessageId),
   resultContextTransferId: Schema.optional(Schema.NullOr(ContextTransferId)),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:

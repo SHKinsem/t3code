@@ -1260,7 +1260,9 @@ describe("CoordinatorRollover", () => {
       expect(hot.text).not.toContain("Shared rule.");
       expect(hot.text).not.toContain("Use long replies.");
       expect(
-        hot.text.endsWith("</system_prompt_update>\n\nUser message:\n帮我检查一下提交清单"),
+        hot.text.endsWith(
+          '</system_prompt_update>\n\n<user_message_meta messageId="msg-coord-2" />\n\nUser message:\n帮我检查一下提交清单',
+        ),
       ).toBe(true);
       expect(hot.inlineContextLength).toBe(hot.text.length - "帮我检查一下提交清单".length);
       expect(startedTurns[1]?.nativeThreadId).toBe(startedTurns[0]?.nativeThreadId);
@@ -1417,8 +1419,12 @@ describe("CoordinatorRollover", () => {
         dispatchMode: { type: "start_immediately" },
       });
       expect(startedTurns).toHaveLength(6);
-      expect(startedTurns[5]?.text).toBe("再确认一下");
-      expect(startedTurns[5]?.inlineContextLength).toBeUndefined();
+      expect(startedTurns[5]?.text).toBe(
+        '<user_message_meta messageId="msg-coord-after-reanchor" />\n\nUser message:\n再确认一下',
+      );
+      expect(startedTurns[5]?.inlineContextLength).toBe(
+        startedTurns[5]!.text.length - "再确认一下".length,
+      );
 
       // Classic-view turns must leave the switch for the next Coordinator wake.
       const settings = yield* ServerSettings.ServerSettingsService;
@@ -2282,8 +2288,12 @@ describe("CoordinatorRollover", () => {
         }),
       );
       expect(startedTurns[3]?.nativeThreadId).toBe(startedTurns[0]?.nativeThreadId);
-      expect(startedTurns[3]?.text).toBe("第四轮任务");
-      expect(startedTurns[3]?.inlineContextLength).toBeUndefined();
+      expect(startedTurns[3]?.text).toBe(
+        '<user_message_meta messageId="msg-ctx-4" />\n\nUser message:\n第四轮任务',
+      );
+      expect(startedTurns[3]?.inlineContextLength).toBe(
+        startedTurns[3]!.text.length - "第四轮任务".length,
+      );
 
       // Clear instructions and archive the last active memory -> Turn 5 delivers removal notices.
       yield* projectContext.setInstructions({
@@ -2343,8 +2353,12 @@ describe("CoordinatorRollover", () => {
         }),
       );
       expect(startedTurns[5]?.nativeThreadId).toBe(startedTurns[0]?.nativeThreadId);
-      expect(startedTurns[5]?.text).toBe("第六轮任务");
-      expect(startedTurns[5]?.inlineContextLength).toBeUndefined();
+      expect(startedTurns[5]?.text).toBe(
+        '<user_message_meta messageId="msg-ctx-6" />\n\nUser message:\n第六轮任务',
+      );
+      expect(startedTurns[5]?.inlineContextLength).toBe(
+        startedTurns[5]!.text.length - "第六轮任务".length,
+      );
 
       // Deliver a new rule in Turn 7, roll Turn 7 back (retaining the same native thread ID),
       // and verify Turn 8 resends the reverted rule instead of treating Turn 7 as delivered.
@@ -2787,8 +2801,12 @@ describe("CoordinatorRollover", () => {
         }),
       );
       expect(startedTurns[2]?.nativeThreadId).toBe(startedTurns[0]?.nativeThreadId);
-      expect(startedTurns[2]?.text).toBe("接管后第二轮");
-      expect(startedTurns[2]?.inlineContextLength).toBeUndefined();
+      expect(startedTurns[2]?.text).toBe(
+        '<user_message_meta messageId="msg-attach-ctx-3" />\n\nUser message:\n接管后第二轮',
+      );
+      expect(startedTurns[2]?.inlineContextLength).toBe(
+        startedTurns[2]!.text.length - "接管后第二轮".length,
+      );
     }).pipe(Effect.provide(runtimeLayer), Effect.runPromise);
   });
 

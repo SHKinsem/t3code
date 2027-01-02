@@ -925,6 +925,10 @@ const make = Effect.gen(function* () {
             { environmentId: target.environmentId },
             parent.thread.projectId,
             projectContextBlock,
+            {
+              checkRemoteProject: (s, envId, tid) =>
+                checkProject(s, envId, tid, { wakeIfUnreachable: true }),
+            },
           );
       const launchMessage = envelope.text;
       if (launchMessage.length > THREAD_LAUNCH_MESSAGE_LIMIT) {
@@ -1278,6 +1282,7 @@ const make = Effect.gen(function* () {
     stopCount?: number,
     answer?: {
       readonly runId: RunId;
+      readonly resultMessageId?: MessageId | undefined;
       readonly executedModel: string | undefined;
       readonly report?: OrchestratorMcpThreadWaitResult["output"];
       readonly openQuestionRequestIds: ReadonlyArray<RuntimeRequestId>;
@@ -1304,6 +1309,9 @@ const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),
+        ...(answer?.resultMessageId === undefined
+          ? {}
+          : { resultMessageId: answer.resultMessageId }),
         ...(answer?.report === undefined ? {} : { report: answer.report }),
         ...(answer?.executedModel === undefined ? {} : { executedModel: answer.executedModel }),
         ...(context?.contextSignal === undefined ? {} : { contextSignal: context.contextSignal }),
@@ -1564,7 +1572,10 @@ const make = Effect.gen(function* () {
       newestFirst ?? (yield* findOldestFirst(scope, remote, runId, failed, probeSuccess));
     const reply = error ?? found.reply;
     const executedModel = run?.executedModel ?? undefined;
-    if (reply === undefined) return { text: undefined, executedModel, threadTitle };
+    if (reply === undefined)
+      return { text: undefined, messageId: undefined, executedModel, threadTitle };
+    const messageId =
+      reply.type === "assistant_message" && reply.messageId !== null ? reply.messageId : undefined;
     let text = reply.text ?? "";
     let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
     while (textOffset !== null) {
@@ -1582,6 +1593,7 @@ const make = Effect.gen(function* () {
     }
     return {
       text: run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel),
+      messageId,
       executedModel,
       threadTitle,
     };
@@ -2403,7 +2415,12 @@ const make = Effect.gen(function* () {
         const reply =
           owner?.result == null
             ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
-            : { text: owner.result, executedModel: owner.executedModel, threadTitle: undefined };
+            : {
+                text: owner.result,
+                messageId: owner.resultMessageId,
+                executedModel: owner.executedModel,
+                threadTitle: undefined,
+              };
         if (reply.threadTitle !== undefined) {
           yield* syncRemoteTaskTitle(
             parentThreadId,
@@ -2435,6 +2452,7 @@ const make = Effect.gen(function* () {
           undefined,
           {
             runId,
+            ...(reply.messageId === undefined ? {} : { resultMessageId: reply.messageId }),
             executedModel: reply.executedModel,
             openQuestionRequestIds: waited.pendingQuestionRequestIds ?? [...questions],
             report: waited.output ?? owner?.report,

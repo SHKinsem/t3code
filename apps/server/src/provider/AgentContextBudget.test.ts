@@ -60,6 +60,7 @@ import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
+import * as ProjectHistorySearch from "../orchestration-v2/ProjectHistorySearch.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -224,6 +225,7 @@ const layerIdentityAndStores = Layer.mergeAll(
   ProjectStore.layer,
   ProjectionStoreV2.layer,
   PendingSettleScripts.layer,
+  ProjectHistorySearch.layer,
   ThreadSearch.layer,
   PreviewManager.layer,
   PreviewBrowser.layer,

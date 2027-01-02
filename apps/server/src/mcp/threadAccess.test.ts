@@ -232,11 +232,127 @@ it.effect(
           },
         ),
       ).toMatchObject({ matches: [{ threadId: mappedCode, link: `t3://${mappedCode}` }] });
+      expect(
+        yield* refs.compact(
+          scope,
+          "t3_project_history_search",
+          { environmentId },
+          {
+            environmentId,
+            projectId: "mapped-project",
+            hits: [
+              {
+                source: "message",
+                threadId: mapped,
+                messageId: "msg-h1",
+                link: "old",
+                title: "Mapped",
+                timestamp: "2026-12-01T00:00:00.000Z",
+                snippet: "found",
+              },
+              {
+                source: "memory",
+                id: "pmem_1",
+                title: "Decision",
+                category: "decision",
+                timestamp: "2026-12-01T00:00:00.000Z",
+                snippet: "keep",
+              },
+            ],
+          },
+        ),
+      ).toMatchObject({
+        hits: [
+          {
+            source: "message",
+            threadId: mappedCode,
+            messageId: "msg-h1",
+            link: `t3://${mappedCode}`,
+          },
+          {
+            source: "memory",
+            id: "pmem_1",
+          },
+        ],
+      });
       const restarted = yield* ThreadShortRefs.make;
       const localCode = threadCode(scope.environmentId, bareId).slice(0, 6);
       expect(
         yield* restarted.expand(scope, "t3_thread_read", { threadId: localCode }, true),
       ).toEqual({ threadId: bareId });
+      expect(
+        yield* restarted.expand(
+          scope,
+          "delegate_task",
+          {
+            task: "follow up",
+            references: [
+              { threadId: mappedCode, messageId: "msg-h1", note: "remote hit" },
+              { threadId: `t3://repo/${localCode}`, itemId: "item-1" },
+            ],
+          },
+          true,
+        ),
+      ).toEqual({
+        task: "follow up",
+        references: [
+          {
+            environmentId,
+            threadId: mapped,
+            messageId: "msg-h1",
+            note: "remote hit",
+          },
+          {
+            threadId: bareId,
+            itemId: "item-1",
+          },
+        ],
+      });
+      expect(
+        (yield* Effect.flip(
+          Effect.asVoid(
+            restarted.expand(
+              scope,
+              "delegate_task",
+              {
+                task: "follow up",
+                references: [{ threadId: `t3://other/${code.slice(0, 6)}`, messageId: "m" }],
+              },
+              true,
+            ),
+          ),
+        )).code,
+      ).toBe("capability_denied");
+      expect(
+        (yield* Effect.flip(
+          Effect.asVoid(
+            restarted.expand(
+              { ...scope, linkedEnvironments: false },
+              "delegate_task",
+              {
+                task: "follow up",
+                references: [{ threadId: mappedCode, messageId: "m" }],
+              },
+              false,
+            ),
+          ),
+        )).code,
+      ).toBe("thread_not_found");
+      expect(
+        (yield* Effect.flip(
+          Effect.asVoid(
+            restarted.expand(
+              { ...scope, linkedEnvironments: false },
+              "delegate_task",
+              {
+                task: "follow up",
+                references: [{ threadId: `t3-thread://v2/peer/${id}`, messageId: "m" }],
+              },
+              false,
+            ),
+          ),
+        )).code,
+      ).toBe("capability_denied");
       const expand = (threadId: string) =>
         restarted.expand(scope, "t3_thread_send", { threadId }, true);
       expect(yield* expand(mappedCode)).toEqual({ environmentId, threadId: mapped });

@@ -675,11 +675,17 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
           // Position 0 is the task's prompt, which the follower reads past.
           .map((entry, index) => ({ ...entry, position: index + 1 }));
         const visible =
-          options.itemId === undefined
-            ? replies.filter(
-                (entry) => options.view === "activity" || entry.type === "assistant_message",
-              )
-            : replies.filter((entry) => entry.id === options.itemId);
+          options.itemId !== undefined
+            ? replies.filter((entry) => entry.id === options.itemId)
+            : options.messageId !== undefined
+              ? replies.filter(
+                  (entry) =>
+                    entry.type === "assistant_message" &&
+                    MessageId.make(`message:${entry.id}`) === options.messageId,
+                )
+              : replies.filter(
+                  (entry) => options.view === "activity" || entry.type === "assistant_message",
+                );
         const pageSize = yield* Ref.get(thread.pageSize);
         const matching =
           beforePosition === undefined
@@ -6990,4 +6996,55 @@ it.effect("prevents a racing 3-minute offline alert timer from overwriting recov
       expect(afterDone?.remoteChild?.peerOfflineAlert).toBeUndefined();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "persists remote resultMessageId and forwards cross-environment references verified on the source machine",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread } = yield* setupDelegation({ title: "[Coordinator] Laptop" });
+        yield* Ref.set(thread.reply, "Remote worker verified SQLite FTS5 migration.");
+        yield* Ref.set(thread.title, "Remote FTS5 Worker");
+
+        // 1. Launch and complete a remote task; task_status exposes resultMessageId.
+        const first = yield* delegateToBox(a);
+        const firstTaskId = first.taskId;
+        const remoteThreadId = (yield* Ref.get(thread.launched))!;
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const completed = (yield* taskResult(a, firstTaskId)) as {
+          status: string;
+          resultMessageId?: MessageId;
+        };
+        expect(completed.status).toBe("completed");
+        expect(completed.resultMessageId).toBe(MessageId.make("message:item:reply"));
+
+        // 2. Follow up on a remote thread with a cross-environment reference to that remote message.
+        const sent = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: remoteThreadId,
+          message: "Use the prior remote result for the next step.",
+          references: [
+            {
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              messageId: completed.resultMessageId!,
+              note: "Remote conclusion",
+            },
+          ],
+          clientRequestId: "cross-env-ref-send-1",
+        });
+        expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+        const sentPrompts = yield* Ref.get(thread.sent);
+        const lastPrompt = sentPrompts.at(-1) ?? "";
+        expect(lastPrompt).toContain("<referenced_context");
+        expect(lastPrompt).toContain('role="assistant"');
+        expect(lastPrompt).toContain("Remote worker verified SQLite FTS5 migration.");
+        expect(lastPrompt).toContain('note="Remote conclusion"');
+        expect(lastPrompt).toContain(
+          "<task>\nUse the prior remote result for the next step.\n</task>",
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
