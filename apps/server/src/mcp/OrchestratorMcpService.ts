@@ -115,6 +115,7 @@ import {
   independentReviewSchema,
   supportsDelegationLock,
 } from "./delegationPolicy.ts";
+import { envCode, shortEnvLink } from "@t3tools/shared/envShortId";
 import { delegatedTaskIcon } from "@t3tools/shared/delegatedTaskIcon";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
@@ -204,6 +205,8 @@ import * as DelegationEnvelope from "./DelegationEnvelope.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { issueEnvironmentCodes } from "./EnvironmentShortRefs.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { resolveAgentTools, workerServerProblem } from "./resolveAgentTools.ts";
 import {
@@ -2016,6 +2019,7 @@ const make = Effect.gen(function* () {
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const envelopes = yield* DelegationEnvelope.make;
   const sql = yield* SqlClient.SqlClient;
+  const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -4151,12 +4155,24 @@ const make = Effect.gen(function* () {
           ? undefined
           : advertisedModel(defaultDelegateProvider, defaultDelegate.model)?.capabilities
               ?.optionDescriptors;
+      const hostDescriptor = Option.isSome(serverEnvironment)
+        ? yield* serverEnvironment.value.getDescriptor.pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
       let defaultDelegateTarget: OrchestratorMcpCapabilitiesResult["defaultDelegateTarget"] = null;
+      let defaultEnvSeed:
+        | { readonly environmentId: EnvironmentId; readonly label: string }
+        | undefined;
       if (defaultDelegate !== null || defaultDelegateEnv !== null) {
         const envCheck =
           remoteDefaultEnvId === undefined
             ? null
             : yield* remoteDelegation.checkEnvironment(remoteDefaultEnvId);
+        if (remoteDefaultEnvId !== undefined) {
+          defaultEnvSeed = {
+            environmentId: remoteDefaultEnvId,
+            label: envCheck?.label ?? remoteDefaultEnvId,
+          };
+        }
         const options =
           defaultDelegate === null
             ? []
@@ -4173,6 +4189,39 @@ const make = Effect.gen(function* () {
           ...(remoteDefaultEnvId !== undefined && defaultDelegateEnv?.projectId !== undefined
             ? { projectId: defaultDelegateEnv.projectId }
             : {}),
+        };
+      }
+      const issuedEnvCodes =
+        hostDescriptor !== undefined || defaultEnvSeed !== undefined
+          ? yield* issueEnvironmentCodes(
+              sql,
+              hostDescriptor,
+              defaultEnvSeed === undefined ? undefined : [defaultEnvSeed],
+            ).pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+      const environmentIdentity =
+        hostDescriptor === undefined
+          ? undefined
+          : (() => {
+              const shortCode =
+                issuedEnvCodes?.get(hostDescriptor.environmentId)?.shortCode ??
+                envCode(hostDescriptor.environmentId).slice(0, 6);
+              return {
+                environmentId: hostDescriptor.environmentId,
+                label: hostDescriptor.label,
+                shortCode,
+                link: shortEnvLink(shortCode),
+                platform: hostDescriptor.platform,
+              };
+            })();
+      if (defaultDelegateTarget !== null && remoteDefaultEnvId !== undefined) {
+        const remoteShortCode =
+          issuedEnvCodes?.get(remoteDefaultEnvId)?.shortCode ??
+          envCode(remoteDefaultEnvId).slice(0, 6);
+        defaultDelegateTarget = {
+          ...defaultDelegateTarget,
+          environmentShortCode: remoteShortCode,
+          environmentLink: shortEnvLink(remoteShortCode),
         };
       }
       const callerSettings = resolveProjectSettings(
@@ -4201,6 +4250,7 @@ const make = Effect.gen(function* () {
               })),
             };
       return {
+        ...(environmentIdentity === undefined ? {} : { environment: environmentIdentity }),
         ...(scope.thread?.coordinator && parent
           ? {
               mcpServers: resolveAgentTools(settings, parent.thread.projectId).servers.map(

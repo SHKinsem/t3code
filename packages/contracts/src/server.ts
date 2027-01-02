@@ -1252,6 +1252,7 @@ export const ServerConfig = Schema.Struct({
    */
   shellThreadFamilies: Schema.optionalKey(Schema.Boolean),
   threadShortLinks: Schema.optionalKey(Schema.Boolean),
+  environmentShortLinks: Schema.optionalKey(Schema.Boolean),
   threadLinkMetadata: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave older settled threads out of snapshots (`omitOlderSettled`), and

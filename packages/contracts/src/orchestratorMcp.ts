@@ -6,6 +6,7 @@ import * as Struct from "effect/Struct";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
+import { ExecutionEnvironmentPlatform } from "./environment.ts";
 import {
   ContextTransferId,
   EnvironmentId,
@@ -491,7 +492,7 @@ const OrchestratorMcpProjectTarget = Schema.optional(
 export const OrchestratorMcpEnvironmentTarget = Schema.optional(
   EnvironmentId.annotate({
     description:
-      "Linked environment to act in. Omit for this one. Ids are then that environment's.",
+      "Linked environment id or t3://env/<code>. Omit for this one. Ids are then that environment's.",
   }),
 );
 
@@ -1188,6 +1189,12 @@ export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHan
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
+  /** Unique 6–8 char short code for this linked environment (`t3://env/<code>`). */
+  shortCode: Schema.optionalKey(Schema.String),
+  /** Absolute environment short link (`t3://env/<code>`) for replies and tool inputs. */
+  link: Schema.optionalKey(Schema.String),
+  /** Platform metadata when known from the last probe. */
+  platform: Schema.optionalKey(ExecutionEnvironmentPlatform),
   /** Whether it answered just now. An expired link must be linked again there. */
   status: Schema.Literals(["reachable", "unreachable", "expired"]),
   /** The most the linked environment lets this one's agents do there. */
@@ -1201,6 +1208,10 @@ export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLi
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
   environmentId: EnvironmentId,
+  label: Schema.optionalKey(Schema.String),
+  shortCode: Schema.optionalKey(Schema.String),
+  link: Schema.optionalKey(Schema.String),
+  platform: Schema.optionalKey(ExecutionEnvironmentPlatform),
   links: Schema.Array(OrchestratorMcpEnvironmentLink),
   /** What to do when the machine the user means is not among `links`. */
   notListed: Schema.String,
@@ -1230,12 +1241,24 @@ export const OrchestratorMcpDefaultDelegateTarget = Schema.Struct({
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   environmentId: Schema.NullOr(EnvironmentId),
   environmentLabel: Schema.optional(Schema.NullOr(Schema.String)),
+  environmentShortCode: Schema.optionalKey(Schema.String),
+  environmentLink: Schema.optionalKey(Schema.String),
   environmentReachable: Schema.Boolean,
   projectId: Schema.optional(ProjectId),
 });
 export type OrchestratorMcpDefaultDelegateTarget = typeof OrchestratorMcpDefaultDelegateTarget.Type;
 
+export const OrchestratorMcpEnvironmentIdentity = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  shortCode: Schema.String,
+  link: Schema.String,
+  platform: Schema.optionalKey(ExecutionEnvironmentPlatform),
+});
+export type OrchestratorMcpEnvironmentIdentity = typeof OrchestratorMcpEnvironmentIdentity.Type;
+
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+  environment: Schema.optionalKey(OrchestratorMcpEnvironmentIdentity),
   mcpServers: Schema.optional(Schema.Array(Schema.String)),
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),

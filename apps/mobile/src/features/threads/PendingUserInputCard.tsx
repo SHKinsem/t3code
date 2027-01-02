@@ -15,7 +15,7 @@ import {
   type TextDirection,
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
-import { T, useGT, plural, part } from "gt-react-native";
+import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { secondTick } from "@t3tools/client-runtime/clock";
 import { useRef, useSyncExternalStore, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
@@ -46,10 +46,11 @@ import {
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { hasThreadLinks, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { hasT3Links } from "@t3tools/shared/envLinks";
+import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { enrichedThreadLinkCustomization } from "../../native/useEnrichedLinkVariants";
 import { useOpenThreadLink } from "./useOpenThreadLink";
-import { useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
+import { handleMobileEnvLinkPress, useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
 import { resolveThreadLink } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import {
@@ -112,8 +113,19 @@ export function QuestionText(props: {
   const navigation = useNavigation();
   const openPullRequest = useOpenPullRequest();
   const openThread = useOpenThreadLink(props.environmentId);
+  const resolve = useMessages();
   const openLink = (href: string) => {
     if (isUnexpandedThreadLink(href)) return;
+    if (
+      handleMobileEnvLinkPress(
+        href,
+        props.environmentId,
+        (environmentId) => navigation.navigate("SettingsEnvironmentDetail", { environmentId }),
+        resolve,
+      )
+    ) {
+      return;
+    }
     const thread = parseThreadLinkHref(href);
     if (thread) {
       const target = resolveThreadLink(
@@ -356,8 +368,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                 <>
                   {recommendation ? (
                     <View className="gap-1">
-                      {hasThreadLinks(recommendation.label) ||
-                      hasThreadLinks(recommendation.reason) ? (
+                      {hasT3Links(recommendation.label) || hasT3Links(recommendation.reason) ? (
                         <QuestionText
                           {...questionContext}
                           markdown={`${gt`CO recommends ${{ option: recommendation.label }}`} · ${recommendation.reason}`}
@@ -399,7 +410,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
               }
             >
               {question.header.trim() && question.header.trim() !== question.question.trim() ? (
-                hasThreadLinks(question.header) ? (
+                hasT3Links(question.header) ? (
                   <QuestionText {...questionContext} markdown={question.header} />
                 ) : (
                   <Text
@@ -444,7 +455,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                         }
                       >
                         <View className="min-w-0 flex-1 gap-0.5">
-                          {hasThreadLinks(option.label) ? (
+                          {hasT3Links(option.label) ? (
                             <QuestionText {...questionContext} markdown={option.label} />
                           ) : (
                             <Text
@@ -455,7 +466,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                             </Text>
                           )}
                           {description ? (
-                            hasThreadLinks(description) ? (
+                            hasT3Links(description) ? (
                               <QuestionText {...questionContext} markdown={description} />
                             ) : (
                               <Text

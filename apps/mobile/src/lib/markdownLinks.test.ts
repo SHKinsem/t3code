@@ -3,11 +3,23 @@ import { describe, expect, it } from "vite-plus/test";
 import { resolveMarkdownLinkPresentation } from "./markdownLinks";
 
 describe("resolveMarkdownLinkPresentation", () => {
-  it("blocks unexpanded codes and keeps canonical threads navigable", () => {
-    for (const href of ["t3://abcdef", "t3://abc%2Fxyz/12345678", " <t3://abc123> "])
+  it("blocks unexpanded codes and keeps canonical threads and environments navigable", () => {
+    for (const href of [
+      "t3://abcdef",
+      "t3://abc%2Fxyz/12345678",
+      "t3://env/k9x2m4",
+      " <t3://abc123> ",
+    ])
       expect(resolveMarkdownLinkPresentation(href)).toEqual({ kind: "link", href: null });
-    const href = "t3-thread://v2/here/full-id";
-    expect(resolveMarkdownLinkPresentation(href)).toEqual({ kind: "link", href });
+    const threadHref = "t3-thread://v2/here/full-id";
+    expect(resolveMarkdownLinkPresentation(threadHref)).toEqual({ kind: "link", href: threadHref });
+    const envHref = "t3-env://v1/11111111-1111-4111-8111-111111111111";
+    expect(resolveMarkdownLinkPresentation(envHref)).toEqual({ kind: "link", href: envHref });
+    const unlinkedEnvHref = "t3-env://unlinked/k9x2m4";
+    expect(resolveMarkdownLinkPresentation(unlinkedEnvHref)).toEqual({
+      kind: "link",
+      href: unlinkedEnvHref,
+    });
   });
   it.each([
     ["file:///Users/julius/project/src/main.ts#L42C7", "/Users/julius/project/src/main.ts"],

@@ -5,6 +5,11 @@ import {
   parseMarkdownFileLink,
 } from "@t3tools/shared/markdownLinks";
 import {
+  parseEnvLinkHref,
+  parseShortEnvLinkHref,
+  type CanonicalEnvLink,
+} from "@t3tools/shared/envLinks";
+import {
   guessThreadLinkRef,
   parseThreadLinkHref,
   parseShortThreadLinkHref,
@@ -21,6 +26,7 @@ const EXTERNAL_URL = /^(?:mailto|tel):/i;
 /** What a link in a thread's markdown opens, in the order apps/mobile's message links try them. */
 export type MessageLinkTarget =
   | { readonly kind: "thread"; readonly link: ThreadLink }
+  | { readonly kind: "environment"; readonly link: CanonicalEnvLink }
   /** The web app's relative workflow run route, which opens the run screen. */
   | { readonly kind: "workflowRun"; readonly run: WorkflowRunLink }
   /** One of the environment's own localhost pages, which this device reaches through the tunnel. */
@@ -41,6 +47,9 @@ export function messageLinkTarget(
   appOrigins: ReadonlyArray<string> = [],
 ): MessageLinkTarget {
   const url = normalizeMarkdownLinkDestination(href);
+  const envLink = parseEnvLinkHref(url);
+  if (envLink !== null) return { kind: "environment", link: envLink };
+  if (parseShortEnvLinkHref(url)) return { kind: "none" };
   // Before web links: a hosted thread link is an https URL that opens the thread in the app.
   const link = parseThreadLinkHref(url, appOrigins);
   if (link !== null) return { kind: "thread", link };
@@ -106,6 +115,8 @@ export function threadLinkStep(
 export type MessageLinkMenuItemId =
   | "open-thread"
   | "copy-thread-link"
+  | "open-environment"
+  | "copy-env-link"
   | "open-on-device"
   | "copy-link"
   | "copy-full-path"
@@ -129,6 +140,8 @@ export function messageLinkMenuItems(
   switch (target.kind) {
     case "thread":
       return ["open-thread", "copy-thread-link"];
+    case "environment":
+      return ["open-environment", "copy-env-link"];
     case "loopback":
       return ["open-on-device", "copy-link"];
     case "file":

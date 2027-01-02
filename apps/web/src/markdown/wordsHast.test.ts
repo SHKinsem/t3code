@@ -35,6 +35,19 @@ it("links complete bare thread codes outside links and code, leaving punctuation
   expect(html).toContain("</a>)。");
 });
 
+it("links complete bare environment codes outside links and code with CJK punctuation boundaries", () => {
+  const html = wordsHtml(
+    "在t3://env/k9x2m4上构建，或查看（t3://env/a1b2c3d）与 [云端](t3://env/x9y8z7)。`t3://env/skip01` t3://env/toolong99\n\n```sh\nt3://env/skip02\n```",
+  );
+  expect([...html.matchAll(/href="(t3:[^"]+)"/g)].map((match) => match[1])).toEqual([
+    "t3://env/k9x2m4",
+    "t3://env/a1b2c3d",
+    "t3://env/x9y8z7",
+  ]);
+  expect(html).toContain("</a>上构建");
+  expect(html).toContain("</a>）</span>与");
+});
+
 // The chat's syntax in the shapes agents and review bots write it, and raw HTML, with the HTML
 // remark and the chat's plugins rendered for it before Words replaced them.
 const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [

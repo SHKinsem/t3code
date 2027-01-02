@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ComposerContextId } from "@t3tools/contracts/composerContext";
-import { ENRICHED_INLINE_FILE_LINK_REGEX, threadChipTargets } from "./enrichedLinkPresentation";
+import {
+  ENRICHED_INLINE_FILE_LINK_REGEX,
+  enrichedThreadLinkPresentation,
+  threadChipTargets,
+} from "./enrichedLinkPresentation";
 
 describe("Enriched link presentation", () => {
   it("recognizes file-shaped code without turning commands or URLs into links", () => {
@@ -83,5 +87,17 @@ describe("Enriched link presentation", () => {
       },
     ]);
     expect(threadChipTargets(here, "No links here.")).toEqual([]);
+  });
+
+  it("styles active and unlinked environment links distinctly while leaving unknown schemes plain", () => {
+    const active = enrichedThreadLinkPresentation("t3-env://v1/env-there");
+    expect(active).toBeDefined();
+    expect(active?.accent).toBe("#3f9a4f");
+
+    const unlinked = enrichedThreadLinkPresentation("t3-env://unlinked/abc123/env-there");
+    expect(unlinked).toBeDefined();
+    expect(unlinked?.accent).toBeUndefined();
+
+    expect(enrichedThreadLinkPresentation("https://example.com")).toBeUndefined();
   });
 });

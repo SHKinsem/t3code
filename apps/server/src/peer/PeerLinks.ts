@@ -55,6 +55,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { upsertEnvironmentShortRefs } from "../mcp/EnvironmentShortRefs.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
@@ -794,6 +795,14 @@ const make = Effect.gen(function* () {
       }
       return previous;
     }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
+    yield* upsertEnvironmentShortRefs(sql, [
+      {
+        environmentId: peer.environmentId,
+        label: peer.label,
+        os: peer.platform.os,
+        machine: peer.platform.machine ?? null,
+      },
+    ]).pipe(Effect.ignoreCause({ log: true }));
     // Linking again replaces the old token and ends its session there, through the address that
     // just signed in: the old ones may be offline or plain http, and new alternates are unproven.
     // A racing link may leave its own behind; it is unused either way.
@@ -845,6 +854,14 @@ const make = Effect.gen(function* () {
       ),
     ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable", hasWakeCommand };
+    yield* upsertEnvironmentShortRefs(sql, [
+      {
+        environmentId: answered.value.environmentId,
+        label: answered.value.label,
+        os: answered.value.platform.os,
+        machine: answered.value.platform.machine ?? null,
+      },
+    ]).pipe(Effect.ignoreCause({ log: true }));
     return {
       ...(yield* withLabel(link, answered.value.label)),
       status: "reachable",

@@ -21,6 +21,7 @@ import {
   formatComposerContextHref,
   parseComposerContextHref,
 } from "@t3tools/shared/composerContextReferences";
+import { parseEnvLinkHref } from "@t3tools/shared/envLinks";
 import {
   hasThreadLinks,
   parseMarkdownThreadLink,
@@ -53,6 +54,17 @@ export function enrichedContextLinkPresentation(
 export function enrichedThreadLinkPresentation(
   href: string,
 ): { accent?: string; icon: ContextChipIconRef } | undefined {
+  const envLink = parseEnvLinkHref(href);
+  if (envLink !== null) {
+    const presentation =
+      envLink.kind === "environment"
+        ? contextChipPresentation("environment")
+        : UNAVAILABLE_CONTEXT_CHIP_PRESENTATION;
+    return {
+      ...(presentation.accent ? { accent: presentation.accent } : {}),
+      icon: contextChipIcon(presentation, ""),
+    };
+  }
   if (!parseMarkdownThreadLink(href)) return undefined;
   const presentation = contextChipPresentation("thread");
   return {

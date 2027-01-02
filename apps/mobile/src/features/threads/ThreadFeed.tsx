@@ -118,7 +118,8 @@ import {
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
-import { hasThreadLinks, hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { hasT3Links } from "@t3tools/shared/envLinks";
+import { hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import {
@@ -387,7 +388,7 @@ import {
   useEnvironmentPreviewTunnelOff,
   useQuietThreadShellSelector,
 } from "../../state/entities";
-import { useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
+import { handleMobileEnvLinkPress, useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
 import { useThreadChipIcons } from "./useThreadChipIcons";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useThreadSelection } from "../../state/use-thread-selection";
@@ -3139,7 +3140,7 @@ function renderFeedEntry(
                       <CollapsibleUserMessageBody
                         foldKey={
                           // Linked titles can change the line count without updating the message.
-                          hasThreadLinks(renderedText)
+                          hasT3Links(renderedText)
                             ? null
                             : `${props.environmentId}\0${message.id}\0${message.updatedAt}\0${renderedText.length}\0${message.context?.records.length ?? 0}`
                         }
@@ -4206,6 +4207,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       return;
     }
     if (isUnexpandedThreadLink(href)) return;
+    if (
+      handleMobileEnvLinkPress(
+        href,
+        props.environmentId,
+        (environmentId) => navigation.navigate("SettingsEnvironmentDetail", { environmentId }),
+        m,
+      )
+    ) {
+      return;
+    }
     if (parseMessageThreadLink(href)) {
       const target = resolveLinkedThread(href);
       if (target) openThreadLink(target);

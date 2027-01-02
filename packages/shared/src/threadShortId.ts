@@ -1,5 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2";
 
+import { ENV_LINK_NAMESPACE } from "./envShortId.ts";
+
 const encoder = new TextEncoder();
 
 // 48 bits fit exactly in a JS number. The project scopes lookup, so peers can
@@ -27,8 +29,13 @@ export function parseShortThreadId(value: string) {
   const match = /^(?:t3:\/\/(?:([^/]+)\/)?)?([a-z0-9]{6,8})$/iu.exec(value);
   if (!match) return undefined;
   try {
+    const projectId = match[1] === undefined ? undefined : decodeURIComponent(match[1]);
+    // Reserve `t3://env/<code>` for environment short links so it never parses as projectId="env".
+    if (projectId !== undefined && projectId.toLowerCase() === ENV_LINK_NAMESPACE) {
+      return undefined;
+    }
     return {
-      projectId: match[1] === undefined ? undefined : decodeURIComponent(match[1]),
+      projectId,
       code: match[2]!.toLowerCase(),
     };
   } catch {

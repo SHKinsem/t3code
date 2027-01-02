@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   makeMcpAppHost,
+  mcpAppEnvLink,
   mcpAppThreadLink,
   McpAppHostRefusal,
   mcpAppStyleVariables,
@@ -32,7 +33,11 @@ import Constants from "expo-constants";
 import { type M, msg, T, useGT, Var, useMessages } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Platform, View } from "react-native";
+import {
+  formatEnvChipDisplayLabel,
+  formatEnvChipTooltip,
+} from "@t3tools/client-runtime/state/env-links";
+import { Alert, Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
@@ -51,7 +56,11 @@ import {
   useThreadShell,
 } from "../../state/entities";
 import { mcpAppEnvironment } from "../../state/mcpApps";
-import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration";
+import {
+  orchestrationEnvironment,
+  shortEnvLinks,
+  shortThreadLinks,
+} from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -386,6 +395,21 @@ export function ThreadMcpApp(props: {
         requireCurrentDocument();
         const { environmentId, conversationThreadId } = latest.current.props;
         const source = { environmentId, threadId: conversationThreadId };
+        const envLink = await mcpAppEnvLink(url, environmentId, appAtomRegistry, shortEnvLinks);
+        requireCurrentDocument();
+        if (envLink !== null) {
+          if (envLink.savedInCatalog) {
+            navigation.navigate("SettingsEnvironmentDetail", {
+              environmentId: envLink.environmentId,
+            });
+          } else {
+            Alert.alert(
+              formatEnvChipDisplayLabel(envLink, {}, m),
+              formatEnvChipTooltip(envLink, m),
+            );
+          }
+          return;
+        }
         const link = await mcpAppThreadLink(url, source, appAtomRegistry, shortThreadLinks);
         requireCurrentDocument();
         if (link !== null) {

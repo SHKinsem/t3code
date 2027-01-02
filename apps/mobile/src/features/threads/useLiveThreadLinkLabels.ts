@@ -3,6 +3,11 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createThreadLinksAtom } from "@t3tools/client-runtime/state/thread-links";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  formatEnvChipDisplayLabel,
+  formatEnvChipTooltip,
+} from "@t3tools/client-runtime/state/env-links";
+import { parseEnvLinkHref } from "@t3tools/shared/envLinks";
 import { threadLinkRefs } from "@t3tools/shared/threadLinks";
 import { relabelThreadLinks } from "@t3tools/shared/threadLinksCopy";
 import * as Schema from "effect/Schema";
@@ -10,8 +15,15 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useMemo } from "react";
+import { Alert } from "react-native";
 
-import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration";
+import type { MessageResolver } from "../../i18n/messages";
+import { appAtomRegistry } from "../../state/atom-registry";
+import {
+  orchestrationEnvironment,
+  shortEnvLinks,
+  shortThreadLinks,
+} from "../../state/orchestration";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { environmentThreadShells } from "../../state/threads";
 
@@ -58,6 +70,32 @@ const threadLinkTitlesAtom = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`mobile-thread-link-titles:${key}`));
 });
 
+export function handleMobileEnvLinkPress(
+  href: string,
+  sourceEnvironmentId: EnvironmentId,
+  navigateToEnvironment: (environmentId: EnvironmentId) => void,
+  resolve: MessageResolver,
+): boolean {
+  const envLink = parseEnvLinkHref(href);
+  if (envLink === null) return false;
+  const resolution = appAtomRegistry.get(
+    envLink.kind === "environment"
+      ? shortEnvLinks.byEnvironmentId(sourceEnvironmentId, envLink.environmentId)
+      : shortEnvLinks.target(sourceEnvironmentId, { code: envLink.code }),
+  );
+  if (
+    envLink.kind === "environment" &&
+    resolution.status === "resolved" &&
+    resolution.savedInCatalog
+  ) {
+    navigateToEnvironment(envLink.environmentId);
+    return true;
+  }
+  const title = formatEnvChipDisplayLabel(resolution, {}, resolve);
+  Alert.alert(title, formatEnvChipTooltip(resolution, resolve));
+  return true;
+}
+
 export function useLiveThreadLinkLabels(
   text: string,
   environmentId: EnvironmentId,
@@ -66,10 +104,12 @@ export function useLiveThreadLinkLabels(
 ): string {
   const resolve = useMessages();
   const gt = useGT();
+  const expandEnv = useAtomValue(shortEnvLinks.markdown(text, environmentId, isStreaming));
+  const withEnv = expandEnv(text, resolve);
   const expand = useAtomValue(
-    shortThreadLinks.markdown(text, { environmentId, threadId }, isStreaming),
+    shortThreadLinks.markdown(withEnv, { environmentId, threadId }, isStreaming),
   );
-  const markdown = expand(text, resolve);
+  const markdown = expand(withEnv, resolve);
   const parsed = useAtomValue(useMemo(() => createThreadLinksAtom(markdown), [markdown]));
   const refs = parsed ? threadLinkRefs(parsed, environmentId) : [];
   const linked = useLinkedEnvironments(

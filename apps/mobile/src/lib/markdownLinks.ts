@@ -5,6 +5,7 @@ import {
   parseMarkdownFileLink,
 } from "@t3tools/shared/markdownLinks";
 import { resolveMarkdownFileIcon } from "@t3tools/shared/markdownFileIcon";
+import { parseEnvLinkHref } from "@t3tools/shared/envLinks";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 
 import type { MARKDOWN_FILE_ICON_SOURCES } from "./markdownFileIcons.generated";
@@ -72,7 +73,9 @@ export function resolveMarkdownLinkPresentation(href: string): MarkdownLinkPrese
   return {
     kind: "link",
     href:
-      /^(?:mailto|tel):/i.test(normalized) || parseThreadLinkHref(normalized) !== null
+      /^(?:mailto|tel):/i.test(normalized) ||
+      parseThreadLinkHref(normalized) !== null ||
+      parseEnvLinkHref(normalized) !== null
         ? normalized
         : null,
   };

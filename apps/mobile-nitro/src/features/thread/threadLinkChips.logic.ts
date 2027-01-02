@@ -6,6 +6,7 @@ import {
   isDarkThemeColor,
   themeAccentWithContrast,
 } from "@t3tools/shared/mobileTheme";
+import { parseEnvLinkHref, parseMarkdownEnvLink } from "@t3tools/shared/envLinks";
 import { parseMarkdownThreadLink, type ParsedThreadLinks } from "@t3tools/shared/threadLinks";
 import { relabelThreadLinks } from "@t3tools/shared/threadLinksCopy";
 import { msg } from "gt-i18n";
@@ -18,8 +19,14 @@ import type { MarkdownStyleVariant } from "../markdown/markdownStyle.ts";
 /** apps/mobile's "thread" chip accent (lib/composerChipPresentation.ts). */
 export const THREAD_CHIP_ACCENT = "#009c96";
 
+/** apps/mobile's "environment" chip accent (lib/composerChipPresentation.ts). */
+export const ENV_CHIP_ACCENT = "#3f9a4f";
+export const ENV_CHIP_UNLINKED_ACCENT = "#7f8793";
+
 /** apps/mobile draws the linked thread's project favicon, else this glyph; the module bundles the glyph only. */
 export const THREAD_CHIP_ICON = "context-chip-icons/messages-square.png";
+export const ENV_CHIP_ICON = "context-chip-icons/server.png";
+export const ENV_CHIP_UNLINKED_ICON = "context-chip-icons/circle-dashed.png";
 
 /** The color of a message's text where it is drawn: on the thread's canvas, or in a user bubble. */
 export function messageTextColor(theme: Theme, variant?: MarkdownStyleVariant): string {
@@ -111,11 +118,32 @@ export function liveThreadLinkMarkdown(
  */
 export function threadLinkEntries(
   markdown: string,
-  look: { readonly color: string; readonly fontFamily: string },
+  look: {
+    readonly color: string;
+    readonly envColor?: string | undefined;
+    readonly unlinkedEnvColor?: string | undefined;
+    readonly fontFamily: string;
+  },
 ): ReadonlyArray<MarkdownLinkEntry> {
   const entries: MarkdownLinkEntry[] = [];
   for (const url of markdownLinkUrls(markdown)) {
-    if (parseMarkdownThreadLink(normalizeMarkdownLinkDestination(url)) === null) continue;
+    const normalized = normalizeMarkdownLinkDestination(url);
+    const envLink = parseEnvLinkHref(normalized) ?? parseMarkdownEnvLink(normalized);
+    if (envLink !== null) {
+      const active = "kind" in envLink && envLink.kind === "environment";
+      const color = active
+        ? (look.envColor ?? look.color)
+        : (look.unlinkedEnvColor ?? look.envColor ?? look.color);
+      entries.push({
+        url,
+        color,
+        ...(look.fontFamily === "" ? {} : { fontFamily: look.fontFamily }),
+        icon: active ? ENV_CHIP_ICON : ENV_CHIP_UNLINKED_ICON,
+        iconTint: color,
+      });
+      continue;
+    }
+    if (parseMarkdownThreadLink(normalized) === null) continue;
     entries.push({
       url,
       color: look.color,

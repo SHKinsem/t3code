@@ -1,7 +1,7 @@
 import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Button as BaseButton } from "@base-ui/react/button";
-import { hasThreadLinks } from "@t3tools/shared/threadLinks";
+import { hasT3Links } from "@t3tools/shared/envLinks";
 import { QuestionText } from "./QuestionText";
 import { Input } from "../ui/input";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
@@ -298,7 +298,11 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
             )}
             dir={textDirection(activeQuestion.header)}
           >
-            <QuestionText threadRef={threadRef} text={activeQuestion.header} />
+            <QuestionText
+              threadRef={threadRef}
+              text={activeQuestion.header}
+              includeMachineNameOnLocal
+            />
           </span>
           {isCollapsed ? (
             <>
@@ -307,7 +311,11 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                 className={cn("min-w-0 flex-1 truncate text-secondary-label", questionTextAlign)}
                 dir={markdownProseDirection(activeQuestion.question)}
               >
-                <QuestionText threadRef={threadRef} text={activeQuestion.question} />
+                <QuestionText
+                  threadRef={threadRef}
+                  text={activeQuestion.question}
+                  includeMachineNameOnLocal
+                />
               </span>
             </>
           ) : null}
@@ -369,10 +377,15 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                     <QuestionText
                       threadRef={threadRef}
                       text={gt`CO recommends ${{ option: recommended.label }}`}
+                      includeMachineNameOnLocal
                     />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    <QuestionText threadRef={threadRef} text={recommended.reason} />
+                    <QuestionText
+                      threadRef={threadRef}
+                      text={recommended.reason}
+                      includeMachineNameOnLocal
+                    />
                   </span>
                   <Button
                     size="micro"
@@ -403,8 +416,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                     !disabled && !isResponding && "cursor-pointer",
                   );
                   // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
-                  const linked =
-                    hasThreadLinks(option.label) || hasThreadLinks(option.description ?? "");
+                  const linked = hasT3Links(option.label) || hasT3Links(option.description ?? "");
                   const content = (
                     <>
                       <span className="pointer-events-none flex h-5 shrink-0 items-center">
@@ -416,14 +428,22 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                       </span>
                       <div className="min-w-0 flex-1 flex flex-col gap-0.5">
                         <span className="text-sm font-medium" dir={textDirection(option.label)}>
-                          <QuestionText threadRef={threadRef} text={option.label} />
+                          <QuestionText
+                            threadRef={threadRef}
+                            text={option.label}
+                            includeMachineNameOnLocal
+                          />
                         </span>
                         {option.description && option.description !== option.label ? (
                           <span
                             className="text-secondary-label text-2xs"
                             dir={textDirection(option.description)}
                           >
-                            <QuestionText threadRef={threadRef} text={option.description} />
+                            <QuestionText
+                              threadRef={threadRef}
+                              text={option.description}
+                              includeMachineNameOnLocal
+                            />
                           </span>
                         ) : null}
                       </div>

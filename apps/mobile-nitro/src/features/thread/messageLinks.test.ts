@@ -2,7 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { describe, expect, it } from "@effect/vitest";
 
-import { messageLinkTarget, threadLinkRef } from "./messageLinks.ts";
+import { messageLinkMenuItems, messageLinkTarget, threadLinkRef } from "./messageLinks.ts";
 
 const here = EnvironmentId.make("env-here");
 const there = EnvironmentId.make("env-there");
@@ -49,13 +49,15 @@ describe("messageLinkTarget", () => {
         const target = messageLinkTarget(href);
         return target.kind === "thread"
           ? `thread ${target.link.environmentId} ${target.link.threadId}`
-          : target.kind === "file"
-            ? `file ${target.path} ${target.line}`
-            : target.kind === "workflowRun"
-              ? `workflowRun ${target.run.environmentId} ${target.run.runId}`
-              : target.kind === "none"
-                ? "none"
-                : `${target.kind} ${target.url}`;
+          : target.kind === "environment"
+            ? `environment ${target.link.kind}`
+            : target.kind === "file"
+              ? `file ${target.path} ${target.line}`
+              : target.kind === "workflowRun"
+                ? `workflowRun ${target.run.environmentId} ${target.run.runId}`
+                : target.kind === "none"
+                  ? "none"
+                  : `${target.kind} ${target.url}`;
       }),
     ).toEqual([
       "thread env-there thread-1",
@@ -78,6 +80,24 @@ describe("messageLinkTarget", () => {
       kind: "web",
       url: "http://localhost:3000/page",
     });
+  });
+
+  it("recognizes canonical and unlinked environment links while blocking unexpanded short links", () => {
+    const active = messageLinkTarget("t3-env://v1/env-there");
+    expect(active).toEqual({
+      kind: "environment",
+      link: { kind: "environment", environmentId: there },
+    });
+    expect(messageLinkMenuItems(active, null)).toEqual(["open-environment", "copy-env-link"]);
+
+    const unlinked = messageLinkTarget("t3-env://unlinked/abc123/env-there");
+    expect(unlinked).toEqual({
+      kind: "environment",
+      link: { kind: "unlinked", code: "abc123", environmentId: there },
+    });
+    expect(messageLinkMenuItems(unlinked, null)).toEqual(["open-environment", "copy-env-link"]);
+
+    expect(messageLinkTarget("t3://env/abc123")).toEqual({ kind: "none" });
   });
 });
 

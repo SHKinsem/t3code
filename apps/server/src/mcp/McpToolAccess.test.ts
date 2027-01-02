@@ -39,6 +39,8 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import { envCode, shortEnvLink } from "@t3tools/shared/envShortId";
+import * as EnvironmentShortRefs from "./EnvironmentShortRefs.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -704,6 +706,39 @@ it.effect("rejects unauthorized references before looking up or seeding a projec
       ),
     ).toBe("capability_denied");
     expect(yield* sql`SELECT * FROM thread_short_refs`).toEqual([]);
+  }).pipe(Effect.provide(makeLinkedProbeServer())),
+);
+
+it.effect("expands t3://env/<code> before peer forwarding and linked-environment guards", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* EnvironmentShortRefs.upsertEnvironmentShortRefs(sql, [
+      { environmentId: here, label: "HereBox", os: "linux", machine: "cloud" },
+      { environmentId: box, label: "RemoteBox", os: "darwin", machine: "laptop" },
+    ]);
+    const hereShort = shortEnvLink(envCode(here).slice(0, 6));
+    const boxShort = shortEnvLink(envCode(box).slice(0, 6));
+
+    // Expands remote env short code and forwards to environment-box.
+    expect(yield* call("reads", supervised, { environmentId: boxShort })).toBe(
+      "reads in environment-box",
+    );
+    // Self short code stays local, even when linkedEnvironments is disabled.
+    expect(
+      yield* call(
+        "reads",
+        { ...fullAccess, linkedEnvironments: false },
+        { environmentId: hereShort },
+      ),
+    ).toBe("here");
+    // Remote short code is refused after expansion when linkedEnvironments is disabled.
+    expect(
+      yield* call(
+        "reads",
+        { ...fullAccess, linkedEnvironments: false },
+        { environmentId: boxShort },
+      ),
+    ).toBe("capability_denied");
   }).pipe(Effect.provide(makeLinkedProbeServer())),
 );
 

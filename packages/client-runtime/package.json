@@ -194,6 +194,7 @@
     "./state/models": "./src/state/models.ts",
     "./state/new-thread-project": "./src/state/newThreadProject.ts",
     "./state/orchestration": "./src/state/orchestration.ts",
+    "./state/env-links": "./src/state/envLinks.ts",
     "./state/thread-links": "./src/state/threadLinks.ts",
     "./state/thread-stream": "./src/state/threadStream.ts",
     "./state/thread-history-merge": "./src/state/threadHistoryMerge.ts",

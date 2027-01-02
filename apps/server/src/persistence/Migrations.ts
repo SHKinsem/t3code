@@ -579,6 +579,7 @@ const migrationEntries = [
   [202, "ThreadShortEnvironment", () => import("./Migrations/202_ThreadShortEnvironment.ts")],
   [203, "PeerHandoffs", () => import("./Migrations/203_PeerHandoffs.ts")],
   [204, "ProjectHistorySearch", () => import("./Migrations/204_ProjectHistorySearch.ts")],
+  [205, "EnvironmentShortRefs", () => import("./Migrations/205_EnvironmentShortRefs.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

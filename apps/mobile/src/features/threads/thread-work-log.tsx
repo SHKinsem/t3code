@@ -10,7 +10,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE } from "@t3tools/contracts/orchestrationV2";
 import type { ToolActivityIcon } from "@t3tools/contracts/providerRuntime";
 import type { ServerSettings } from "@t3tools/contracts/settings";
-import { hasThreadLinks } from "@t3tools/shared/threadLinks";
+import { hasT3Links } from "@t3tools/shared/envLinks";
 import { QuestionText } from "./PendingUserInputCard";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
@@ -134,7 +134,11 @@ import { useAssetUrl } from "../../state/assets";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 import { environmentPresentations } from "../../state/presentation";
-import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration";
+import {
+  orchestrationEnvironment,
+  shortEnvLinks,
+  shortThreadLinks,
+} from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { startShimmerSteps } from "./work-shimmer-steps";
@@ -1189,10 +1193,12 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const serverIcon = useMcpServerIcon(row.workEntry.toolSource?.key);
   const openLinkedThread = useOpenLinkedThread();
   const target = useAtomValue(shortThreadLinks.tool(row.projectedItem.item, props.environmentId));
+  const envTarget = useAtomValue(shortEnvLinks.tool(row.projectedItem.item, props.environmentId));
   const readTarget = threadReadTarget(
     row.projectedItem.item,
     props.environmentId,
     target.status === "resolved" ? target : null,
+    envTarget.status === "resolved" ? envTarget.environmentId : null,
   );
   const readRef = readTarget?.ref ?? null;
   const remoteRead = readRef !== null && readRef.environmentId !== props.environmentId;
@@ -1608,7 +1614,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                   {commandNotice.suffix}
                 </Text>
               </View>
-            ) : notice.type === "user_input_request" && hasThreadLinks(displayText) ? (
+            ) : notice.type === "user_input_request" && hasT3Links(displayText) ? (
               <View className="min-w-0 flex-1">
                 <QuestionText
                   environmentId={props.environmentId}

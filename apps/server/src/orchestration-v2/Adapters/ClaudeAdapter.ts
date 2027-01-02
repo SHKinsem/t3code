@@ -3150,6 +3150,8 @@ export function makeClaudeQueryOptions(input: {
   readonly cwd: string | null;
   /** The thread's other folders: listed in the system prompt and granted as directories. */
   readonly workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"];
+  /** Host environment metadata injected into `<runtime_info>`. */
+  readonly hostEnvironment?: ProviderAdapter.ProviderAdapterRuntimePolicy["hostEnvironment"];
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
@@ -3367,7 +3369,11 @@ export function makeClaudeQueryOptions(input: {
             buildRuntimeInstructions({
               harness: "Claude Code",
               agentFeedback,
-              runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+              runtimePolicy: {
+                cwd: input.cwd,
+                workspace: input.workspace,
+                hostEnvironment: input.hostEnvironment,
+              },
               ...(isDelegatedWorker && isReadOnlyWorkerRole(input.delegatedRole)
                 ? { pullRequestLinking: false }
                 : {}),
@@ -17907,6 +17913,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
+            ...(turnInput.runtimePolicy.hostEnvironment === undefined
+              ? {}
+              : { hostEnvironment: turnInput.runtimePolicy.hostEnvironment }),
             attachmentsDir,
             settings: adapterOptions.settings,
             promptSuggestions,

@@ -90,6 +90,12 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod("server.getSettings")).toBe(AuthOrchestrationReadScope);
   });
 
+  it("allows orchestration readers to resolve environment short codes", () => {
+    expect(requiredScopeForRpcMethod(ORCHESTRATION_V2_WS_METHODS.resolveEnvironmentCodes)).toBe(
+      AuthOrchestrationReadScope,
+    );
+  });
+
   it("permits project layout commands only for sessions that may operate threads or terminals", () => {
     expect(projectCommandsForScopes([AuthSourceControlWriteScope])).toBe("request-not-permitted");
     expect(

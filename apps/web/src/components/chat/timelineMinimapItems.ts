@@ -5,6 +5,7 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { scriptNumber } from "@t3tools/shared/scriptNumber";
+import { parseMarkdownEnvLink } from "@t3tools/shared/envLinks";
 import { parseMarkdownThreadLink } from "@t3tools/shared/threadLinks";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -241,10 +242,12 @@ function markdownNodeText(node: Nodes, chips?: ModelChips, chipped = false): str
     const scripted = scriptNumber(node.tagName, text);
     if (scripted !== null) return scripted;
   }
-  // A thread autolink's only text is its URL.
-  return node.type === "element" && node.tagName === "a" && parseMarkdownThreadLink(text) !== null
-    ? "a thread"
-    : text;
+  // A thread or environment autolink's only text is its URL.
+  if (node.type === "element" && node.tagName === "a") {
+    if (parseMarkdownEnvLink(text) !== null) return "an environment";
+    if (parseMarkdownThreadLink(text) !== null) return "a thread";
+  }
+  return text;
 }
 
 /** Markdown as one line of the text it renders, without markup or link targets. */

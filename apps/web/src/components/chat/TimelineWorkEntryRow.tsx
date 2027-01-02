@@ -8,7 +8,7 @@ import {
 import { UserMessageBubble } from "./TimelineUserMessageRow";
 import { QuestionText } from "./QuestionText";
 import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
-import { shortThreadLinks } from "../../state/orchestration";
+import { shortEnvLinks, shortThreadLinks } from "../../state/orchestration";
 import { CoordinatorProfileHelp } from "./ThreadErrorBanner";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
@@ -113,10 +113,14 @@ export function useThreadReadTarget(
   const result = useAtomValue(
     shortThreadLinks.tool(canNavigate ? item : undefined, sourceEnvironmentId),
   );
+  const envResult = useAtomValue(
+    shortEnvLinks.tool(canNavigate ? item : undefined, sourceEnvironmentId),
+  );
   const target = threadReadTarget(
     item,
     sourceEnvironmentId,
     result.status === "resolved" ? result : null,
+    envResult.status === "resolved" ? envResult.environmentId : null,
   );
   const ref = target?.ref ?? null;
   const remote = ref !== null && ref.environmentId !== sourceEnvironmentId;
@@ -907,9 +911,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               ) : threadLabel ? (
                 <ThreadReadLabel label={threadLabel} linked={canReadThread} />
               ) : (
-                threadNames.parts.map((part) =>
-                  typeof part === "string" ? part : threadLink(part),
-                )
+                (() => {
+                  let offset = 0;
+                  return threadNames.parts.map((part) => {
+                    if (typeof part === "string") {
+                      const key = `text:${offset}`;
+                      offset += part.length + 1;
+                      return <QuestionText key={key} text={part} threadRef={ctx.threadRef} />;
+                    }
+                    offset += 1;
+                    return threadLink(part);
+                  });
+                })()
               )}
             </span>
             {mcpSignIn}

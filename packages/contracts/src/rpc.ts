@@ -2661,6 +2661,15 @@ const WsOrchestrationV2ResolveThreadCodesRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2ResolveEnvironmentCodesRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.resolveEnvironmentCodes,
+  {
+    payload: OrchestrationV2RpcSchemas.resolveEnvironmentCodes.input,
+    success: OrchestrationV2RpcSchemas.resolveEnvironmentCodes.output,
+    error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2GetThreadLinkMetadataRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata,
   {
@@ -3330,6 +3339,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetThreadFamilyRpc,
   WsOrchestrationV2GetThreadTitlesRpc,
   WsOrchestrationV2ResolveThreadCodesRpc,
+  WsOrchestrationV2ResolveEnvironmentCodesRpc,
   WsOrchestrationV2GetThreadLinkMetadataRpc,
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,

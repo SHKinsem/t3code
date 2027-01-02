@@ -8,10 +8,12 @@ import {
 
 import { markdownPlainText, resolveTimelineMinimapPreview } from "./timelineMinimapItems";
 
-it("keeps short thread codes out of previews but preserves written labels", () => {
-  expect(markdownPlainText("See t3://abc123 and [the build](t3://my-project/abc1234).")).toBe(
-    "See a thread and the build.",
-  );
+it("keeps short thread and environment codes out of previews but preserves written labels", () => {
+  expect(
+    markdownPlainText(
+      "See t3://abc123, [the build](t3://my-project/abc1234), t3://env/k9x2m4 and [GCP](t3://env/a1b2c3).",
+    ),
+  ).toBe("See a thread, the build, an environment and GCP.");
 });
 
 describe("resolveTimelineMinimapPreview", () => {

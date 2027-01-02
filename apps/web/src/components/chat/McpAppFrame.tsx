@@ -1,6 +1,7 @@
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   makeMcpAppHost,
+  mcpAppEnvLink,
   mcpAppThreadLink,
   McpAppHostRefusal,
   mcpAppStyleVariables,
@@ -42,7 +43,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readEnvironment } from "~/state/environments";
 import { openLinkedThreadRead, resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { shortThreadLinks } from "~/state/orchestration";
+import { shortEnvLinks, shortThreadLinks } from "~/state/orchestration";
 import { readThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { useTurnItemDetail } from "~/state/queries";
@@ -340,6 +341,12 @@ export function McpAppFrame(props: {
         }
         const { environmentId, conversationThreadId } = readLive().props;
         const source = { environmentId, threadId: conversationThreadId };
+        const envLink = await mcpAppEnvLink(url, environmentId, appAtomRegistry, shortEnvLinks);
+        requireCurrentDocument();
+        if (envLink !== null) {
+          void readLive().navigate({ to: "/settings/connections" });
+          return;
+        }
         const link = await mcpAppThreadLink(url, source, appAtomRegistry, shortThreadLinks);
         requireCurrentDocument();
         if (link !== null) {

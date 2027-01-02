@@ -78,10 +78,16 @@ describe("makeMcpAppHost", () => {
       },
     });
     initialize(host);
-    for (const url of ["t3://abc123", "t3://short", "t3://abcdef/extra/123456", "file:///tmp/test"])
+    for (const url of [
+      "t3://abc123",
+      "t3://env/k9x2m4",
+      "t3://short",
+      "t3://abcdef/extra/123456",
+      "file:///tmp/test",
+    ])
       host.receive({ jsonrpc: "2.0", id: url, method: "ui/open-link", params: { url } });
     await flush();
-    expect(opened).toEqual(["t3://abc123"]);
+    expect(opened).toEqual(["t3://abc123", "t3://env/k9x2m4"]);
   });
   it("initializes, then replays the tool input and result after initialized", () => {
     const { host, sent } = setup();

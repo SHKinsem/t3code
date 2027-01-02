@@ -1,6 +1,7 @@
 import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/orchestrationV2";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import type { V2AdditionalContextEntry } from "effect-codex-app-server/schema";
+import type { ProviderAdapterHostEnvironment } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   buildRuntimeInstructions,
   isReadOnlyWorkerRole,
@@ -45,6 +46,7 @@ export interface CodexRuntimeInfo {
   readonly model: string;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
+  readonly hostEnvironment?: ProviderAdapterHostEnvironment | undefined;
 }
 
 /** Keep this outside collaboration mode; model-catalog mode text overrides client developer_instructions. */

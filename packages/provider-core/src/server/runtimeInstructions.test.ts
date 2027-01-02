@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import {
   buildRuntimeInstructions,
@@ -129,5 +130,42 @@ describe("buildRuntimeInstructions", () => {
     assert.isAbove(shown, 0);
     assert.include(block, `\n- Not listed: ${128 - shown} more\n</workspace_folders>`);
     assert.isBelow(new TextEncoder().encode(block).length, 4000);
+  });
+
+  it("injects host environment short code line inside runtime_info when provided", () => {
+    const withoutHost = buildRuntimeInstructions({ harness: "Codex", pullRequestLinking: false });
+    assert.notInclude(withoutHost, "Host environment:");
+
+    const withHost = buildRuntimeInstructions({
+      harness: "Codex",
+      pullRequestLinking: false,
+      hostEnvironment: {
+        environmentId: EnvironmentId.make("env-gcp"),
+        label: "GCP-DevBox",
+        shortCode: "abc123",
+        os: "linux",
+        machine: "cloud",
+      },
+    });
+    assert.include(
+      withHost,
+      'Host environment: GCP-DevBox (t3://env/abc123, linux/cloud). Refer to this host or other machines with t3://env/<code> instead of "local machine", "this machine", or "本机".',
+    );
+    assert.isBelow(withHost.indexOf("Host environment:"), withHost.indexOf("</runtime_info>"));
+
+    const viaPolicy = buildRuntimeInstructions({
+      harness: "ACP",
+      pullRequestLinking: false,
+      runtimePolicy: {
+        cwd: "/work/app",
+        hostEnvironment: {
+          environmentId: EnvironmentId.make("env-laptop"),
+          label: "JaccobsLaptop",
+          shortCode: "xyz789",
+          os: "darwin",
+        },
+      },
+    });
+    assert.include(viaPolicy, "Host environment: JaccobsLaptop (t3://env/xyz789, darwin).");
   });
 });

@@ -1,6 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { expandShortEnvLinks } from "@t3tools/shared/envLinksCopy";
 import { expandShortThreadLinks } from "@t3tools/shared/threadLinksCopy";
-import { messageLinkTarget } from "./messageLinks.ts";
+import { messageLinkMenuItems, messageLinkTarget } from "./messageLinks.ts";
 import { themeColorContrastRatio } from "@t3tools/shared/mobileTheme";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -10,6 +11,8 @@ import {
   mentionLinkTarget,
 } from "./mentionLinks.logic.ts";
 import {
+  ENV_CHIP_ICON,
+  ENV_CHIP_UNLINKED_ICON,
   liveThreadLinkMarkdown,
   messageChipColor,
   messageTextColor,
@@ -72,6 +75,40 @@ describe("thread link chips", () => {
     );
     expect(live).not.toContain("t3-thread://");
     expect(threadLinkEntries(live, look)).toEqual([]);
+  });
+
+  it("renders expanded environment shortcodes as environment chips and degrades unlinked ones", () => {
+    const expanded = expandShortEnvLinks(
+      "Run on t3://env/k9x2m4 and old t3://env/u1n2l3",
+      (link) =>
+        link.code === "k9x2m4"
+          ? { kind: "environment", environmentId, label: "GCP-DevBox" }
+          : { kind: "unlinked", code: link.code, label: "OldBox (unlinked)" },
+      resolve as never,
+    );
+    const entries = threadLinkEntries(expanded, {
+      ...look,
+      envColor: "#3f9a4f",
+      unlinkedEnvColor: "#7f8793",
+    });
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      url: "t3-env://v1/env-a",
+      icon: ENV_CHIP_ICON,
+      color: "#3f9a4f",
+    });
+    expect(entries[1]).toMatchObject({
+      url: "t3-env://unlinked/u1n2l3",
+      icon: ENV_CHIP_UNLINKED_ICON,
+      color: "#7f8793",
+    });
+    const activeTarget = messageLinkTarget(entries[0]!.url);
+    expect(activeTarget).toEqual({
+      kind: "environment",
+      link: { kind: "environment", environmentId },
+    });
+    expect(messageLinkMenuItems(activeTarget, null)).toEqual(["open-environment", "copy-env-link"]);
+    expect(messageLinkTarget("t3://env/k9x2m4")).toEqual({ kind: "none" });
   });
 });
 

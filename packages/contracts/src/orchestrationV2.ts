@@ -50,6 +50,8 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
+import { EnvironmentMachineKind, ExecutionEnvironmentPlatformOs } from "./environment.ts";
+import { PeerLinkStatus } from "./peerLink.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
@@ -5008,6 +5010,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadFamily: "orchestration.getThreadFamily",
   getThreadTitles: "orchestration.getThreadTitles",
   resolveThreadCodes: "orchestration.resolveThreadCodes",
+  resolveEnvironmentCodes: "orchestration.resolveEnvironmentCodes",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
@@ -5251,6 +5254,27 @@ export const ThreadCodeResult = Schema.Union([
   }),
 ]);
 export type ThreadCodeResult = typeof ThreadCodeResult.Type;
+
+export const EnvironmentCodeQuery = Schema.Struct({
+  code: Schema.String.check(Schema.isPattern(/^[a-z0-9]{6,8}$/)),
+});
+export type EnvironmentCodeQuery = typeof EnvironmentCodeQuery.Type;
+
+export const EnvironmentCodeResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(["not_found", "ambiguous"]) }),
+  Schema.Struct({
+    status: Schema.Literal("resolved"),
+    environmentId: EnvironmentId,
+    label: Schema.String,
+    os: Schema.optionalKey(ExecutionEnvironmentPlatformOs),
+    machine: Schema.optionalKey(EnvironmentMachineKind),
+    /** True when the environment is the querying host or an active peer link; false for historical snapshots only. */
+    active: Schema.Boolean,
+    peerStatus: Schema.optionalKey(PeerLinkStatus),
+    hasWakeCommand: Schema.optionalKey(Schema.Boolean),
+  }),
+]);
+export type EnvironmentCodeResult = typeof EnvironmentCodeResult.Type;
 
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   title: Schema.String,
@@ -5929,6 +5953,12 @@ export const OrchestrationV2RpcSchemas = {
   resolveThreadCodes: {
     input: Schema.Struct({ queries: Schema.Array(ThreadCodeQuery).check(Schema.isMaxLength(128)) }),
     output: Schema.Array(ThreadCodeResult),
+  },
+  resolveEnvironmentCodes: {
+    input: Schema.Struct({
+      queries: Schema.Array(EnvironmentCodeQuery).check(Schema.isMaxLength(128)),
+    }),
+    output: Schema.Array(EnvironmentCodeResult),
   },
   getThreadLinkMetadata: {
     input: OrchestrationV2GetThreadTitlesInput,

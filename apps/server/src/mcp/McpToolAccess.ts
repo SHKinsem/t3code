@@ -13,6 +13,7 @@ import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import { depthDenied } from "./delegationPolicy.ts";
+import * as EnvironmentShortRefs from "./EnvironmentShortRefs.ts";
 import * as ThreadShortRefs from "./ThreadShortRefs.ts";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
@@ -26,6 +27,7 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -531,9 +533,13 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
   const delegation = yield* Effect.serviceOption(RemoteDelegation.RemoteDelegation);
+  const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const db = yield* Effect.serviceOption(SqlClient.SqlClient);
   const refs = Option.isSome(db)
     ? yield* ThreadShortRefs.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
+    : undefined;
+  const envRefs = Option.isSome(db)
+    ? yield* EnvironmentShortRefs.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
     : undefined;
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
@@ -680,9 +686,17 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             message:
               "Project changes and pull request writes require the project Coordinator and user.",
           });
-        if (!refs) return yield* invoke(params);
+        if (!refs && !envRefs) return yield* invoke(params);
         let expanded = params;
-        if (ThreadShortRefs.hasReference(name, params)) {
+        if (envRefs && EnvironmentShortRefs.hasEnvironmentReference(expanded)) {
+          if (check === undefined) yield* requireThreadCaller;
+          if (check !== readAccess) yield* refuseReadOnlyClient;
+          const host = Option.isSome(environment)
+            ? yield* environment.value.getDescriptor.pipe(Effect.orElseSucceed(() => undefined))
+            : undefined;
+          expanded = yield* envRefs.expand(scope, expanded, host);
+        }
+        if (refs && ThreadShortRefs.hasReference(name, expanded)) {
           if (check === undefined) yield* requireThreadCaller;
           if (check !== readAccess) yield* refuseReadOnlyClient;
           if (!scope.capabilities.has("orchestration"))
@@ -693,18 +707,20 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           if (
             routable &&
             scope.linkedEnvironments === false &&
-            Predicate.hasProperty(params, "environmentId") &&
-            typeof params.environmentId === "string" &&
-            params.environmentId !== scope.environmentId
+            Predicate.hasProperty(expanded, "environmentId") &&
+            typeof expanded.environmentId === "string" &&
+            expanded.environmentId !== scope.environmentId
           )
             return yield* PeerForwarding.linkedEnvironmentsOff;
-          expanded = yield* refs.expand(scope, name, params, routable);
+          expanded = yield* refs.expand(scope, name, expanded, routable);
         }
         const result = yield* invoke(expanded);
         // A successful write must never look failed just because a link could not be shortened.
-        return yield* refs
-          .compact(scope, name, expanded, result)
-          .pipe(Effect.orElseSucceed(() => result));
+        return refs
+          ? yield* refs
+              .compact(scope, name, expanded, result)
+              .pipe(Effect.orElseSucceed(() => result))
+          : result;
       }).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {

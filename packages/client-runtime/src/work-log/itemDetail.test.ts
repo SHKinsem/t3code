@@ -13,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 
 import {
   fileReadExcerpt,
+  toolEnvLink,
   toolThreadLink,
   threadReadTarget,
   threadActionReference,
@@ -120,6 +121,36 @@ it("only opens a compact tool result after resolving its project code", () => {
   expect(toolThreadLink(pending)).toEqual({ projectId: undefined, code: "abc12345" });
   expect(threadReadTarget(pending, environmentId)).toBeNull();
   expect(threadReadTarget(pending, environmentId, target)).toEqual({ ref: target, title: null });
+});
+
+it("extracts env short codes from tool inputs and waits for resolution before routing thread refs", () => {
+  const sourceEnv = EnvironmentId.make("source");
+  const resolvedPeer = EnvironmentId.make("peer-uuid");
+  const fullThread = ThreadId.make("full-thread-id");
+  const read = {
+    ...toolItem({ thread: { threadId: fullThread, title: "Remote thread" } }),
+    toolName: "t3_thread_read",
+    input: { environmentId: "t3://env/abc123", threadId: fullThread },
+  };
+  expect(toolEnvLink(read)).toEqual({ code: "abc123" });
+  // Without resolvedEnvironmentId, raw t3://env/... must not be treated as an EnvironmentId.
+  expect(threadReadTarget(read, sourceEnv)).toBeNull();
+  expect(threadReadTarget(read, sourceEnv, null, resolvedPeer)).toEqual({
+    ref: { environmentId: resolvedPeer, threadId: fullThread },
+    title: "Remote thread",
+  });
+
+  const delegate = {
+    ...toolItem({ threadId: fullThread }),
+    toolName: "t3_thread_send",
+    input: { target: { environmentId: "t3://env/xyz789" }, threadId: fullThread },
+  };
+  expect(toolEnvLink(delegate)).toEqual({ code: "xyz789" });
+  expect(threadActionReference(delegate, sourceEnv)).toBeNull();
+  expect(threadActionReference(delegate, sourceEnv, null, resolvedPeer)).toEqual({
+    environmentId: resolvedPeer,
+    threadId: fullThread,
+  });
 });
 
 describe("fileReadExcerpt", () => {

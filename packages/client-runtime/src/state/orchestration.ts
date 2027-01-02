@@ -3,6 +3,8 @@ import type { OrchestrationGetTurnDiffResult } from "@t3tools/contracts/checkpoi
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  type EnvironmentCodeQuery,
+  type EnvironmentCodeResult,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2GetTurnItemInput,
   type ThreadCodeQuery,
@@ -165,6 +167,52 @@ const lookupCode = Effect.fn("orchestration.lookupCode")(function* (query: Threa
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const session = yield* currentSession();
   return yield* Effect.request(new CodeRequest({ query, session, supervisor }), codeResolver);
+});
+
+const missingEnv: EnvironmentCodeResult = { status: "not_found" };
+
+const resolveEnvCodes = Effect.fn("orchestration.resolveEnvCodes")(function* (
+  session: RpcSession,
+  queries: readonly EnvironmentCodeQuery[],
+) {
+  if (!(yield* session.initialConfig).environmentShortLinks) return queries.map(() => missingEnv);
+  return yield* requestInSession(session, ORCHESTRATION_V2_WS_METHODS.resolveEnvironmentCodes, {
+    queries,
+  });
+});
+
+class EnvCodeRequest extends Request.Class<
+  {
+    query: EnvironmentCodeQuery;
+    session: RpcSession;
+    supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+  },
+  EnvironmentCodeResult,
+  Effect.Error<ReturnType<typeof resolveEnvCodes>>
+> {}
+
+const envCodeResolver = RequestResolver.makeWith<EnvCodeRequest>({
+  batchKey: ({ request }) => request.session,
+  delay: yieldToHostTimer,
+  collectWhile: (entries) => entries.size < 128,
+  runAll: Effect.fnUntraced(function* (entries) {
+    const { session, supervisor } = entries[0].request;
+    const results = yield* resolveEnvCodes(
+      session,
+      entries.map((entry) => entry.request.query),
+    ).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+    entries.forEach((entry, index) =>
+      entry.completeUnsafe(Exit.succeed(results[index] ?? missingEnv)),
+    );
+  }),
+});
+
+const lookupEnvCode = Effect.fn("orchestration.lookupEnvCode")(function* (
+  query: EnvironmentCodeQuery,
+) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const session = yield* currentSession();
+  return yield* Effect.request(new EnvCodeRequest({ query, session, supervisor }), envCodeResolver);
 });
 
 const indexes = new WeakMap<readonly ScopedThreadRef[], ReadonlyMap<string, ThreadCodeResult>>();
@@ -379,6 +427,12 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       staleTimeMs: 60_000,
       idleTtlMs: 60_000,
       execute: lookupCode,
+    }),
+    environmentCode: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:environment-code",
+      staleTimeMs: 60_000,
+      idleTtlMs: 60_000,
+      execute: lookupEnvCode,
     }),
     threadTitles: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
