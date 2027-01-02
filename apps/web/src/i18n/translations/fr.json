@@ -13432,7 +13432,6 @@
   "50610be6c5129789": "Afficher les questions",
   "378f0df12eb99c9d": ["Mettre le brouillon de côté (", { "i": 1, "v": "v" }, ")"],
   "2794d0ec710f06c6": "Mettre le brouillon de côté",
-  "70e6f0ba514d4084": "Réserve",
   "e29d4231b0dbde17": [["count", "plural", { "one": ["Afficher ", ["count"], " autre prompt mis de côté"], "other": ["Afficher ", ["count"], " autres prompts mis de côté"] }]],
   "6210b913f9998932": "Cartes de prompts mis de côté",
   "2fc43c78ebe5652c": "En attente de la fin de l’enregistrement des images",

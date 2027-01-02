@@ -14248,7 +14248,6 @@
   "50610be6c5129789": "Pokaż pytania",
   "378f0df12eb99c9d": ["Odłóż szkic (", { "i": 1, "v": "v" }, ")"],
   "2794d0ec710f06c6": "Odłóż szkic",
-  "70e6f0ba514d4084": "Odłóż",
   "e29d4231b0dbde17": [["count", "plural", { "one": ["Pokaż jeszcze ", ["count"], " odłożony prompt"], "few": ["Pokaż jeszcze ", ["count"], " odłożone prompty"], "many": ["Pokaż jeszcze ", ["count"], " odłożonych promptów"], "other": ["Pokaż jeszcze ", ["count"], " odłożonych promptów"] }]],
   "6210b913f9998932": "Karty odłożonych promptów",
   "2fc43c78ebe5652c": "Oczekiwanie na zapisanie obrazów",
