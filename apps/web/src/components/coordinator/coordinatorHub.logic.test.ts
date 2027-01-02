@@ -46,7 +46,6 @@ import {
   resolveDelegatedCoordinatorDestination,
   resolveProjectCoordinatorThread,
   resolveShellWatchdogAlert,
-  selectAttachableCoordinatorRootThreads,
   selectCoordinatorFamilyMountTargets,
   selectProjectCoordinatorThreads,
   sidebarCoordinators,
@@ -1768,7 +1767,7 @@ describe("Coordinator attachment server eligibility", () => {
       ],
     ]);
 
-    const result = selectAttachableCoordinatorRootThreads({
+    const result = selectProjectCoordinatorThreads({
       projectThreads: [
         ordinaryOperable,
         ordinaryReadonly,
@@ -1776,6 +1775,7 @@ describe("Coordinator attachment server eligibility", () => {
         eligibleProvider,
         delegatedWorker,
       ],
+      storedBinding: null,
       providerEntriesByEnvironment,
     });
 

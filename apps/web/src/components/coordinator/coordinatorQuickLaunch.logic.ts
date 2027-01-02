@@ -11,7 +11,9 @@ import {
 } from "@t3tools/contracts/settings";
 import type { T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
 import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { isCoordinatorInstance as isCoordinatorProviderEntry } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
@@ -55,6 +57,63 @@ export interface QuickLaunchTargetResolution {
   readonly availableEnvironments: ReadonlyArray<EnvironmentOption>;
   readonly projectByEnvironmentId: ReadonlyMap<EnvironmentId, EnvironmentProject>;
   readonly inheritedDelegateEnvironment: boolean;
+}
+
+/** Resolves the host project's configured `defaultDelegateEnvironment` for quick-launch and board scoping. */
+export function resolveQuickLaunchHostDelegateEnvironment(input: {
+  readonly memberProjects: ReadonlyArray<EnvironmentProject>;
+  readonly hostEnvironmentId: EnvironmentId | null;
+  readonly hostProjectId: ProjectId | null;
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "settings">>;
+}): DefaultDelegateEnvironment | null {
+  const hostServerSettings =
+    (input.hostEnvironmentId !== null
+      ? input.serverConfigs.get(input.hostEnvironmentId)?.settings
+      : undefined) ?? DEFAULT_SERVER_SETTINGS;
+  const hostProject =
+    input.hostEnvironmentId !== null && input.hostProjectId !== null
+      ? (input.memberProjects.find(
+          (member) =>
+            member.environmentId === input.hostEnvironmentId && member.id === input.hostProjectId,
+        ) ?? null)
+      : (input.memberProjects[0] ?? null);
+  return resolveProjectSettings(hostServerSettings, hostProject?.id ?? null, hostProject).settings
+    .defaultDelegateEnvironment;
+}
+
+/**
+ * Returns the `environmentId:projectId` keys visible in the Coordinator Hub "All project" board:
+ * all project group members plus an explicitly configured `defaultDelegateEnvironment.projectId`.
+ */
+export function resolveCoordinatorBoardVisibleMemberKeys(input: {
+  readonly memberProjects: ReadonlyArray<Pick<EnvironmentProject, "environmentId" | "id">>;
+  readonly defaultDelegateEnvironment: DefaultDelegateEnvironment | null;
+}): ReadonlySet<string> {
+  const keys = new Set<string>(
+    input.memberProjects.map((member) => `${member.environmentId}:${member.id}`),
+  );
+  const delegate = input.defaultDelegateEnvironment;
+  if (delegate?.projectId !== undefined) {
+    keys.add(`${delegate.environmentId}:${delegate.projectId}`);
+  }
+  return keys;
+}
+
+/** Selects threads visible in the right-hand "All project" board without pulling in unrelated projects. */
+export function selectCoordinatorBoardProjectThreads<
+  T extends Pick<EnvironmentThreadShell, "environmentId" | "projectId" | "id">,
+>(input: {
+  readonly allThreads: ReadonlyArray<T>;
+  readonly boardMemberKeys: ReadonlySet<string>;
+  readonly quickLaunchedThreadKeys?: ReadonlySet<string> | undefined;
+}): ReadonlyArray<T> {
+  return input.allThreads.filter(
+    (thread) =>
+      input.boardMemberKeys.has(`${thread.environmentId}:${thread.projectId}`) ||
+      input.quickLaunchedThreadKeys?.has(
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+      ) === true,
+  );
 }
 
 /** Picks the quick-launch target: explicit choice, `defaultDelegateEnvironment`, host member, then fallback. */

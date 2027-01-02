@@ -351,6 +351,7 @@ export interface CoordinatorKanbanWallProps {
   readonly onOpenLibraryFile: (item: ProjectLibraryItem) => void;
   readonly onOpenLibraryThread: (item: ProjectLibraryItem) => void;
   readonly onScopeChange: (scope: CoordinatorBoardScope) => void;
+  readonly onQuickLaunched?: (launchedRef: ScopedThreadRef, launchProjectKey: string) => void;
   readonly onModeChange: (mode: CoordinatorRightPaneMode) => void;
   readonly onBackFromDrillIn?: () => void;
   readonly onCollapse: () => void;
@@ -1070,9 +1071,15 @@ export function CoordinatorKanbanWall(props: CoordinatorKanbanWallProps) {
               hostEnvironmentId={props.contextEnvironmentId}
               hostProjectId={props.contextProjectId}
               inSheet={props.inSheet === true}
-              onLaunched={() => {
-                setFocusedColumn(null);
-                props.onScopeChange("project");
+              onLaunched={(launchedRef, launchProjectKey) => {
+                if (launchProjectKey === props.projectGroup?.projectKey) {
+                  setFocusedColumn(null);
+                }
+                if (props.onQuickLaunched) {
+                  props.onQuickLaunched(launchedRef, launchProjectKey);
+                } else {
+                  props.onScopeChange("project");
+                }
               }}
             />
           ) : null}

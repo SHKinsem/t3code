@@ -185,9 +185,16 @@ import {
   useCoordinatorHubStore,
 } from "./coordinatorHubStore";
 import { CoordinatorKanbanWall, type CoordinatorRightPaneMode } from "./CoordinatorKanbanWall";
+import {
+  resolveCoordinatorBoardVisibleMemberKeys,
+  resolveQuickLaunchHostDelegateEnvironment,
+  selectCoordinatorBoardProjectThreads,
+} from "./coordinatorQuickLaunch.logic";
 import { HubCloudEnvironment } from "../settings/ProjectCloudEnvSettings";
 import { CoordinatorRolloverControls } from "./CoordinatorRolloverControls";
 import { useCoordinatorTerminal } from "./useCoordinatorTerminal";
+
+const EMPTY_QUICK_LAUNCHED_KEYS: ReadonlyArray<string> = [];
 
 const topicTasksAtom = Atom.family(
   (
@@ -305,6 +312,11 @@ export function ProjectCoordinatorHubPage(props: {
   const boardDocked = boardOpen && boardFits;
   const storedBoardScope = useCoordinatorHubStore((state) =>
     projectGroup ? (state.boardScopeByProjectKey[projectGroup.projectKey] ?? null) : null,
+  );
+  const quickLaunchedThreadKeysList = useCoordinatorHubStore((state) =>
+    currentProjectKey
+      ? (state.quickLaunchedThreadKeysByProjectKey[currentProjectKey] ?? EMPTY_QUICK_LAUNCHED_KEYS)
+      : EMPTY_QUICK_LAUNCHED_KEYS,
   );
   const boardWidthPx = useCoordinatorHubStore((state) => state.boardWidthPx);
 
@@ -486,6 +498,9 @@ export function ProjectCoordinatorHubPage(props: {
     familyMountControllerRef.current?.sync(targets);
   }, [familyMountTargetsKey]);
   const serverBackfillAttemptedRef = useRef<string | null>(null);
+  const [removedCoordinatorKeys, setRemovedCoordinatorKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep local cache aligned with live server binding and backfill pre-upgrade or initial bindings once member configs and sessions are ready
   useEffect(() => {
     if (background || !currentProjectKey || !projectGroup || creatingCoordinator) return;
@@ -493,6 +508,17 @@ export function ProjectCoordinatorHubPage(props: {
     if (liveServerBinding !== null) {
       serverBackfillAttemptedRef.current = null;
       if (Object.hasOwn(store.pendingCoordinatorByProjectKey, currentProjectKey)) return;
+      const liveServerKey = scopedThreadKey(
+        scopeThreadRef(liveServerBinding.environmentId, liveServerBinding.threadId),
+      );
+      if (removedCoordinatorKeys.has(liveServerKey)) return;
+      const liveServerShell = allThreadShellByKey.get(liveServerKey);
+      if (
+        liveServerShell !== undefined &&
+        (liveServerShell.deletedAt !== null || liveServerShell.archivedAt !== null)
+      ) {
+        return;
+      }
       const local = store.coordinatorByProjectKey[currentProjectKey];
       if (
         local?.environmentId !== liveServerBinding.environmentId ||
@@ -503,6 +529,8 @@ export function ProjectCoordinatorHubPage(props: {
       return;
     }
     if (!coordinatorRef) return;
+    const coordinatorRefKey = scopedThreadKey(coordinatorRef);
+    if (removedCoordinatorKeys.has(coordinatorRefKey)) return;
     if (memberServerConfigsLoaded) {
       if (Object.hasOwn(store.pendingCoordinatorByProjectKey, currentProjectKey)) return;
       const attemptKey = `${currentProjectKey}:${coordinatorRef.environmentId}:${coordinatorRef.threadId}`;
@@ -526,6 +554,8 @@ export function ProjectCoordinatorHubPage(props: {
     memberServerConfigsLoaded,
     coordinatorRef,
     creatingCoordinator,
+    allThreadShellByKey,
+    removedCoordinatorKeys,
   ]);
   const openRightBoard = () => {
     if (boardFits) {
@@ -769,6 +799,25 @@ export function ProjectCoordinatorHubPage(props: {
       workerModels.set(card.providerInstanceId, card.modelSlug);
     }
   }
+  const hostDefaultDelegateEnvironment = projectGroup
+    ? resolveQuickLaunchHostDelegateEnvironment({
+        memberProjects: projectGroup.memberProjects,
+        hostEnvironmentId: targetEnvironmentId,
+        hostProjectId: targetProjectId,
+        serverConfigs,
+      })
+    : null;
+  const boardMemberKeys = resolveCoordinatorBoardVisibleMemberKeys({
+    memberProjects: projectGroup?.memberProjects ?? [],
+    defaultDelegateEnvironment: hostDefaultDelegateEnvironment,
+  });
+  const quickLaunchedThreadKeys =
+    quickLaunchedThreadKeysList.length > 0 ? new Set(quickLaunchedThreadKeysList) : undefined;
+  const allProjectBoardThreads = selectCoordinatorBoardProjectThreads({
+    allThreads,
+    boardMemberKeys,
+    quickLaunchedThreadKeys,
+  });
   const allProjectCards = deriveProjectWorkerCards({
     scope: "project",
     coordinatorThread,
@@ -777,7 +826,7 @@ export function ProjectCoordinatorHubPage(props: {
     additionalCoordinatorSubagents,
     descendantSubagents,
     topics,
-    projectThreads,
+    projectThreads: allProjectBoardThreads,
     allThreadShellByKey,
     hostEnvironmentId: targetEnvironmentId,
     ownEnvironmentsById,
@@ -1114,22 +1163,42 @@ export function ProjectCoordinatorHubPage(props: {
 
   const handleBindExistingThread = (matched: EnvironmentThreadShell) => {
     if (!projectGroup) return;
+    const threadRef = scopeThreadRef(matched.environmentId, matched.id);
+    const threadKey = scopedThreadKey(threadRef);
+    setRemovedCoordinatorKeys((previous) => {
+      if (!previous.has(threadKey)) return previous;
+      const next = new Set(previous);
+      next.delete(threadKey);
+      return next;
+    });
     setSetupChoice(null);
     void persistProjectCoordinatorBinding({
       projectKey: projectGroup.projectKey,
       memberProjectRefs: projectGroup.memberProjectRefs,
-      threadRef: scopeThreadRef(matched.environmentId, matched.id),
+      threadRef,
     });
+  };
+
+  const handleQuickLaunched = (launchedRef: ScopedThreadRef, launchProjectKey: string) => {
+    const store = useCoordinatorHubStore.getState();
+    store.recordQuickLaunchedThread(launchProjectKey, launchedRef);
+    store.setBoardScope(launchProjectKey, "project");
   };
 
   const rebindAfterCoordinatorRemoval = (removed: EnvironmentThreadShell) => {
     if (!projectGroup) return;
     const removedKey = scopedThreadKey(scopeThreadRef(removed.environmentId, removed.id));
+    setRemovedCoordinatorKeys((previous) => {
+      if (previous.has(removedKey)) return previous;
+      const next = new Set(previous);
+      next.add(removedKey);
+      return next;
+    });
     if (removedKey !== coordinatorKey) return;
-    const nextCoordinator = projectCoordinatorThreads.find(
-      (candidate) =>
-        scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id)) !== removedKey,
-    );
+    const nextCoordinator = projectCoordinatorThreads.find((candidate) => {
+      const candidateKey = scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id));
+      return candidateKey !== removedKey && !removedCoordinatorKeys.has(candidateKey);
+    });
     if (nextCoordinator) {
       void persistProjectCoordinatorBinding({
         projectKey: projectGroup.projectKey,
@@ -1137,7 +1206,11 @@ export function ProjectCoordinatorHubPage(props: {
         threadRef: scopeThreadRef(nextCoordinator.environmentId, nextCoordinator.id),
       });
     } else {
-      useCoordinatorHubStore.getState().clearProjectCoordinator(projectGroup.projectKey);
+      void persistProjectCoordinatorBinding({
+        projectKey: projectGroup.projectKey,
+        memberProjectRefs: projectGroup.memberProjectRefs,
+        threadRef: null,
+      });
     }
   };
 
@@ -1171,13 +1244,15 @@ export function ProjectCoordinatorHubPage(props: {
     setDeletingCoordinator(true);
     const result = await deleteThread(scopeThreadRef(target.environmentId, target.id));
     setDeletingCoordinator(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Failed to delete Coordinator`,
-        description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
-      });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt`Failed to delete Coordinator`,
+          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+        });
+      }
       return;
     }
     setDeleteTarget(null);
@@ -1476,20 +1551,10 @@ export function ProjectCoordinatorHubPage(props: {
                                         />
                                         <SharedTooltipTrigger
                                           render={
-                                            <Button
-                                              size="icon-micro"
-                                              variant="ghost-muted"
-                                              disabled={!rowCanArchive}
-                                              aria-label={gt`Archive ${{ title: displayTitle }}`}
+                                            <span
+                                              className="inline-flex shrink-0"
                                               onPointerDown={(event) => event.stopPropagation()}
-                                              onClick={(event) => {
-                                                event.stopPropagation();
-                                                setCoordinatorMenuOpen(false);
-                                                void handleArchiveCoordinatorThread(thread);
-                                              }}
-                                            >
-                                              <ArchiveIcon aria-hidden />
-                                            </Button>
+                                            />
                                           }
                                           label={
                                             rowCanArchive
@@ -1497,7 +1562,22 @@ export function ProjectCoordinatorHubPage(props: {
                                               : gt`Stop the running turn before archiving`
                                           }
                                           side="top"
-                                        />
+                                        >
+                                          <Button
+                                            size="icon-micro"
+                                            variant="ghost-muted"
+                                            disabled={!rowCanArchive}
+                                            aria-label={gt`Archive ${{ title: displayTitle }}`}
+                                            onPointerDown={(event) => event.stopPropagation()}
+                                            onClick={(event) => {
+                                              event.stopPropagation();
+                                              setCoordinatorMenuOpen(false);
+                                              void handleArchiveCoordinatorThread(thread);
+                                            }}
+                                          >
+                                            <ArchiveIcon aria-hidden />
+                                          </Button>
+                                        </SharedTooltipTrigger>
                                         <SharedTooltipTrigger
                                           render={
                                             <Button
@@ -1971,6 +2051,7 @@ export function ProjectCoordinatorHubPage(props: {
                         .getState()
                         .setBoardScope(projectGroup.projectKey, scope)
                     }
+                    onQuickLaunched={handleQuickLaunched}
                     onModeChange={setRightPaneMode}
                     onBackFromDrillIn={handleBackFromDrillIn}
                     onCollapse={() =>
@@ -2028,6 +2109,7 @@ export function ProjectCoordinatorHubPage(props: {
               onScopeChange={(scope) =>
                 useCoordinatorHubStore.getState().setBoardScope(projectGroup.projectKey, scope)
               }
+              onQuickLaunched={handleQuickLaunched}
               onModeChange={setRightPaneMode}
               onBackFromDrillIn={handleBackFromDrillIn}
               onCollapse={() => setSheetOpen(false)}

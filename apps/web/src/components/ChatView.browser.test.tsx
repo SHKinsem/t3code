@@ -65,9 +65,10 @@ import { cdp, commands, page, userEvent } from "vite-plus/test/browser";
 
 import appCss from "~/index.css?inline";
 import { AppRoot } from "~/AppRoot";
-// The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
-// takes 6-11s; importing it here keeps that out of the test's timeout.
+// The route loads ChatView and ProjectCoordinatorHubPage lazily, and their first transform
+// (React Compiler over ~4k lines each) takes 6-11s; importing them here keeps that out of test timeouts.
 import "~/components/ChatView";
+import "~/components/coordinator/ProjectCoordinatorHubPage";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -1347,6 +1348,13 @@ function restoreCoordinatorStore() {
   return { [Symbol.dispose]: () => useCoordinatorHubStore.setState(previous) };
 }
 
+function installCoordinatorTestStyle() {
+  const style = document.createElement("style");
+  style.textContent = `${appCss}\n*, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }`;
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
 it.each([
   { ordinary: true, model: "Opus 4.6" },
   { ordinary: false, model: "GPT-5.4" },
@@ -1431,12 +1439,9 @@ it("keeps a worker deep link and a t3 link back to its Coordinator inside the Hu
     .not.toBeInTheDocument();
 });
 
-it("manages Coordinator sessions from the hub dropdown without unintended switches and preserves right pane state", async () => {
+it("shares project desks across Coordinators and preserves right pane state on switch and rename", async () => {
   using _hub = restoreCoordinatorStore();
-  const style = document.createElement("style");
-  style.textContent = appCss;
-  document.head.append(style);
-  using _style = { [Symbol.dispose]: () => style.remove() };
+  using _style = installCoordinatorTestStyle();
   const projectKey = `${ENVIRONMENT_ID}:/workspace/render`;
   const hubPath = `/coordinator/${encodeURIComponent(projectKey)}`;
   useCoordinatorHubStore.setState({
@@ -1445,6 +1450,7 @@ it("manages Coordinator sessions from the hub dropdown without unintended switch
     boardOpenByProjectKey: { [projectKey]: true },
     boardScopeByProjectKey: {},
     quickLaunchDraftByProjectKey: {},
+    quickLaunchedThreadKeysByProjectKey: {},
   });
   const coordA = ThreadId.make("coord-hub-a");
   const coordB = ThreadId.make("coord-hub-b");
@@ -1478,7 +1484,7 @@ it("manages Coordinator sessions from the hub dropdown without unintended switch
   );
 
   await page.viewport(1400, 900);
-  await using app = await openApp(hubPath);
+  await using _app = await openApp(hubPath);
 
   // Active coordinator starts as Beta (latest), while Alpha's worker is shared across the project.
   await expect.element(page.getByRole("button", { name: "Beta" })).toBeVisible();
@@ -1501,8 +1507,7 @@ it("manages Coordinator sessions from the hub dropdown without unintended switch
 
   const nameInput = page.getByLabelText("Display name");
   await expect.element(nameInput).toHaveValue("Beta");
-  await userEvent.clear(nameInput);
-  await userEvent.type(nameInput, "Wave 3 Lead");
+  await userEvent.fill(nameInput, "Wave 3 Lead");
   await userEvent.click(page.getByRole("button", { name: "Save" }));
   await expect.element(renameDialog).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Alpha" })).toBeVisible();
@@ -1516,10 +1521,50 @@ it("manages Coordinator sessions from the hub dropdown without unintended switch
       title: "[Coordinator] Wave 3 Lead",
     });
   });
+});
 
-  // Delete the renamed Coordinator -> shows explicit cascade-deletion warning for local child threads, Cancel aborts, Confirm deletes.
-  await userEvent.click(page.getByRole("button", { name: "Alpha" }));
-  await userEvent.click(page.getByRole("button", { name: "Delete Wave 3 Lead" }));
+it("confirms cascade delete and archives Coordinator sessions without rewriting removed binding", async () => {
+  using _hub = restoreCoordinatorStore();
+  using _style = installCoordinatorTestStyle();
+  const projectKey = `${ENVIRONMENT_ID}:/workspace/render`;
+  const hubPath = `/coordinator/${encodeURIComponent(projectKey)}`;
+  useCoordinatorHubStore.setState({
+    coordinatorByProjectKey: {},
+    pendingCoordinatorByProjectKey: {},
+    boardOpenByProjectKey: { [projectKey]: true },
+    boardScopeByProjectKey: {},
+    quickLaunchDraftByProjectKey: {},
+    quickLaunchedThreadKeysByProjectKey: {},
+  });
+  const coordA = ThreadId.make("coord-hub-a");
+  const coordB = ThreadId.make("coord-hub-b");
+  using _environment = installFakeEnvironment(
+    [
+      {
+        id: coordA,
+        title: "[Coordinator] Alpha",
+        updatedAt: DateTime.makeUnsafe("2026-03-17T19:10:00.000Z"),
+        runs: [],
+        items: [],
+      },
+      {
+        id: coordB,
+        title: "[Coordinator] Beta",
+        updatedAt: DateTime.makeUnsafe("2026-03-17T19:20:00.000Z"),
+        runs: [],
+        items: [],
+      },
+    ],
+    { acceptCommands: true },
+  );
+
+  await page.viewport(1400, 900);
+  await using app = await openApp(hubPath);
+  await expect.element(page.getByRole("button", { name: "Beta" })).toBeVisible();
+
+  // Delete Beta -> shows explicit cascade-deletion warning for local child threads, Cancel aborts, Confirm deletes.
+  await userEvent.click(page.getByRole("button", { name: "Beta" }));
+  await userEvent.click(page.getByRole("button", { name: "Delete Beta" }));
   const deleteDialog = page.getByRole("alertdialog");
   await expect.element(deleteDialog).toBeVisible();
   await expect.element(page.getByText(/thread\.delete/)).toBeVisible();
@@ -1528,8 +1573,8 @@ it("manages Coordinator sessions from the hub dropdown without unintended switch
   await expect.element(deleteDialog).not.toBeInTheDocument();
   expect(dispatchedCommands().some((cmd) => cmd.type === "thread.delete")).toBe(false);
 
-  await userEvent.click(page.getByRole("button", { name: "Alpha" }));
-  await userEvent.click(page.getByRole("button", { name: "Delete Wave 3 Lead" }));
+  await userEvent.click(page.getByRole("button", { name: "Beta" }));
+  await userEvent.click(page.getByRole("button", { name: "Delete Beta" }));
   await userEvent.click(page.getByRole("button", { name: "Delete Coordinator" }));
   await vi.waitFor(() => {
     expect(
@@ -1537,7 +1582,8 @@ it("manages Coordinator sessions from the hub dropdown without unintended switch
     ).toBe(true);
   });
 
-  // Archive Alpha -> dispatches thread.archive and stays on the Coordinator Hub.
+  // Archive remaining Coordinator Alpha -> stays on Hub and does not write removed ID back into local binding cache.
+  await expect.element(page.getByRole("button", { name: "Alpha" })).toBeVisible();
   await userEvent.click(page.getByRole("button", { name: "Alpha" }));
   await userEvent.click(page.getByRole("button", { name: "Archive Alpha" }));
   await vi.waitFor(() => {
@@ -1546,14 +1592,12 @@ it("manages Coordinator sessions from the hub dropdown without unintended switch
     ).toBe(true);
   });
   expect(app.router.state.location.pathname).toBe(hubPath);
+  expect(useCoordinatorHubStore.getState().coordinatorByProjectKey[projectKey]).toBeUndefined();
 });
 
 it("quick-launches a background thread from the board without leaving the Coordinator or polluting main drafts", async () => {
   using _hub = restoreCoordinatorStore();
-  const style = document.createElement("style");
-  style.textContent = appCss;
-  document.head.append(style);
-  using _style = { [Symbol.dispose]: () => style.remove() };
+  using _style = installCoordinatorTestStyle();
   const projectKey = `${ENVIRONMENT_ID}:/workspace/render`;
   const hubPath = `/coordinator/${encodeURIComponent(projectKey)}`;
   const previousDraftState = useComposerDraftStore.getState();
@@ -1566,6 +1610,7 @@ it("quick-launches a background thread from the board without leaving the Coordi
     boardOpenByProjectKey: { [projectKey]: true },
     boardScopeByProjectKey: {},
     quickLaunchDraftByProjectKey: {},
+    quickLaunchedThreadKeysByProjectKey: {},
   });
   useComposerDraftStore.setState({
     draftsByThreadKey: {},
@@ -1615,7 +1660,7 @@ it("quick-launches a background thread from the board without leaving the Coordi
   expect(quickPane.element().hasAttribute("data-side-chat-pane")).toBe(true);
 
   const quickInput = page.getByLabelText("Quick launch new thread");
-  await userEvent.type(quickInput, "Run sensor calibration");
+  await userEvent.fill(quickInput, "Run sensor calibration");
 
   // Draft lives only in coordinatorHubStore, never in composerDraftStore.
   expect(useCoordinatorHubStore.getState().quickLaunchDraftByProjectKey[projectKey]).toBe(
@@ -1643,10 +1688,33 @@ it("quick-launches a background thread from the board without leaving the Coordi
   await userEvent.click(page.getByRole("button", { name: "Launch thread" }));
   await expect.element(quickInput).toHaveValue("Run sensor calibration");
 
-  // Successful launch calls orchestration.launchThread, stays on Hub, clears draft, and switches board to All project.
+  // Repeated Enter keydown is ignored, and rapid Enter launches only once.
   shouldFailLaunch = false;
   await userEvent.click(quickInput);
-  await userEvent.keyboard("{Enter}");
+  await act(() => {
+    quickInput.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(launchedPayloads).toHaveLength(0);
+
+  await act(() => {
+    quickInput
+      .element()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    quickInput
+      .element()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+  });
   await vi.waitFor(() => {
     expect(launchedPayloads).toHaveLength(1);
   });
@@ -1658,6 +1726,20 @@ it("quick-launches a background thread from the board without leaving the Coordi
   expect(app.router.state.location.pathname).toBe(hubPath);
   await expect.element(quickInput).toHaveValue("");
   expect(useCoordinatorHubStore.getState().boardScopeByProjectKey[projectKey]).toBe("project");
+  expect(useCoordinatorHubStore.getState().quickLaunchedThreadKeysByProjectKey[projectKey]).toEqual(
+    [`${ENVIRONMENT_ID}:${launchedPayloads[0]!.threadId}`],
+  );
+
+  // On narrow viewports, pressing Escape inside the quick-launch textarea blurs it without closing RightPanelSheet.
+  await page.viewport(560, 844);
+  await userEvent.click(page.getByRole("button", { name: /Desks/ }));
+  const sheetQuickInput = page.getByLabelText("Quick launch new thread");
+  await expect.element(sheetQuickInput).toBeVisible();
+  await userEvent.click(sheetQuickInput);
+  await userEvent.keyboard("{Escape}");
+  expect(document.activeElement).not.toBe(sheetQuickInput.element());
+  await expect.element(page.getByTestId("coordinator-quick-launch")).toBeVisible();
+  await page.viewport(1400, 900);
 
   // Switching right pane off board hides the quick-launch input.
   await userEvent.click(page.getByRole("button", { name: "Library", exact: true }));

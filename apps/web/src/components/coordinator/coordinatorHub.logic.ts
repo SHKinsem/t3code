@@ -384,34 +384,6 @@ export function isServerEligibleCoordinatorThread(
   );
 }
 
-export function selectAttachableCoordinatorRootThreads<
-  T extends Pick<
-    EnvironmentThreadShell,
-    | "environmentId"
-    | "title"
-    | "modelSelection"
-    | "lineage"
-    | "delegatedFrom"
-    | "deletedAt"
-    | "archivedAt"
-    | "updatedAt"
-  >,
->(input: {
-  readonly projectThreads: ReadonlyArray<T>;
-  readonly providerEntriesByEnvironment: CoordinatorProviderLookup;
-}): ReadonlyArray<T> {
-  return input.projectThreads
-    .filter((thread) =>
-      isServerEligibleCoordinatorThread(
-        thread,
-        input.providerEntriesByEnvironment
-          .get(thread.environmentId)
-          ?.get(thread.modelSelection.instanceId),
-      ),
-    )
-    .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-}
-
 type CoordinatorThreadShell = Pick<
   EnvironmentThreadShell | OrchestrationV2ThreadShell,
   | "id"

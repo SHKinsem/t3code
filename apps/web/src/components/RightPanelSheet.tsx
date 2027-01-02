@@ -1,11 +1,20 @@
 import { T } from "gt-react";
 import { type ReactNode } from "react";
 
-import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 
 import { isCodeSearchEscape } from "./files/fileEditorDismissal";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "./ui/sheet";
 import { useCloseMobileSidebarOnOpen } from "./ui/sidebar";
+
+function isCoordinatorQuickLaunchEscape(event: Event): boolean {
+  const [source = null] = event.composedPath();
+  return (
+    isElementOfAnyWindow(source) &&
+    source.matches("textarea") &&
+    source.closest('[data-side-chat-pane="coordinator-quick-launch"]') !== null
+  );
+}
 
 export function RightPanelSheet(props: {
   animationDurationMs: number;
@@ -21,7 +30,11 @@ export function RightPanelSheet(props: {
       open={props.open}
       onOpenChange={(open, eventDetails) => {
         if (open) return;
-        if (eventDetails.reason === "escape-key" && isCodeSearchEscape(eventDetails.event)) {
+        if (
+          eventDetails.reason === "escape-key" &&
+          (isCodeSearchEscape(eventDetails.event) ||
+            isCoordinatorQuickLaunchEscape(eventDetails.event))
+        ) {
           return eventDetails.cancel();
         }
         props.onClose();

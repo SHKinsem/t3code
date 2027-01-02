@@ -1,4 +1,10 @@
-import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
@@ -7,16 +13,21 @@ import {
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";
 import { resolveModelPreferences } from "@t3tools/shared/serverSettings";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { describe, expect, it } from "vite-plus/test";
 
+import { deriveProjectWorkerCards } from "./coordinatorHub.logic";
 import { useCoordinatorHubStore } from "./coordinatorHubStore";
 import {
   buildQuickLaunchThreadInput,
   deriveQuickLaunchTitle,
+  resolveCoordinatorBoardVisibleMemberKeys,
+  resolveQuickLaunchHostDelegateEnvironment,
   resolveQuickLaunchModelSelection,
   resolveQuickLaunchTarget,
   resolveQuickLaunchWorkspaceAndPermissions,
+  selectCoordinatorBoardProjectThreads,
   type QuickLaunchEnvironmentInfo,
 } from "./coordinatorQuickLaunch.logic";
 
@@ -331,5 +342,261 @@ describe("coordinatorQuickLaunch.logic", () => {
       false,
     );
     store.setQuickLaunchDraft("proj-beta", "");
+  });
+
+  it("includes non-member defaultDelegateEnvironment.projectId and quick-launched threads in All project board without pulling unrelated projects", () => {
+    const gcpAliasProj = ProjectId.make("proj-gcp-alias");
+    const gcpUnrelatedProj = ProjectId.make("proj-gcp-unrelated");
+    const localUnrelatedProj = ProjectId.make("proj-local-other");
+
+    const localProject = makeProject({ id: LOCAL_PROJ, environmentId: LOCAL_ENV });
+    const gcpAliasProject = makeProject({
+      id: gcpAliasProj,
+      environmentId: GCP_ENV,
+      workspaceRoot: "/srv/t3code-cloud-checkout",
+    });
+    const gcpUnrelatedProject = makeProject({
+      id: gcpUnrelatedProj,
+      environmentId: GCP_ENV,
+      workspaceRoot: "/srv/unrelated-repo",
+    });
+
+    const serverConfigs = new Map([
+      [
+        LOCAL_ENV,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            projectSettingsOverrides: {
+              [LOCAL_PROJ]: {
+                defaultDelegateEnvironment: {
+                  environmentId: GCP_ENV,
+                  projectId: gcpAliasProj,
+                },
+              },
+            },
+          },
+        },
+      ],
+    ]);
+
+    const hostDelegate = resolveQuickLaunchHostDelegateEnvironment({
+      memberProjects: [localProject],
+      hostEnvironmentId: LOCAL_ENV,
+      hostProjectId: LOCAL_PROJ,
+      serverConfigs,
+    });
+    expect(hostDelegate).toEqual({ environmentId: GCP_ENV, projectId: gcpAliasProj });
+
+    const envs = new Map<EnvironmentId, QuickLaunchEnvironmentInfo>([
+      [
+        LOCAL_ENV,
+        {
+          environmentId: LOCAL_ENV,
+          label: "Laptop",
+          connected: true,
+          operable: true,
+          isPrimary: true,
+          pinned: false,
+          machine: "laptop",
+        },
+      ],
+      [
+        GCP_ENV,
+        {
+          environmentId: GCP_ENV,
+          label: "GCP-DevBox",
+          connected: true,
+          operable: true,
+          isPrimary: false,
+          pinned: false,
+          machine: "server",
+        },
+      ],
+    ]);
+
+    // Quick-launch resolves to the non-member defaultDelegateEnvironment.projectId.
+    const target = resolveQuickLaunchTarget({
+      memberProjects: [localProject],
+      allProjects: [localProject, gcpAliasProject, gcpUnrelatedProject],
+      environmentsById: envs,
+      hostEnvironmentId: LOCAL_ENV,
+      defaultDelegateEnvironment: hostDelegate,
+      explicitEnvironmentId: null,
+    });
+    expect(target.project?.environmentId).toBe(GCP_ENV);
+    expect(target.project?.id).toBe(gcpAliasProj);
+
+    const makeThreadShell = (input: {
+      id: string;
+      environmentId: EnvironmentId;
+      projectId: ProjectId;
+      title: string;
+      running?: boolean;
+    }): EnvironmentThreadShell =>
+      ({
+        environmentId: input.environmentId,
+        id: ThreadId.make(input.id),
+        projectId: input.projectId,
+        title: input.title,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.3-astra",
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        lineage: {
+          rootThreadId: ThreadId.make(input.id),
+          parentThreadId: null,
+          relationshipToParent: null,
+        },
+        forkedFrom: null,
+        linkOrigin: null,
+        delegatedFrom: null,
+        handoff: null,
+        workflowRun: null,
+        activeProviderThreadId: null,
+        latestRun: null,
+        runtime: input.running
+          ? {
+              status: "running",
+              activeRunId: RunId.make(`run-${input.id}`),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerName: null,
+              lastError: null,
+              updatedAt: "2026-12-22T12:05:00.000Z",
+            }
+          : null,
+        latestUserMessageAt: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        pendingSubagentRequest: null,
+        hasActionableProposedPlan: false,
+        pendingBackgroundTasks: [],
+        providerInstanceHistory: [],
+        goal: null,
+        itemCount: 1,
+        visibleItemCount: 1,
+        createdAt: "2026-12-22T12:00:00.000Z",
+        updatedAt: "2026-12-22T12:05:00.000Z",
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        unsettledAt: null,
+        snoozedUntil: null,
+        snoozedAt: null,
+        pinnedAt: null,
+        pinOrderKey: null,
+        activeOrderKey: null,
+        pullRequests: [],
+        deletedAt: null,
+        source: { latestVisibleMessage: null },
+      }) as unknown as EnvironmentThreadShell;
+
+    const coord = makeThreadShell({
+      id: "coord-local",
+      environmentId: LOCAL_ENV,
+      projectId: LOCAL_PROJ,
+      title: "[Coordinator] T3 Code",
+    });
+    const launchedOnDelegate = makeThreadShell({
+      id: "quick-remote-1",
+      environmentId: GCP_ENV,
+      projectId: gcpAliasProj,
+      title: "Run cloud tests",
+      running: true,
+    });
+    const unrelatedOnSameRemoteEnv = makeThreadShell({
+      id: "other-remote-1",
+      environmentId: GCP_ENV,
+      projectId: gcpUnrelatedProj,
+      title: "Unrelated remote task",
+      running: true,
+    });
+    const unrelatedOnLocal = makeThreadShell({
+      id: "other-local-1",
+      environmentId: LOCAL_ENV,
+      projectId: localUnrelatedProj,
+      title: "Unrelated local task",
+    });
+    const allThreads = [coord, launchedOnDelegate, unrelatedOnSameRemoteEnv, unrelatedOnLocal];
+
+    const boardMemberKeys = resolveCoordinatorBoardVisibleMemberKeys({
+      memberProjects: [localProject],
+      defaultDelegateEnvironment: hostDelegate,
+    });
+    expect(boardMemberKeys.has(`${LOCAL_ENV}:${LOCAL_PROJ}`)).toBe(true);
+    expect(boardMemberKeys.has(`${GCP_ENV}:${gcpAliasProj}`)).toBe(true);
+    expect(boardMemberKeys.has(`${GCP_ENV}:${gcpUnrelatedProj}`)).toBe(false);
+
+    const visibleBoardThreads = selectCoordinatorBoardProjectThreads({
+      allThreads,
+      boardMemberKeys,
+    });
+    const cards = deriveProjectWorkerCards({
+      scope: "project",
+      coordinatorThread: coord,
+      coordinatorProjection: null,
+      projectCoordinators: [coord],
+      descendantSubagents: [],
+      projectThreads: visibleBoardThreads,
+      allThreadShellByKey: new Map(
+        allThreads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread]),
+      ),
+      hostEnvironmentId: LOCAL_ENV,
+      ownEnvironmentsById: new Map([
+        [LOCAL_ENV, { label: "Laptop", connected: true }],
+        [GCP_ENV, { label: "GCP-DevBox", connected: true }],
+      ]),
+    });
+    expect(cards.map((card) => card.id)).toEqual([`${GCP_ENV}:${launchedOnDelegate.id}`]);
+    expect(cards[0]).toMatchObject({
+      title: "Run cloud tests",
+      column: "running",
+      active: true,
+      isRemote: true,
+      remoteEnvironmentLabel: "GCP-DevBox",
+    });
+
+    // Even if defaultDelegateEnvironment is later cleared, a thread just launched via quick-launch stays visible for its projectKey only.
+    const previousLaunched = useCoordinatorHubStore.getState().quickLaunchedThreadKeysByProjectKey;
+    useCoordinatorHubStore.setState({ quickLaunchedThreadKeysByProjectKey: {} });
+    try {
+      const store = useCoordinatorHubStore.getState();
+      store.recordQuickLaunchedThread("proj-a", {
+        environmentId: GCP_ENV,
+        threadId: launchedOnDelegate.id,
+      });
+      store.recordQuickLaunchedThread("proj-a", {
+        environmentId: GCP_ENV,
+        threadId: launchedOnDelegate.id,
+      });
+      const projAKeys = new Set(
+        useCoordinatorHubStore.getState().quickLaunchedThreadKeysByProjectKey["proj-a"] ?? [],
+      );
+      expect([...projAKeys]).toEqual([`${GCP_ENV}:${launchedOnDelegate.id}`]);
+      expect(
+        useCoordinatorHubStore.getState().quickLaunchedThreadKeysByProjectKey["proj-b"],
+      ).toBeUndefined();
+
+      const clearedBoardMemberKeys = resolveCoordinatorBoardVisibleMemberKeys({
+        memberProjects: [localProject],
+        defaultDelegateEnvironment: null,
+      });
+      const visibleViaQuickLaunch = selectCoordinatorBoardProjectThreads({
+        allThreads,
+        boardMemberKeys: clearedBoardMemberKeys,
+        quickLaunchedThreadKeys: projAKeys,
+      });
+      expect(visibleViaQuickLaunch.map((thread) => thread.id)).toEqual([
+        coord.id,
+        launchedOnDelegate.id,
+      ]);
+    } finally {
+      useCoordinatorHubStore.setState({ quickLaunchedThreadKeysByProjectKey: previousLaunched });
+    }
   });
 });

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -8,6 +9,7 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { resolveEnvironmentMachineKind, type ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -20,7 +22,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
 import { ArrowUpIcon } from "lucide-react";
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { ComposerHandleContext } from "~/composerHandleContext";
 import { useClientSettings, useMergedSettings } from "~/hooks/useSettings";
@@ -60,6 +62,7 @@ import { useCoordinatorHubStore } from "./coordinatorHubStore";
 import {
   buildQuickLaunchThreadInput,
   deriveQuickLaunchTitle,
+  resolveQuickLaunchHostDelegateEnvironment,
   resolveQuickLaunchModelSelection,
   resolveQuickLaunchTarget,
   resolveQuickLaunchWorkspaceAndPermissions,
@@ -76,7 +79,7 @@ export interface CoordinatorQuickLaunchComposerProps {
   readonly hostEnvironmentId: EnvironmentId | null;
   readonly hostProjectId: ProjectId | null;
   readonly inSheet?: boolean;
-  readonly onLaunched: () => void;
+  readonly onLaunched: (launchedRef: ScopedThreadRef, launchProjectKey: string) => void;
 }
 
 export function CoordinatorQuickLaunchComposer(props: CoordinatorQuickLaunchComposerProps) {
@@ -102,7 +105,11 @@ export function CoordinatorQuickLaunchComposer(props: CoordinatorQuickLaunchComp
   const prompt = useCoordinatorHubStore(
     (state) => state.quickLaunchDraftByProjectKey[projectKey] ?? "",
   );
-  const [submitting, setSubmitting] = useState(false);
+  const submittingProjectKeysRef = useRef<Set<string> | null>(null);
+  const [submittingProjectKeys, setSubmittingProjectKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const submitting = submittingProjectKeys.has(projectKey);
   const [overrideState, setOverrideState] = useState<{
     readonly projectKey: string;
     readonly environmentId: EnvironmentId | null;
@@ -127,6 +134,12 @@ export function CoordinatorQuickLaunchComposer(props: CoordinatorQuickLaunchComp
           runtimeMode: null,
         };
 
+  const hostDefaultDelegateEnvironment = resolveQuickLaunchHostDelegateEnvironment({
+    memberProjects: projectGroup.memberProjects,
+    hostEnvironmentId,
+    hostProjectId,
+    serverConfigs,
+  });
   const hostServerSettings =
     (hostEnvironmentId !== null ? serverConfigs.get(hostEnvironmentId)?.settings : undefined) ??
     DEFAULT_SERVER_SETTINGS;
@@ -162,7 +175,7 @@ export function CoordinatorQuickLaunchComposer(props: CoordinatorQuickLaunchComp
     allProjects,
     environmentsById,
     hostEnvironmentId,
-    defaultDelegateEnvironment: hostResolvedSettings.defaultDelegateEnvironment,
+    defaultDelegateEnvironment: hostDefaultDelegateEnvironment,
     explicitEnvironmentId: activeOverrides.environmentId,
   });
   const targetProject = targetResolution.project;
@@ -328,7 +341,10 @@ export function CoordinatorQuickLaunchComposer(props: CoordinatorQuickLaunchComp
 
   const handleSubmit = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
+    const launchProjectKey = projectKey;
+    const activeLocks = (submittingProjectKeysRef.current ??= new Set());
     if (
+      activeLocks.has(launchProjectKey) ||
       !canSubmit ||
       targetProject === null ||
       targetEnvironmentId === null ||
@@ -339,70 +355,88 @@ export function CoordinatorQuickLaunchComposer(props: CoordinatorQuickLaunchComp
 
     const previousDraft = prompt;
     const promptToSend = trimmedPrompt;
-    setSubmitting(true);
+    activeLocks.add(launchProjectKey);
+    setSubmittingProjectKeys((current) => {
+      if (current.has(launchProjectKey)) return current;
+      const next = new Set(current);
+      next.add(launchProjectKey);
+      return next;
+    });
 
-    if (workspaceAndPermissions.envMode === "worktree") {
-      const approval = await ensureWorktreeLayoutApproved({
-        environmentId: targetEnvironmentId,
-        projectId: targetProject.id,
-        projectTitle: targetProject.title,
+    const clearSubmitting = () => {
+      submittingProjectKeysRef.current?.delete(launchProjectKey);
+      setSubmittingProjectKeys((current) => {
+        if (!current.has(launchProjectKey)) return current;
+        const next = new Set(current);
+        next.delete(launchProjectKey);
+        return next;
       });
-      if (approval.status === "cancelled") {
-        setSubmitting(false);
+    };
+
+    try {
+      if (workspaceAndPermissions.envMode === "worktree") {
+        const approval = await ensureWorktreeLayoutApproved({
+          environmentId: targetEnvironmentId,
+          projectId: targetProject.id,
+          projectTitle: targetProject.title,
+        });
+        if (approval.status === "cancelled") {
+          return;
+        }
+        if (approval.status === "blocked") {
+          toastManager.add({
+            type: "error",
+            title: gt`Could not launch thread`,
+            description: approval.message,
+          });
+          return;
+        }
+      }
+
+      useCoordinatorHubStore.getState().setQuickLaunchDraft(launchProjectKey, "");
+      const threadId = newThreadId();
+      const title = deriveQuickLaunchTitle(promptToSend, gt`New thread`);
+      const launchInput = buildQuickLaunchThreadInput({
+        threadId,
+        messageId: newMessageId(),
+        projectId: targetProject.id,
+        workspaceRoot: targetProject.workspaceRoot,
+        prompt: promptToSend,
+        title,
+        modelSelection: selectedModelSelection,
+        runtimeMode: workspaceAndPermissions.runtimeMode,
+        envMode: workspaceAndPermissions.envMode,
+        baseBranch: gitStatus?.refName ?? null,
+        startFromOrigin: workspaceAndPermissions.startFromOrigin,
+        createdAt: new Date().toISOString(),
+      });
+
+      const result = await startThreadTurn({
+        environmentId: targetEnvironmentId,
+        input: launchInput,
+      });
+
+      if (result._tag === "Failure") {
+        const liveDraft =
+          useCoordinatorHubStore.getState().quickLaunchDraftByProjectKey[launchProjectKey] ?? "";
+        if (liveDraft.length === 0) {
+          useCoordinatorHubStore.getState().setQuickLaunchDraft(launchProjectKey, previousDraft);
+        }
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: gt`Could not launch thread`,
+            description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+          });
+        }
         return;
       }
-      if (approval.status === "blocked") {
-        setSubmitting(false);
-        toastManager.add({
-          type: "error",
-          title: gt`Could not launch thread`,
-          description: approval.message,
-        });
-        return;
-      }
+
+      onLaunched(scopeThreadRef(targetEnvironmentId, threadId), launchProjectKey);
+    } finally {
+      clearSubmitting();
     }
-
-    useCoordinatorHubStore.getState().setQuickLaunchDraft(projectKey, "");
-    const title = deriveQuickLaunchTitle(promptToSend, gt`New thread`);
-    const launchInput = buildQuickLaunchThreadInput({
-      threadId: newThreadId(),
-      messageId: newMessageId(),
-      projectId: targetProject.id,
-      workspaceRoot: targetProject.workspaceRoot,
-      prompt: promptToSend,
-      title,
-      modelSelection: selectedModelSelection,
-      runtimeMode: workspaceAndPermissions.runtimeMode,
-      envMode: workspaceAndPermissions.envMode,
-      baseBranch: gitStatus?.refName ?? null,
-      startFromOrigin: workspaceAndPermissions.startFromOrigin,
-      createdAt: new Date().toISOString(),
-    });
-
-    const result = await startThreadTurn({
-      environmentId: targetEnvironmentId,
-      input: launchInput,
-    });
-    setSubmitting(false);
-
-    if (result._tag === "Failure") {
-      const liveDraft =
-        useCoordinatorHubStore.getState().quickLaunchDraftByProjectKey[projectKey] ?? "";
-      if (liveDraft.length === 0) {
-        useCoordinatorHubStore.getState().setQuickLaunchDraft(projectKey, previousDraft);
-      }
-      if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: gt`Could not launch thread`,
-          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
-        });
-      }
-      return;
-    }
-
-    onLaunched();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -412,7 +446,14 @@ export function CoordinatorQuickLaunchComposer(props: CoordinatorQuickLaunchComp
       event.currentTarget.blur();
       return;
     }
-    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (
+      event.repeat ||
+      event.key !== "Enter" ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229
+    ) {
+      return;
+    }
     const isMod = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
     const isPlainEnter = !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
     const isModEnter = isMod && !event.shiftKey && !event.altKey;

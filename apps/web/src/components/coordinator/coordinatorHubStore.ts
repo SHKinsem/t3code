@@ -1,5 +1,6 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -29,6 +30,8 @@ interface CoordinatorHubStoreState {
   boardScopeByProjectKey: Record<string, CoordinatorBoardScope>;
   boardWidthPx: number;
   quickLaunchDraftByProjectKey: Record<string, string>;
+  /** In-memory thread keys launched via the Coordinator Hub quick-launch composer per project. */
+  quickLaunchedThreadKeysByProjectKey: Record<string, ReadonlyArray<string>>;
   setProjectCoordinator: (projectKey: string, threadRef: ScopedThreadRef) => void;
   clearProjectCoordinator: (projectKey: string) => void;
   setPendingProjectCoordinator: (
@@ -42,6 +45,7 @@ interface CoordinatorHubStoreState {
   setBoardScope: (projectKey: string, scope: CoordinatorBoardScope) => void;
   setBoardWidthPx: (widthPx: number) => void;
   setQuickLaunchDraft: (projectKey: string, prompt: string) => void;
+  recordQuickLaunchedThread: (projectKey: string, threadRef: ScopedThreadRef) => void;
 }
 
 const COORDINATOR_HUB_STORAGE_KEY = "t3code:coordinator-hub:v1";
@@ -64,6 +68,7 @@ export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
       boardScopeByProjectKey: {},
       boardWidthPx: DEFAULT_COORDINATOR_BOARD_WIDTH_PX,
       quickLaunchDraftByProjectKey: {},
+      quickLaunchedThreadKeysByProjectKey: {},
       setProjectCoordinator: (projectKey, threadRef) =>
         set((state) => {
           const environmentId = EnvironmentId.make(threadRef.environmentId);
@@ -141,6 +146,18 @@ export const useCoordinatorHubStore = create<CoordinatorHubStoreState>()(
             quickLaunchDraftByProjectKey: {
               ...state.quickLaunchDraftByProjectKey,
               [projectKey]: prompt,
+            },
+          };
+        }),
+      recordQuickLaunchedThread: (projectKey, threadRef) =>
+        set((state) => {
+          const key = scopedThreadKey(threadRef);
+          const existing = state.quickLaunchedThreadKeysByProjectKey[projectKey] ?? [];
+          if (existing.includes(key)) return state;
+          return {
+            quickLaunchedThreadKeysByProjectKey: {
+              ...state.quickLaunchedThreadKeysByProjectKey,
+              [projectKey]: [...existing, key],
             },
           };
         }),
