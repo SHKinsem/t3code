@@ -10,7 +10,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE } from "@t3tools/contracts/orchestrationV2";
 import type { ToolActivityIcon } from "@t3tools/contracts/providerRuntime";
 import type { ServerSettings } from "@t3tools/contracts/settings";
-import { hasThreadLinks } from "@t3tools/shared/threadLinks";
+import { hasT3Links } from "@t3tools/shared/envLinks";
 import { QuestionText } from "./PendingUserInputCard";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
@@ -134,7 +134,11 @@ import { useAssetUrl } from "../../state/assets";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 import { environmentPresentations } from "../../state/presentation";
-import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration";
+import {
+  orchestrationEnvironment,
+  shortEnvLinks,
+  shortThreadLinks,
+} from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { startShimmerSteps } from "./work-shimmer-steps";
@@ -1189,10 +1193,12 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const serverIcon = useMcpServerIcon(row.workEntry.toolSource?.key);
   const openLinkedThread = useOpenLinkedThread();
   const target = useAtomValue(shortThreadLinks.tool(row.projectedItem.item, props.environmentId));
+  const envTarget = useAtomValue(shortEnvLinks.tool(row.projectedItem.item, props.environmentId));
   const readTarget = threadReadTarget(
     row.projectedItem.item,
     props.environmentId,
     target.status === "resolved" ? target : null,
+    envTarget.status === "resolved" ? envTarget.environmentId : null,
   );
   const readRef = readTarget?.ref ?? null;
   const remoteRead = readRef !== null && readRef.environmentId !== props.environmentId;
@@ -1256,6 +1262,20 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     row.lifecycleStatus === "inProgress" && reasoning?.streaming && props.detailRef != null
       ? environmentThreadDetails.reasoningTextAtom(props.detailRef, reasoning.id)
       : NO_STREAMING_TEXT,
+  );
+  const workEntry =
+    liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
+      ? { ...row.workEntry, detail: liveReasoningText }
+      : row.workEntry;
+  const rawPreviewText =
+    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
+  const rawDisplayText =
+    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
+  const expandPreviewEnv = useAtomValue(
+    shortEnvLinks.plainText(rawPreviewText, props.environmentId),
+  );
+  const expandDisplayEnv = useAtomValue(
+    shortEnvLinks.plainText(rawDisplayText, props.environmentId),
   );
   const failureItem = row.projectedItem.item;
   if (failureItem.type === "error" && failureItem.status === "failed") {
@@ -1381,10 +1401,6 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       ? fetchedReasoning.text
       : (liveReasoningText ?? reasoning.text)
     : null;
-  const workEntry =
-    liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
-      ? { ...row.workEntry, detail: liveReasoningText }
-      : row.workEntry;
   const reasoningStatus =
     !expanded || reasoning === null || !row.fetchesDetail || fetchedReasoning !== null
       ? null
@@ -1447,18 +1463,23 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       </Text>
     );
   const toolPresentation = resolveWorkEntryToolPresentation(workEntry, undefined, messages);
-  const previewText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
-  const displayText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
+  const previewText = expandPreviewEnv(rawPreviewText, messages);
+  const plainDisplayText = expandDisplayEnv(rawDisplayText, messages);
+  const displayText = notice.type === "user_input_request" ? rawDisplayText : plainDisplayText;
   const expandedRetry = expanded && notice.type === "error" && notice.retry !== undefined;
-  const accessiblePreview = [previewText, expandedRetry ? displayText : null]
+  const accessiblePreview = [previewText, expandedRetry ? plainDisplayText : null]
     .filter(Boolean)
     .join(": ");
-  const commandNotice =
-    notice.type === "notification" && notice.summary === displayText
+  const rawCommandNotice =
+    notice.type === "notification" && notice.summary === rawDisplayText
       ? commandNotificationLabel(notice)
       : undefined;
+  const commandNotice = rawCommandNotice
+    ? {
+        ...rawCommandNotice,
+        label: expandDisplayEnv(rawCommandNotice.label, messages),
+      }
+    : undefined;
   const isSystemNotice = row.projectedItem.item.type === "system_notice";
   const isUsageLimit =
     row.projectedItem.item.type === "error" &&
@@ -1608,7 +1629,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                   {commandNotice.suffix}
                 </Text>
               </View>
-            ) : notice.type === "user_input_request" && hasThreadLinks(displayText) ? (
+            ) : notice.type === "user_input_request" && hasT3Links(displayText) ? (
               <View className="min-w-0 flex-1">
                 <QuestionText
                   environmentId={props.environmentId}

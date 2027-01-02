@@ -119,7 +119,8 @@ import {
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
-import { hasThreadLinks, hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { hasT3Links } from "@t3tools/shared/envLinks";
+import { hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import {
@@ -388,7 +389,13 @@ import {
   useEnvironmentPreviewTunnelOff,
   useQuietThreadShellSelector,
 } from "../../state/entities";
-import { useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
+import {
+  handleMobileEnvLinkPress,
+  mobileEnvContextMenu,
+  resolveMobileEnvLink,
+  useEnvLinkResolutions,
+  useLiveThreadLinkLabels,
+} from "./useLiveThreadLinkLabels";
 import { useThreadChipIcons } from "./useThreadChipIcons";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useThreadSelection } from "../../state/use-thread-selection";
@@ -1540,6 +1547,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   };
   const models = useModelMentions(props.environmentId, props.markdown);
   const threadIcons = useThreadChipIcons(props.environmentId, liveMarkdown);
+  const envResolutions = useEnvLinkResolutions(props.environmentId, liveMarkdown);
   const withGallery = useFilePreviewGallery();
   const checkpoints = useFileLinkCheckpoints(props.markdown, props.linkHandlers, props.reply);
   const onImagePress = props.linkHandlers.onImagePress;
@@ -1551,7 +1559,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
     onFileContextMenuAction: (href, actionId) =>
       props.linkHandlers.onFileContextMenuAction(href, actionId, props.reply),
     linkCustomization: (href) =>
-      withChipIcon(props.linkHandlers.linkCustomization?.(href), threadIcons.get(href)),
+      withChipIcon(
+        enrichedThreadLinkCustomization(href, (url) => envResolutions.get(url)) ??
+          props.linkHandlers.linkCustomization?.(href),
+        threadIcons.get(href),
+      ),
   };
 
   return (
@@ -3140,7 +3152,7 @@ function renderFeedEntry(
                       <CollapsibleUserMessageBody
                         foldKey={
                           // Linked titles can change the line count without updating the message.
-                          hasThreadLinks(renderedText)
+                          hasT3Links(renderedText)
                             ? null
                             : `${props.environmentId}\0${message.id}\0${message.updatedAt}\0${renderedText.length}\0${message.context?.records.length ?? 0}`
                         }
@@ -3396,6 +3408,7 @@ function UserMessageContent(props: UserMessageContentProps) {
     props.linkHandlers.threadId,
   );
   const threadIcons = useThreadChipIcons(props.environmentId, liveText, props.context?.records);
+  const envResolutions = useEnvLinkResolutions(props.environmentId, liveText);
   const checkpoints = useFileLinkCheckpoints(props.text, props.linkHandlers, props.reply);
   const displayLabel = (label: string, contextId: string) => {
     const record = props.context?.records.find((item) => item.contextId === contextId);
@@ -3509,7 +3522,9 @@ function UserMessageContent(props: UserMessageContentProps) {
                 props.context?.records ?? [],
                 messages,
                 locale,
-              ) ?? props.linkHandlers.linkCustomization?.(href),
+              ) ??
+                enrichedThreadLinkCustomization(href, (url) => envResolutions.get(url)) ??
+                props.linkHandlers.linkCustomization?.(href),
               threadIcons.get(href),
             ),
         }}
@@ -4207,6 +4222,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       return;
     }
     if (isUnexpandedThreadLink(href)) return;
+    if (
+      handleMobileEnvLinkPress(
+        href,
+        props.environmentId,
+        (environmentId) => navigation.navigate("SettingsEnvironmentDetail", { environmentId }),
+        m,
+      )
+    ) {
+      return;
+    }
     if (parseMessageThreadLink(href)) {
       const target = resolveLinkedThread(href);
       if (target) openThreadLink(target);
@@ -4364,6 +4389,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ],
         };
       }
+      const envMenu = mobileEnvContextMenu(href, props.environmentId, m);
+      if (envMenu) {
+        return envMenu;
+      }
       const thread = resolveLinkedThread(href);
       if (thread) {
         return {
@@ -4404,6 +4433,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         else if (actionId === "copy-skill") {
           cancelPendingWorkRowCopy();
           copyTextWithHaptic(`$${skill.name}`);
+        }
+        return;
+      }
+      const envLink = resolveMobileEnvLink(href, props.environmentId);
+      if (envLink) {
+        if (actionId === "open-environment") onMarkdownLinkPress(href);
+        else if (actionId === "copy-env-link") {
+          cancelPendingWorkRowCopy();
+          copyTextWithHaptic(envLink.shortHref);
         }
         return;
       }

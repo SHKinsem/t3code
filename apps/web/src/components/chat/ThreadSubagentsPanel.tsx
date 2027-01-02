@@ -72,7 +72,7 @@ import {
   useEnvironmentProvidersIgnoringCheckedAt,
 } from "~/state/environments";
 import { useLinkedThreadOpener } from "~/state/linkedThreadView";
-import { orchestrationEnvironment } from "~/state/orchestration";
+import { orchestrationEnvironment, shortEnvLinks } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment, threadFamilies } from "~/state/threads";
@@ -358,6 +358,12 @@ function SubagentRowLayout(props: {
   );
 }
 
+function SubagentEnvText(props: { readonly environmentId: EnvironmentId; readonly text: string }) {
+  const m = useMessages();
+  const expandEnv = useAtomValue(shortEnvLinks.plainText(props.text, props.environmentId));
+  return expandEnv(props.text, m);
+}
+
 function SubagentReview({ task }: { readonly task: OrchestrationV2Subagent }) {
   const review = topicReview(task, undefined, useMessages());
   return review ? <ReviewReport review={review} /> : null;
@@ -371,6 +377,7 @@ function RemoteSubagentRow(props: {
 }) {
   const ctx = use(PanelCtx)!;
   const gt = useGT();
+  const m = useMessages();
   const trigger = useSideThreadTrigger();
   const { row, subagent } = props;
   const { remoteChild } = subagent;
@@ -396,7 +403,11 @@ function RemoteSubagentRow(props: {
   const provider = ctx.providersByEnvironment
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
-  const preview = formatCompactPreview(subagentDetailPreview(subagent));
+  const rawPreview = subagentDetailPreview(subagent);
+  const expandPreviewEnv = useAtomValue(
+    shortEnvLinks.plainText(rawPreview ?? "", ctx.threadRef.environmentId),
+  );
+  const preview = formatCompactPreview(rawPreview ? expandPreviewEnv(rawPreview, m) : null);
 
   return (
     <div role="listitem">
@@ -482,6 +493,20 @@ function SubagentRowItem(props: {
   const workflowExpanded =
     ctx.expandedWorkflows.get(row.key) ?? (workflowGroup !== null && row.subtreeActive);
   const phaseOpen = ctx.openPhases.get(row.key);
+  const rawPreview =
+    (subagent ? subagentDetailPreview(subagent) : null) ??
+    (childShell?.latestVisibleMessage?.role === "assistant"
+      ? childShell.latestVisibleMessage.text
+      : null);
+  const expandPreviewEnv = useAtomValue(
+    shortEnvLinks.plainText(rawPreview ?? "", ctx.threadRef.environmentId),
+  );
+  const expandResultEnv = useAtomValue(
+    shortEnvLinks.plainText(subagent?.result ?? "", ctx.threadRef.environmentId),
+  );
+  const expandProgressEnv = useAtomValue(
+    shortEnvLinks.plainText(subagent?.progress ?? "", ctx.threadRef.environmentId),
+  );
 
   if (subagent?.remoteChild !== undefined) {
     return (
@@ -532,12 +557,11 @@ function SubagentRowItem(props: {
       : attentionKind === "user_input"
         ? gt`Needs input`
         : null;
-  const preview = formatCompactPreview(
-    (subagent ? subagentDetailPreview(subagent) : null) ??
-      (childShell?.latestVisibleMessage?.role === "assistant"
-        ? childShell.latestVisibleMessage.text
-        : null),
-  );
+  const preview = formatCompactPreview(rawPreview ? expandPreviewEnv(rawPreview, m) : null);
+  const expandedResult = subagent?.result ? expandResultEnv(subagent.result, m) : subagent?.result;
+  const expandedProgress = subagent?.progress
+    ? expandProgressEnv(subagent.progress, m)
+    : subagent?.progress;
   const timing = toSubagentElapsedInput(row);
   const hasElapsed = deriveSubagentElapsedMs(timing, 0) !== null;
   // A parked agent is idle but alive; only its label and hover read as waiting.
@@ -618,7 +642,7 @@ function SubagentRowItem(props: {
                         memberFailed ? "text-destructive/90" : "text-muted-foreground/85",
                       )}
                     >
-                      {detail}
+                      <SubagentEnvText environmentId={ctx.threadRef.environmentId} text={detail} />
                     </span>
                   ) : null
                 }
@@ -753,8 +777,8 @@ function SubagentRowItem(props: {
                   ) : null
                 }
                 status={shownStatus}
-                result={subagent.result}
-                progress={subagent.progress}
+                result={expandedResult}
+                progress={expandedProgress}
                 parentThread={ctx.currentThread ?? undefined}
                 childThread={childShell ?? undefined}
                 parentProject={ctx.currentProject}

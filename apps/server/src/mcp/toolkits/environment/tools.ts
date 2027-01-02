@@ -75,6 +75,8 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
   success: Schema.Struct({
     environmentId: ExecutionEnvironmentDescriptor.fields.environmentId,
     label: Schema.String,
+    shortCode: Schema.optionalKey(Schema.String),
+    link: Schema.optionalKey(Schema.String),
     serverVersion: Schema.String,
     platform: ExecutionEnvironmentDescriptor.fields.platform,
     preferences: Schema.Struct(PreferenceFields),

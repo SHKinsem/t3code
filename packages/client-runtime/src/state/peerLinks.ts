@@ -51,11 +51,23 @@ const threadViewKey = ({ environmentId, input }: LinkedThreadViewTarget) =>
 export function createPeerLinkEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  const lastList = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make<AsyncResult.AsyncResult<{ readonly links: ReadonlyArray<PeerLinkSummary> }, unknown>>(
+      AsyncResult.initial(),
+    ).pipe(
+      Atom.setIdleTTL(5 * 60_000),
+      Atom.withLabel(`environment-data:peer-links:last-list:${environmentId}`),
+    ),
+  );
   const list = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:peer-links:list",
     tag: WS_METHODS.peerLinksList,
     // Listing probes every linked environment, so a list stays fresh briefly.
     staleTimeMs: 10_000,
+    onAnswer: ({ environmentId }, value, registry) =>
+      Effect.sync(() => {
+        registry.set(lastList(environmentId), AsyncResult.success(value));
+      }),
   });
   // Names only, for opening linked threads with thread read access; it probes nothing.
   const names = createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -121,6 +133,7 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   });
   return {
     list,
+    lastList,
     names,
     /**
      * Rereads `environmentId`'s link names when they lack one of `wanted`, however fresh they
@@ -152,7 +165,10 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     unlink: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:peer-links:unlink",
       tag: WS_METHODS.peerLinksUnlink,
-      onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
+      onSuccess: ({ environmentId }, registry) =>
+        Effect.sync(() => {
+          registry.set(lastList(environmentId), AsyncResult.initial());
+        }).pipe(Effect.andThen(refreshLinks(registry, environmentId))),
     }),
     threadView: (target: LinkedThreadViewTarget) => threadView(threadViewKey(target)),
     lastThreadView: (target: LinkedThreadViewTarget) => lastThreadView(threadViewKey(target)),

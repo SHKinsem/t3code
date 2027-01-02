@@ -2,7 +2,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { UserInputAttachments } from "@t3tools/contracts/providerPolicy";
 import { useMessages } from "gt-react-native";
 import type { NativeMarkdownTextStyle } from "../../native/SelectableMarkdownText";
-import { hasThreadLinks } from "@t3tools/shared/threadLinks";
+import { hasT3Links } from "@t3tools/shared/envLinks";
 import { QuestionText } from "./PendingUserInputCard";
 import { Image } from "expo-image";
 import { Pressable, View } from "react-native";
@@ -63,7 +63,7 @@ export function QuestionAnswerHistory(props: {
     <View className={style ? "gap-3" : "ms-8 gap-2 pt-1.5"}>
       {entries.map(({ id, heading, text, attachments }) => (
         <View key={id} className="gap-1">
-          {hasThreadLinks(heading) ? (
+          {hasT3Links(heading) ? (
             <View className="opacity-70">
               <QuestionText
                 {...context}
@@ -83,7 +83,7 @@ export function QuestionAnswerHistory(props: {
             </Text>
           )}
           {text ? (
-            hasThreadLinks(text) ? (
+            hasT3Links(text) ? (
               <QuestionText {...context} markdown={text} {...(style ? { textStyle: style } : {})} />
             ) : (
               <Text

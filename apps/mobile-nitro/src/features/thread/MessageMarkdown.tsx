@@ -57,6 +57,7 @@ import { Image, Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { m, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import {
   copyText,
   notifyClipboardWriteStart,
@@ -66,7 +67,12 @@ import {
 import type { DetailRoutes } from "../../routes.ts";
 import { refreshAssetUrl, useAssetUrlState, useImageAssetUrlState } from "../../state/assets.ts";
 import { environmentPresentations } from "../../state/environments.ts";
-import { orchestrationEnvironment } from "../../state/orchestration.ts";
+import {
+  formatEnvChipDisplayLabel,
+  formatEnvChipTooltip,
+} from "@t3tools/client-runtime/state/env-links";
+import { envCode, shortEnvLink } from "@t3tools/shared/envShortId";
+import { orchestrationEnvironment, shortEnvLinks } from "../../state/orchestration.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { readEnvironmentPreviewTunnelOff } from "../../state/preview.ts";
@@ -124,7 +130,7 @@ import {
   type ThreadInspectorPreviewTarget,
   useThreadInspectorPreviewOpener,
 } from "./threadInspectorContext.ts";
-import { hasThreadLinks, useThreadLinkChips } from "./threadLinkChips.ts";
+import { hasT3Links, useThreadLinkChips } from "./threadLinkChips.ts";
 import { cachedImageDimensions, displaySize, rememberImageDimensions } from "./ViewedImages.tsx";
 
 type Navigation = StackNavigationProp<DetailRoutes>;
@@ -440,6 +446,29 @@ function openMessageLink(
     case "thread":
       openThreadLink(navigation, threadRef, target.link);
       return;
+    case "environment": {
+      const resolution = appAtomRegistry.get(
+        target.link.kind === "environment"
+          ? shortEnvLinks.byEnvironmentId(threadRef.environmentId, target.link.environmentId)
+          : shortEnvLinks.target(threadRef.environmentId, { code: target.link.code }),
+      );
+      if (
+        target.link.kind === "environment" &&
+        resolution.status === "resolved" &&
+        resolution.savedInCatalog
+      ) {
+        openAppLink({
+          kind: "settings",
+          screen: { name: "Environment", environmentId: target.link.environmentId },
+        });
+        return;
+      }
+      void showAlert(
+        formatEnvChipDisplayLabel(resolution, {}, m),
+        formatEnvChipTooltip(resolution, m),
+      );
+      return;
+    }
     case "workflowRun":
       navigation.push("WorkflowRun", { ...target.run, title: m(msg("Workflow")) });
       return;
@@ -528,6 +557,8 @@ const BARE_URL = /https?:\/\/[^\s<>()[\]"'`]+/g;
 const MENU_ICONS: Record<MessageLinkMenuItemId, string> = {
   "open-thread": "bubble.left",
   "copy-thread-link": "doc.on.doc",
+  "open-environment": "server.rack",
+  "copy-env-link": "doc.on.doc",
   "open-on-device": "iphone",
   "copy-link": "doc.on.doc",
   "copy-full-path": "doc.on.doc",
@@ -541,7 +572,10 @@ function menuItemLabel(id: MessageLinkMenuItemId, resolve: MessageResolver): str
   switch (id) {
     case "open-thread":
       return resolve(msg("Open thread"));
+    case "open-environment":
+      return resolve(msg("Environment details"));
     case "copy-thread-link":
+    case "copy-env-link":
     case "copy-link":
       return resolve(msg("Copy link"));
     case "open-on-device":
@@ -662,6 +696,7 @@ function runLinkMenuAction(
     case "open-thread":
       open(target === written ? url : trimmed);
       return;
+    case "open-environment":
     case "open-on-device":
     case "open-file":
       open(url);
@@ -685,6 +720,20 @@ function runLinkMenuAction(
     case "copy-thread-link":
       if (target.kind === "thread") {
         copyText(hostedThreadLink(linkedThreadRef(target.link, threadRef.environmentId)));
+      }
+      return;
+    case "copy-env-link":
+      if (target.kind === "environment") {
+        const resolution = appAtomRegistry.get(
+          target.link.kind === "environment"
+            ? shortEnvLinks.byEnvironmentId(threadRef.environmentId, target.link.environmentId)
+            : shortEnvLinks.target(threadRef.environmentId, { code: target.link.code }),
+        );
+        const fallbackCode =
+          target.link.kind === "environment"
+            ? envCode(target.link.environmentId).slice(0, 6)
+            : target.link.code;
+        copyText(resolution.shortHref || shortEnvLink(fallbackCode));
       }
       return;
     case "copy-full-path":
@@ -940,7 +989,7 @@ function MessageMarkdownWithWorkspaceRoot(
  * every other row costs no subscription.
  */
 export const MessageMarkdown = memo(function MessageMarkdown(props: MessageMarkdownProps) {
-  if (hasThreadLinks(props.text) || hasMentionCandidates(props.text)) {
+  if (hasT3Links(props.text) || hasMentionCandidates(props.text)) {
     return <LiveLinkMarkdown {...props} />;
   }
   return props.workspaceRoot === undefined ? (

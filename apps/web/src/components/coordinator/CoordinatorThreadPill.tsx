@@ -26,6 +26,7 @@ import { useEnvironmentLabel } from "~/state/environments";
 import { textDirection } from "~/textDirection";
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { AgentElapsed } from "../chat/AgentElapsed";
+import { QuestionText } from "../chat/QuestionText";
 import { toSubagentElapsedInput } from "../chat/threadSubagentsPanel.logic";
 import { subagentStatusVisual } from "../chat/V2LifecycleRow.logic";
 import { Button } from "../ui/button";
@@ -226,7 +227,7 @@ function WorkerDetails(
       {props.warning && <div className="text-warning">{props.warning}</div>}
       {summary && (
         <div className="line-clamp-3 text-muted-foreground" dir="auto">
-          {summary}
+          <QuestionText text={summary} threadRef={ref} />
         </div>
       )}
       <div className="flex items-center justify-between border-t border-border/60 pt-2">

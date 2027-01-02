@@ -23,7 +23,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 
+import { envCode, shortEnvLink, uniqueEnvCode } from "@t3tools/shared/envShortId";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { issueEnvironmentCodes } from "../mcp/EnvironmentShortRefs.ts";
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -192,6 +195,7 @@ const make = Effect.gen(function* () {
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
   /**
    * The caller's own limits and thread, which travel with every forwarded call: the peer sees only the
@@ -472,18 +476,61 @@ const make = Effect.gen(function* () {
       yield* forwardingCaller(scope);
       yield* requireEnabled;
       const listed = yield* links.list.pipe(Effect.mapError(linkStorageFailure));
+      const host = yield* environment.getDescriptor;
+      const issued = Option.isSome(sql)
+        ? yield* issueEnvironmentCodes(
+            sql.value,
+            host,
+            listed.map((link) => ({ environmentId: link.environmentId, label: link.label })),
+          ).pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+      const fallbackCodes = new Map<EnvironmentId, string>();
+      if (issued === undefined) {
+        const allIds = [host.environmentId, ...listed.map((link) => link.environmentId)];
+        const full = new Map(allIds.map((id) => [id, envCode(id)]));
+        for (const [id, code] of full) {
+          const others = [...full.entries()].filter(([other]) => other !== id).map(([, c]) => c);
+          fallbackCodes.set(id, uniqueEnvCode(code, others) ?? code);
+        }
+      }
+      const hostCode =
+        issued?.get(host.environmentId)?.shortCode ??
+        fallbackCodes.get(host.environmentId) ??
+        envCode(host.environmentId).slice(0, 6);
       return {
         environmentId: scope.environmentId,
-        links: listed.map((link) => ({
-          environmentId: link.environmentId,
-          label: link.label,
-          status: link.status,
-          access: link.access,
-          expiresAt: DateTime.formatIso(link.expiresAt),
-          lastError: link.lastError,
-          hasWakeCommand: link.hasWakeCommand === true,
-        })),
-        notListed: notListedHint((yield* environment.getDescriptor).label),
+        label: host.label,
+        shortCode: hostCode,
+        link: shortEnvLink(hostCode),
+        platform: host.platform,
+        links: listed.map((link) => {
+          const entry = issued?.get(link.environmentId);
+          const code =
+            entry?.shortCode ??
+            fallbackCodes.get(link.environmentId) ??
+            envCode(link.environmentId).slice(0, 6);
+          return {
+            environmentId: link.environmentId,
+            label: link.label,
+            shortCode: code,
+            link: shortEnvLink(code),
+            ...(entry?.os !== undefined
+              ? {
+                  platform: {
+                    os: entry.os,
+                    arch: entry.arch ?? ("other" as const),
+                    ...(entry.machine !== undefined ? { machine: entry.machine } : {}),
+                  },
+                }
+              : {}),
+            status: link.status,
+            access: link.access,
+            expiresAt: DateTime.formatIso(link.expiresAt),
+            lastError: link.lastError,
+            hasWakeCommand: link.hasWakeCommand === true,
+          };
+        }),
+        notListed: notListedHint(host.label),
       };
     },
   );

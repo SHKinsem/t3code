@@ -102,11 +102,13 @@ import React, {
 } from "react";
 import { parseAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { parseComposerContextHref } from "@t3tools/shared/composerContextReferences";
+import { isShortEnvLink, parseMarkdownEnvLink } from "@t3tools/shared/envLinks";
 import { parseMarkdownThreadLink } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { DelegationContext } from "./chat/DelegatedThreadPill";
+import { MarkdownEnvLink } from "./chat/MarkdownEnvLink";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { chatThreadLinkOrigins, pendingThreadCode } from "./chat/chatThreadLinks";
 import {
@@ -1681,6 +1683,25 @@ const CHAT_MARKDOWN_COMPONENTS = {
     if (citation) {
       return (
         <AssistantCitationEmbed citation={citation} leading={leadsBlock()} trailing={endsBlock()} />
+      );
+    }
+    const envLink = href ? parseMarkdownEnvLink(href) : null;
+    if (envLink) {
+      if (
+        isStreaming &&
+        href &&
+        isShortEnvLink(envLink) &&
+        pendingThreadCode(use(ChatMarkdownTextContext), node, href, envLink.code)
+      ) {
+        return <>{children}</>;
+      }
+      const written = hastPlainTextDeep(node);
+      const label = written && parseMarkdownEnvLink(written) === null ? written : null;
+      const linkEnvironmentId = environmentId ?? use(DelegationContext)?.parent.environmentId;
+      return linkEnvironmentId ? (
+        <MarkdownEnvLink environmentId={linkEnvironmentId} link={envLink} label={label} />
+      ) : (
+        <span>{label ?? gt`Environment`}</span>
       );
     }
     const origins = href ? chatThreadLinkOrigins(environmentId) : [];

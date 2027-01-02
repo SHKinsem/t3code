@@ -1094,6 +1094,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               model: input.modelSelection.model,
               reasoningEffort: effort ?? undefined,
               agentFeedback: input.agentFeedback ?? "off",
+              ...(input.runtimePolicy.hostEnvironment === undefined
+                ? {}
+                : { hostEnvironment: input.runtimePolicy.hostEnvironment }),
             },
             {
               browser:

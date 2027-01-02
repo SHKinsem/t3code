@@ -14,6 +14,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { resolveHostShortCode } from "../mcp/EnvironmentShortRefs.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -148,6 +151,8 @@ export const layerFromProjectStore: Layer.Layer<
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+    const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
@@ -194,6 +199,21 @@ export const layerFromProjectStore: Layer.Layer<
           !coordinatorReadOnly && isDelegatedAppThread(input.thread)
             ? delegatedAppThreadRole(input.thread)
             : undefined;
+        const hostDescriptor = Option.isSome(serverEnvironment)
+          ? yield* serverEnvironment.value.getDescriptor.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        const hostEnvironment =
+          hostDescriptor === undefined
+            ? undefined
+            : {
+                environmentId: hostDescriptor.environmentId,
+                label: hostDescriptor.label,
+                shortCode: yield* resolveHostShortCode(Option.getOrUndefined(sql), hostDescriptor),
+                os: hostDescriptor.platform.os,
+                ...(hostDescriptor.platform.machine === undefined
+                  ? {}
+                  : { machine: hostDescriptor.platform.machine }),
+              };
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
@@ -202,6 +222,7 @@ export const layerFromProjectStore: Layer.Layer<
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(coordinatorReadOnly ? { coordinatorReadOnly: true } : {}),
           ...(delegatedRole === undefined ? {} : { delegatedRole }),
+          ...(hostEnvironment === undefined ? {} : { hostEnvironment }),
         };
         if (input.includeWorkspace === false)
           return ProviderAdapter.ProviderAdapterRuntimePolicy.make(policy);

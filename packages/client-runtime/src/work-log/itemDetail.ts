@@ -22,6 +22,7 @@ import {
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { parseShortEnvId, type ShortEnvLink } from "@t3tools/shared/envShortId";
 import {
   type ShortThreadLink,
   parseShortThreadLinkHref,
@@ -66,10 +67,40 @@ function readToolLink(item: Extract<OrchestrationV2TurnItem, { type: "dynamic_to
   return undefined;
 }
 
+function parseToolEnvShortLink(value: unknown): ShortEnvLink | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  const href = /^\[.*?\]\((\S+)\)$/u.exec(trimmed)?.[1] ?? trimmed;
+  return parseShortEnvId(href);
+}
+
+function parseJsonRecord(value: unknown): Record<string, unknown> | undefined {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Extracts an environment short code passed to a dynamic MCP tool call, if any. */
+export function toolEnvLink(item: OrchestrationV2TurnItem | undefined): ShortEnvLink | undefined {
+  if (item?.type !== "dynamic_tool") return undefined;
+  const input = isRecord(item.input) ? item.input : undefined;
+  const args = isRecord(input?.args) ? input.args : input;
+  const direct = parseToolEnvShortLink(args?.environmentId);
+  if (direct) return direct;
+  const target = parseJsonRecord(args?.target);
+  return parseToolEnvShortLink(target?.environmentId);
+}
+
 export function threadReadTarget(
   item: OrchestrationV2TurnItem | undefined,
   sourceEnvironmentId: EnvironmentId,
   resolved?: ScopedThreadRef | null,
+  resolvedEnvironmentId?: EnvironmentId | null,
 ) {
   if (item?.type !== "dynamic_tool" || resolveT3McpToolId(item.toolName) !== "t3_thread_read") {
     return null;
@@ -91,9 +122,17 @@ export function threadReadTarget(
   const thread = returned?.threadId === threadId ? returned : undefined;
   const linkedEnvironmentId = threadLinkEnvironment(thread?.link, threadId, sourceEnvironmentId);
   const inputEnvironment = typeof args?.environmentId === "string" ? args.environmentId.trim() : "";
-  const environmentId = inputEnvironment
-    ? EnvironmentId.make(inputEnvironment)
-    : (linkedEnvironmentId ?? sourceEnvironmentId);
+  const inputTarget = parseJsonRecord(args?.target);
+  const inputTargetEnv =
+    typeof inputTarget?.environmentId === "string" ? inputTarget.environmentId.trim() : "";
+  const rawEnvironment = inputEnvironment || inputTargetEnv;
+  const inputIsEnvShortCode = parseToolEnvShortLink(rawEnvironment) !== undefined;
+  if (inputIsEnvShortCode && !resolvedEnvironmentId && !linkedEnvironmentId) return null;
+  const environmentId = inputIsEnvShortCode
+    ? (resolvedEnvironmentId ?? linkedEnvironmentId ?? sourceEnvironmentId)
+    : rawEnvironment
+      ? EnvironmentId.make(rawEnvironment)
+      : (linkedEnvironmentId ?? sourceEnvironmentId);
   return {
     ref: { environmentId, threadId },
     title:
@@ -127,6 +166,7 @@ export function threadActionReference(
   item: OrchestrationV2TurnItem | undefined,
   sourceEnvironmentId: EnvironmentId,
   resolved?: ScopedThreadRef | null,
+  resolvedEnvironmentId?: EnvironmentId | null,
 ): OrchestrationV2ThreadReference | null {
   if (item?.type !== "dynamic_tool" || item.status !== "completed") return null;
   const tool = resolveT3McpToolId(item.toolName) ?? "";
@@ -141,7 +181,12 @@ export function threadActionReference(
   const threadId = ThreadId.make(output.threadId);
   const input = isRecord(item.input) ? item.input : undefined;
   const args = isRecord(input?.args) ? input.args : input;
-  const named = typeof args?.environmentId === "string" ? args.environmentId.trim() : "";
+  const directNamed = typeof args?.environmentId === "string" ? args.environmentId.trim() : "";
+  const actionTarget = parseJsonRecord(args?.target);
+  const targetNamed =
+    typeof actionTarget?.environmentId === "string" ? actionTarget.environmentId.trim() : "";
+  const named = directNamed || targetNamed;
+  const namedIsEnvShortCode = parseToolEnvShortLink(named) !== undefined;
   // An older server returns no link, and a long input is cut down to a summary without the
   // environment. Attachments only go to threads here.
   if (
@@ -152,9 +197,13 @@ export function threadActionReference(
   ) {
     return null;
   }
-  const environmentId = named
-    ? EnvironmentId.make(named)
-    : (threadLinkEnvironment(output.link, threadId, sourceEnvironmentId) ?? sourceEnvironmentId);
+  const linkedEnv = threadLinkEnvironment(output.link, threadId, sourceEnvironmentId);
+  if (namedIsEnvShortCode && !resolvedEnvironmentId && !linkedEnv) return null;
+  const environmentId = namedIsEnvShortCode
+    ? (resolvedEnvironmentId ?? linkedEnv ?? sourceEnvironmentId)
+    : named
+      ? EnvironmentId.make(named)
+      : (linkedEnv ?? sourceEnvironmentId);
   // Attachments sent without a target go to the calling thread itself.
   if (threadId === item.threadId && environmentId === sourceEnvironmentId) return null;
   return { threadId, environmentId };

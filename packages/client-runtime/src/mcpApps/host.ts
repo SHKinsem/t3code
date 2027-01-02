@@ -1,11 +1,14 @@
 // oxlint-disable effecttsgo/global-timers -- The bridge runs in the client, outside an Effect runtime.
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { parseEnvLinkHref, parseShortEnvLinkHref } from "@t3tools/shared/envLinks";
 import {
   parseShortThreadLinkHref,
   parseThreadLinkHref,
   type ThreadLink,
 } from "@t3tools/shared/threadLinks";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import type { createShortEnvLinks, EnvCodeResolution } from "../state/envLinks.ts";
 import type { createShortThreadLinks } from "../state/orchestration.ts";
 import { MCP_APP_PROTOCOL_VERSION, type McpAppReference } from "@t3tools/shared/mcpApp";
 import * as Base64 from "effect/encoding/Base64";
@@ -102,6 +105,34 @@ export async function mcpAppThreadLink(
   const target = await links.read(registry, source, short);
   if (target.status !== "resolved") throw new McpAppHostRefusal({ message: "Thread unavailable." });
   return { ...target, hosted: true };
+}
+
+/** Call only after the host's user-activation or confirmation check. */
+export async function mcpAppEnvLink(
+  url: string,
+  sourceEnvironmentId: EnvironmentId,
+  registry: AtomRegistry.AtomRegistry,
+  links: ReturnType<typeof createShortEnvLinks>,
+): Promise<Extract<EnvCodeResolution, { status: "resolved" }> | null> {
+  const short = parseShortEnvLinkHref(url);
+  if (short !== null) {
+    const resolved = await links.read(registry, sourceEnvironmentId, short);
+    if (resolved.status !== "resolved") {
+      throw new McpAppHostRefusal({ message: "Environment unavailable." });
+    }
+    return resolved;
+  }
+  const canonical = parseEnvLinkHref(url);
+  if (canonical?.kind === "environment") {
+    const resolved = await links.readByEnvironmentId(
+      registry,
+      sourceEnvironmentId,
+      canonical.environmentId,
+    );
+    if (resolved.status === "resolved") return resolved;
+    throw new McpAppHostRefusal({ message: "Environment unavailable." });
+  }
+  return null;
 }
 
 const isMcpAppHostRefusal = Schema.is(McpAppHostRefusal);
@@ -316,9 +347,15 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
         const url = params.url;
         if (
           typeof url !== "string" ||
-          (!/^https?:\/\//i.test(url) && !parseShortThreadLinkHref(url))
+          (!/^https?:\/\//i.test(url) &&
+            !parseShortThreadLinkHref(url) &&
+            !parseShortEnvLinkHref(url))
         ) {
-          fail(id, -32602, "Only http(s) and short thread links can be opened.");
+          fail(
+            id,
+            -32602,
+            "Only http(s), short thread, and short environment links can be opened.",
+          );
           return;
         }
         answer(id, () => options.openLink(url).then(() => ({})));

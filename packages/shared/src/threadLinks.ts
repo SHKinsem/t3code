@@ -26,7 +26,8 @@ const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+(?:\\.+[A-Za-z0-9_%-]+)*";
 const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
 // GFM autolinks drop these after a URL, so a `?` followed only by them ends a sentence.
-const SHORT_HREF = String.raw`t3:\/\/(?:(?:[a-zA-Z0-9_.!~*'()-]|%[a-fA-F0-9]{2})+\/)?[a-z0-9]{6,8}`;
+// Reserve `t3://env/...` for environment short links so it never parses as projectId="env".
+const SHORT_HREF = String.raw`t3:\/\/(?:(?!(?:[eE][nN][vV])\/)(?:[a-zA-Z0-9_.!~*'()-]|%[a-fA-F0-9]{2})+\/)?[a-z0-9]{6,8}`;
 const SHORT_DESTINATION = new RegExp(`^${SHORT_HREF}$`);
 export const BARE_SHORT_THREAD_LINK = String.raw`(?<![\w%/?#=&@+-])${SHORT_HREF}(?![\w%/#+=@$-]|\?\w)`;
 
@@ -52,8 +53,10 @@ export function parseMarkdownThreadLink(href: string, origins: readonly string[]
 const TRAILING_PUNCTUATION = String.raw`[?!.,:;*_~'")]`;
 // A redirect target belongs to the surrounding URL. Do not shorten an unrecognized URL
 // to a thread ID just because its first characters match one.
-const BARE_START = /(?<![A-Za-z0-9%/?#=&@+<\\-])(?<![\]/?#=&\\]\()/y;
-const BARE_END = String.raw`(?!(?:\\?${TRAILING_PUNCTUATION}|&[A-Za-z]+;)*(?:[\w%/#+=@$(-]|\\(?!${TRAILING_PUNCTUATION})|&(?![A-Za-z]+;)))`;
+export const BARE_LINK_START = /(?<![A-Za-z0-9%/?#=&@+<\\-])(?<![\]/?#=&\\]\()/y;
+export const BARE_LINK_END = String.raw`(?!(?:\\?${TRAILING_PUNCTUATION}|&[A-Za-z]+;)*(?:[\w%/#+=@$(-]|\\(?!${TRAILING_PUNCTUATION})|&(?![A-Za-z]+;)))`;
+const BARE_START = BARE_LINK_START;
+const BARE_END = BARE_LINK_END;
 // Custom IDs can contain colons and thread IDs can span path segments. Keep sentence punctuation out.
 const CUSTOM_SEGMENT = "[A-Za-z0-9_%-]+(?:[.:]+[A-Za-z0-9_%-]+)*";
 const CUSTOM_LINK = String.raw`${THREAD_LINK_PROTOCOL}://(?:v1/|v2/${CUSTOM_SEGMENT}/)${CUSTOM_SEGMENT}(?:/${CUSTOM_SEGMENT})*`;
@@ -355,7 +358,7 @@ const blocks = markdown.configure([
         name: "ThreadProse",
         before: "Escape",
         parse(cx) {
-          return hasThreadLinks(cx.text) || cx.text.includes("<")
+          return hasThreadLinks(cx.text) || cx.text.includes("t3-env://") || cx.text.includes("<")
             ? cx.addElement(cx.elt("ThreadProse", cx.offset, cx.end))
             : cx.end;
         },
@@ -363,6 +366,10 @@ const blocks = markdown.configure([
     ],
   },
 ]);
+
+export function* scanMarkdownInlineNodes(source: string) {
+  return yield* threadLinkNodes(source);
+}
 
 function* threadLinkNodes(source: string) {
   const nodes: InlineNode[] = [];
@@ -428,7 +435,7 @@ function documentEvents(parser: ReturnType<typeof parse>, source: string) {
       let last = token;
       while (last.next) last = last.next;
       const text = source.slice(token.start.offset, last.end.offset);
-      include = hasThreadLinks(text) || text.includes("<");
+      include = hasThreadLinks(text) || text.includes("t3-env://") || text.includes("<");
     }
     if (include) inline.push(event);
   }
@@ -444,6 +451,8 @@ interface ThreadLinkSpan {
   href: string;
   label?: string | undefined;
 }
+
+export type MarkdownInlineNode = InlineNode;
 
 type InlineNode =
   | { type: "html"; value: string }

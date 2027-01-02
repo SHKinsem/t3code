@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   makeMcpAppHost,
+  mcpAppEnvLink,
   mcpAppThreadLink,
   McpAppHostRefusal,
   mcpAppStyleVariables,
@@ -29,18 +30,27 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { type EdgeInsets, Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrlState } from "../../state/assets.ts";
 import { mcpAppEnvironment } from "../../state/mcpApps.ts";
-import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration.ts";
+import {
+  formatEnvChipDisplayLabel,
+  formatEnvChipTooltip,
+} from "@t3tools/client-runtime/state/env-links";
+import {
+  orchestrationEnvironment,
+  shortEnvLinks,
+  shortThreadLinks,
+} from "../../state/orchestration.ts";
 import { readEnvironmentPreviewTunnelOff } from "../../state/preview.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentThreadShells, sendMessage } from "../../state/threads.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { confirmAlert, shareFile } from "../../ui/uikit.ts";
+import { confirmAlert, shareFile, showAlert } from "../../ui/uikit.ts";
 import { type PostToPage, type RunScript, WebView } from "../../ui/WebView.tsx";
 import { loopbackUrlForDevice } from "../browser/browserTabs.ts";
 import { openLocalPreview } from "../browser/openLocalPreview.ts";
@@ -379,6 +389,22 @@ export function McpAppFrame(props: {
         requireCurrentDocument();
         const { environmentId, conversationThreadId } = latest.current.props;
         const source = { environmentId, threadId: conversationThreadId };
+        const envLink = await mcpAppEnvLink(url, environmentId, appAtomRegistry, shortEnvLinks);
+        requireCurrentDocument();
+        if (envLink !== null) {
+          if (envLink.savedInCatalog) {
+            openAppLink({
+              kind: "settings",
+              screen: { name: "Environment", environmentId: envLink.environmentId },
+            });
+          } else {
+            void showAlert(
+              formatEnvChipDisplayLabel(envLink, {}, mNow),
+              formatEnvChipTooltip(envLink, mNow),
+            );
+          }
+          return;
+        }
         const link = await mcpAppThreadLink(url, source, appAtomRegistry, shortThreadLinks);
         requireCurrentDocument();
         if (link !== null) {

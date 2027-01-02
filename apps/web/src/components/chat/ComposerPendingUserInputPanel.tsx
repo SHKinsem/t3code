@@ -1,7 +1,7 @@
 import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Button as BaseButton } from "@base-ui/react/button";
-import { hasThreadLinks } from "@t3tools/shared/threadLinks";
+import { hasT3Links } from "@t3tools/shared/envLinks";
 import { QuestionText } from "./QuestionText";
 import { Input } from "../ui/input";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
@@ -403,8 +403,7 @@ export const ComposerPendingUserInputCard = memo(function ComposerPendingUserInp
                     !disabled && !isResponding && "cursor-pointer",
                   );
                   // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
-                  const linked =
-                    hasThreadLinks(option.label) || hasThreadLinks(option.description ?? "");
+                  const linked = hasT3Links(option.label) || hasT3Links(option.description ?? "");
                   const content = (
                     <>
                       <span className="pointer-events-none flex h-5 shrink-0 items-center">

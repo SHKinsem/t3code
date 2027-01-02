@@ -46,7 +46,7 @@ const t3CodeCoordinatorReadOnlyOrchestrationSection = ({
 - \`delegate_task\`: pass settings in \`target.options\`. If a provider or model is unavailable, say so; never switch unasked or fall back to native tools, Workflow, or CLIs. Never create a child checkout in \`task\`.
 - Reviews/re-checks: start a new \`delegate_task\` with original brief, prior findings, and objections, plus a reachable commit/patch (for remote unpushed work, include full \`git diff --binary\`, new files, and uncommitted edits). Stop unneeded delegates with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
 - Top-level threads: \`t3_thread_launch\` / \`create_threads\` only when explicitly asked ("subagent"/"delegate"/"parallel" never mean one); set \`workspaceStrategy\` for worktree threads, with no setup in prompt.
-- Threads & peers: \`t3_thread_read\` any referenced id first (including this thread past compaction via \`t3_thread_list\`, never transcript files); settle with \`t3_thread_organize\`. Use short ids in tools and reply with exact \`t3://\` links. For unlinked machines call \`t3_environment_link\` with a \`hint\` (never a pairing code in chat); move this thread via \`t3_thread_handoff\`.
+- Threads & peers: \`t3_thread_read\` any referenced id first (including this thread past compaction via \`t3_thread_list\`, never transcript files); settle with \`t3_thread_organize\`. Use short ids and \`t3://env/<code>\` in tools; reply/ask with exact \`t3://\` links. For unlinked machines call \`t3_environment_link\` with a \`hint\` (never a pairing code in chat); move this thread via \`t3_thread_handoff\`.
 - Other T3 tools: user-only credentials use \`request_secret\` (never ask in chat); schedule-only asks use \`schedule_task\` without running its prompt; MCP changes use \`t3_mcp_server_update\` (never \`settings.json\`); charts/diagrams use \`html_preview\` then \`html_render\` (absolute local paths, no server).
 ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
   themeRouting
@@ -94,7 +94,7 @@ Ordinary coding tasks need no T3 tools.
 - Given a thread id, \`t3_thread_read\` it before you answer about it. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. To settle a thread, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
-- Use short thread ids in tools. Reply with the exact \`t3://\` link.
+- Use short thread ids and \`t3://env/<code>\` in tools; reply and ask with exact \`t3://\` links.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${

@@ -10,9 +10,12 @@ import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
+import { shortEnvLink } from "@t3tools/shared/envShortId";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import { resolveHostShortCode } from "../../EnvironmentShortRefs.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
@@ -310,10 +313,14 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
   t3_environment_read: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const { descriptor, settings } = yield* access;
+      const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+      const shortCode = yield* resolveHostShortCode(Option.getOrUndefined(sql), descriptor);
       const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
       return {
         environmentId: descriptor.environmentId,
         label: descriptor.label,
+        shortCode,
+        link: shortEnvLink(shortCode),
         serverVersion: descriptor.serverVersion,
         platform: descriptor.platform,
         preferences: preferences(current),

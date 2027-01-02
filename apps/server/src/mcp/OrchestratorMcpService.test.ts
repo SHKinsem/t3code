@@ -17,6 +17,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
+import { envCode, shortEnvLink } from "@t3tools/shared/envShortId";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { GitCommandError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -6166,12 +6167,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           Effect.flatMap((service) => service.capabilities(scope)),
           Effect.provide(remoteConfigured.layer),
         );
+        const gcpShortCode = envCode(gcpEnvId).slice(0, 6);
         assert.deepEqual(remoteCaps.defaultDelegateTarget, {
           providerInstanceId: antigravityId,
           model: "gemini-4-neon",
           options: [{ id: "thought_level", value: "high" }],
           environmentId: gcpEnvId,
           environmentLabel: "GCP-DevBox",
+          environmentShortCode: gcpShortCode,
+          environmentLink: shortEnvLink(gcpShortCode),
           environmentReachable: false,
           projectId: gcpProjectId,
         });
@@ -6191,6 +6195,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           options: [],
           environmentId: gcpEnvId,
           environmentLabel: "GCP-DevBox",
+          environmentShortCode: gcpShortCode,
+          environmentLink: shortEnvLink(gcpShortCode),
           environmentReachable: true,
         });
       }),
@@ -6695,12 +6701,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             Effect.flatMap((service) => service.capabilities(scope)),
             Effect.provide(projectOverrideHarness.layer),
           );
+          const overrideShortCode = envCode(gcpEnvId).slice(0, 6);
           assert.deepEqual(overrideCaps.defaultDelegateTarget, {
             providerInstanceId: antigravityId,
             model: "gemini-3.5-flash",
             options: [],
             environmentId: gcpEnvId,
             environmentLabel: "GCP-DevBox",
+            environmentShortCode: overrideShortCode,
+            environmentLink: shortEnvLink(overrideShortCode),
             environmentReachable: true,
             projectId: projectGcpId,
           });

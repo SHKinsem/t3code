@@ -1,7 +1,7 @@
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
-import { hasThreadLinks } from "./threadLinkChips.ts";
+import { hasT3Links } from "./threadLinkChips.ts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isPendingUserInputOptionSelected,
@@ -511,8 +511,7 @@ export function PendingUserInputCard(props: {
                   <>
                     {recommendation ? (
                       <View layout={{ gap: 4 }}>
-                        {hasThreadLinks(recommendation.label) ||
-                        hasThreadLinks(recommendation.reason) ? (
+                        {hasT3Links(recommendation.label) || hasT3Links(recommendation.reason) ? (
                           <MessageMarkdown
                             threadRef={props.threadRef}
                             text={`${m(msg`CO recommends ${{ option: recommendation.label }}`)} · ${recommendation.reason}`}
@@ -555,7 +554,7 @@ export function PendingUserInputCard(props: {
                 }
               >
                 {question.header.trim() && question.header.trim() !== question.question.trim() ? (
-                  hasThreadLinks(question.header) ? (
+                  hasT3Links(question.header) ? (
                     <MessageMarkdown threadRef={props.threadRef} text={question.header} />
                   ) : (
                     <Text fontSize={14} fontWeight="medium" color={theme.secondary}>
@@ -575,8 +574,7 @@ export function PendingUserInputCard(props: {
                     const description =
                       option.description !== option.label ? option.description : undefined;
                     const title = [option.label, description].filter(Boolean).join(", ");
-                    const linked =
-                      hasThreadLinks(option.label) || hasThreadLinks(description ?? "");
+                    const linked = hasT3Links(option.label) || hasT3Links(description ?? "");
                     const select = () =>
                       selectUserInputOption(props.threadRef, request, question, value);
 
@@ -607,7 +605,7 @@ export function PendingUserInputCard(props: {
                           style={{ opacity: disabled ? 0.45 : 1 }}
                         >
                           <View layout={{ flex: 1, gap: 2 }}>
-                            {hasThreadLinks(option.label) ? (
+                            {hasT3Links(option.label) ? (
                               <MessageMarkdown threadRef={props.threadRef} text={option.label} />
                             ) : (
                               <Text fontSize={16} color={theme.foreground} numberOfLines={0}>
@@ -615,7 +613,7 @@ export function PendingUserInputCard(props: {
                               </Text>
                             )}
                             {description ? (
-                              hasThreadLinks(description) ? (
+                              hasT3Links(description) ? (
                                 <MessageMarkdown threadRef={props.threadRef} text={description} />
                               ) : (
                                 <Text

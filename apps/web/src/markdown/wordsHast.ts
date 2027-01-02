@@ -21,6 +21,7 @@ import {
   GITHUB_ALERT_MARKER,
   GITHUB_ALERT_MARKER_PREFIX,
 } from "@t3tools/shared/markdownGithubAlerts";
+import { BARE_SHORT_ENV_LINK, parseShortEnvLinkHref } from "@t3tools/shared/envLinks";
 import {
   BARE_SHORT_THREAD_LINK,
   parseShortThreadLinkHref,
@@ -994,13 +995,15 @@ const link = (href: string, label: string, properties: Element["properties"] = {
   children: [{ type: "text", value: label }],
 });
 
+const BARE_SHORT_T3_LINK = new RegExp(`(?:${BARE_SHORT_ENV_LINK}|${BARE_SHORT_THREAD_LINK})`, "g");
+
 function linkThreadCodes(part: ElementContent): ElementContent[] {
   if (part.type !== "text") return [part];
   const linked: ElementContent[] = [];
   let start = 0;
-  for (const match of part.value.matchAll(new RegExp(BARE_SHORT_THREAD_LINK, "g"))) {
+  for (const match of part.value.matchAll(BARE_SHORT_T3_LINK)) {
     const href = match[0];
-    if (!parseShortThreadLinkHref(href)) continue;
+    if (!parseShortEnvLinkHref(href) && !parseShortThreadLinkHref(href)) continue;
     if (match.index > start)
       linked.push({ type: "text", value: part.value.slice(start, match.index) });
     linked.push(link(href, href));

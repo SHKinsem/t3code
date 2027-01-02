@@ -330,6 +330,7 @@ import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
+import { readEnvironmentCodes } from "./mcp/EnvironmentShortRefs.ts";
 import { readThreadCodes } from "./mcp/ThreadShortRefs.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
@@ -2502,6 +2503,7 @@ export const layerServerConfigWsRpc = (options: {
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadShortLinks: true,
+          environmentShortLinks: true,
           threadLinkMetadata: true,
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
@@ -3882,6 +3884,26 @@ const layerWsRpc = (
               (cause) =>
                 new OrchestrationV2GetShellSnapshotError({
                   message: "Failed to resolve thread links",
+                  cause,
+                }),
+            ),
+          ),
+          [ORCHESTRATION_V2_WS_METHODS.resolveEnvironmentCodes]: Effect.fn(
+            "ws.resolveEnvironmentCodes",
+          )(
+            function* ({ queries }) {
+              if (queries.length === 0) return [];
+              const host = yield* localEnvironment.getDescriptor;
+              const settings = yield* serverSettings.getSettings.pipe(
+                Effect.orElseSucceed(() => undefined),
+              );
+              const wakeIds = new Set(Object.keys(settings?.peerLinkWakeCommands ?? {}));
+              return yield* readEnvironmentCodes(sql, queries, host, peerLinks.names, wakeIds);
+            },
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2GetShellSnapshotError({
+                  message: "Failed to resolve environment links",
                   cause,
                 }),
             ),

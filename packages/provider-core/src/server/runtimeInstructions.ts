@@ -2,7 +2,10 @@ import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/orchestrationV2
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 
 import { COORDINATOR_SESSION_PROMPT } from "./coordinatorReadOnly.ts";
-import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";
+import type {
+  ProviderAdapterHostEnvironment,
+  ProviderAdapterRuntimePolicy,
+} from "./ProviderAdapter.ts";
 
 /** Read-only research/design workers do not open or push PRs, so skip PR-linking instructions. */
 export function isReadOnlyWorkerRole(role: OrchestratorMcpTaskRole | undefined): boolean {
@@ -33,8 +36,12 @@ export function buildRuntimeInstructions(runtime: {
   readonly pullRequestLinking?: boolean;
   /** True when the session's system prompt does not carry the Coordinator protocol natively. */
   readonly coordinatorPrompt?: boolean;
-  /** Adds the folder list of a multi-folder thread. */
-  readonly runtimePolicy?: Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace"> | undefined;
+  /** Adds the folder list of a multi-folder thread and optional host environment identity. */
+  readonly runtimePolicy?:
+    | Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace" | "hostEnvironment">
+    | undefined;
+  /** Optional host environment override when runtimePolicy is not supplied directly. */
+  readonly hostEnvironment?: ProviderAdapterHostEnvironment | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
   const model = toSingleLine(runtime.model ?? "");
@@ -56,7 +63,12 @@ export function buildRuntimeInstructions(runtime: {
   const questionRule = questionTool
     ? ` For user decisions call ${questionTool} (plain text if absent); technical help: message coordinator, no question card.`
     : " For user decisions use your question tool (plain text if absent); technical help: message coordinator, no question card.";
-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.${questionRule}</runtime_info>`;
+  const hostEnv = runtime.hostEnvironment ?? runtime.runtimePolicy?.hostEnvironment;
+  const hostEnvInfo =
+    hostEnv !== undefined
+      ? ` Host environment: ${toSingleLine(hostEnv.label)} (t3://env/${toSingleLine(hostEnv.shortCode)}, ${hostEnv.os}${hostEnv.machine ? `/${hostEnv.machine}` : ""}). Refer to this host or other machines with t3://env/<code> instead of "local machine", "this machine", or "本机".`
+      : "";
+  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.${questionRule}${hostEnvInfo}</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =

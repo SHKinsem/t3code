@@ -1,17 +1,59 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import {
   formatComposerContextReference,
   toComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 
+import { rowRelatedThreads } from "./TimelineWorkEntryRow.logic";
 import { markdownPlainText, resolveTimelineMinimapPreview } from "./timelineMinimapItems";
 
-it("keeps short thread codes out of previews but preserves written labels", () => {
-  expect(markdownPlainText("See t3://abc123 and [the build](t3://my-project/abc1234).")).toBe(
-    "See a thread and the build.",
-  );
+it("keeps short thread and environment codes out of previews but preserves written labels", () => {
+  expect(
+    markdownPlainText(
+      "See t3://abc123, [the build](t3://my-project/abc1234), t3://env/k9x2m4 and [GCP](t3://env/a1b2c3).",
+    ),
+  ).toBe("See a thread, the build, an environment and GCP.");
+});
+
+it("forwards resolvedEnvironmentId from rowRelatedThreads for remote tool calls using t3://env shortcodes", () => {
+  const localEnv = EnvironmentId.make("env-local");
+  const remoteEnv = EnvironmentId.make("env-remote");
+  const remoteThread = ThreadId.make("thread-remote");
+  const makeTool = (toolName: string, input: Record<string, unknown>): OrchestrationV2TurnItem => ({
+    id: TurnItemId.make(`item-${toolName}`),
+    threadId: ThreadId.make("thread-local"),
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
+    type: "dynamic_tool",
+    toolName,
+    input,
+    output: { threadId: remoteThread },
+  });
+
+  for (const item of [
+    makeTool("t3_thread_send", { environmentId: "t3://env/k9x2m4", threadId: remoteThread }),
+    makeTool("t3_thread_interrupt", { environmentId: "t3://env/k9x2m4", threadId: remoteThread }),
+    makeTool("t3_thread_launch", { environmentId: "t3://env/k9x2m4", message: "build" }),
+  ]) {
+    expect(rowRelatedThreads(item, localEnv, null, null)).toEqual([]);
+    expect(rowRelatedThreads(item, localEnv, null, remoteEnv)).toEqual([
+      { environmentId: remoteEnv, threadId: remoteThread },
+    ]);
+  }
 });
 
 describe("resolveTimelineMinimapPreview", () => {

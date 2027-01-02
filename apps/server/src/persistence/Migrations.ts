@@ -584,6 +584,7 @@ const migrationEntries = [
     "CoordinatorRolloverActiveQueue",
     () => import("./Migrations/205_CoordinatorRolloverActiveQueue.ts"),
   ],
+  [206, "EnvironmentShortRefs", () => import("./Migrations/206_EnvironmentShortRefs.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -1,5 +1,10 @@
 import {
+  EnvironmentMachineKind,
+  ExecutionEnvironmentPlatformOs,
+} from "@t3tools/contracts/environment";
+import {
   CheckpointId,
+  EnvironmentId,
   MessageId,
   NodeId,
   PositiveInt,
@@ -72,6 +77,16 @@ export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
 });
 export type ProviderAdapterRuntimeWorkspace = typeof ProviderAdapterRuntimeWorkspace.Type;
 
+/** Host environment identity injected into `<runtime_info>` so agents cite `t3://env/<code>`. */
+export const ProviderAdapterHostEnvironment = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  shortCode: Schema.String,
+  os: ExecutionEnvironmentPlatformOs,
+  machine: Schema.optional(EnvironmentMachineKind),
+});
+export type ProviderAdapterHostEnvironment = typeof ProviderAdapterHostEnvironment.Type;
+
 export const ProviderAdapterRuntimePolicy = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -84,6 +99,8 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterRuntimeWorkspace),
+  /** Host environment descriptor summary for `<runtime_info>` environment shortcode guidance. */
+  hostEnvironment: Schema.optional(ProviderAdapterHostEnvironment),
   /**
    * Variables the workspace adds to the agent's processes, such as `GH_TOKEN` for the GitHub
    * login Settings chose for its repository. Secret until the adapter hands them to a process.

@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { resolveViewerLocalEnvironmentId } from "@t3tools/client-runtime/state/env-links";
 import * as Atom from "effect/reactivity/Atom";
 
 import { environmentCatalog } from "../connection/catalog";
@@ -40,6 +41,31 @@ export const localEnvironmentIdAtom = createLocalEnvironmentIdAtom({
   hostEnvironmentIdAtom,
   catalogValueAtom: environmentCatalog.catalogValueAtom,
 });
+
+/**
+ * The environment physically local to this viewer client, or null when viewing remotely
+ * (hosted web app or remote browser URL). Used to transcribe `t3://env/<code>` as "This machine".
+ */
+export const viewerLocalEnvironmentIdAtom = Atom.make((get) => {
+  const isDesktopApp = typeof window !== "undefined" && window.desktopBridge !== undefined;
+  const primaryEnvironmentId = get(primaryEnvironmentIdAtom);
+  const desktopLocalEnvironmentId = get(localEnvironmentIdAtom);
+  const primaryEntry =
+    primaryEnvironmentId === null
+      ? undefined
+      : get(environmentCatalog.catalogValueAtom).entries.get(primaryEnvironmentId);
+  const primaryHttpBaseUrl =
+    primaryEntry?.target._tag === "PrimaryConnectionTarget"
+      ? primaryEntry.target.httpBaseUrl
+      : undefined;
+  return resolveViewerLocalEnvironmentId({
+    isDesktopApp,
+    desktopLocalEnvironmentId,
+    primaryEnvironmentId,
+    pageHostname: typeof window === "undefined" ? null : window.location.hostname,
+    primaryHttpBaseUrl,
+  });
+}).pipe(Atom.withLabel("web-viewer-local-environment-id"));
 
 export function readHostEnvironmentId(): string | null {
   return appAtomRegistry.get(hostEnvironmentIdAtom);

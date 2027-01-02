@@ -6,7 +6,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
-import { hasThreadLinks } from "./threadLinkChips.ts";
+import { hasT3Links } from "./threadLinkChips.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -94,7 +94,11 @@ import { openScheduledTask } from "../../navigation/rootNavigation.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import type { DraftAttachment } from "../../state/composerAttachments.ts";
-import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration.ts";
+import {
+  orchestrationEnvironment,
+  shortEnvLinks,
+  shortThreadLinks,
+} from "../../state/orchestration.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useScheduledTaskTitle } from "../../state/server.ts";
@@ -1736,10 +1740,12 @@ const WorkRow = memo(function WorkRow(props: {
       : noStreamingText,
   );
   const toolTarget = useAtomValue(shortThreadLinks.tool(item, threadRef.environmentId));
+  const toolEnvTarget = useAtomValue(shortEnvLinks.tool(item, threadRef.environmentId));
   const readTarget = threadReadTarget(
     item,
     threadRef.environmentId,
     toolTarget.status === "resolved" ? toolTarget : null,
+    toolEnvTarget.status === "resolved" ? toolEnvTarget.environmentId : null,
   );
   const readShellTitle = useAtomValue(
     readTarget === null ? noThread : environmentThreadShells.quietThreadShellAtom(readTarget.ref),
@@ -1748,20 +1754,30 @@ const WorkRow = memo(function WorkRow(props: {
   const readTitle = readShellTitle || readTarget?.title;
   const mcpSignIn = useMcpSignIn(threadRef.environmentId, item);
   const openAgentThread = useOpenAgentThread();
-  if (item.type === "error" && item.status === "failed") return <ErrorRow row={row} />;
   const workEntry =
     liveReasoningText !== null && liveReasoningText !== row.workEntry.detail
       ? { ...row.workEntry, detail: liveReasoningText }
       : row.workEntry;
+  const rawLabel =
+    readTitle || (row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, m));
+  const expandLabelEnv = useAtomValue(shortEnvLinks.plainText(rawLabel, threadRef.environmentId));
+  if (item.type === "error" && item.status === "failed") return <ErrorRow row={row} />;
   const tool = resolveWorkEntryToolPresentation(workEntry);
   // A finished agent's notice opens that agent's thread instead of expanding.
   const notifiedThreadId =
     item.type === "notification" ? notificationChildThreadId(item.source) : undefined;
-  const label = readTitle || (row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, m));
-  const commandNotice =
-    !expanded && item.type === "notification" && item.summary === label
+  const plainLabel = expandLabelEnv(rawLabel, m);
+  const label = item.type === "user_input_request" ? rawLabel : plainLabel;
+  const rawCommandNotice =
+    !expanded && item.type === "notification" && item.summary === rawLabel
       ? commandNotificationLabel(item)
       : undefined;
+  const commandNotice = rawCommandNotice
+    ? {
+        ...rawCommandNotice,
+        label: expandLabelEnv(rawCommandNotice.label, m),
+      }
+    : undefined;
   const usageLimit =
     item.type === "error" && item.failure.class === "usage_limit" && item.status !== "completed";
   const destructive =
@@ -1848,7 +1864,7 @@ const WorkRow = memo(function WorkRow(props: {
                 {commandNotice.suffix}
               </Text>
             </View>
-          ) : item.type === "user_input_request" && hasThreadLinks(label) ? (
+          ) : item.type === "user_input_request" && hasT3Links(label) ? (
             <View layout={{ flex: 1 }}>
               <MessageMarkdown threadRef={threadRef} text={label} />
             </View>
@@ -2138,7 +2154,7 @@ function QuestionHistory({ item }: { readonly item: QuestionHistoryItem }) {
   const variant = bubble ? { variant: "userBubble" as const } : {};
   const content = entries.map(({ id, heading, text, attachments }) => (
     <View key={id} layout={{ gap: 4 }}>
-      {hasThreadLinks(heading) ? (
+      {hasT3Links(heading) ? (
         <MessageMarkdown
           threadRef={threadRef}
           text={heading}
@@ -2154,7 +2170,7 @@ function QuestionHistory({ item }: { readonly item: QuestionHistoryItem }) {
         </Text>
       )}
       {text ? (
-        hasThreadLinks(text) ? (
+        hasT3Links(text) ? (
           <MessageMarkdown threadRef={threadRef} text={text} {...variant} />
         ) : (
           <Text fontSize={16} lineHeight={22} color={foreground} numberOfLines={0}>

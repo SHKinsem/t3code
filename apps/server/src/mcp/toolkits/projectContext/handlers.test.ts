@@ -8,6 +8,7 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { envCode, shortEnvLink } from "@t3tools/shared/envShortId";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { threadCode } from "@t3tools/shared/threadShortId";
 import { expect, it } from "@effect/vitest";
@@ -22,6 +23,7 @@ import * as ProjectHistorySearch from "../../../orchestration-v2/ProjectHistoryS
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { runMigrations } from "../../../persistence/Migrations.ts";
 import * as ProjectContextService from "../../../project/ProjectContextService.ts";
+import * as EnvironmentShortRefs from "../../EnvironmentShortRefs.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -68,7 +70,7 @@ const makeDependencies = () => {
             },
       ),
   } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
-  return Layer.mergeAll(projectContext, projectHistorySearch, threads);
+  return Layer.mergeAll(db, projectContext, projectHistorySearch, threads);
 };
 
 const scopeFor = (threadId: ThreadId, providerInstanceId: ProviderInstanceId) =>
@@ -175,13 +177,24 @@ it.effect("appends, updates, and lists project memories with source tracking via
       expect(missingItems.at(-1)?.isFailure).toBe(true);
 
       const remoteEnv = EnvironmentId.make("env-gcp");
+      const sql = yield* SqlClient.SqlClient.pipe(Effect.provide(dependencies));
+      yield* EnvironmentShortRefs.upsertEnvironmentShortRefs(sql, [
+        {
+          environmentId: remoteEnv,
+          label: "GCP-DevBox",
+          os: "linux",
+          arch: "x64",
+          machine: "cloud",
+        },
+      ]);
+      const remoteEnvShort = EnvironmentId.make(shortEnvLink(envCode(remoteEnv).slice(0, 6)));
       const registeredItems = yield* toolkit
         .handle("t3_project_library_register", {
           kind: "report",
           title: "Cloud benchmark report",
           summary: "Generated on GCP DevBox",
           filePath: "/home/xusen/workspace/report.md",
-          artifactEnvironmentId: remoteEnv,
+          artifactEnvironmentId: remoteEnvShort,
         })
         .pipe(
           Stream.unwrap,

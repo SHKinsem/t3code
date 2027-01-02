@@ -1,7 +1,10 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
+import type { EnvCodeResolution } from "@t3tools/client-runtime/state/env-links";
 import { createThreadLinksAtom } from "@t3tools/client-runtime/state/thread-links";
+import { hasEnvLinks, parseEnvLinkHref } from "@t3tools/shared/envLinks";
+import { normalizeMarkdownLinkDestination } from "@t3tools/shared/markdownLinks";
 import { threadLinkRefs } from "@t3tools/shared/threadLinks";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -9,14 +12,23 @@ import * as Atom from "effect/reactivity/Atom";
 import { useMemo } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
-import { orchestrationEnvironment, shortThreadLinks } from "../../state/orchestration.ts";
+import {
+  orchestrationEnvironment,
+  shortEnvLinks,
+  shortThreadLinks,
+} from "../../state/orchestration.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
 import { useAppearanceTypography } from "../../ui/fonts.ts";
+import { markdownLinkUrls } from "../markdown/markdownDocument.ts";
 import type { MarkdownStyleVariant } from "../markdown/markdownStyle.ts";
 import { useTheme } from "../../ui/theme.ts";
 import {
+  ENV_CHIP_ACCENT,
+  ENV_CHIP_OFFLINE_ACCENT,
+  ENV_CHIP_UNLINKED_ACCENT,
+  ENV_CHIP_WAKE_ACCENT,
   FALLBACK_THREAD_TITLE,
   liveThreadLinkMarkdown,
   messageChipColor,
@@ -27,6 +39,7 @@ import {
   type ThreadLinkTitle,
 } from "./threadLinkChips.logic.ts";
 
+export { hasT3Links } from "@t3tools/shared/envLinks";
 export { hasThreadLinks } from "@t3tools/shared/threadLinks";
 
 const decodeThreadKey = Schema.decodeUnknownSync(Schema.Tuple([EnvironmentId, ThreadId]));
@@ -84,6 +97,29 @@ const threadLinkTitlesAtom = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`nitro:thread-link-titles:${key}`));
 });
 
+const EMPTY_ENV_RESOLUTIONS: ReadonlyMap<string, EnvCodeResolution> = new Map();
+const EMPTY_ENV_RESOLUTIONS_ATOM = Atom.make<ReadonlyMap<string, EnvCodeResolution>>(
+  EMPTY_ENV_RESOLUTIONS,
+).pipe(Atom.withLabel("nitro:env-link-resolutions:empty"));
+
+const envLinkResolutionsAtom = Atom.family((key: string) => {
+  const [environmentId, ...hrefs] = JSON.parse(key) as [EnvironmentId, ...string[]];
+  return Atom.make((get) => {
+    const map = new Map<string, EnvCodeResolution>();
+    for (const href of hrefs) {
+      const link = parseEnvLinkHref(href);
+      if (link === null) continue;
+      const resolution = get(
+        link.kind === "environment"
+          ? shortEnvLinks.byEnvironmentId(environmentId, link.environmentId)
+          : shortEnvLinks.target(environmentId, { code: link.code }),
+      );
+      map.set(href, resolution);
+    }
+    return map;
+  }).pipe(Atom.withLabel(`nitro:env-link-resolutions:${key}`));
+});
+
 /**
  * A message's markdown with its thread links as apps/mobile's chips: each written with its
  * thread's live title, plus their `linksJson` entries. It subscribes to those titles, so call it
@@ -99,10 +135,12 @@ export function useThreadLinkChips(
   const theme = useTheme();
   const typography = useAppearanceTypography();
   const m = useMessages();
+  const expandEnv = useAtomValue(shortEnvLinks.markdown(raw, environmentId, isStreaming));
+  const withEnv = expandEnv(raw, m);
   const expand = useAtomValue(
-    shortThreadLinks.markdown(raw, { environmentId, threadId }, isStreaming),
+    shortThreadLinks.markdown(withEnv, { environmentId, threadId }, isStreaming),
   );
-  const text = expand(raw, m);
+  const text = expand(withEnv, m);
   const parsed = useAtomValue(useMemo(() => createThreadLinksAtom(text), [text]));
   const key = useMemo(
     () =>
@@ -113,13 +151,34 @@ export function useThreadLinkChips(
     [parsed, environmentId],
   );
   const titles = useAtomValue(threadLinkTitlesAtom(key));
+  const envKey = useMemo(() => {
+    if (!hasEnvLinks(text)) return null;
+    const hrefs = new Set<string>();
+    for (const url of markdownLinkUrls(text)) {
+      const normalized = normalizeMarkdownLinkDestination(url);
+      if (parseEnvLinkHref(normalized) !== null) hrefs.add(normalized);
+    }
+    return hrefs.size === 0 ? null : JSON.stringify([environmentId, ...[...hrefs].sort()]);
+  }, [text, environmentId]);
+  const envResolutions = useAtomValue(
+    envKey === null ? EMPTY_ENV_RESOLUTIONS_ATOM : envLinkResolutionsAtom(envKey),
+  );
   const { regular, medium } = typography.nativeUiFonts;
   return useMemo(() => {
     const live = parsed ? liveThreadLinkMarkdown(parsed, environmentId, titles, m) : text;
-    const entries = threadLinkEntries(live, {
-      color: messageChipColor(theme, THREAD_CHIP_ACCENT, messageTextColor(theme, variant)),
-      fontFamily: medium === regular ? "" : medium,
-    });
+    const textColor = messageTextColor(theme, variant);
+    const entries = threadLinkEntries(
+      live,
+      {
+        color: messageChipColor(theme, THREAD_CHIP_ACCENT, textColor),
+        envColor: messageChipColor(theme, ENV_CHIP_ACCENT, textColor),
+        wakeEnvColor: messageChipColor(theme, ENV_CHIP_WAKE_ACCENT, textColor),
+        offlineEnvColor: messageChipColor(theme, ENV_CHIP_OFFLINE_ACCENT, textColor),
+        unlinkedEnvColor: messageChipColor(theme, ENV_CHIP_UNLINKED_ACCENT, textColor),
+        fontFamily: medium === regular ? "" : medium,
+      },
+      envResolutions,
+    );
     return { text: live, linksJson: entries.length === 0 ? "" : JSON.stringify(entries) };
-  }, [parsed, text, environmentId, titles, m, theme, variant, regular, medium]);
+  }, [parsed, text, environmentId, titles, envResolutions, m, theme, variant, regular, medium]);
 }

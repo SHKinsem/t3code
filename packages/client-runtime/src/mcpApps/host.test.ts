@@ -1,6 +1,22 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  EnvironmentCodeQuery,
+  EnvironmentCodeResult,
+} from "@t3tools/contracts/orchestrationV2";
+import { canonicalEnvLinkHref } from "@t3tools/shared/envLinks";
+import { envCode, shortEnvLink } from "@t3tools/shared/envShortId";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
-import { makeMcpAppHost, McpAppHostRefusal, type McpAppHostContext } from "./host.ts";
+import { createShortEnvLinks, type EnvPresentationEntry } from "../state/envLinks.ts";
+import {
+  makeMcpAppHost,
+  mcpAppEnvLink,
+  McpAppHostRefusal,
+  type McpAppHostContext,
+} from "./host.ts";
 
 const app = {
   attachmentId: "thread-1-app",
@@ -78,10 +94,16 @@ describe("makeMcpAppHost", () => {
       },
     });
     initialize(host);
-    for (const url of ["t3://abc123", "t3://short", "t3://abcdef/extra/123456", "file:///tmp/test"])
+    for (const url of [
+      "t3://abc123",
+      "t3://env/k9x2m4",
+      "t3://short",
+      "t3://abcdef/extra/123456",
+      "file:///tmp/test",
+    ])
       host.receive({ jsonrpc: "2.0", id: url, method: "ui/open-link", params: { url } });
     await flush();
-    expect(opened).toEqual(["t3://abc123"]);
+    expect(opened).toEqual(["t3://abc123", "t3://env/k9x2m4"]);
   });
   it("initializes, then replays the tool input and result after initialized", () => {
     const { host, sent } = setup();
@@ -384,5 +406,42 @@ describe("makeMcpAppHost", () => {
       expect(downloads[downloadIndex]?.[0]).toMatchObject({ _tag: "embedded", name: "report.csv" });
       expect(sent.find((m) => m.id === id)?.result).toEqual({});
     }
+  });
+
+  it("resolves canonical t3-env://v1/<uuid> links in mcpAppEnvLink even on a cold async lookup", async () => {
+    const registry = AtomRegistry.make();
+    const sourceEnv = EnvironmentId.make("11111111-1111-4111-8111-111111111111");
+    const remoteEnv = EnvironmentId.make("22222222-2222-4222-8222-222222222222");
+    const remoteFull = envCode(remoteEnv);
+    const remoteAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentCodeResult, unknown>>(
+      AsyncResult.initial(),
+    );
+    const links = createShortEnvLinks({
+      viewerLocalEnvironmentIdAtom: Atom.make<EnvironmentId | null>(null),
+      presentationsAtom: Atom.make<ReadonlyMap<EnvironmentId, EnvPresentationEntry>>(new Map()),
+      lookup: ({ input }: { readonly input: EnvironmentCodeQuery }) =>
+        input.code === remoteFull || remoteFull.startsWith(input.code)
+          ? remoteAtom
+          : Atom.make(AsyncResult.success<EnvironmentCodeResult>({ status: "not_found" })),
+    });
+
+    const pending = mcpAppEnvLink(canonicalEnvLinkHref(remoteEnv), sourceEnv, registry, links);
+    registry.set(
+      remoteAtom,
+      AsyncResult.success({
+        status: "resolved",
+        environmentId: remoteEnv,
+        label: "GCP-DevBox",
+        os: "linux",
+        machine: "cloud",
+        active: true,
+      }),
+    );
+    await expect(pending).resolves.toMatchObject({
+      status: "resolved",
+      environmentId: remoteEnv,
+      realLabel: "GCP-DevBox",
+      shortHref: shortEnvLink(remoteFull.slice(0, 6)),
+    });
   });
 });
