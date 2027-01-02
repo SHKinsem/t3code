@@ -23,22 +23,76 @@ interface ResolvedSpotlight {
   readonly layout: SpotlightLayout;
 }
 
-function querySpotlightTarget(doc: Document, anchor: string): HTMLElement | null {
+function querySpotlightCandidates(doc: Document, anchor: string): ReadonlyArray<HTMLElement> {
   const escaped =
     typeof CSS !== "undefined" && typeof CSS.escape === "function"
       ? CSS.escape(anchor)
       : anchor.replaceAll('"', '\\"');
-  return doc.querySelector<HTMLElement>(`[data-whats-new-target="${escaped}"]`);
+  return [...doc.querySelectorAll<HTMLElement>(`[data-whats-new-target="${escaped}"]`)];
+}
+
+function isVisibleSpotlightCandidate(view: Window, target: HTMLElement): boolean {
+  if (!target.isConnected) return false;
+  const style = view.getComputedStyle(target);
+  if (
+    style.display === "none" ||
+    style.visibility === "hidden" ||
+    style.visibility === "collapse"
+  ) {
+    return false;
+  }
+  const rect = target.getBoundingClientRect();
+  return (
+    Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0
+  );
+}
+
+function querySpotlightTarget(view: Window, doc: Document, anchor: string): HTMLElement | null {
+  for (const candidate of querySpotlightCandidates(doc, anchor)) {
+    if (isVisibleSpotlightCandidate(view, candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function measureSpotlight(view: Window, target: HTMLElement): SpotlightLayout | null {
-  if (!target.isConnected) return null;
+  if (!isVisibleSpotlightCandidate(view, target)) return null;
   const rect = target.getBoundingClientRect();
   return computeSpotlightLayout({
     rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
     viewportWidth: view.innerWidth,
     viewportHeight: view.innerHeight,
   });
+}
+
+function sameSpotlightLayout(left: SpotlightLayout, right: SpotlightLayout): boolean {
+  if (
+    left.cutout.left !== right.cutout.left ||
+    left.cutout.top !== right.cutout.top ||
+    left.cutout.width !== right.cutout.width ||
+    left.cutout.height !== right.cutout.height ||
+    left.coachmark.left !== right.coachmark.left ||
+    left.coachmark.top !== right.coachmark.top ||
+    left.coachmark.width !== right.coachmark.width
+  ) {
+    return false;
+  }
+  for (let i = 0; i < left.scrims.length; i += 1) {
+    const a = left.scrims[i];
+    const b = right.scrims[i];
+    if (
+      !a ||
+      !b ||
+      a.left !== b.left ||
+      a.top !== b.top ||
+      a.width !== b.width ||
+      a.height !== b.height
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function showFallbackToast(request: WhatsNewSpotlightRequest): void {
@@ -86,9 +140,22 @@ export function WhatsNewSpotlightOverlay({
     }
 
     const doc = ownerWindow.document;
+    const windowResizeObserver = (
+      ownerWindow as Window & { ResizeObserver?: typeof ResizeObserver }
+    ).ResizeObserver;
+    const ResizeObserverCtor =
+      typeof windowResizeObserver === "function"
+        ? windowResizeObserver
+        : typeof ResizeObserver === "function"
+          ? ResizeObserver
+          : null;
     let active = true;
     let attachedTarget: HTMLElement | null = null;
-    let observer: MutationObserver | null = null;
+    let committedLayout: SpotlightLayout | null = null;
+    let listenersAttached = false;
+    let bodyObserver: MutationObserver | null = null;
+    let targetAttrObserver: MutationObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
     let timeoutId: number | null = null;
 
     const cleanupTracking = () => {
@@ -96,12 +163,19 @@ export function WhatsNewSpotlightOverlay({
         ownerWindow.clearTimeout(timeoutId);
         timeoutId = null;
       }
-      observer?.disconnect();
-      observer = null;
-      ownerWindow.removeEventListener("resize", updatePosition);
-      ownerWindow.removeEventListener("scroll", updatePosition, true);
-      ownerWindow.removeEventListener("keydown", handleKeyDown, true);
-      doc.removeEventListener("pointerdown", handleTargetPointerDown, true);
+      bodyObserver?.disconnect();
+      bodyObserver = null;
+      targetAttrObserver?.disconnect();
+      targetAttrObserver = null;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      if (listenersAttached) {
+        listenersAttached = false;
+        ownerWindow.removeEventListener("resize", reconcileAttachedTarget);
+        ownerWindow.removeEventListener("scroll", reconcileAttachedTarget, true);
+        ownerWindow.removeEventListener("keydown", handleKeyDown, true);
+        doc.removeEventListener("pointerdown", handleTargetPointerDown, true);
+      }
     };
 
     const dismiss = () => {
@@ -121,14 +195,89 @@ export function WhatsNewSpotlightOverlay({
       showFallbackToast(spotlight);
     };
 
-    const updatePosition = () => {
+    const commitLayout = (layout: SpotlightLayout) => {
+      if (committedLayout !== null && sameSpotlightLayout(committedLayout, layout)) {
+        return;
+      }
+      committedLayout = layout;
+      setResolved({ requestId: spotlight.requestId, layout });
+    };
+
+    const isSpotlightInternalMutation = (records: ReadonlyArray<MutationRecord>): boolean => {
+      const overlay = doc.querySelector('[data-slot="whats-new-spotlight"]');
+      if (overlay === null) return false;
+      return records.every((record) => overlay.contains(record.target));
+    };
+
+    const bindTargetObservers = (target: HTMLElement) => {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      targetAttrObserver?.disconnect();
+      targetAttrObserver = null;
+
+      if (ResizeObserverCtor !== null) {
+        const nextResizeObserver = new ResizeObserverCtor(() => {
+          reconcileAttachedTarget();
+        });
+        nextResizeObserver.observe(target);
+        resizeObserver = nextResizeObserver;
+      }
+
+      targetAttrObserver = new MutationObserver(() => {
+        reconcileAttachedTarget();
+      });
+      targetAttrObserver.observe(target, {
+        attributes: true,
+        attributeFilter: ["style", "class", "hidden", "data-whats-new-target"],
+      });
+    };
+
+    const rebindTarget = (target: HTMLElement, scrollFirst: boolean): boolean => {
+      if (scrollFirst && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "instant", block: "center" });
+      }
+      let layout = measureSpotlight(ownerWindow, target);
+      if (layout === null && !scrollFirst && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "instant", block: "center" });
+        layout = measureSpotlight(ownerWindow, target);
+      }
+      if (layout === null) return false;
+      attachedTarget = target;
+      bindTargetObservers(target);
+      commitLayout(layout);
+      return true;
+    };
+
+    const reconcileAttachedTarget = () => {
       if (!active || attachedTarget === null) return;
-      const layout = measureSpotlight(ownerWindow, attachedTarget);
-      if (layout === null) {
+      const stillMatching =
+        attachedTarget.isConnected &&
+        attachedTarget.getAttribute("data-whats-new-target") === spotlight.anchor;
+
+      if (!stillMatching) {
+        const replacement = querySpotlightTarget(ownerWindow, doc, spotlight.anchor);
+        if (replacement !== null && rebindTarget(replacement, false)) {
+          return;
+        }
         dismiss();
         return;
       }
-      setResolved({ requestId: spotlight.requestId, layout });
+
+      const layout = measureSpotlight(ownerWindow, attachedTarget);
+      if (layout === null) {
+        const replacement = querySpotlightTarget(ownerWindow, doc, spotlight.anchor);
+        if (
+          replacement !== null &&
+          replacement !== attachedTarget &&
+          rebindTarget(replacement, false)
+        ) {
+          return;
+        }
+        dismiss();
+        return;
+      }
+
+      commitLayout(layout);
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -147,46 +296,72 @@ export function WhatsNewSpotlightOverlay({
       }
     };
 
+    const observePendingCandidates = () => {
+      if (ResizeObserverCtor === null || !active || attachedTarget !== null) return;
+      resizeObserver?.disconnect();
+      const pending = querySpotlightCandidates(doc, spotlight.anchor);
+      if (pending.length === 0) {
+        resizeObserver = null;
+        return;
+      }
+      const nextResizeObserver = new ResizeObserverCtor(() => {
+        tryFind();
+      });
+      for (const candidate of pending) {
+        nextResizeObserver.observe(candidate);
+      }
+      resizeObserver = nextResizeObserver;
+    };
+
     const attach = (target: HTMLElement) => {
-      if (!active) return;
-      observer?.disconnect();
-      observer = null;
+      if (!active) return false;
+      bodyObserver?.disconnect();
+      bodyObserver = null;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
       if (timeoutId !== null) {
         ownerWindow.clearTimeout(timeoutId);
         timeoutId = null;
       }
-      attachedTarget = target;
-      if (typeof target.scrollIntoView === "function") {
-        target.scrollIntoView({ behavior: "instant", block: "center" });
-      }
-      const layout = measureSpotlight(ownerWindow, target);
-      if (layout === null) {
+      if (!rebindTarget(target, true)) {
         degradeToToast();
-        return;
+        return false;
       }
       resolvedRequestIdRef.current = spotlight.requestId;
-      setResolved({ requestId: spotlight.requestId, layout });
-      ownerWindow.addEventListener("resize", updatePosition);
-      ownerWindow.addEventListener("scroll", updatePosition, true);
-      ownerWindow.addEventListener("keydown", handleKeyDown, true);
-      doc.addEventListener("pointerdown", handleTargetPointerDown, true);
+      if (!listenersAttached) {
+        listenersAttached = true;
+        ownerWindow.addEventListener("resize", reconcileAttachedTarget);
+        ownerWindow.addEventListener("scroll", reconcileAttachedTarget, true);
+        ownerWindow.addEventListener("keydown", handleKeyDown, true);
+        doc.addEventListener("pointerdown", handleTargetPointerDown, true);
+      }
+      if (doc.body) {
+        bodyObserver = new MutationObserver((records) => {
+          if (isSpotlightInternalMutation(records)) return;
+          reconcileAttachedTarget();
+        });
+        bodyObserver.observe(doc.body, { childList: true, subtree: true });
+      }
+      return true;
     };
 
     const tryFind = () => {
-      if (!active) return false;
-      const candidate = querySpotlightTarget(doc, spotlight.anchor);
-      if (candidate === null) return false;
-      attach(candidate);
-      return true;
+      if (!active || attachedTarget !== null) return false;
+      const candidate = querySpotlightTarget(ownerWindow, doc, spotlight.anchor);
+      if (candidate === null) {
+        observePendingCandidates();
+        return false;
+      }
+      return attach(candidate);
     };
 
     // Wait for the destination route if navigation is still settling.
     if (spotlight.targetPath === undefined || pathname === spotlight.targetPath) {
       if (!tryFind() && doc.body) {
-        observer = new MutationObserver(() => {
+        bodyObserver = new MutationObserver(() => {
           tryFind();
         });
-        observer.observe(doc.body, { childList: true, subtree: true, attributes: true });
+        bodyObserver.observe(doc.body, { childList: true, subtree: true, attributes: true });
       }
     }
 

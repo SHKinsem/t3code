@@ -1,4 +1,5 @@
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -182,4 +183,166 @@ it("dismisses an active spotlight when clicking an outer frosted scrim block", a
   await vi.waitFor(() => {
     expect(document.querySelector('[data-slot="whats-new-spotlight"]')).toBeNull();
   });
+});
+
+it("rebinds the spotlight when the attached target is replaced by a new node and preserves click-through", async () => {
+  setup();
+  const onRealClick = vi.fn();
+
+  function ReplacingTargetFixture() {
+    const [phase, setPhase] = useState<"placeholder" | "real">("placeholder");
+    return (
+      <div className="space-y-4 p-12">
+        <button type="button" onClick={() => setPhase("real")}>
+          Swap target
+        </button>
+        {phase === "placeholder" ? (
+          <section data-whats-new-target="coordinator-profile-selector" className="h-12 w-48">
+            Loading profiles…
+          </section>
+        ) : (
+          <section
+            data-whats-new-target="coordinator-profile-selector"
+            className="mt-8 h-32 w-80 p-4"
+          >
+            <button type="button" onClick={onRealClick}>
+              Real profile action
+            </button>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  await using screen = await render(
+    <ToastProvider>
+      <ReplacingTargetFixture />
+      <WhatsNewSpotlightOverlay resolveTimeoutMs={50} />
+    </ToastProvider>,
+    { router: "/settings/threads" },
+  );
+
+  startWhatsNewSpotlight({
+    anchor: "coordinator-profile-selector",
+    targetPath: "/settings/threads",
+    title: "Coordinator dispatch profiles",
+    body: "Switch Economy, Balanced, or Turbo here.",
+    fallbackHint: "Opened Threads settings.",
+  });
+
+  await expect.element(page.getByRole("dialog", { name: "Feature highlight guide" })).toBeVisible();
+  const initialRingWidth = document
+    .querySelector<HTMLElement>('[data-slot="whats-new-spotlight-ring"]')!
+    .getBoundingClientRect().width;
+
+  // Trigger React replacement of the placeholder section with the real taller/wider section.
+  document.querySelector<HTMLButtonElement>("button")?.click();
+
+  await expect.element(screen.getByRole("button", { name: "Real profile action" })).toBeVisible();
+  await vi.waitFor(() => {
+    const reboundRing = document.querySelector<HTMLElement>(
+      '[data-slot="whats-new-spotlight-ring"]',
+    );
+    expect(reboundRing).not.toBeNull();
+    expect(reboundRing!.getBoundingClientRect().width).toBeGreaterThan(initialRingWidth);
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "Real profile action" }));
+  expect(onRealClick).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="whats-new-spotlight"]')).toBeNull();
+  });
+});
+
+it("immediately clears the spotlight overlay when the attached target unmounts", async () => {
+  setup();
+
+  function UnmountingTargetFixture() {
+    const [mounted, setMounted] = useState(true);
+    return (
+      <div className="space-y-4 p-12">
+        <button type="button" data-testid="unmount-target" onClick={() => setMounted(false)}>
+          Unmount target
+        </button>
+        {mounted ? (
+          <div data-whats-new-target="coordinator-profile-selector" className="h-16 w-64">
+            Coordinator profiles
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  await using _screen = await render(
+    <ToastProvider>
+      <UnmountingTargetFixture />
+      <WhatsNewSpotlightOverlay resolveTimeoutMs={50} />
+    </ToastProvider>,
+    { router: "/settings/threads" },
+  );
+
+  startWhatsNewSpotlight({
+    anchor: "coordinator-profile-selector",
+    targetPath: "/settings/threads",
+    title: "Coordinator dispatch profiles",
+    body: "Switch Economy, Balanced, or Turbo here.",
+    fallbackHint: "Opened Threads settings.",
+  });
+
+  await expect.element(page.getByRole("dialog", { name: "Feature highlight guide" })).toBeVisible();
+
+  document.querySelector<HTMLButtonElement>('[data-testid="unmount-target"]')?.click();
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="whats-new-spotlight"]')).toBeNull();
+  });
+});
+
+it("waits out transient zero-sized targets and skips hidden duplicates instead of degrading early", async () => {
+  setup();
+
+  function DelayedVisibleTargetFixture() {
+    const [visible, setVisible] = useState(false);
+    return (
+      <div className="space-y-4 p-12">
+        <button type="button" data-testid="reveal-target" onClick={() => setVisible(true)}>
+          Reveal
+        </button>
+        <div data-whats-new-target="delayed-anchor" style={{ display: "none" }}>
+          Hidden duplicate
+        </div>
+        <div
+          data-whats-new-target="delayed-anchor"
+          style={visible ? { width: "240px", height: "48px" } : { width: 0, height: 0 }}
+        >
+          {visible ? "Visible target" : null}
+        </div>
+      </div>
+    );
+  }
+
+  await using _screen = await render(
+    <ToastProvider>
+      <DelayedVisibleTargetFixture />
+      <WhatsNewSpotlightOverlay resolveTimeoutMs={300} />
+    </ToastProvider>,
+    { router: "/settings/threads" },
+  );
+
+  startWhatsNewSpotlight({
+    anchor: "delayed-anchor",
+    targetPath: "/settings/threads",
+    title: "Delayed target",
+    body: "Waits until measurable.",
+    fallbackHint: "Fallback should not fire early.",
+  });
+
+  // Still waiting, not degraded to toast yet.
+  expect(document.querySelector('[data-slot="whats-new-spotlight"]')).toBeNull();
+  expect(document.body.textContent).not.toContain("Fallback should not fire early.");
+
+  document.querySelector<HTMLButtonElement>('[data-testid="reveal-target"]')?.click();
+
+  await expect.element(page.getByRole("dialog", { name: "Feature highlight guide" })).toBeVisible();
+  expect(document.body.textContent).not.toContain("Fallback should not fire early.");
 });

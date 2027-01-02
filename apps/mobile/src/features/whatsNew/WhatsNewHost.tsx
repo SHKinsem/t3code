@@ -16,7 +16,7 @@ import {
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Modal, ScrollView, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -217,6 +217,25 @@ function WhatsNewModal({ state }: { readonly state: MobileWhatsNewState }) {
   );
 }
 
+function isWelcomeBlocking(): boolean {
+  if (!rootNavigationRef.isReady()) return true;
+  const routes = rootNavigationRef.getRootState()?.routes;
+  if (!routes || routes.length === 0) return true;
+  return routes.some((route) => route.name === "Welcome");
+}
+
+function subscribeWelcomeBlocking(onStoreChange: () => void): () => void {
+  let active = true;
+  whenRootNavigationReady(() => {
+    if (active) onStoreChange();
+  });
+  const unsubscribe = rootNavigationRef.addListener("state", onStoreChange);
+  return () => {
+    active = false;
+    unsubscribe();
+  };
+}
+
 export function WhatsNewHost() {
   const modalState = useAtomValue(whatsNewStateAtom);
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
@@ -224,19 +243,19 @@ export function WhatsNewHost() {
   const lastSeenVersion = preferencesReady
     ? (preferencesResult.value.lastSeenModReleaseVersion ?? null)
     : undefined;
+  const welcomeBlocking = useSyncExternalStore(
+    subscribeWelcomeBlocking,
+    isWelcomeBlocking,
+    isWelcomeBlocking,
+  );
   const handledTargetRef = useRef<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- waits for launch settle and preferences hydration before advancing the watermark or opening incremental highlights once per release
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- waits for launch settle, Welcome dismissal, and preferences hydration before advancing the watermark or opening incremental highlights once per release
   useEffect(() => {
-    if (!preferencesReady) return;
+    if (!preferencesReady || welcomeBlocking) return;
     let cancelled = false;
     void whenLaunchSettled().then(() => {
-      if (cancelled) return;
-      // Avoid interrupting first-run Welcome onboarding.
-      const topRoute = rootNavigationRef.isReady()
-        ? rootNavigationRef.getRootState()?.routes.at(-1)?.name
-        : undefined;
-      if (topRoute === "Welcome") return;
+      if (cancelled || isWelcomeBlocking()) return;
 
       const decision = resolveWhatsNewDecision({
         currentVersion: currentMobileModVersion(),
@@ -264,7 +283,7 @@ export function WhatsNewHost() {
     return () => {
       cancelled = true;
     };
-  }, [lastSeenVersion, preferencesReady]);
+  }, [lastSeenVersion, preferencesReady, welcomeBlocking]);
 
   return modalState.open ? <WhatsNewModal state={modalState} /> : null;
 }

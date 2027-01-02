@@ -33,6 +33,19 @@ describe("computeSpotlightLayout", () => {
     expect(layout!.coachmark.left + layout!.coachmark.width).toBeLessThanOrEqual(1280 - 16);
   });
 
+  it("places the coachmark beside a tall target when neither above nor below has room", () => {
+    const layout = computeSpotlightLayout({
+      rect: { left: 100, top: 80, width: 420, height: 640 },
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    });
+
+    expect(layout).not.toBeNull();
+    expect(layout!.coachmark.left).toBeGreaterThanOrEqual(
+      layout!.cutout.left + layout!.cutout.width,
+    );
+  });
+
   it("returns null for hidden zero-sized or completely off-screen targets", () => {
     expect(
       computeSpotlightLayout({

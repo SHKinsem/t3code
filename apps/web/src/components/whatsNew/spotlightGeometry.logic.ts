@@ -88,11 +88,30 @@ export function computeSpotlightLayout(input: {
   const coachmarkHeight = input.coachmarkHeight ?? DEFAULT_COACHMARK_ESTIMATED_HEIGHT;
 
   const placeBelow = bottom + COACHMARK_GAP + coachmarkHeight <= viewportHeight - VIEWPORT_MARGIN;
-  const coachTop = placeBelow
-    ? bottom + COACHMARK_GAP
-    : Math.max(VIEWPORT_MARGIN, y - COACHMARK_GAP - coachmarkHeight);
+  const placeAbove = y - COACHMARK_GAP - coachmarkHeight >= VIEWPORT_MARGIN;
+  const placeRight = right + COACHMARK_GAP + coachmarkWidth <= viewportWidth - VIEWPORT_MARGIN;
+  const placeLeft = x - COACHMARK_GAP - coachmarkWidth >= VIEWPORT_MARGIN;
   const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - coachmarkWidth - VIEWPORT_MARGIN);
-  const coachLeft = Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft);
+  const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - coachmarkHeight - VIEWPORT_MARGIN);
+
+  let coachLeft: number;
+  let coachTop: number;
+  if (placeBelow) {
+    coachLeft = Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft);
+    coachTop = bottom + COACHMARK_GAP;
+  } else if (placeAbove) {
+    coachLeft = Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft);
+    coachTop = y - COACHMARK_GAP - coachmarkHeight;
+  } else if (placeRight) {
+    coachLeft = right + COACHMARK_GAP;
+    coachTop = Math.min(Math.max(VIEWPORT_MARGIN, y), maxTop);
+  } else if (placeLeft) {
+    coachLeft = x - COACHMARK_GAP - coachmarkWidth;
+    coachTop = Math.min(Math.max(VIEWPORT_MARGIN, y), maxTop);
+  } else {
+    coachLeft = Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft);
+    coachTop = Math.max(VIEWPORT_MARGIN, y - COACHMARK_GAP - coachmarkHeight);
+  }
 
   const topScrim: SpotlightScrimBox = {
     side: "top",
