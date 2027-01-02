@@ -90,6 +90,7 @@ import {
   RotateCcwIcon,
   SearchIcon,
   SettingsIcon,
+  MegaphoneIcon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
@@ -100,6 +101,8 @@ import {
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { openWhatsNewHistory } from "../whatsNewStore";
+import { readRunningAppVersion } from "../state/desktopUpdate";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
@@ -2107,6 +2110,17 @@ function OpenCommandPaletteDialog(props: {
     icon: <GiftIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       await navigate({ to: "/wrapped" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:whats-new",
+    searchTerms: ["whats new", "changelog", "release notes", "updates", "highlights", "mod"],
+    title: gt`Open What's New`,
+    icon: <MegaphoneIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      openWhatsNewHistory(await readRunningAppVersion(window.desktopBridge));
     },
   });
 

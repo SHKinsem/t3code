@@ -184,6 +184,8 @@ export interface Preferences {
   readonly hostPressureDismissals?: HostPressureDismissals;
   /** The store release whose update notice was swiped away. */
   readonly dismissedStoreUpdate?: string;
+  /** Highest T3 Code Mod release version whose What's New highlights this device has seen. */
+  readonly lastSeenModReleaseVersion?: string | null;
   readonly openedWrapped2026?: boolean;
   readonly reviewPrompt?: ReviewPromptHistory;
   /** Hardware-keyboard Return behavior in the composer. */
@@ -326,6 +328,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     connectDevicesSeenThrough?: Readonly<Record<string, number>>;
     hostPressureDismissals?: HostPressureDismissals;
     dismissedStoreUpdate?: string;
+    lastSeenModReleaseVersion?: string | null;
     openedWrapped2026?: boolean;
     reviewPrompt?: ReviewPromptHistory;
     composerEnterBehavior?: ComposerEnterBehavior;
@@ -488,6 +491,15 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.dismissedStoreUpdate === "string") {
     preferences.dismissedStoreUpdate = parsed.dismissedStoreUpdate;
+  }
+  if (parsed.lastSeenModReleaseVersion === null) {
+    preferences.lastSeenModReleaseVersion = null;
+  } else if (
+    typeof parsed.lastSeenModReleaseVersion === "string" &&
+    parsed.lastSeenModReleaseVersion.trim().length > 0 &&
+    parsed.lastSeenModReleaseVersion.length <= 64
+  ) {
+    preferences.lastSeenModReleaseVersion = parsed.lastSeenModReleaseVersion.trim();
   }
   if (typeof parsed.openedWrapped2026 === "boolean") {
     preferences.openedWrapped2026 = parsed.openedWrapped2026;

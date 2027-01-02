@@ -30,6 +30,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { copyText, hitchRecorder, shareFile } from "../../ui/uikit.ts";
 import { WebView } from "../../ui/WebView.tsx";
 import { openStorePage, storePlatform, storeUpdateAtom } from "../appStore/storeUpdate.ts";
+import { openNitroWhatsNewHistory } from "../whatsNew/WhatsNewCoordinator.tsx";
 import { ActionRow, ConfirmRow, Note, SettingsPage, TextBlock, ToggleRow } from "./controls.tsx";
 import { formatStartupCrashReport, type StartupCrashRecord } from "./crashLog.logic.ts";
 import { clearStartupCrashRecords, loadStartupCrashRecords } from "./crashLog.ts";
@@ -59,6 +60,12 @@ export function AboutScreen() {
           icon="info.circle"
           title={m(msg("Version"))}
           detail={t3Platform().appVersion()}
+        />
+        <GroupedRow
+          icon="bell.badge"
+          title={m(msg("What's New"))}
+          chevron
+          onPress={openNitroWhatsNewHistory}
         />
         {storeUpdate === null ? null : (
           <GroupedRow

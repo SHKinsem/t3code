@@ -1,5 +1,6 @@
 import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { whatsNewCopy } from "@t3tools/client-runtime/whats-new";
 
 import { useAtomValue } from "@effect/atom-react";
 import { BoringSidebarRow } from "./BoringSidebarSettings";
@@ -87,6 +88,7 @@ import { CoordinatorRolloverSettingsSection } from "./CoordinatorRolloverSetting
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState, useRunningAppVersion } from "../../state/desktopUpdate";
+import { openWhatsNewHistory } from "../../whatsNewStore";
 import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import {
   getTextGenerationModelOptionsByInstance,
@@ -2922,6 +2924,7 @@ export function AboutSettingsPanel() {
   const gt = useGT();
   const messages = useMessages();
   const primaryPolicy = usePrimaryManagedPolicy();
+  const runningVersion = useRunningAppVersion();
   // The Welcome page sets up this computer, so it needs one.
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
@@ -2958,6 +2961,15 @@ export function AboutSettingsPanel() {
             />
           </>
         )}
+        <SettingsRow
+          {...setting("whats-new")}
+          description={messages(whatsNewCopy.aboutDescription)}
+          control={
+            <Button size="sm" variant="outline" onClick={() => openWhatsNewHistory(runningVersion)}>
+              {messages(whatsNewCopy.viewHighlights)}
+            </Button>
+          }
+        />
         <MobileAppSettingsRow />
         {primaryEnvironmentId === null ? null : (
           <SettingsRow

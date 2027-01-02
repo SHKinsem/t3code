@@ -13,6 +13,7 @@ export function BoringSidebarRow() {
   return (
     <SettingsRow
       {...searchableSetting("boring-sidebar")}
+      data-whats-new-target="boring-sidebar-grouping"
       description={gt`Organize threads into project folders, similar to ${{ claudeCode: "Claude Code" }} and ${{ codex: "Codex" }}.`}
       control={
         <Switch

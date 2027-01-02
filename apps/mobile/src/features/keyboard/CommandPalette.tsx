@@ -89,6 +89,7 @@ import { parseActiveThreadPath, type HardwareKeyboardCommand } from "./hardwareK
 import { threadJumpIndex } from "./threadKeyboardShortcuts";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { openSettings } from "../settings/settings-navigation";
+import { openMobileWhatsNewHistory } from "../whatsNew/WhatsNewHost";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
@@ -428,6 +429,13 @@ export function CommandPalette(props: {
         title: gt`Archived threads`,
         searchTerms: ["restore", "history"],
         run: () => openSettings(navigation, "SettingsArchive"),
+      },
+      {
+        key: "whatsNew",
+        kind: "action",
+        title: gt`What's New`,
+        searchTerms: ["changelog", "release notes", "updates", "highlights", "mod"],
+        run: () => openMobileWhatsNewHistory(),
       },
     ];
     if (boringSidebarEnabled !== null) {

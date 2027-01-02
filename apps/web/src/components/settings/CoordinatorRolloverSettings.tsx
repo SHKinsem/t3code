@@ -90,6 +90,7 @@ export function CoordinatorRolloverSettingsSection() {
         settingKeys={["coordinatorRollover"]}
         mixed={mixed}
         {...setting("coordinator-rollover")}
+        data-whats-new-target="coordinator-rollover"
         description={gt`Keep long-lived Coordinator threads fast and affordable: asynchronously update a rolling handoff summary with a cheap model, then start a fresh underlying session when the prompt cache goes cold above threshold (or near context limit) while keeping full UI history and running workers.`}
         resetAction={
           isDirty ? (
