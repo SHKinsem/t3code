@@ -38,9 +38,9 @@ export const MAX_VISIBLE_STASH_CARDS = 3;
 /** Exposed top strip height per stacked card at rest (px). */
 export const STASH_CARD_PEEK_PX = 26;
 /** Upward GPU transform pull distance when hovering or focusing a back-row card (px). */
-export const STASH_CARD_PULL_PX = 48;
+export const STASH_CARD_PULL_PX = 54;
 /** Total card body height so pulled cards remain tucked cleanly behind the card in front (px). */
-export const STASH_CARD_BODY_HEIGHT_PX = 104;
+export const STASH_CARD_BODY_HEIGHT_PX = 110;
 /** Height of the front composer's top rounded corner seam that cards tuck behind (px). */
 export const STASH_COMPOSER_SEAM_PX = 16;
 /** Compact row reserved above Card #3 when +N overflow entries exist (px). */

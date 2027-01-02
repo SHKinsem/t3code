@@ -175,7 +175,6 @@ import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threa
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashDeck } from "./ComposerStashDeck";
 import { ComposerStashMenu } from "./ComposerStashMenu";
-import { ComposerControl } from "./ComposerControl";
 import { useComposerTriggerState } from "./useComposerTriggerState";
 import { useComposerMenuItems } from "./useComposerMenuItems";
 import { useComposerMultilinePrompt } from "./useComposerMultilinePrompt";
@@ -5219,35 +5218,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       replyTo !== null);
   const composerStashButton =
     !speechInput.freezesEditor && pendingUserInputs.length === 0 ? (
-      <div className="me-1.5 shrink-0 @min-[24rem]/composer-surface:me-2">
-        <SharedTooltipTrigger
-          render={
-            <ComposerControl
-              type="button"
-              size="sm"
-              data-composer-stash-button="true"
-              disabled={!canStashCurrentDraft}
-              aria-label={gt`Stash current draft`}
-              onPointerDown={(event) => event.preventDefault()}
-              onClick={() => void stashCurrentPromptStable()}
-            />
-          }
-          label={
-            stashShortcutLabel ? (
-              <T>
-                Stash draft (<Var>{stashShortcutLabel}</Var>)
-              </T>
-            ) : (
-              <T>Stash draft</T>
-            )
-          }
+      <SharedTooltipTrigger
+        render={<span className="inline-flex shrink-0" />}
+        label={
+          stashShortcutLabel ? (
+            <T>
+              Stash draft (<Var>{stashShortcutLabel}</Var>)
+            </T>
+          ) : (
+            <T>Stash draft</T>
+          )
+        }
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          data-composer-stash-button="true"
+          disabled={!canStashCurrentDraft}
+          aria-label={gt`Stash current draft`}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => void stashCurrentPromptStable()}
         >
           <BookmarkPlusIcon aria-hidden="true" />
-          <span className="hidden text-xs font-normal @min-[28rem]/composer-surface:inline">
-            <T context="verb, saves current draft to back-row stash">Stash</T>
-          </span>
-        </SharedTooltipTrigger>
-      </div>
+        </Button>
+      </SharedTooltipTrigger>
     ) : null;
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
@@ -5775,12 +5770,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton ? (
-                  <div className="me-1.5 shrink-0 @min-[24rem]/composer-surface:me-2">
+                {composerAttachButton || composerStashButton ? (
+                  <div className="me-1.5 flex shrink-0 items-center gap-1 @min-[24rem]/composer-surface:me-2">
                     {composerAttachButton}
+                    {composerStashButton}
                   </div>
                 ) : null}
-                {composerStashButton}
                 {keys.length > 0 ? (
                   <Button
                     type="button"

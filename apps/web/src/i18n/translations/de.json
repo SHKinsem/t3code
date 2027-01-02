@@ -13598,7 +13598,6 @@
   "50610be6c5129789": "Fragen anzeigen",
   "378f0df12eb99c9d": ["Entwurf ablegen (", { "i": 1, "v": "v" }, ")"],
   "2794d0ec710f06c6": "Entwurf ablegen",
-  "70e6f0ba514d4084": "Ablegen",
   "e29d4231b0dbde17": [["count", "plural", { "one": [["count"], " weiteren abgelegten Prompt anzeigen"], "other": [["count"], " weitere abgelegte Prompts anzeigen"] }]],
   "6210b913f9998932": "Abgelegte Prompt-Karten",
   "2fc43c78ebe5652c": "Warten, bis die Bilder gespeichert sind",

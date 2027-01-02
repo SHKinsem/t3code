@@ -249,9 +249,16 @@ export const ComposerStashDeck = memo(function ComposerStashDeck(props: Composer
                 )}
               />
 
-              <div className="relative flex h-full min-w-0 flex-col px-3.5 pt-1 pb-2">
+              <div
+                className={cn(
+                  "relative flex h-full min-w-0 flex-col px-4",
+                  layout.isActive ? "pt-3 pb-2.5" : "pt-1 pb-2",
+                )}
+              >
                 {/* Top row: card body click trigger (stretched across card) + quiet hover actions */}
-                <div className="flex min-w-0 items-start gap-2">
+                <div
+                  className={cn("flex min-w-0 items-start", layout.isActive ? "gap-3" : "gap-2")}
+                >
                   <button
                     type="button"
                     data-stash-card-select={entry.id}
@@ -270,7 +277,7 @@ export const ComposerStashDeck = memo(function ComposerStashDeck(props: Composer
                       <span
                         dir={markdownProseDirection(presentation.previewText)}
                         className={cn(
-                          "block text-xs leading-4 whitespace-pre-wrap wrap-break-word text-foreground/90",
+                          "block pt-1 text-xs leading-4 whitespace-pre-wrap wrap-break-word text-foreground/90",
                           hasThumbnailRow ? "line-clamp-2" : "line-clamp-3",
                         )}
                       >
@@ -289,14 +296,14 @@ export const ComposerStashDeck = memo(function ComposerStashDeck(props: Composer
                   {layout.isActive ? (
                     <div
                       data-stash-card-actions="true"
-                      className="relative z-10 flex shrink-0 items-center gap-0.5 transition-opacity duration-150 motion-reduce:transition-none"
+                      className="relative z-10 flex shrink-0 items-center gap-1 transition-opacity duration-150 motion-reduce:transition-none"
                     >
                       <SharedTooltipTrigger
                         render={
                           <Button
                             type="button"
                             variant="ghost-muted"
-                            size="icon-micro"
+                            size="icon-xs"
                             data-stash-card-send={entry.id}
                             disabled={cardSendDisabled}
                             aria-label={gt`Send stashed prompt`}
@@ -321,7 +328,7 @@ export const ComposerStashDeck = memo(function ComposerStashDeck(props: Composer
                           <Button
                             type="button"
                             variant="ghost-destructive"
-                            size="icon-micro"
+                            size="icon-xs"
                             data-stash-card-delete={entry.id}
                             aria-label={gt`Delete stashed prompt`}
                             onPointerDown={(event) => event.preventDefault()}
@@ -365,7 +372,7 @@ export const ComposerStashDeck = memo(function ComposerStashDeck(props: Composer
                 {layout.isActive && hasThumbnailRow ? (
                   <div
                     data-stash-card-attachments="true"
-                    className="pointer-events-none mt-1 flex min-w-0 items-center gap-1.5"
+                    className="pointer-events-none mt-1.5 flex min-w-0 items-center gap-1.5"
                   >
                     {entry.attachments.length > 0 ? (
                       <span className="flex shrink-0 items-center gap-1">

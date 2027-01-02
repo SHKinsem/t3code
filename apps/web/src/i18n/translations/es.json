@@ -13350,7 +13350,6 @@
   "50610be6c5129789": "Ver preguntas",
   "378f0df12eb99c9d": ["Guardar borrador (", { "i": 1, "v": "v" }, ")"],
   "2794d0ec710f06c6": "Guardar borrador",
-  "70e6f0ba514d4084": "Stash",
   "e29d4231b0dbde17": [["count", "plural", { "one": ["Mostrar ", ["count"], " prompt más en el stash"], "other": ["Mostrar ", ["count"], " prompts más en el stash"] }]],
   "6210b913f9998932": "Tarjetas de prompts en el stash",
   "2fc43c78ebe5652c": "Esperando a que terminen de guardarse las imágenes",

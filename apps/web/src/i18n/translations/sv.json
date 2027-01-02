@@ -13090,7 +13090,6 @@
   "50610be6c5129789": "Visa frågor",
   "378f0df12eb99c9d": ["Lägg undan utkast (", { "i": 1, "v": "v" }, ")"],
   "2794d0ec710f06c6": "Lägg undan utkast",
-  "70e6f0ba514d4084": "Lägg undan",
   "e29d4231b0dbde17": [["count", "plural", { "one": ["Visa ", ["count"], " undanlagd prompt till"], "other": ["Visa ", ["count"], " undanlagda promptar till"] }]],
   "6210b913f9998932": "Undanlagda promptkort",
   "2fc43c78ebe5652c": "Väntar på att bilder ska sparas färdigt",

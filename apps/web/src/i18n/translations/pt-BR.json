@@ -13304,7 +13304,6 @@
   "50610be6c5129789": "Mostrar perguntas",
   "378f0df12eb99c9d": ["Guardar rascunho (", { "i": 1, "v": "v" }, ")"],
   "2794d0ec710f06c6": "Guardar rascunho",
-  "70e6f0ba514d4084": "Guardar",
   "e29d4231b0dbde17": [["count", "plural", { "one": ["Mostrar mais ", ["count"], " prompt guardado"], "other": ["Mostrar mais ", ["count"], " prompts guardados"] }]],
   "6210b913f9998932": "Cartões de prompts guardados",
   "2fc43c78ebe5652c": "Aguardando o término do salvamento das imagens",
