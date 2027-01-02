@@ -16,7 +16,9 @@ import {
   CoordinatorHubContext,
   isHubCoordinator,
   hubTopicChildren,
+  hubTopicTasksById,
 } from "~/components/coordinator/CoordinatorHubContext";
+import { collectCoordinatorWakeTaskIds } from "~/components/coordinator/coordinatorWakeAnchor.logic";
 import { DelegatedThreadFallback, DelegationContext, type Delegation } from "./DelegatedThreadPill";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
@@ -783,8 +785,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const hub = use(CoordinatorHubContext);
   const parentRef = delegation?.parent ?? citationThreadRef;
-  const coordinatorTimeline =
-    isHubCoordinator(hub, parentRef) || hubTopicChildren(hub, parentRef) !== null;
+  const topicChildren = hubTopicChildren(hub, parentRef);
+  const topicTasksById = hubTopicTasksById(hub, parentRef);
+  const coordinatorTimeline = isHubCoordinator(hub, parentRef) || topicChildren !== null;
+  const coordinatorWakeTaskIds = coordinatorTimeline
+    ? collectCoordinatorWakeTaskIds(
+        delegation,
+        topicChildren
+          ? { children: topicChildren, ...(topicTasksById ? { tasksById: topicTasksById } : {}) }
+          : null,
+      )
+    : undefined;
   // The finished run the loaded history starts inside. A folded run's anchor is its start.
   const firstWork = timelineEntries.find((entry) => timelineEntryRunId(entry) !== null);
   const cutOffRunId =
@@ -804,6 +815,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     hiddenDelegatedCards: coordinatorTimeline
       ? "coordinator"
       : delegatedCardIds(timelineEntries, delegation),
+    coordinatorWakeTaskIds,
     subagentRequests,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds: paintedExpandedWorkGroupIds,
@@ -1866,35 +1878,38 @@ const ConversationTimeline = memo(function ConversationTimeline({
             />
           ))
       : null;
-  const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
-    <TimelineRowCtx value={sharedState}>
-      {gapControls(item.id)}
-      <div
-        className="messages-timeline-row-frame"
-        onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
-      >
+  const renderItem = ({ item }: { item: MessagesTimelineRow }) => {
+    const needsDelegation =
+      (item.kind === "message" && item.message.role === "assistant") ||
+      ((item.kind === "work" || item.kind === "work-live") &&
+        item.groupedEntries.some(
+          (entry) =>
+            entry.itemType === "notification" || entry.projectedItem?.item.type === "notification",
+        ));
+    return (
+      <TimelineRowCtx value={sharedState}>
+        {gapControls(item.id)}
         <div
-          // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
-          data-timeline-root="true"
+          className="messages-timeline-row-frame"
+          onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
         >
-          <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <DelegationContext
-              value={
-                item.kind === "message" && item.message.role === "assistant"
-                  ? delegation
-                  : undefined
-              }
-            >
-              <TimelineRowContent row={item} />
-            </DelegationContext>
-          </AudioPreviewUnmountContext>
+          <div
+            // An HTML preview can run wider than this lane, which stays the chat column's width.
+            className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+            data-timeline-root="true"
+          >
+            <AudioPreviewUnmountContext value={onAudioUnmount}>
+              <DelegationContext value={needsDelegation ? delegation : undefined}>
+                <TimelineRowContent row={item} />
+              </DelegationContext>
+            </AudioPreviewUnmountContext>
+          </div>
         </div>
-      </div>
-    </TimelineRowCtx>
-  );
+      </TimelineRowCtx>
+    );
+  };
   const listExtraData = {
     identity: listIdentityKey,
     rowCount: rows.length,

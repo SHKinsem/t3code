@@ -3,7 +3,7 @@ import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import { delegatedThreads } from "../coordinator/coordinatorHub.logic";
+import { delegatedTasksById, delegatedThreads } from "../coordinator/coordinatorHub.logic";
 import { CoordinatorHubContext } from "../coordinator/CoordinatorHubContext";
 import type { LegendListRef } from "@legendapp/list/react";
 import {
@@ -138,6 +138,7 @@ export function ReadOnlyThreadTimeline(props: {
                     parent,
                     projectId: projection.thread.projectId,
                     byChild: delegatedThreads(parent, projection.subagents),
+                    byTaskId: delegatedTasksById(parent, projection.subagents),
                     inspect: hub.openWorker,
                     open: ignore,
                     stop: undefined,

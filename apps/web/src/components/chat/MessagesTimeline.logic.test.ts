@@ -4490,4 +4490,307 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
       ),
     ).toBe(true);
   });
+
+  it("keeps resolvable coordinator wake notifications above woken replies while hiding subagent cards and unresolvable off-page batches", () => {
+    const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+    const threadId = ThreadId.make("coord-thread");
+    const run1 = RunId.make("run-launch");
+    const run2 = RunId.make("run-wake-remote");
+    const run3 = RunId.make("run-wake-offpage");
+    const remoteTaskId = NodeId.make("task-remote");
+    const offPageTaskId = NodeId.make("task-offpage");
+
+    const baseItem = {
+      threadId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+    };
+
+    const subagentEvent: TimelineEntry = {
+      id: "ev-subagent",
+      kind: "event",
+      createdAt: at(1),
+      projectedItem: {
+        position: 0,
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make("ev-subagent"),
+        visibility: "local",
+        item: {
+          ...baseItem,
+          id: TurnItemId.make("ev-subagent"),
+          runId: run1,
+          type: "subagent",
+          subagentId: remoteTaskId,
+          origin: "app_owned",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          childThreadId: null,
+          remoteChild: {
+            environmentId: "env-peer" as never,
+            threadId: ThreadId.make("remote-child"),
+            label: "Cloud",
+          },
+          prompt: "Run checks",
+          title: "Run checks",
+          result: "Done",
+          startedAt: DateTime.makeUnsafe(at(1)),
+          completedAt: DateTime.makeUnsafe(at(2)),
+          updatedAt: DateTime.makeUnsafe(at(2)),
+        },
+      },
+    };
+
+    const remoteWakeEntry: TimelineEntry = {
+      id: "wake-remote",
+      kind: "work",
+      createdAt: at(5),
+      entry: {
+        id: "wake-remote",
+        createdAt: at(5),
+        runId: run2,
+        label: 'Delegated task "Run checks" finished',
+        tone: "info",
+        itemType: "notification",
+        projectedItem: {
+          position: 1,
+          sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("wake-remote"),
+          visibility: "local",
+          item: {
+            ...baseItem,
+            id: TurnItemId.make("wake-remote"),
+            runId: run2,
+            type: "notification",
+            source: { kind: "delegated_task", taskIds: [remoteTaskId] },
+            outcome: "completed",
+            summary: 'Delegated task "Run checks" finished',
+            startedAt: DateTime.makeUnsafe(at(5)),
+            completedAt: DateTime.makeUnsafe(at(5)),
+            updatedAt: DateTime.makeUnsafe(at(5)),
+          },
+        },
+      },
+    };
+
+    const offPageBatchEntry: TimelineEntry = {
+      id: "wake-offpage",
+      kind: "work",
+      createdAt: at(8),
+      entry: {
+        id: "wake-offpage",
+        createdAt: at(8),
+        runId: run3,
+        label: "Batch finished",
+        tone: "info",
+        itemType: "notification",
+        projectedItem: {
+          position: 2,
+          sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("wake-offpage"),
+          visibility: "local",
+          item: {
+            ...baseItem,
+            id: TurnItemId.make("wake-offpage"),
+            runId: run3,
+            type: "notification",
+            source: { kind: "delegated_task", taskIds: [offPageTaskId] },
+            outcome: "completed",
+            summary: "Batch finished",
+            startedAt: DateTime.makeUnsafe(at(8)),
+            completedAt: DateTime.makeUnsafe(at(8)),
+            updatedAt: DateTime.makeUnsafe(at(8)),
+          },
+        },
+      },
+    };
+
+    const timelineEntries: TimelineEntry[] = [
+      {
+        id: "u1",
+        kind: "message",
+        createdAt: at(0),
+        message: {
+          id: MessageId.make("u1"),
+          role: "user",
+          text: "Start checks",
+          runId: run1,
+          createdAt: at(0),
+          updatedAt: at(0),
+          streaming: false,
+        },
+      },
+      subagentEvent,
+      {
+        id: "a1",
+        kind: "message",
+        createdAt: at(2),
+        message: {
+          id: MessageId.make("a1"),
+          role: "assistant",
+          text: "Dispatched checks.",
+          runId: run1,
+          createdAt: at(2),
+          updatedAt: at(2),
+          streaming: false,
+        },
+      },
+      remoteWakeEntry,
+      {
+        id: "tool-status",
+        kind: "work",
+        createdAt: at(6),
+        entry: {
+          id: "tool-status",
+          createdAt: at(6),
+          runId: run2,
+          label: "Read task status",
+          tone: "tool",
+        },
+      },
+      {
+        id: "a2",
+        kind: "message",
+        createdAt: at(7),
+        message: {
+          id: MessageId.make("a2"),
+          role: "assistant",
+          text: "Checks passed.",
+          runId: run2,
+          createdAt: at(7),
+          updatedAt: at(7),
+          streaming: false,
+        },
+      },
+      offPageBatchEntry,
+      {
+        id: "a3",
+        kind: "message",
+        createdAt: at(9),
+        message: {
+          id: MessageId.make("a3"),
+          role: "assistant",
+          text: "Off-page summary.",
+          runId: run3,
+          createdAt: at(9),
+          updatedAt: at(9),
+          streaming: false,
+        },
+      },
+    ];
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun: {
+        runId: run3,
+        status: "completed",
+        startedAt: at(8),
+        completedAt: at(9),
+      },
+      hiddenDelegatedCards: "coordinator",
+      coordinatorWakeTaskIds: new Set([remoteTaskId]),
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    expect(rows.some((row) => row.kind === "event")).toBe(false);
+    expect(rows.some((row) => row.id === "wake-offpage")).toBe(false);
+    const wakeIndex = rows.findIndex((row) => row.id === "wake-remote");
+    const replyIndex = rows.findIndex((row) => row.kind === "message" && row.message.id === "a2");
+    expect(wakeIndex).toBeGreaterThan(-1);
+    expect(replyIndex).toBeGreaterThan(wakeIndex);
+
+    // Non-app_owned, workflow, or rolled-back subagent events present in timelineEntries but absent
+    // from coordinatorWakeTaskIds must not pass filtering and leave empty shells at render time.
+    const rolledBackTaskId = NodeId.make("task-rolled-back");
+    const nativeTaskId = NodeId.make("task-native");
+    const makeSubagentEvent = (
+      id: string,
+      subagentId: NodeId,
+      origin: "app_owned" | "provider_native",
+    ): TimelineEntry => ({
+      id,
+      kind: "event",
+      createdAt: at(1),
+      projectedItem: {
+        position: 0,
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make(id),
+        visibility: "local",
+        item: {
+          ...baseItem,
+          id: TurnItemId.make(id),
+          runId: run1,
+          type: "subagent",
+          subagentId,
+          origin,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          childThreadId: ThreadId.make(`${id}-child`),
+          prompt: "Check",
+          title: "Check",
+          result: "Done",
+          startedAt: DateTime.makeUnsafe(at(1)),
+          completedAt: DateTime.makeUnsafe(at(2)),
+          updatedAt: DateTime.makeUnsafe(at(2)),
+        },
+      },
+    });
+    const rolledBackWakeEntry: TimelineEntry = {
+      id: "wake-rolled-back",
+      kind: "work",
+      createdAt: at(5),
+      entry: {
+        id: "wake-rolled-back",
+        createdAt: at(5),
+        runId: run2,
+        label: "Delegated task finished",
+        tone: "info",
+        itemType: "notification",
+        projectedItem: {
+          position: 1,
+          sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("wake-rolled-back"),
+          visibility: "local",
+          item: {
+            ...baseItem,
+            id: TurnItemId.make("wake-rolled-back"),
+            runId: run2,
+            type: "notification",
+            source: { kind: "delegated_task", taskIds: [rolledBackTaskId, nativeTaskId] },
+            outcome: "completed",
+            summary: "Delegated task finished",
+            startedAt: DateTime.makeUnsafe(at(5)),
+            completedAt: DateTime.makeUnsafe(at(5)),
+            updatedAt: DateTime.makeUnsafe(at(5)),
+          },
+        },
+      },
+    };
+    const filteredRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeSubagentEvent("ev-rolled-back", rolledBackTaskId, "app_owned"),
+        makeSubagentEvent("ev-native", nativeTaskId, "provider_native"),
+        rolledBackWakeEntry,
+      ],
+      latestRun: {
+        runId: run2,
+        status: "completed",
+        startedAt: at(5),
+        completedAt: at(7),
+      },
+      hiddenDelegatedCards: "coordinator",
+      coordinatorWakeTaskIds: new Set([remoteTaskId]),
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(filteredRows.some((row) => row.id === "wake-rolled-back")).toBe(false);
+  });
 });

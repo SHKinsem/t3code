@@ -1,9 +1,11 @@
+import type { NodeId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2DelegatedFrom } from "@t3tools/contracts/orchestrationV2";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createContext, type ContextType, type ReactNode } from "react";
 import { HiddenThreadContext } from "../chat/backgroundThread";
 import {
+  delegatedTasksById,
   delegatedThreads,
   type CoordinatorWorkerCardModel,
   type DelegatedThread,
@@ -14,6 +16,7 @@ export const CoordinatorHubContext = createContext<{
   readonly activeTopic?: {
     readonly key: string;
     readonly children: ReadonlyMap<string, DelegatedThread>;
+    readonly tasksById?: ReadonlyMap<NodeId, DelegatedThread>;
   } | null;
   readonly readOnly?: boolean;
   readonly openFile?:
@@ -44,6 +47,15 @@ export function hubTopicChildren(
   ref: ScopedThreadRef | null,
 ) {
   return ref && hub?.activeTopic?.key === scopedThreadKey(ref) ? hub.activeTopic.children : null;
+}
+
+export function hubTopicTasksById(
+  hub: ContextType<typeof CoordinatorHubContext>,
+  ref: ScopedThreadRef | null,
+) {
+  return ref && hub?.activeTopic?.key === scopedThreadKey(ref)
+    ? (hub.activeTopic.tasksById ?? null)
+    : null;
 }
 
 export const CoordinatorWorkersContext = createContext<{
@@ -78,6 +90,7 @@ export function CoordinatorHubScope(props: {
         ? {
             key: scopedThreadKey(topic.threadRef),
             children: delegatedThreads(topic.threadRef, topic.topicTasks),
+            tasksById: delegatedTasksById(topic.threadRef, topic.topicTasks),
           }
         : null,
     readOnly: props.readOnly === true,

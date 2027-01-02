@@ -76,6 +76,7 @@ import {
 import { type ChatMessage, type ProposedPlan, type TurnDiffSummary } from "../../types";
 import {
   type MessageId,
+  type NodeId,
   type RunAttemptId,
   type RuntimeRequestId,
   type ThreadId,
@@ -1870,6 +1871,7 @@ export function unlinkedActiveChildren(
 function withoutSubagentDelegationRows(
   entries: ReadonlyArray<TimelineEntry>,
   hidden?: ReadonlySet<string> | "coordinator",
+  coordinatorWakeTaskIds?: ReadonlySet<NodeId>,
 ) {
   const childrenByRun = new Map<RunId, Set<string>>();
   for (const entry of entries) {
@@ -1893,11 +1895,14 @@ function withoutSubagentDelegationRows(
     }
     if (hidden === "coordinator" && entry.kind === "work") {
       const notice = entry.entry.projectedItem?.item ?? entry.entry.structuredPayload;
-      if (notice?.type === "notification") {
-        const source = notice.source;
-        if (source.kind === "subagent" && source.childThreadId) return false;
-        // Remote and batched wakes may have no child id, with dispatch on a previous page.
-        if (source.kind === "delegated_task") return false;
+      if (notice?.type === "notification" && notice.source.kind === "delegated_task") {
+        // Keep only wakes that match live delegatedTaskRef targets; avoids empty LegendList shells
+        // when non-app_owned, workflow, or rolled-back subagents are excluded at render time.
+        const resolvable =
+          notice.source.childThreadId !== undefined ||
+          (notice.threads?.length ?? 0) > 0 ||
+          notice.source.taskIds.some((taskId) => coordinatorWakeTaskIds?.has(taskId));
+        if (!resolvable) return false;
       }
     }
     if (entry.kind !== "work" || workEntryDisplayIndicatesToolFailure(entry.entry)) return true;
@@ -2031,6 +2036,7 @@ function timelineRowEntries(
     | "runningRunId"
     | "pendingApprovalRequestIds"
     | "hiddenDelegatedCards"
+    | "coordinatorWakeTaskIds"
   >,
 ) {
   const visibility = input.toolCallVisibility ?? "showAll";
@@ -2073,6 +2079,7 @@ function timelineRowEntries(
   return withoutSubagentDelegationRows(
     settleSupersededReasoning(shown),
     input.hiddenDelegatedCards,
+    input.coordinatorWakeTaskIds,
   );
 }
 
@@ -2126,6 +2133,7 @@ export function deriveMessagesTimelineRows(
     runningRunId?: RunId | null;
     expandedRunIds?: ReadonlySet<RunId>;
     hiddenDelegatedCards?: ReadonlySet<string> | "coordinator" | undefined;
+    coordinatorWakeTaskIds?: ReadonlySet<NodeId> | undefined;
     subagentRequests?: ReadonlyMap<ThreadId, "approval" | "user_input"> | undefined;
     expandedAttemptIds?: ReadonlySet<RunAttemptId>;
     expandedWorkGroupIds?: ReadonlySet<string>;
@@ -3348,6 +3356,7 @@ function replaceStreamingMessageRows(
     expandedAttemptIds: previousExpandedAttempts,
     expandedWorkGroupIds: previousExpandedGroups,
     pendingApprovalRequestIds: previousPendingApprovalRequestIds,
+    coordinatorWakeTaskIds: previousCoordinatorWakeTaskIds,
     availableRevertTurnCounts: previousAvailableRevertTurnCounts,
     ...previousContext
   } = previous.input;
@@ -3359,6 +3368,7 @@ function replaceStreamingMessageRows(
     expandedAttemptIds,
     expandedWorkGroupIds,
     pendingApprovalRequestIds,
+    coordinatorWakeTaskIds,
     availableRevertTurnCounts,
     ...context
   } = input;
@@ -3371,6 +3381,7 @@ function replaceStreamingMessageRows(
     !shallow(previousExpandedAttempts, expandedAttemptIds) ||
     !shallow(previousExpandedGroups, expandedWorkGroupIds) ||
     !shallow(previousPendingApprovalRequestIds, pendingApprovalRequestIds) ||
+    !shallow(previousCoordinatorWakeTaskIds, coordinatorWakeTaskIds) ||
     !shallow(previousAvailableRevertTurnCounts, availableRevertTurnCounts) ||
     !sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries)
   ) {

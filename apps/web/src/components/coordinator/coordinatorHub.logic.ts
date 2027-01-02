@@ -170,17 +170,27 @@ export interface DelegatedThread {
   readonly task: OrchestrationV2Subagent;
 }
 
+export function delegatedTaskRef(
+  parent: ScopedThreadRef,
+  task: OrchestrationV2Subagent,
+): ScopedThreadRef | null {
+  if (task.origin !== "app_owned" || task.workflow || task.threadId !== parent.threadId) {
+    return null;
+  }
+  return task.childThreadId
+    ? scopeThreadRef(parent.environmentId, task.childThreadId)
+    : (task.remoteChild &&
+        scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId)) ||
+        null;
+}
+
 export function delegatedThreads(
   parent: ScopedThreadRef,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ) {
   const byChild = new Map<string, DelegatedThread>();
   for (const task of tasks) {
-    if (task.origin !== "app_owned" || task.workflow || task.threadId !== parent.threadId) continue;
-    const ref = task.childThreadId
-      ? scopeThreadRef(parent.environmentId, task.childThreadId)
-      : task.remoteChild &&
-        scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId);
+    const ref = delegatedTaskRef(parent, task);
     if (!ref) continue;
     const key = scopedThreadKey(ref);
     const previous = byChild.get(key);
@@ -189,6 +199,19 @@ export function delegatedThreads(
     }
   }
   return byChild;
+}
+
+export function delegatedTasksById(
+  parent: ScopedThreadRef,
+  tasks: ReadonlyArray<OrchestrationV2Subagent>,
+) {
+  const byTaskId = new Map<NodeId, DelegatedThread>();
+  for (const task of tasks) {
+    const ref = delegatedTaskRef(parent, task);
+    if (!ref) continue;
+    byTaskId.set(task.id, { ref, task });
+  }
+  return byTaskId;
 }
 
 export function backgroundTasksForBanner(

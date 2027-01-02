@@ -27,6 +27,7 @@ import { subagentStatusVisual } from "./V2LifecycleRow.logic";
 
 export interface Delegation {
   readonly byChild: ReadonlyMap<string, DelegatedThread>;
+  readonly byTaskId?: ReadonlyMap<NodeId, DelegatedThread> | undefined;
   readonly parent: ScopedThreadRef;
   readonly projectId?: string | undefined;
   readonly inspect: ((ref: ScopedThreadRef) => void) | undefined;

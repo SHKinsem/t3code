@@ -2,10 +2,18 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2ThreadReference,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { UserMessageBubble } from "./TimelineUserMessageRow";
+import { DelegationContext } from "./DelegatedThreadPill";
 import { QuestionText } from "./QuestionText";
-import { CoordinatorHubContext } from "~/components/coordinator/CoordinatorHubContext";
+import {
+  CoordinatorHubContext,
+  hubTopicChildren,
+  isHubCoordinator,
+} from "~/components/coordinator/CoordinatorHubContext";
+import { CoordinatorWakeAnchorRow } from "~/components/coordinator/CoordinatorWakeAnchorRow";
+import { isCoordinatorWakeNotification } from "~/components/coordinator/coordinatorWakeAnchor.logic";
 import { shortEnvLinks, shortThreadLinks } from "../../state/orchestration";
 import { CoordinatorProfileHelp } from "./ThreadErrorBanner";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
@@ -365,25 +373,50 @@ type WorkEntryRowProps = {
 
 export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEntryRowProps) {
   const item = props.workEntry.projectedItem?.item;
-  const childThreadId =
-    item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
-  if (item?.type !== "notification" || childThreadId === undefined) {
+  if (item?.type !== "notification") {
     return <WorkEntryLogRow {...props} />;
   }
+  return <NotificationWorkEntryRow {...props} item={item} />;
+});
+
+function NotificationWorkEntryRow(
+  props: WorkEntryRowProps & {
+    readonly item: Extract<OrchestrationV2TurnItem, { type: "notification" }>;
+  },
+) {
+  const hub = use(CoordinatorHubContext);
+  const delegation = use(DelegationContext);
   const ctx = use(TimelineRowCtx);
+  const parentRef = delegation?.parent ?? ctx.threadRef;
+  const coordinatorTimeline =
+    isHubCoordinator(hub, parentRef) || hubTopicChildren(hub, parentRef) !== null;
+  if (coordinatorTimeline && hub && parentRef && isCoordinatorWakeNotification(props.item)) {
+    return (
+      <CoordinatorWakeAnchorRow
+        item={props.item}
+        parentRef={parentRef}
+        hub={hub}
+        delegation={delegation}
+      />
+    );
+  }
+  const childThreadId = notificationChildThreadId(props.item.source);
+  if (childThreadId === undefined) {
+    return <WorkEntryLogRow {...props} />;
+  }
   return (
     <SubagentNotificationLink
-      parentRef={scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId)}
+      parentRef={scopeThreadRef(ctx.activeThreadEnvironmentId, props.item.threadId)}
       childThreadId={childThreadId}
-      taskIds={item.source.kind === "delegated_task" ? item.source.taskIds : undefined}
-      outcome={item.outcome}
+      taskIds={props.item.source.kind === "delegated_task" ? props.item.source.taskIds : undefined}
+      outcome={props.item.outcome}
       createdAt={props.workEntry.createdAt}
       timestampFormat={ctx.timestampFormat}
       onOpenThread={ctx.onOpenThread}
       fallback={<WorkEntryLogRow {...props} />}
     />
   );
-});
+}
 
 export function ViewedImagesTimelineRow({
   row,
