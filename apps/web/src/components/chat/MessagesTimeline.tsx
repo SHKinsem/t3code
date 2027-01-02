@@ -1598,7 +1598,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
           hub.openWorker({ threadId, environmentId })
       : onOpenThread,
     subagentRequests,
-    delegation,
     renderHtmlRender,
     turnItemSource,
     workflowOpening,
@@ -1879,35 +1878,38 @@ const ConversationTimeline = memo(function ConversationTimeline({
             />
           ))
       : null;
-  const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
-    <TimelineRowCtx value={sharedState}>
-      {gapControls(item.id)}
-      <div
-        className="messages-timeline-row-frame"
-        onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
-      >
+  const renderItem = ({ item }: { item: MessagesTimelineRow }) => {
+    const needsDelegation =
+      (item.kind === "message" && item.message.role === "assistant") ||
+      ((item.kind === "work" || item.kind === "work-live") &&
+        item.groupedEntries.some(
+          (entry) =>
+            entry.itemType === "notification" || entry.projectedItem?.item.type === "notification",
+        ));
+    return (
+      <TimelineRowCtx value={sharedState}>
+        {gapControls(item.id)}
         <div
-          // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
-          data-timeline-root="true"
+          className="messages-timeline-row-frame"
+          onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
         >
-          <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <DelegationContext
-              value={
-                item.kind === "message" && item.message.role === "assistant"
-                  ? delegation
-                  : undefined
-              }
-            >
-              <TimelineRowContent row={item} />
-            </DelegationContext>
-          </AudioPreviewUnmountContext>
+          <div
+            // An HTML preview can run wider than this lane, which stays the chat column's width.
+            className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+            data-timeline-root="true"
+          >
+            <AudioPreviewUnmountContext value={onAudioUnmount}>
+              <DelegationContext value={needsDelegation ? delegation : undefined}>
+                <TimelineRowContent row={item} />
+              </DelegationContext>
+            </AudioPreviewUnmountContext>
+          </div>
         </div>
-      </div>
-    </TimelineRowCtx>
-  );
+      </TimelineRowCtx>
+    );
+  };
   const listExtraData = {
     identity: listIdentityKey,
     rowCount: rows.length,

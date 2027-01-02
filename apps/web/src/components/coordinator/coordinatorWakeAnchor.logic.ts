@@ -8,20 +8,22 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { Delegation } from "../chat/DelegatedThreadPill";
-import type { DelegatedThread } from "./coordinatorHub.logic";
+import { delegatedTaskRef, type DelegatedThread } from "./coordinatorHub.logic";
 
 export type CoordinatorWakeNotificationItem = Extract<
   OrchestrationV2TurnItem,
   { type: "notification" }
 >;
 
-export type CoordinatorWakeKind =
+export type SingleCoordinatorWakeKind =
   | "completed"
   | "failed"
   | "stopped"
   | "needs_input"
   | "needs_approval"
   | "updated";
+
+export type CoordinatorWakeKind = SingleCoordinatorWakeKind | "mixed";
 
 export interface CoordinatorWakeTarget {
   readonly ref: ScopedThreadRef;
@@ -30,6 +32,13 @@ export interface CoordinatorWakeTarget {
   readonly icon?: DelegatedTaskIcon | undefined;
   readonly fallbackTitle: string;
   readonly environmentLabel?: string | undefined;
+  /** Settled outcome of the specific matched task in this wake notification, when known. */
+  readonly wakeKind?: SingleCoordinatorWakeKind | undefined;
+}
+
+export interface CoordinatorWakeGroup {
+  readonly kind: SingleCoordinatorWakeKind;
+  readonly targets: ReadonlyArray<CoordinatorWakeTarget>;
 }
 
 export function isCoordinatorWakeNotification(
@@ -46,13 +55,42 @@ export function isCoordinatorWakeNotification(
 const APPROVAL_ID_MARKERS = ["delegated-task-approval:", "remote-approval:"];
 const QUESTION_ID_MARKERS = ["delegated-task-question:", "remote-question:"];
 
-/**
- * Derive historical wake cause from the notification itself so a later rerun
- * on the same worker never rewrites why this coordinator turn began.
- */
-export function resolveCoordinatorWakeKind(
+function settledTaskWakeKind(
+  task: Pick<OrchestrationV2Subagent, "status"> | undefined,
+): SingleCoordinatorWakeKind | undefined {
+  if (!task) return undefined;
+  switch (task.status) {
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "cancelled":
+    case "interrupted":
+      return "stopped";
+    default:
+      return undefined;
+  }
+}
+
+function summaryIndicatesMixedOutcomes(summary: string): boolean {
+  // Strip parenthesized task titles so words inside titles (e.g. "(Fix failed test)") do not match.
+  const withoutTitles = summary.replace(/\([^)]*\)/g, " ");
+  const header = withoutTitles.includes("delegated tasks:")
+    ? withoutTitles.slice(withoutTitles.indexOf("delegated tasks:") + "delegated tasks:".length)
+    : (withoutTitles.split(":")[0] ?? withoutTitles);
+  const matched = new Set<string>();
+  if (/\b\d+(?:\s+delegated\s+tasks?)?\s+failed\b/i.test(header)) matched.add("failed");
+  if (/\b\d+(?:\s+delegated\s+tasks?)?\s+(?:(?:was|were)\s+)?stopped\b/i.test(header)) {
+    matched.add("stopped");
+  }
+  if (/\b\d+(?:\s+delegated\s+tasks?)?\s+finished\b/i.test(header)) matched.add("completed");
+  if (/\b\d+(?:\s+delegated\s+tasks?)?\s+updated\b/i.test(header)) matched.add("updated");
+  return matched.size > 1;
+}
+
+function resolveBaseCoordinatorWakeKind(
   item: Pick<CoordinatorWakeNotificationItem, "id" | "outcome" | "summary">,
-): CoordinatorWakeKind {
+): SingleCoordinatorWakeKind {
   switch (item.outcome) {
     case "failed":
       return "failed";
@@ -81,6 +119,53 @@ export function resolveCoordinatorWakeKind(
   }
 }
 
+/**
+ * Derive historical wake cause from the notification itself so a later rerun
+ * on the same worker never rewrites why this coordinator turn began.
+ */
+export function resolveCoordinatorWakeKind(
+  item: Pick<CoordinatorWakeNotificationItem, "id" | "outcome" | "summary">,
+  targets?: ReadonlyArray<CoordinatorWakeTarget>,
+): CoordinatorWakeKind {
+  const baseKind = resolveBaseCoordinatorWakeKind(item);
+  if (!targets || targets.length <= 1) return baseKind;
+  if (baseKind !== "completed" && baseKind !== "failed" && baseKind !== "stopped") {
+    return baseKind;
+  }
+  const targetKinds = new Set(
+    targets
+      .map((target) => target.wakeKind)
+      .filter((kind): kind is SingleCoordinatorWakeKind => kind !== undefined),
+  );
+  if (targetKinds.size > 1 || summaryIndicatesMixedOutcomes(item.summary)) {
+    return "mixed";
+  }
+  return baseKind;
+}
+
+/**
+ * Groups targets by their individual settled outcome when a mixed batch knows every target's
+ * outcome; returns `null` when any target lacks an individual outcome so callers fall back to a
+ * neutral mixed summary.
+ */
+export function groupMixedCoordinatorWakeTargets(
+  targets: ReadonlyArray<CoordinatorWakeTarget>,
+): ReadonlyArray<CoordinatorWakeGroup> | null {
+  if (targets.length <= 1) return null;
+  const groups = new Map<SingleCoordinatorWakeKind, CoordinatorWakeTarget[]>();
+  for (const target of targets) {
+    if (target.wakeKind === undefined) return null;
+    const list = groups.get(target.wakeKind) ?? [];
+    list.push(target);
+    groups.set(target.wakeKind, list);
+  }
+  if (groups.size <= 1) return null;
+  return [...groups.entries()].map(([kind, groupedTargets]) => ({
+    kind,
+    targets: groupedTargets,
+  }));
+}
+
 /** Settled-only fallback dot status when neither task nor live shell is available. */
 export function wakeFallbackRunStatus(
   kind: CoordinatorWakeKind,
@@ -95,19 +180,9 @@ export function wakeFallbackRunStatus(
     case "needs_input":
     case "needs_approval":
     case "updated":
+    case "mixed":
       return undefined;
   }
-}
-
-function subagentThreadRef(
-  parentRef: ScopedThreadRef,
-  task: Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild">,
-): ScopedThreadRef | null {
-  if (task.childThreadId) return scopeThreadRef(parentRef.environmentId, task.childThreadId);
-  if (task.remoteChild) {
-    return scopeThreadRef(task.remoteChild.environmentId, task.remoteChild.threadId);
-  }
-  return null;
 }
 
 export function collectCoordinatorWakeTaskIds(
@@ -172,7 +247,7 @@ export function resolveCoordinatorWakeTargets(input: {
     }
     const subagent = subagents?.find((candidate) => candidate.id === taskId);
     if (!subagent) return undefined;
-    const ref = subagentThreadRef(parentRef, subagent);
+    const ref = delegatedTaskRef(parentRef, subagent);
     return ref ? { ref, task: subagent } : undefined;
   };
 
@@ -203,6 +278,7 @@ export function resolveCoordinatorWakeTargets(input: {
       findLiveChild(key)?.task ?? findSubagentByChildThreadId(ref.threadId, ref.environmentId);
     const task = liveTask ?? matchedTask;
     const icon = liveTask?.icon ?? matchedTask?.icon;
+    const wakeKind = settledTaskWakeKind(matchedTask);
     const fallbackTitle =
       liveTask?.title?.trim() ||
       liveTask?.remoteChild?.title?.trim() ||
@@ -218,6 +294,7 @@ export function resolveCoordinatorWakeTargets(input: {
       ...(icon === undefined ? {} : { icon }),
       fallbackTitle,
       ...(environmentLabel === undefined ? {} : { environmentLabel }),
+      ...(wakeKind === undefined ? {} : { wakeKind }),
     });
   };
 

@@ -168,7 +168,7 @@ export interface DelegatedThread {
   readonly task: OrchestrationV2Subagent;
 }
 
-function delegatedTaskRef(
+export function delegatedTaskRef(
   parent: ScopedThreadRef,
   task: OrchestrationV2Subagent,
 ): ScopedThreadRef | null {

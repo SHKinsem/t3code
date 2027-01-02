@@ -6,6 +6,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { UserMessageBubble } from "./TimelineUserMessageRow";
+import { DelegationContext } from "./DelegatedThreadPill";
 import { QuestionText } from "./QuestionText";
 import {
   CoordinatorHubContext,
@@ -395,8 +396,9 @@ function NotificationWorkEntryRow(
   },
 ) {
   const hub = use(CoordinatorHubContext);
+  const delegation = use(DelegationContext);
   const ctx = use(TimelineRowCtx);
-  const parentRef = ctx.delegation?.parent ?? ctx.threadRef;
+  const parentRef = delegation?.parent ?? ctx.threadRef;
   const coordinatorTimeline =
     isHubCoordinator(hub, parentRef) || hubTopicChildren(hub, parentRef) !== null;
   if (coordinatorTimeline && hub && parentRef && isCoordinatorWakeNotification(props.item)) {
@@ -405,7 +407,7 @@ function NotificationWorkEntryRow(
         item={props.item}
         parentRef={parentRef}
         hub={hub}
-        delegation={ctx.delegation}
+        delegation={delegation}
       />
     );
   }

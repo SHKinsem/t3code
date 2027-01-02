@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { delegatedTasksById, delegatedThreads } from "./coordinatorHub.logic";
 import {
   collectCoordinatorWakeTaskIds,
+  groupMixedCoordinatorWakeTargets,
   isCoordinatorWakeNotification,
   resolveCoordinatorWakeKind,
   resolveCoordinatorWakeTargets,
@@ -219,6 +220,7 @@ describe("coordinatorWakeAnchor.logic", () => {
         icon: "wrench",
         fallbackTitle: "Build firmware",
         environmentLabel: "GCP-DevBox",
+        wakeKind: "completed",
       },
     ]);
   });
@@ -334,5 +336,99 @@ describe("coordinatorWakeAnchor.logic", () => {
       tasksById: delegatedTasksById(PARENT, [task]),
     });
     expect(ids?.has(task.id)).toBe(true);
+  });
+
+  it("distinguishes mixed-outcome batches per target and falls back safely on mixed summaries", () => {
+    const passed = makeTask({
+      id: "task-pass",
+      title: "Audit API",
+      status: "completed",
+      childThreadId: ThreadId.make("child-pass"),
+    });
+    const failed = makeTask({
+      id: "task-fail",
+      title: "Fix tests",
+      status: "failed",
+      childThreadId: ThreadId.make("child-fail"),
+    });
+    const byChild = delegatedThreads(PARENT, [passed, failed]);
+    const byTaskId = delegatedTasksById(PARENT, [passed, failed]);
+    const mixedItem = makeNotification({
+      source: { kind: "delegated_task", taskIds: [passed.id, failed.id] },
+      outcome: "failed",
+      summary: "1 delegated task failed (Fix tests) and 1 finished (Audit API)",
+    });
+    const targets = resolveCoordinatorWakeTargets({
+      item: mixedItem,
+      parentRef: PARENT,
+      byChild,
+      byTaskId,
+    });
+    expect(resolveCoordinatorWakeKind(mixedItem, targets)).toBe("mixed");
+    expect(wakeFallbackRunStatus("mixed")).toBeUndefined();
+    const groups = groupMixedCoordinatorWakeTargets(targets);
+    expect(
+      groups?.map((group) => ({
+        kind: group.kind,
+        titles: group.targets.map((target) => target.fallbackTitle),
+      })),
+    ).toEqual([
+      { kind: "completed", titles: ["Audit API"] },
+      { kind: "failed", titles: ["Fix tests"] },
+    ]);
+
+    // Thread-only mixed batch falls back to neutral mixed status without per-target groups.
+    const threadOnlyMixed = makeNotification({
+      source: { kind: "delegated_task", taskIds: [NodeId.make("paged-1"), NodeId.make("paged-2")] },
+      outcome: "failed",
+      summary: "2 of 3 delegated tasks: 1 failed (Fix tests) and 1 finished (Audit API)",
+      threads: [
+        { threadId: ThreadId.make("child-fail"), title: "Fix tests" },
+        { threadId: ThreadId.make("child-pass"), title: "Audit API" },
+      ],
+    });
+    const threadOnlyTargets = resolveCoordinatorWakeTargets({
+      item: threadOnlyMixed,
+      parentRef: PARENT,
+    });
+    expect(resolveCoordinatorWakeKind(threadOnlyMixed, threadOnlyTargets)).toBe("mixed");
+    expect(groupMixedCoordinatorWakeTargets(threadOnlyTargets)).toBeNull();
+
+    // Homogeneous batch whose task title mentions "failed" stays "completed".
+    const homogeneous = makeNotification({
+      source: { kind: "delegated_task", taskIds: [NodeId.make("p1"), NodeId.make("p2")] },
+      outcome: "completed",
+      summary: "2 delegated tasks finished: Fix failed test, Audit API",
+      threads: [
+        { threadId: ThreadId.make("c1"), title: "Fix failed test" },
+        { threadId: ThreadId.make("c2"), title: "Audit API" },
+      ],
+    });
+    const homogeneousTargets = resolveCoordinatorWakeTargets({
+      item: homogeneous,
+      parentRef: PARENT,
+    });
+    expect(resolveCoordinatorWakeKind(homogeneous, homogeneousTargets)).toBe("completed");
+  });
+
+  it("excludes non-app_owned and workflow subagents in outline fallback to match delegatedTaskRef", () => {
+    const nativeTask = makeTask({
+      id: "task-native",
+      origin: "provider_native",
+      childThreadId: ThreadId.make("child-native"),
+    });
+    const workflowTask = makeTask({
+      id: "task-workflow",
+      workflow: { name: "wf-1", phases: [], agents: [] },
+      childThreadId: ThreadId.make("child-workflow"),
+    });
+    const targets = resolveCoordinatorWakeTargets({
+      item: makeNotification({
+        source: { kind: "delegated_task", taskIds: [nativeTask.id, workflowTask.id] },
+      }),
+      parentRef: PARENT,
+      subagents: [nativeTask, workflowTask],
+    });
+    expect(targets).toEqual([]);
   });
 });

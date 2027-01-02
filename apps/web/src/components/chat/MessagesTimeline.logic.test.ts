@@ -4705,5 +4705,92 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
     const replyIndex = rows.findIndex((row) => row.kind === "message" && row.message.id === "a2");
     expect(wakeIndex).toBeGreaterThan(-1);
     expect(replyIndex).toBeGreaterThan(wakeIndex);
+
+    // Non-app_owned, workflow, or rolled-back subagent events present in timelineEntries but absent
+    // from coordinatorWakeTaskIds must not pass filtering and leave empty shells at render time.
+    const rolledBackTaskId = NodeId.make("task-rolled-back");
+    const nativeTaskId = NodeId.make("task-native");
+    const makeSubagentEvent = (
+      id: string,
+      subagentId: NodeId,
+      origin: "app_owned" | "provider_native",
+    ): TimelineEntry => ({
+      id,
+      kind: "event",
+      createdAt: at(1),
+      projectedItem: {
+        position: 0,
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make(id),
+        visibility: "local",
+        item: {
+          ...baseItem,
+          id: TurnItemId.make(id),
+          runId: run1,
+          type: "subagent",
+          subagentId,
+          origin,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          childThreadId: ThreadId.make(`${id}-child`),
+          prompt: "Check",
+          title: "Check",
+          result: "Done",
+          startedAt: DateTime.makeUnsafe(at(1)),
+          completedAt: DateTime.makeUnsafe(at(2)),
+          updatedAt: DateTime.makeUnsafe(at(2)),
+        },
+      },
+    });
+    const rolledBackWakeEntry: TimelineEntry = {
+      id: "wake-rolled-back",
+      kind: "work",
+      createdAt: at(5),
+      entry: {
+        id: "wake-rolled-back",
+        createdAt: at(5),
+        runId: run2,
+        label: "Delegated task finished",
+        tone: "info",
+        itemType: "notification",
+        projectedItem: {
+          position: 1,
+          sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("wake-rolled-back"),
+          visibility: "local",
+          item: {
+            ...baseItem,
+            id: TurnItemId.make("wake-rolled-back"),
+            runId: run2,
+            type: "notification",
+            source: { kind: "delegated_task", taskIds: [rolledBackTaskId, nativeTaskId] },
+            outcome: "completed",
+            summary: "Delegated task finished",
+            startedAt: DateTime.makeUnsafe(at(5)),
+            completedAt: DateTime.makeUnsafe(at(5)),
+            updatedAt: DateTime.makeUnsafe(at(5)),
+          },
+        },
+      },
+    };
+    const filteredRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeSubagentEvent("ev-rolled-back", rolledBackTaskId, "app_owned"),
+        makeSubagentEvent("ev-native", nativeTaskId, "provider_native"),
+        rolledBackWakeEntry,
+      ],
+      latestRun: {
+        runId: run2,
+        status: "completed",
+        startedAt: at(5),
+        completedAt: at(7),
+      },
+      hiddenDelegatedCards: "coordinator",
+      coordinatorWakeTaskIds: new Set([remoteTaskId]),
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(filteredRows.some((row) => row.id === "wake-rolled-back")).toBe(false);
   });
 });

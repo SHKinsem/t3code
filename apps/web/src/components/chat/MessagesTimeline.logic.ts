@@ -1874,14 +1874,9 @@ function withoutSubagentDelegationRows(
   coordinatorWakeTaskIds?: ReadonlySet<NodeId>,
 ) {
   const childrenByRun = new Map<RunId, Set<string>>();
-  const knownWakeTaskIds =
-    hidden === "coordinator" ? new Set<string>(coordinatorWakeTaskIds) : null;
   for (const entry of entries) {
     if (entry.kind !== "event" || entry.projectedItem.item.type !== "subagent") continue;
     const item = entry.projectedItem.item;
-    if (knownWakeTaskIds && (item.childThreadId || item.remoteChild)) {
-      knownWakeTaskIds.add(item.subagentId);
-    }
     if (item.origin !== "app_owned" || item.runId === null) continue;
     const children = childrenByRun.get(item.runId) ?? new Set<string>();
     children.add(item.subagentId);
@@ -1901,11 +1896,12 @@ function withoutSubagentDelegationRows(
     if (hidden === "coordinator" && entry.kind === "work") {
       const notice = entry.entry.projectedItem?.item ?? entry.entry.structuredPayload;
       if (notice?.type === "notification" && notice.source.kind === "delegated_task") {
-        // Keep resolvable wakes for minimal CoordinatorThreadPill anchors; drop off-page batches with no target ref.
+        // Keep only wakes that match live delegatedTaskRef targets; avoids empty LegendList shells
+        // when non-app_owned, workflow, or rolled-back subagents are excluded at render time.
         const resolvable =
           notice.source.childThreadId !== undefined ||
           (notice.threads?.length ?? 0) > 0 ||
-          notice.source.taskIds.some((taskId) => knownWakeTaskIds?.has(taskId));
+          notice.source.taskIds.some((taskId) => coordinatorWakeTaskIds?.has(taskId));
         if (!resolvable) return false;
       }
     }

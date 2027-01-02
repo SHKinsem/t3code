@@ -1006,6 +1006,20 @@ describe("MessagesTimeline work rows", () => {
                 summary: 'Delegated task "Build firmware" stopped',
               }),
             }),
+            work("wake-mixed-batch", {
+              label: "Old mixed banner",
+              tone: "info",
+              itemType: "notification",
+              projectedItem: v2Item("notification", {
+                id: TurnItemId.make("turn-item:wake-mixed-batch"),
+                source: {
+                  kind: "delegated_task",
+                  taskIds: [earlierCompletedTask.id, remoteTask.id],
+                },
+                outcome: "failed",
+                summary: "1 delegated task failed (Build firmware) and 1 finished (Run lint suite)",
+              }),
+            }),
           ]}
         />
       </CoordinatorHubContext>,
@@ -1020,6 +1034,7 @@ describe("MessagesTimeline work rows", () => {
       "needs_input",
       "needs_approval",
       "stopped",
+      "mixed",
     ]);
     // Historical outcome stays "Completed" even though the worker is now running a follow-up.
     expect(anchors[0]!.textContent).toContain("Completed");
@@ -1028,6 +1043,12 @@ describe("MessagesTimeline work rows", () => {
     expect(anchors[2]!.textContent).toContain("Waiting for input");
     expect(anchors[3]!.textContent).toContain("Waiting for approval");
     expect(anchors[4]!.textContent).toContain("Stopped");
+    // Mixed batch distinguishes each outcome instead of labeling every pill as Failed.
+    expect(anchors[5]!.textContent).toContain("Completed");
+    expect(anchors[5]!.textContent).toContain("Failed");
+    expect(anchors[5]!.getAttribute("aria-label")).toBe(
+      "Woken by Run lint suite, Build firmware: mixed results",
+    );
     // Raw banners and bare-pill metadata suffixes stay out of the main stream.
     expect(screen.text()).not.toContain("Old completed banner");
     expect(screen.text()).not.toContain("Linker error in main.c");
