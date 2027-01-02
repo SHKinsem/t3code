@@ -195,6 +195,13 @@ describe("history, mobile resolution, and watermark monotonicity", () => {
     expect(
       resolveWhatsNewHistory({ currentVersion: LATEST_MOD_RELEASE_VERSION }).length,
     ).toBeGreaterThan(0);
+    expect(LATEST_MOD_RELEASE_VERSION).toBe("mod-v0.1.29");
+    expect(MOD_WHATS_NEW_RELEASES[0]?.version).toBe("mod-v0.1.29");
+    expect(
+      MOD_WHATS_NEW_RELEASES[0]?.items
+        .map((item) => item.action?.spotlightAnchor)
+        .filter((anchor): anchor is string => anchor !== undefined),
+    ).toEqual(["coordinator-profile-selector", "coordinator-rollover", "boring-sidebar-grouping"]);
     expect(MOD_WHATS_NEW_RELEASES.some((r) => r.version === "mod-v0.1.26")).toBe(true);
   });
 

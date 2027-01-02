@@ -144,13 +144,14 @@ it("reopens What's New from AboutSettingsPanel and advances watermark on Got it"
 
   await userEvent.click(screen.getByRole("button", { name: "View highlights" }));
   await expect.element(page.getByRole("dialog")).toBeVisible();
+  await expect.element(page.getByText("mod-v0.1.29")).toBeVisible();
   await expect.element(page.getByText("mod-v0.1.28")).toBeVisible();
 
   await userEvent.click(page.getByRole("button", { name: "Got it" }));
   await vi.waitFor(() => {
     expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
   });
-  expect(getClientSettings().lastSeenModReleaseVersion).toBe("mod-v0.1.28");
+  expect(getClientSettings().lastSeenModReleaseVersion).toBe("mod-v0.1.29");
 });
 
 it("dismisses an active spotlight when clicking an outer frosted scrim block", async () => {

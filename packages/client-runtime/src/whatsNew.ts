@@ -102,6 +102,88 @@ export const whatsNewWatermarkNotice = (version: string) =>
  */
 export const MOD_WHATS_NEW_RELEASES: ReadonlyArray<WhatsNewRelease> = [
   {
+    version: "mod-v0.1.29",
+    date: "2027-01-02",
+    items: [
+      {
+        id: "mod-0-1-29-coordinator-settings-auto-pace",
+        title: msg("Unified Coordinator settings, Auto Pace & model tiers"),
+        description: msg(
+          "Manage Coordinator defaults, Auto Pace quota throttling, dispatch profiles, and model tier fallbacks from one dedicated Settings page.",
+        ),
+        action: {
+          destination: {
+            kind: "settings",
+            webPath: "/settings/coordinator",
+            mobileRoute: "SettingsCoordinator",
+            nitroRoute: { name: "ServerSettings", params: { page: "coordinator" } },
+          },
+          spotlightAnchor: "coordinator-profile-selector",
+          coachmarkTitle: msg("Unified Coordinator settings & Auto Pace"),
+          coachmarkBody: msg(
+            "Switch Auto Pace, Economy, Balanced, or Turbo here, and tune model tiers and project overrides right below.",
+          ),
+          fallbackHint: msg(
+            "Opened Coordinator settings. Scroll to “Dispatch profile” to configure Auto Pace and dispatch presets.",
+          ),
+        },
+      },
+      {
+        id: "mod-0-1-29-coordinator-hub-handoff-rollover",
+        title: msg("Coordinator Hub session controls, wake pills & zero-lookup handoffs"),
+        description: msg(
+          "Launch or manage Coordinator sessions from the right-hand board, track wake-up anchor pills in the timeline, and roll over cold sessions without losing context.",
+        ),
+        action: {
+          destination: {
+            kind: "settings",
+            webPath: "/settings/coordinator",
+            mobileRoute: "SettingsCoordinator",
+            nitroRoute: { name: "ServerSettings", params: { page: "coordinator" } },
+          },
+          spotlightAnchor: "coordinator-rollover",
+          coachmarkTitle: msg("Rollover & context guardrails"),
+          coachmarkBody: msg(
+            "Configure rolling session thresholds and cache guardrails here so long-running Coordinators hand off cleanly.",
+          ),
+          fallbackHint: msg(
+            "Opened Coordinator settings. Scroll to “Rollover & context” to configure session rollover.",
+          ),
+        },
+      },
+      {
+        id: "mod-0-1-29-sidebar-sync-env-shortcodes",
+        title: msg("Cross-device sidebar sync & environment shortcode pills"),
+        description: msg(
+          "Keep custom project sections, order, and collapse state synced across devices, and reference remote machines unambiguously with t3://env pills.",
+        ),
+        action: {
+          destination: {
+            kind: "settings",
+            webPath: "/settings/general",
+            mobileRoute: "SettingsProjectGrouping",
+            nitroRoute: { name: "General" },
+          },
+          spotlightAnchor: "boring-sidebar-grouping",
+          coachmarkTitle: msg("Project-grouped sidebar & cross-device sync"),
+          coachmarkBody: msg(
+            "Enable project grouping and cross-device collapse sync here to keep your workspace layout consistent everywhere.",
+          ),
+          fallbackHint: msg(
+            "Opened General settings. Look for “Boring sidebar (group by project)” under Sidebar.",
+          ),
+        },
+      },
+      {
+        id: "mod-0-1-29-history-search-refs-whats-new",
+        title: msg("FTS5 project history search, cross-thread references & What's New"),
+        description: msg(
+          "Search full project history with FTS5, quote messages across threads on demand, and explore new Mod releases anytime from About or the Command Palette.",
+        ),
+      },
+    ],
+  },
+  {
     version: "mod-v0.1.28",
     date: "2027-01-01",
     items: [
@@ -265,7 +347,7 @@ function sortReleasesDescending(
 
 /** Latest cataloged Mod release version (used by mobile clients whose store version is on a separate train). */
 export const LATEST_MOD_RELEASE_VERSION: string =
-  sortReleasesDescending(MOD_WHATS_NEW_RELEASES)[0]?.version ?? "mod-v0.1.28";
+  sortReleasesDescending(MOD_WHATS_NEW_RELEASES)[0]?.version ?? "mod-v0.1.29";
 
 /**
  * Resolves the Mod release version for mobile clients: honors an explicit `mod-v*` version if
